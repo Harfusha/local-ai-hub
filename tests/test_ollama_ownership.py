@@ -17,6 +17,7 @@ def test_ensure_running_borrows_online_or_starts_owned_ollama(tmp_path: Path, mo
     })
     state = {"online": initial_online, "spawns": 0}
     monkeypatch.setattr(runtime, "is_online", lambda: state["online"])
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: state["online"])
     monkeypatch.setattr(module, "terminate_tree", lambda *_a, **_k: pytest.fail("foreign endpoint cannot authorize takeover"))
 
     class Proc:
@@ -54,6 +55,7 @@ def test_ensure_running_preserves_external_ollama_when_management_disabled(tmp_p
         }
     )
     monkeypatch.setattr(runtime, "is_online", lambda: True)
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: True)
     monkeypatch.setattr(ollama_module, "find_listening_pid", lambda _port: 9001, raising=False)
     monkeypatch.setattr(ollama_module, "process_executable", lambda _pid: r"C:\Ollama\ollama.exe", raising=False)
     monkeypatch.setattr(
@@ -65,7 +67,8 @@ def test_ensure_running_preserves_external_ollama_when_management_disabled(tmp_p
     assert runtime.ensure_running() is True
 
 
-def test_ensure_running_cleans_process_when_startup_never_becomes_healthy(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("short_deadline", [False, True])
+def test_ensure_running_cleans_process_when_startup_never_becomes_healthy(tmp_path: Path, monkeypatch, short_deadline):
     import local_ai_hub.ollama as ollama_module
     from local_ai_hub.ollama import OllamaRuntime
 
@@ -78,11 +81,12 @@ def test_ensure_running_cleans_process_when_startup_never_becomes_healthy(tmp_pa
             },
             "headless": {"autostart_ollama": True, "manage_ollama": True},
             "llama_cpp": {"fallback_to_ollama": True},
-            "ollama": {"enabled": True, "startup_timeout_seconds": 1.0},
+            "ollama": {"enabled": True, "startup_timeout_seconds": 10.0 if short_deadline else 1.0},
         }
     )
     monkeypatch.setattr(runtime.llama_cpp, "is_online", lambda: False)
     monkeypatch.setattr(runtime, "is_online", lambda: False)
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: False)
     monkeypatch.setattr(ollama_module, "find_listening_pid", lambda _port: None, raising=False)
 
     terminated: list[int] = []
@@ -118,10 +122,15 @@ def test_ensure_running_cleans_process_when_startup_never_becomes_healthy(tmp_pa
     })
     monkeypatch.setattr(ollama_module, "set_process_priority", lambda *_args: True)
 
-    assert runtime.ensure_running() is False
+    import time
+    started = time.monotonic()
+    deadline = started + 0.25 if short_deadline else None
+    assert runtime.ensure_running(deadline=deadline) is False
+    if short_deadline:
+        assert time.monotonic() - started < 5.0
     assert terminated == [9003]
     assert proc.waited is True
-    assert proc.poll_calls > 1  # Startup polling occurred before owned cleanup.
+    assert proc.poll_calls >= 1
     assert not runtime.managed_pid_path.exists()
     assert not runtime.managed_owner_path.exists()
 
@@ -156,3 +165,27 @@ def test_gaming_unload_covers_every_loaded_ollama_model():
 
     assert result["success"] is True
     assert unloads == ["configured:7b", "runtime-only:9b"]
+
+
+def test_startup_probe_is_fresh_and_carries_deadline(tmp_path):
+    import time
+    from local_ai_hub.ollama import OllamaRuntime
+
+    runtime = object.__new__(OllamaRuntime)
+    runtime._meta_cache = {"online": True}
+    runtime._meta_cache_at = {"online": time.monotonic()}
+    calls = []
+
+    def request(endpoint, **kwargs):
+        calls.append((endpoint, kwargs))
+        return {"error": "offline"} if len(calls) == 1 else {"version": "test"}
+
+    runtime.request = request
+    deadline = time.monotonic() + 2
+    assert not runtime._startup_online(deadline=deadline, should_stop=lambda: False)
+    assert runtime._startup_online(deadline=deadline, should_stop=lambda: False)
+    assert runtime._startup_online(deadline=deadline, should_stop=lambda: False)
+    assert not runtime._startup_online(deadline=time.monotonic() - 1)
+    assert not runtime._startup_online(deadline=deadline, should_stop=lambda: True)
+    assert len(calls) == 2
+    assert all(endpoint == "/api/version" and options["deadline"] == deadline for endpoint, options in calls)

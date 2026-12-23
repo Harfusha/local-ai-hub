@@ -36,6 +36,61 @@ def test_pipeline_preserves_observed_tool_evidence(tmp_path):
     assert "worker" not in result["tool_evidence"]
 
 
+def test_installed_pipeline_uses_configured_tool_agent_without_tool_loop_receipt(tmp_path):
+    pipeline = _pipeline(tmp_path, {"success": True, "text": "tool result", "model": "fast"})
+    pipeline.config["_execution_manifest"] = {"schema_version": 1, "tasks": {}}
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol"})
+
+    assert result["success"] is True
+    assert result["text"] == "tool result"
+
+
+def test_installed_pipeline_uses_direct_fallback_after_certain_tool_failure(tmp_path):
+    pipeline = _pipeline(tmp_path, {"success": False, "error": "model returned no tool call"})
+    pipeline.config["_execution_manifest"] = {"schema_version": 1, "tasks": {}}
+    direct_calls = []
+
+    def direct(*args, **kwargs):
+        direct_calls.append((args, kwargs))
+        return {"success": True, "text": "plain prompt result", "model": "fast"}
+
+    pipeline.services._generate = direct
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol"})
+
+    assert result["success"] is True
+    assert result["text"] == "plain prompt result"
+    assert len(direct_calls) == 1
+
+
+@pytest.mark.parametrize("stage", ["explorer", "worker", "critic"])
+@pytest.mark.parametrize("error_code", ["queue_limit", "scheduler_caller_timeout", "model_request_cancelled"])
+def test_pipeline_does_not_repeat_shared_scheduler_rejection(tmp_path, stage, error_code):
+    pipeline = _pipeline(tmp_path, {})
+    pipeline.planner = SimpleNamespace(plan=lambda *_args: {
+        "explorer": stage == "explorer", "worker": stage != "explorer", "critic": stage == "critic", "confidence": 0.0,
+    })
+    calls = []
+
+    def run(_model, role, *_args, **_kwargs):
+        calls.append(role)
+        if role == stage:
+            if error_code == "model_request_cancelled":
+                return {"success": False, "cancelled": True, "error_code": error_code,
+                        "terminal": True, "retryable": False}
+            return {"success": False, "error": "queue unavailable", "error_code": error_code,
+                    "operation_not_started": True, "retryable": True, "terminal": False}
+        return {"success": True, "text": "candidate", "model": "fast"}
+
+    pipeline.tool_agent.run = run
+    pipeline.services._generate = lambda *_args, **_kwargs: pytest.fail("unexpected model fallback")
+    pipeline.services.delegate_repo = lambda *_args, **_kwargs: pytest.fail("unexpected delegate fallback")
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "review code", "mode": "quality"})
+    assert result["success"] is False
+    assert result["error_code"] == error_code
+    assert result["retryable"] is (error_code != "model_request_cancelled")
+    assert calls.count(stage) == 1
+
+
 def test_pipeline_passes_laya_tool_output_callback_only_with_task_and_retrieved_evidence(tmp_path):
     pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "fast"})
     pipeline.services._hybrid_context = lambda *_args, **_kwargs: {
@@ -116,7 +171,6 @@ def test_mcp_solve_tool_returns_pipeline_evidence(tmp_path, monkeypatch):
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda path, payload, **kwargs: result)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     response = mcp_server.local_ai_repo(
         action="solve", root=str(tmp_path),  task="find symbol", max_response_tokens=1600,
     )
@@ -148,6 +202,10 @@ def test_laya_advisory_route_changes_active_pipeline_model_tier(tmp_path):
         }
     )
 
+    selected_models = []
+    pipeline.tool_agent.run = lambda model, *_args, **_kwargs: (
+        selected_models.append(model) or {"success": True, "text": "answer", "model": model}
+    )
     result = pipeline.solve_repo({
         "root": str(tmp_path), "task": "implement bounded feature",
         "mode": "adaptive",
@@ -156,7 +214,8 @@ def test_laya_advisory_route_changes_active_pipeline_model_tier(tmp_path):
     assert result["success"] is True
     assert evaluated[0]["decision"]["category"] == "model_route"
     assert planned_routes[0]["laya_model_route"] == "smart"
-    assert planned_routes[0]["complexity"] == "heavy"
+    assert planned_routes[0]["complexity"] == "fast"
+    assert selected_models == ["heavy"]
 
 
 def test_laya_next_step_advisory_is_returned_as_non_executing_pipeline_guidance(tmp_path):
@@ -206,10 +265,12 @@ def test_laya_next_step_advisory_is_returned_as_non_executing_pipeline_guidance(
     assert result["canonical"]["route"]["laya_next_step"] != "executed"
 
 
-def test_laya_fast_advisory_cannot_downgrade_smart_baseline(tmp_path):
+@pytest.mark.parametrize(("task_type", "complexity"), [("code", "heavy"), ("reasoning", "fast")])
+@pytest.mark.parametrize("suggestion", ["fast", "smart"])
+def test_laya_advisory_preserves_workflow_complexity(tmp_path, task_type, complexity, suggestion):
     pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "fast"})
     pipeline.services.router = SimpleNamespace(classify=lambda *_args: {
-        "task_type": "heavy_code", "complexity": "heavy", "complexity_score": 4,
+        "task_type": task_type, "complexity": complexity, "complexity_score": 4,
         "semantic_required": True,
     })
     pipeline.services.deterministic = SimpleNamespace()
@@ -222,7 +283,7 @@ def test_laya_fast_advisory_cannot_downgrade_smart_baseline(tmp_path):
         "success": True, "changed_files": [], "risk": {"score": 0, "level": "low"},
     }
     pipeline.services._available_laya_model_route_options = lambda _task_type: {"fast", "smart"}
-    pipeline.services.evaluate_laya_advisory = lambda *_args, **_kwargs: "fast"
+    pipeline.services.evaluate_laya_advisory = lambda *_args, **_kwargs: suggestion
     planned_routes = []
     pipeline.planner.plan = lambda route, *_args: (
         planned_routes.append(dict(route)) or {
@@ -236,8 +297,8 @@ def test_laya_fast_advisory_cannot_downgrade_smart_baseline(tmp_path):
     })
 
     assert result["success"] is True
-    assert planned_routes[0]["complexity"] == "heavy"
-    assert "laya_model_route" not in planned_routes[0]
+    assert planned_routes[0]["complexity"] == complexity
+    assert planned_routes[0]["laya_model_route"] == suggestion
 
 
 @pytest.mark.parametrize(
@@ -296,7 +357,7 @@ def test_laya_typed_retrieval_advisory_changes_active_hybrid_context(
     assert context_calls == [expected_internal]
 
 
-def test_laya_taskless_delegation_and_subagent_budget_are_metadata_only(tmp_path):
+def test_laya_taskless_pipeline_skips_unused_delegation_advice(tmp_path):
     pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "fast"})
     pipeline.config["laya"] = {"enabled": True}
     pipeline.services.router = SimpleNamespace(classify=lambda *_args: {
@@ -332,10 +393,95 @@ def test_laya_taskless_delegation_and_subagent_budget_are_metadata_only(tmp_path
     result = pipeline.solve_repo({"root": str(tmp_path), "task": "implement bounded feature"})
 
     categories = {call["decision"]["category"] for call in evaluated}
-    assert {"model_route", "context_budget", "retrieval_strategy", "delegation", "subagent_budget"} <= categories
+    assert {"model_route", "context_budget", "retrieval_strategy"} <= categories
+    assert categories.isdisjoint({"delegation", "subagent_budget"})
     assert all(call.get("task_id") is None for call in evaluated)
     route = result["canonical"]["route"]
-    assert route["laya_delegation"] == "review_only"
-    assert route["laya_subagent_budget"] == "single_agent"
+    assert "laya_delegation" not in route
+    assert "laya_subagent_budget" not in route
     assert result["canonical"]["plan"]["worker"] is False
-    assert "laya_subagent_budget" not in result["canonical"]["plan"]
+
+
+@pytest.mark.parametrize("stage", ["explorer", "worker", "critic"])
+@pytest.mark.parametrize("error", ["tool permission denied", "provider unavailable"])
+def test_pipeline_does_not_retry_unrelated_tool_failure(tmp_path, stage, error):
+    pipeline = _pipeline(tmp_path, {})
+    pipeline.planner = SimpleNamespace(plan=lambda *_args: {
+        "explorer": stage == "explorer", "worker": stage != "explorer",
+        "critic": stage == "critic", "confidence": 0.0,
+    })
+    calls = []
+
+    def run(_model, role, *_args, **_kwargs):
+        calls.append(role)
+        if role != stage:
+            return {"success": True, "text": "candidate", "model": "fast"}
+        return {"success": False, "error": error, "terminal": True, "retryable": False}
+
+    pipeline.tool_agent.run = run
+    pipeline.services._generate = lambda *_args, **_kwargs: pytest.fail("unexpected model retry")
+    pipeline.services.delegate_repo = lambda *_args, **_kwargs: pytest.fail("unexpected delegate retry")
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol", "mode": "quality"})
+    assert result["success"] is False
+    assert error in result["error"]
+    assert calls.count(stage) == 1
+
+
+def test_laya_smart_reasoning_uses_the_inventory_checked_role():
+    from local_ai_hub.pipeline import LocalAgentPipeline
+
+    route = {"task_type": "reasoning", "complexity": "heavy",
+             "laya_model_route": "smart", "laya_model_role": "heavy_code"}
+    assert LocalAgentPipeline._select_worker_model(route, "adaptive", 0, 3, "fast", "heavy", "reason") == "heavy"
+    route["laya_model_role"] = "reasoning"
+    assert LocalAgentPipeline._select_worker_model(route, "adaptive", 0, 3, "fast", "heavy", "reason") == "reason"
+
+
+def test_pipeline_uses_effective_role_model_for_worker(tmp_path):
+    pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "effective-heavy"})
+    pipeline.services.router = SimpleNamespace(
+        classify=lambda *_args: {"task_type": "code", "complexity": "heavy"},
+        model_for_role=lambda role: {"fast_code": "effective-fast", "heavy_code": "effective-heavy",
+                                     "reasoning": "effective-reason", "general": "effective-general"}[role],
+    )
+    pipeline.planner.plan = lambda *_args: {
+        "explorer": False, "worker": True, "critic": False, "confidence": 0.0,
+    }
+    pipeline.services.repo_impact = lambda *_args: {
+        "success": True, "changed_files": [], "risk": {"score": 0, "level": "low"},
+    }
+    calls = []
+    pipeline.tool_agent.run = lambda model, *_args, **_kwargs: (
+        calls.append(model) or {"success": True, "text": "answer", "model": model}
+    )
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "implement feature"})
+    assert result["success"] is True
+    assert calls == ["effective-heavy"]
+
+
+def test_smart_advice_reaches_the_only_planned_stage(tmp_path):
+    from local_ai_hub.planner import AdaptivePlanner
+
+    pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "heavy"})
+    pipeline.planner = AdaptivePlanner()
+    pipeline.services.router = SimpleNamespace(classify=lambda *_args: {
+        "task_type": "code", "complexity": "fast", "complexity_score": 1,
+        "semantic_required": True,
+    })
+    pipeline.services.deterministic = SimpleNamespace()
+    pipeline.services.deterministic_query = lambda *_args: {
+        "success": True, "direct_answer": False, "requires_synthesis": True,
+        "intent": "question", "evidence": [{"evidence_id": "ev-route"}], "confidence": 0.4,
+    }
+    pipeline.services.repo_impact = lambda *_args: {
+        "success": True, "changed_files": [], "risk": {"score": 0, "level": "low"},
+    }
+    pipeline.services._available_laya_model_route_options = lambda _role: {"fast", "smart"}
+    pipeline.services.evaluate_laya_advisory = lambda *_args, **_kwargs: "smart"
+    calls = []
+    pipeline.tool_agent.run = lambda model, role, *_args, **_kwargs: (
+        calls.append((model, role)) or {"success": True, "text": "answer", "model": model}
+    )
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol"})
+    assert result["success"] is True
+    assert calls == [("heavy", "explorer")]

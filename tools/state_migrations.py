@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
@@ -28,6 +28,7 @@ from local_ai_hub.state_lifecycle import (
     write_state_version,
 )
 from local_ai_hub.project_identity import project_scope_id, worktree_scope_id
+from local_ai_hub.install_identity import STATE_GUARD_NAME, StateDirectoryLease
 from tools.legacy_board_archive import migrate_legacy_board_database, read_legacy_board_archive
 from local_ai_hub.endpoint_stats import ENDPOINT_CALL_IDS_TABLE_SIGNATURE, ENDPOINT_STATS_TABLE_SIGNATURE
 from local_ai_hub.telemetry_contracts import (
@@ -1612,13 +1613,19 @@ def _vee_contracts_18(state: Path) -> bool:
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "agent_tasks_projection" not in tables:
                 return True
-            rows = con.execute("SELECT contract,checkpoint FROM agent_tasks_projection").fetchall()
-            for contract_raw, checkpoint_raw in rows:
+            columns = {r[1] for r in con.execute("PRAGMA table_info(agent_tasks_projection)")}
+            evidence = "status, receipts" if {"status", "receipts"} <= columns else "NULL, NULL"
+            rows = con.execute(f"SELECT contract, checkpoint, {evidence} FROM agent_tasks_projection")
+            for contract_raw, checkpoint_raw, status, receipts in rows:
                 contract, checkpoint = json.loads(contract_raw), json.loads(checkpoint_raw)
                 if not isinstance(checkpoint, dict) or not isinstance(checkpoint.get("state_data"), dict):
                     return False
                 GoalContract.from_dict(contract)
                 if contract.get("acceptance_criteria") and "verified_execution" not in contract.get("slo_profile", {}):
+                    # Modern non-VEE tasks can have ordinary acceptance criteria.
+                    # No completion or verification evidence may be inferred.
+                    if status in {"planned", "active", "failed"} and receipts and json.loads(receipts) == {}:
+                        continue
                     if not checkpoint["state_data"].get("vee_migration", {}).get("requires_recontract"):
                         return False
             return True
@@ -2469,7 +2476,11 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
             tables = {str(row[0]) for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "agent_tasks_projection" not in tables:
                 return True
-            for (raw,) in con.execute("SELECT checkpoint FROM agent_tasks_projection"):
+            columns = {r[1] for r in con.execute("PRAGMA table_info(agent_tasks_projection)")}
+            contract_column = "contract" if "contract" in columns else "NULL"
+            for raw, contract in con.execute(
+                f"SELECT checkpoint, {contract_column} FROM agent_tasks_projection"
+            ):
                 try:
                     checkpoint = json.loads(raw or "{}")
                 except (TypeError, ValueError):
@@ -2486,9 +2497,23 @@ def _task_scopes_v13(state: Path, *, migrate: bool) -> bool:
                     return False
                 if set(scope) != {"version", "project_id", "worktree_id", "repo_root", "snapshot_id"}:
                     return False
+                # AgentTaskCore binds a snapshot only for verified execution.
+                # Preserve unbound ordinary tasks without manufacturing a
+                # snapshot for them or relaxing verified-task requirements.
+                snapshot = scope["snapshot_id"]
+                if snapshot is None:
+                    try:
+                        task_contract = json.loads(contract)
+                    except (TypeError, ValueError):
+                        return False
+                    profile = task_contract.get("slo_profile") if isinstance(task_contract, dict) else None
+                    if not isinstance(profile, dict) or "verified_execution" in profile:
+                        return False
+                elif not isinstance(snapshot, str) or not snapshot:
+                    return False
                 if scope.get("version") != 4 or any(
                     not isinstance(scope.get(key), str) or not scope[key]
-                    for key in ("project_id", "worktree_id", "repo_root", "snapshot_id")
+                    for key in ("project_id", "worktree_id", "repo_root")
                 ):
                     return False
     except (OSError, sqlite3.Error):
@@ -2651,6 +2676,57 @@ def _state_schema_v16(state: Path) -> bool:
             and verify_commit_journal_for_update(state / "git-commit-journal.sqlite"))
 
 
+def _migrate_business_search_23_to_24(state: Path) -> None:
+    database = _preprocess_migration_database(state)
+    if database is None:
+        return
+    from local_ai_hub.business_search_revision import ensure_business_search_revisions
+
+    with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=15.0)) as con:
+        con.executescript("""
+            CREATE TABLE IF NOT EXISTS file_refs (
+                root TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT NOT NULL, size INTEGER NOT NULL,
+                mtime_ns INTEGER NOT NULL DEFAULT 0, needs_hash INTEGER NOT NULL DEFAULT 0, rag_hash TEXT,
+                last_accessed_at REAL NOT NULL DEFAULT 0, generation INTEGER NOT NULL, card_key TEXT,
+                updated_at REAL NOT NULL, centrality_score REAL NOT NULL DEFAULT 0.0, PRIMARY KEY(root,path)
+            );
+            CREATE TABLE IF NOT EXISTS content_cards (
+                card_key TEXT PRIMARY KEY, content_hash TEXT NOT NULL, model TEXT NOT NULL,
+                analyzer_version TEXT NOT NULL, card_json TEXT NOT NULL, created_at REAL NOT NULL,
+                accessed_at REAL NOT NULL, hits INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS project_business_logic_pages (
+                root TEXT NOT NULL, path TEXT NOT NULL, input_digest TEXT NOT NULL,
+                draft_json TEXT NOT NULL, updated_at REAL NOT NULL, PRIMARY KEY(root,path,input_digest)
+            );
+            CREATE TABLE IF NOT EXISTS project_business_logic_terms (
+                root TEXT NOT NULL, term TEXT NOT NULL, path TEXT NOT NULL,
+                input_digest TEXT NOT NULL, PRIMARY KEY(root,term,path,input_digest)
+            );
+        """)
+        from local_ai_hub.preprocess import _ensure_file_refs_revision_tracking
+
+        _ensure_file_refs_revision_tracking(con, allow_create=True)
+        ensure_business_search_revisions(con, allow_create=True)
+        if con.execute("PRAGMA quick_check").fetchone() != ("ok",):
+            raise RuntimeError("business search migration failed integrity check")
+
+
+def _state_schema_v24(state: Path) -> bool:
+    try:
+        if not _state_schema_v23(state):
+            return False
+        database = _preprocess_migration_database(state)
+        if database is None:
+            return True
+        from local_ai_hub.business_search_revision import business_search_revisions_valid
+
+        with closing(sqlite3.connect(_read_only_uri(database), uri=True, timeout=15.0)) as con:
+            return business_search_revisions_valid(con)
+    except (OSError, RuntimeError, sqlite3.Error):
+        return False
+
+
 # These transformations exercise the release/update harness fixture only. Keep them
 # separate from the production registry: the fixture database and columns do not
 # describe the Hub's version 6 state schema.
@@ -2691,6 +2767,7 @@ MIGRATIONS: tuple[StateMigration, ...] = (
     StateMigration(20, 21, _migrate_preprocess_external_status_20_to_21, _state_schema_v21),
     StateMigration(21, 22, _migrate_telemetry_timing_21_to_22, _state_schema_v22),
     StateMigration(22, 23, _migrate_blackboard_scope_22_to_23, _state_schema_v23),
+    StateMigration(23, 24, _migrate_business_search_23_to_24, _state_schema_v24),
 )
 
 
@@ -3079,7 +3156,7 @@ def discard_stale_migration_artifacts(
 
 def _tree_digest(root: Path, *, exclude_names: set[str] | None = None) -> str:
     digest = hashlib.sha256()
-    exclude = exclude_names or set()
+    exclude = (exclude_names or set()) | {STATE_GUARD_NAME}
     for item in sorted(root.rglob("*"), key=lambda path: path.relative_to(root).as_posix()):
         if _is_link(item):
             raise ValueError(f"state migration refuses symlink or junction: {item}")
@@ -3121,6 +3198,11 @@ def _make_backup(source: Path, version: int) -> Path:
             for fn in filenames:
                 src_file = Path(root_dir) / fn
                 dst_file = target_dir / fn
+
+                # The supervisor guard is an ephemeral OS lock file, not state.
+                # In particular, never copy a caller-held lease's open handle.
+                if fn == STATE_GUARD_NAME:
+                    continue
 
                 # SQLite WAL sidecars (-wal, -shm) are integrated via backup API into main DB, skip loose sidecars
                 if fn.endswith("-wal") or fn.endswith("-shm"):
@@ -3182,6 +3264,8 @@ def _apply_chain(
     state_dir: Path,
     migrations: tuple[StateMigration, ...],
     current: int,
+    *,
+    lease: StateDirectoryLease | None = None,
 ) -> tuple[Path, list[str]]:
     def apply(stage_work: Path) -> None:
         prepare_canonical_agent_state_database(stage_work)
@@ -3199,12 +3283,13 @@ def _apply_chain(
                 raise ValueError(f"state migration post-marker verification failed for {step_version}->{step_version + 1}")
             step_version += 1
 
-    backup, warnings, _ = _apply_staged_state_change(state_dir, current, apply)
+    backup, warnings, _ = _apply_staged_state_change(state_dir, current, apply, lease=lease)
     return backup, warnings
 
 
 def _apply_staged_state_change(
-    state_dir: Path, current: int, apply: Callable[[Path], Any],
+    state_dir: Path, current: int, apply: Callable[[Path], Any], *,
+    lease: StateDirectoryLease | None = None,
 ) -> tuple[Path, list[str], Any]:
     """Keep all offline conversion writes behind a verified original backup."""
     # A safe replay can start one step before the stored marker. The backup
@@ -3222,7 +3307,7 @@ def _apply_staged_state_change(
         # Cleanup may already have removed part or all of the old swap.
         # Restore from the verified copy before the caller rolls back code.
         try:
-            restore_state_backup(state_dir, backup)
+            restore_state_backup(state_dir, backup, lease=lease)
             state_published = False
         except (Exception, KeyboardInterrupt) as restore_error:
             retain_stage = True
@@ -3253,37 +3338,44 @@ def _apply_staged_state_change(
                 "refusing to replace the original state"
             )
         with state_activation_lock(state_dir):
-            swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
-            try:
-                os.replace(state_dir, swap)
-                # Close the final-check-to-rename race before installing the new
-                # tree. Installer ownership must still keep all writers stopped.
-                if _tree_digest(swap) != source_digest:
-                    raise OSError("state changed during activation; retaining the newer original state")
-                os.replace(stage_work, state_dir)
-                state_published = True
-            except (Exception, KeyboardInterrupt) as install_error:
+            with _state_directory_lease_suspended_for_swap(state_dir, lease):
+                swap = state_dir.with_name(f".{state_dir.name}.pre-migration-{time.time_ns()}")
                 try:
-                    if swap.exists():
-                        # Ctrl-C can arrive just after either rename succeeds.
-                        # Preserve a published candidate before restoring the old
-                        # tree; never replace an unexpected occupied destination.
-                        if state_dir.exists():
-                            if stage_work.exists():
-                                raise OSError(f"state destination unexpectedly reappeared: {state_dir}")
-                            os.replace(state_dir, stage_work)
-                        os.replace(swap, state_dir)
-                        state_published = False
-                    elif not state_dir.exists():
-                        raise OSError(f"original state swap is missing: {swap}")
-                except (Exception, KeyboardInterrupt) as restore_error:
-                    retain_stage = True
-                    raise RuntimeError(
-                        f"staged state install failed and original could not be restored; "
-                        f"original is at {swap}, verified backup at {backup}, staging at {stage}: "
-                        f"{str(restore_error) or type(restore_error).__name__}"
-                    ) from install_error
-                raise
+                    os.replace(state_dir, swap)
+                    # Close the final-check-to-rename race before installing the new
+                    # tree. Installer ownership must still keep all writers stopped.
+                    if _tree_digest(swap) != source_digest:
+                        raise OSError("state changed during activation; retaining the newer original state")
+                    os.replace(stage_work, state_dir)
+                    state_published = True
+                    if os.name == "nt":
+                        from tools.windows_state_acl import restore_tree as restore_windows_state_acl
+
+                        # The original remains at swap until ACL verification succeeds.
+                        # Any failure follows the rollback path below.
+                        restore_windows_state_acl(swap, state_dir)
+                except (Exception, KeyboardInterrupt) as install_error:
+                    try:
+                        if swap.exists():
+                            # Ctrl-C can arrive just after either rename succeeds.
+                            # Preserve a published candidate before restoring the old
+                            # tree; never replace an unexpected occupied destination.
+                            if state_dir.exists():
+                                if stage_work.exists():
+                                    raise OSError(f"state destination unexpectedly reappeared: {state_dir}")
+                                os.replace(state_dir, stage_work)
+                            os.replace(swap, state_dir)
+                            state_published = False
+                        elif not state_dir.exists():
+                            raise OSError(f"original state swap is missing: {swap}")
+                    except (Exception, KeyboardInterrupt) as restore_error:
+                        retain_stage = True
+                        raise RuntimeError(
+                            f"staged state install failed and original could not be restored; "
+                            f"original is at {swap}, verified backup at {backup}, staging at {stage}: "
+                            f"{str(restore_error) or type(restore_error).__name__}"
+                        ) from install_error
+                    raise
         cleanup_warnings: list[str] = []
         try:
             shutil.rmtree(swap)
@@ -3329,6 +3421,22 @@ def _apply_chain_in_place(
         current += 1
     return []
 
+def _reject_interrupted_state_activation(root: Path) -> None:
+    # A crash between the two directory renames can leave the original in a
+    # sibling swap. A lease may already have recreated an empty root.
+    root = root.absolute()
+    if read_state_version(root) is not None or not root.parent.is_dir():
+        return
+    prefixes = (f".{root.name}.pre-migration-", f".{root.name}.failed-update-")
+    swaps = sorted(str(path) for path in root.parent.iterdir() if path.name.startswith(prefixes))
+    if swaps:
+        raise RuntimeError(
+            "Interrupted state activation detected; refusing initialization or migration. "
+            f"Preserve the original swap and use offline recovery: {swaps[:8]}. "
+            "See docs/INSTALLER_RECOVERY.md."
+        )
+
+
 def inspect_state_migration_path(
     state_dir: Path | str,
     *,
@@ -3340,6 +3448,7 @@ def inspect_state_migration_path(
         raise ValueError("target_version must be a positive integer")
     root = Path(state_dir)
     _reject_link_components(root)
+    _reject_interrupted_state_activation(root)
     if not root.exists():
         return {"status": "initialize", "version": target_version, "backups": []}
     _reject_links(root)
@@ -3418,8 +3527,12 @@ def run_state_migrations(
     backup_current: bool = False,
     create_backup: bool = True,
     before_migrate: Callable[[Path], None] | None = None,
+    lease: StateDirectoryLease | None = None,
 ) -> dict[str, object]:
     root = Path(state_dir)
+    _validate_state_directory_lease(root, lease)
+    _reject_link_components(root)
+    _reject_interrupted_state_activation(root)
     # Filename normalization and project cutover are conversion steps too.
     # Run them inside the same protected staging transaction as schema changes.
     # In particular, a failed preflight must not leave a new canonical database
@@ -3435,7 +3548,7 @@ def run_state_migrations(
                 )
 
             backup, warnings, result = _apply_staged_state_change(
-                root, read_state_version(root) or 6, apply,
+                root, read_state_version(root) or 6, apply, lease=lease,
             )
             return {**result, "backups": [str(backup)], "warnings": warnings}
     filename_migrated = prepare_canonical_agent_state_database(root)
@@ -3467,7 +3580,7 @@ def run_state_migrations(
         by_source[migration.source_version] = migration
     steps = tuple(by_source[version] for version in range(current, target_version))
     if create_backup:
-        backup, cleanup_warnings = _apply_chain(root, steps, current)
+        backup, cleanup_warnings = _apply_chain(root, steps, current, lease=lease)
         backups = [str(backup)]
     else:
         if "replay_from_version" in plan:
@@ -3485,28 +3598,97 @@ def run_state_migrations(
         **({"database_filename_migration": filename_status} if filename_status else {}),
     }
 
-def restore_state_backup(state_dir: Path, backup: Path) -> Path | None:
+def _validate_state_directory_lease(
+    state_dir: Path, lease: StateDirectoryLease | None,
+) -> None:
+    if lease is None:
+        return
+    if not isinstance(lease, StateDirectoryLease):
+        raise TypeError("lease must be a StateDirectoryLease")
+    lease.require_active(state_dir)
+
+
+@contextmanager
+def _state_directory_lease_suspended_for_swap(
+    state_dir: Path, lease: StateDirectoryLease | None,
+):
+    """Suspend the state lease only while an activation-locked directory is replaced."""
+    _validate_state_directory_lease(state_dir, lease)
+    if lease is None:
+        yield
+        return
+
+    lease.__exit__(None, None, None)
+    try:
+        yield
+    finally:
+        if not state_dir.is_dir() or state_dir.is_symlink():
+            raise OSError(f"state directory was not restored; refusing to recreate it: {state_dir}")
+        try:
+            lease.__enter__()
+            lease.require_active(state_dir)
+        except BaseException:
+            if lease.active:
+                lease.__exit__(None, None, None)
+            raise
+
+
+def restore_state_backup(
+    state_dir: Path, backup: Path, *, lease: StateDirectoryLease | None = None, require_empty_target: bool = False,
+) -> Path | None:
     """Restore a copy of the verified backup, retaining failed candidate state."""
     _reject_link_components(state_dir)
     _reject_link_components(backup)
     _verify_backup_manifest(backup)
+    _validate_state_directory_lease(state_dir, lease)
+    if require_empty_target and lease is None:
+        raise ValueError("empty-target recovery requires an active state lease")
 
     with tempfile.TemporaryDirectory(prefix=f".{state_dir.name}.restore-", dir=state_dir.parent) as temporary:
         restored = Path(temporary) / "state"
         shutil.copytree(backup, restored, symlinks=False)
         _verify_backup_manifest(restored)
+        (restored / STATE_GUARD_NAME).unlink(missing_ok=True)
         (restored / "manifest.json").unlink(missing_ok=True)
         if _tree_digest(backup, exclude_names={"manifest.json"}) != _tree_digest(restored, exclude_names={"manifest.json"}):
             raise OSError(f"state restore staging failed verification: {backup}")
+        candidate_identity = restored.stat()
         with state_activation_lock(state_dir):
-            failed = None
-            if state_dir.exists():
-                failed = state_dir.with_name(f".{state_dir.name}.failed-update-{time.time_ns()}")
-                os.replace(state_dir, failed)
-            try:
-                os.replace(restored, state_dir)
-            except OSError:
-                if failed is not None:
-                    os.replace(failed, state_dir)
-                raise
+            if require_empty_target:
+                _validate_state_directory_lease(state_dir, lease)
+                if any(item.name != STATE_GUARD_NAME for item in state_dir.iterdir()):
+                    raise OSError("recovery target contains state; refusing to replace it")
+            with _state_directory_lease_suspended_for_swap(state_dir, lease):
+                original_identity = state_dir.stat() if state_dir.exists() else None
+                failed = (state_dir.with_name(f".{state_dir.name}.failed-update-{time.time_ns()}")
+                          if original_identity is not None else None)
+                try:
+                    if failed is not None:
+                        if failed.exists() or _is_link(failed):
+                            raise OSError(f"state recovery destination already exists: {failed}")
+                        os.replace(state_dir, failed)
+                    os.replace(restored, state_dir)
+                except (Exception, KeyboardInterrupt) as install_error:
+                    try:
+                        _reject_link_components(state_dir)
+                        if failed is not None and failed.exists():
+                            _reject_link_components(failed)
+                            if original_identity is None or not os.path.samestat(failed.stat(), original_identity):
+                                raise OSError(f"original state recovery directory changed: {failed}")
+                            if state_dir.exists():
+                                if restored.exists() or not os.path.samestat(state_dir.stat(), candidate_identity):
+                                    raise OSError(f"unexpected state destination during recovery: {state_dir}")
+                                os.replace(state_dir, restored)
+                            os.replace(failed, state_dir)
+                        elif original_identity is not None:
+                            if not state_dir.exists() or not os.path.samestat(state_dir.stat(), original_identity):
+                                raise OSError(f"original state directory is missing: {state_dir}")
+                        elif state_dir.exists():
+                            if restored.exists() or not os.path.samestat(state_dir.stat(), candidate_identity):
+                                raise OSError(f"unexpected state destination during recovery: {state_dir}")
+                            os.replace(state_dir, restored)
+                    except (Exception, KeyboardInterrupt) as recovery_error:
+                        raise OSError(f"state restore recovery incomplete; preserve {failed or state_dir} and backup {backup}: "
+                                      f"{recovery_error}") from install_error
+                    raise
     return failed

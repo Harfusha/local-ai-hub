@@ -70,6 +70,7 @@ def test_preprocessing_mode_admits_own_generation_after_foreground_drains(tmp_pa
     processor = object.__new__(ProjectPreprocessor)
     processor.state_dir = tmp_path
     processor.config = {}
+    processor.cfg = {}
     processor.background_gpu = SimpleNamespace(generate=lambda **kw: calls.append(kw) or {"success": True})
     processor._gpu_yield = lambda: False
     selected = set_operational_mode(tmp_path, "preprocessing")
@@ -184,9 +185,10 @@ def test_worker_rechecks_admission_after_selection():
     assert processor._run_project_step({"root": "project", "status": "queued", "phase": "hash"}) is None
 
 
-def test_background_executor_only_admits_preprocessing_in_preprocessing_mode(tmp_path):
+def test_background_executor_only_admits_preprocessing_in_preprocessing_mode(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub.background_gpu import IdleGPUWorker
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
 
     class Profile:
         prompt_budget_tokens = 8192
@@ -397,6 +399,11 @@ def test_gpu_worker_skips_idle_grace_only_in_preprocessing_mode(tmp_path):
     assert worker.ready()
     worker.scheduler.busy = True
     assert not worker.ready()
+    worker.scheduler.busy = False
+    for mode in ("gaming", "maintenance"):
+        set_operational_mode(tmp_path, mode)
+        assert not worker.ready()
+
 
 
 def test_exclusive_cpu_work_skips_grace_but_not_foreground_fence(tmp_path):
@@ -531,6 +538,7 @@ def test_model_profile_waits_for_real_inflight_batch(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from types import SimpleNamespace
     from local_ai_hub import background_gpu
+    monkeypatch.setattr(background_gpu, "_host_memory_admission", lambda: None)
 
     monkeypatch.setattr(background_gpu, "OllamaRuntime", lambda cfg, **kwargs: SimpleNamespace(config=cfg))
     monkeypatch.setattr(background_gpu, "ModelExecutionPolicy", lambda cfg: SimpleNamespace(config=cfg))
@@ -610,10 +618,11 @@ def test_model_profile_waits_for_real_inflight_batch(tmp_path, monkeypatch):
         worker._executor.shutdown(wait=True)
 
 
-def test_cpu_fallback_serializes_concurrent_project_batches(tmp_path):
+def test_cpu_fallback_serializes_concurrent_project_batches(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor
     from local_ai_hub.background_gpu import IdleGPUWorker
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
 
     worker = object.__new__(IdleGPUWorker)
     worker._idle_release_timer = None
@@ -787,7 +796,8 @@ def test_model_project_card_stays_draft_and_invalidates_old_aggregate_cache(tmp_
     processor._connect = connect
     processor._db_lock = threading.RLock()
     processor.cfg = {"module_max_files": 80, "prefer_deterministic_project": False}
-    processor.config = {"models": {}}
+    processor.config = {"models": {"background_code": "configured-model"}}
+    processor._set_project = lambda *_args, **_kwargs: None
     processor.services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
     processor.deterministic = None
     processor.background_gpu = SimpleNamespace(ready=lambda: True)
@@ -808,7 +818,7 @@ def test_model_project_card_stays_draft_and_invalidates_old_aggregate_cache(tmp_
     processor._stats = {"project_generations": 0}
     processor._finish_project_card_step = lambda _row: None
 
-    def write_retry(operation):
+    def write_retry(operation, **_kwargs):
         with closing(connect()) as con:
             result = operation(con)
             con.commit()
@@ -923,6 +933,13 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
                         [("done", "complete", "complete"), ("working", "running", "hash")])
         con.commit()
     processor = object.__new__(ProjectPreprocessor)
+    processor.cfg = {}
+    processor.config = {}
+    processor._paused = threading.Event()
+    processor.pause_marker = tmp_path / "preprocess.paused"
+    processor.battery_pause_marker = tmp_path / "preprocess.battery.paused"
+    processor._retry_exhausted_card_failures = lambda *_args: None
+    processor._rebalance_processing_slots = lambda *_args: None
     processor.state_dir = tmp_path
     processor.max_preprocessing_projects = 2
     processor.enabled = True
@@ -931,7 +948,7 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
     processor.resume = lambda: {"success": True}
     processor._wake_all = lambda: None
     processor.status = lambda: {"success": True}
-    def write(fn):
+    def write(fn, **_kwargs):
         with closing(connect()) as con:
             fn(con)
             con.commit()

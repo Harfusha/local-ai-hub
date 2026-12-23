@@ -353,7 +353,24 @@ def handle_post_repository_analysis(
 
     if route_id == "post_test_matrix_1":
         if app.deterministic is not None:
-            handler._send(200, app.services.test_matrix(root))
+            changed_paths = payload.get("changed_paths")
+            if changed_paths is not None and (
+                not isinstance(changed_paths, list)
+                or len(changed_paths) > 40
+                or any(not isinstance(item, str) or not item.strip() or "\x00" in item for item in changed_paths)
+            ):
+                handler._send(400, {
+                    "success": False,
+                    "error": "changed_paths must contain at most 40 non-empty paths",
+                    "terminal": True,
+                    "retryable": False,
+                })
+                return True
+            if changed_paths is None:
+                result = app.services.test_matrix(root)
+            else:
+                result = app.services.test_matrix(root, changed_paths=changed_paths)
+            handler._send(200, result)
         else:
             handler._send(200, {"success": False, "error": "deterministic engine disabled"})
         return True

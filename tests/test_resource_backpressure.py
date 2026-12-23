@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 import sys
 import time
@@ -284,6 +285,41 @@ def test_managed_cpu_route_can_run_without_fresh_gpu_sample(tmp_path, resource) 
         assert scheduler.runtime.resource_status_calls and all(
             force is False for force in scheduler.runtime.resource_status_calls
         )
+    finally:
+        scheduler.close()
+
+
+def test_managed_cpu_route_checks_actual_ram_for_cold_model_load(tmp_path, monkeypatch) -> None:
+    from local_ai_hub import hardware
+
+    scheduler = _scheduler(tmp_path, {"available": False, "pressure_level": "unknown"})
+    scheduler.runtime.cpu_route_device_for_model = lambda _model: "none"
+    estimated_contexts = []
+    scheduler.runtime.cpu_memory_estimate_for_model = lambda _model, context, **_kwargs: estimated_contexts.append(context) or {
+        "required_memory_bytes": 6 * 1024**3,
+        "size_bytes": 4 * 1024**3,
+        "context_tokens": 8192,
+        "context_slots": 1,
+        "kv_cache_bytes": 1024**3,
+    }
+    calls = []
+    scheduler.runtime.prepare_model = lambda _model, **_kwargs: calls.append("prepare") or []
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 5 * 1024**3))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 10 * 1024**3)
+    try:
+        with pytest.raises(QueueFullError) as exc_info:
+            scheduler.submit("fast", source="cpu-route", execute=lambda: {"success": True})
+        assert exc_info.value.reason == "system_memory_pressure"
+        assert exc_info.value.admission["operation_not_started"] is True
+        assert calls == []
+
+        monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 10 * 1024**3))
+        result = scheduler.submit("fast", source="cpu-route", cpu_context_tokens=4096,
+                                  execute=lambda: {"success": True})
+        assert result["success"] is True
+        assert result["admission"]["cpu_memory_admission"] == "admitted"
+        assert calls == ["prepare"]
+        assert estimated_contexts[-1] == 4096
     finally:
         scheduler.close()
 
@@ -621,13 +657,16 @@ def test_async_vram_rejection_is_not_mislabeled_as_background():
         scheduler.close()
 
 
-@pytest.mark.parametrize(("cpu_bytes", "context_length", "expected"), [
-    (0, 16384, "admitted"),
-    (512 * 1024 * 1024, 16384, "rejected"),
-    (0, 8192, "rejected"),
+@pytest.mark.parametrize(("placement_observed", "size_bytes", "vram_bytes", "cpu_bytes", "context_length", "expected"), [
+    (True, 6 * 1024**3, 6 * 1024**3, 0, 16384, "admitted"),
+    (True, 6 * 1024**3, 6 * 1024**3 - 512 * 1024**2, 512 * 1024**2, 16384, "admitted"),
+    (False, 6 * 1024**3, 6 * 1024**3 - 512 * 1024**2, 512 * 1024**2, 16384, "rejected"),
+    (True, 6 * 1024**3, 6 * 1024**3 - 512 * 1024**2, 0, 16384, "rejected"),
+    (True, 6 * 1024**3, 6 * 1024**3, 0, 8192, "rejected"),
 ])
-def test_vram_admission_recognizes_only_gpu_resident_model_with_sufficient_context(
-    cpu_bytes: int, context_length: int, expected: str,
+def test_vram_admission_recognizes_only_observed_resident_model_with_sufficient_context(
+    placement_observed: bool, size_bytes: int, vram_bytes: int, cpu_bytes: int,
+    context_length: int, expected: str,
 ) -> None:
     scheduler = _scheduler(None, {
         "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
@@ -638,9 +677,9 @@ def test_vram_admission_recognizes_only_gpu_resident_model_with_sufficient_conte
     scheduler._model_vram_bytes = {"fast": 3 * 1024 * 1024 * 1024}
     scheduler._active_model = "other"
     scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
-        "name": "fast", "size_bytes": 6 * 1024**3,
-        "vram_bytes": 6 * 1024**3 - cpu_bytes,
-        "cpu_bytes": cpu_bytes, "context_length": context_length,
+        "name": "fast", "size_bytes": size_bytes,
+        "vram_bytes": vram_bytes, "cpu_bytes": cpu_bytes,
+        "context_length": context_length, "placement_observed": placement_observed,
     }]
     scheduler.runtime.model_policy = SimpleNamespace(
         profile=lambda _model: SimpleNamespace(num_ctx=16384),
@@ -651,6 +690,247 @@ def test_vram_admission_recognizes_only_gpu_resident_model_with_sufficient_conte
         if expected == "admitted":
             assert result["vram_incremental_required_bytes"] == 0
             assert result["vram_estimate_source"] == "resident"
+    finally:
+        scheduler.close()
+
+
+def test_llama_runner_measured_hybrid_placement_is_reused_at_request_admission() -> None:
+    from local_ai_hub.llama_cpp import _runner_memory_fields
+
+    measured = _runner_memory_fields({
+        "status": {"value": "loaded"},
+        "memory": {"status": "measured", "effective": {"n_ctx": 8192, "devices": [
+            {"kind": "device", "name": "CUDA0", "total": 16 * 1024**3,
+             "free": 512 * 1024**2, "model": 9 * 1024**3,
+             "context": 1024**3, "compute": 1024**3},
+            {"kind": "host", "name": "Host", "model": 24 * 1024**3,
+             "context": 0, "compute": 256 * 1024**2},
+        ]}},
+    })
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 16384,
+        "vram_available_mb": 512,
+    }, max_loaded_models=2)
+    scheduler._model_vram_bytes = {"fast": 3 * 1024**3}
+    scheduler._active_model = "other"
+    scheduler.runtime.loaded_model_details = lambda **_kwargs: [{"name": "fast", **measured}]
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=8192))
+    try:
+        result = scheduler._admission(background=False, model="fast", request_context_tokens=8192)
+        assert result["vram_admission"] == "admitted"
+        assert result["vram_incremental_required_bytes"] == 0
+        assert result["vram_estimate_source"] == "resident"
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize(("adaptive_fit", "expected"), [(True, "adaptive"), (False, "rejected")])
+def test_configured_vram_upper_bound_yields_only_to_explicit_runner_adaptive_moe_fit(
+    adaptive_fit: bool, expected: str,
+) -> None:
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 8192,
+        "vram_available_mb": 1024,
+    }, model_vram_estimates_bytes={"fast": 4 * 1024**3})
+    observed_strategies = []
+    scheduler.runtime.adaptive_moe_fit_for_model = lambda model, *, task_strategy=None: (
+        observed_strategies.append(task_strategy) or (model == "fast" and adaptive_fit)
+    )
+    try:
+        result = scheduler._admission(background=False, model="fast", task_strategy="vision")
+        assert result["vram_admission"] == expected
+        assert observed_strategies == ["vision"]
+        if adaptive_fit:
+            assert result["state"] == "accepted"
+            assert result["vram_estimate_source"] == "runner_adaptive_moe_fit"
+            assert "vram_incremental_required_bytes" not in result
+        else:
+            assert result["reason"] == "vram_budget"
+            assert result["vram_incremental_required_bytes"] == 4 * 1024**3
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize(("background", "external_store", "host_headroom", "expected"), [
+    (False, None, True, "adaptive"),
+    (True, None, True, "unknown"),
+    (False, object(), True, "unknown"),
+    (False, None, False, "unknown"),
+])
+def test_unknown_vram_uses_runner_fit_only_for_foreground_without_external_lease(
+    background: bool, external_store: object | None, host_headroom: bool, expected: str,
+) -> None:
+    now = time.time()
+    host_sample = ({
+        "host_ram_total_bytes": 32 * 1024**3,
+        "host_ram_available_bytes": 8 * 1024**3,
+        "host_ram_sample_timestamp": now,
+        **({
+            "host_commit_available_bytes": 8 * 1024**3,
+            "host_commit_sample_timestamp": now,
+            "host_commit_sample_state": "available",
+        } if os.name == "nt" else {}),
+    } if host_headroom else {})
+    scheduler = _scheduler(None, {
+        "available": False, "telemetry_stale": True,
+        "pressure_level": "unknown", "context_budget_factor": 1.0,
+        "throttle_background": False,
+        **host_sample,
+    })
+    scheduler.runtime.adaptive_moe_fit_for_model = lambda model, *, task_strategy=None: model == "fast"
+    scheduler._external_gpu_store = external_store
+    try:
+        result = scheduler._admission(background=background, model="fast", task_strategy="reasoning")
+        assert result["vram_admission"] == expected
+        if expected == "adaptive":
+            assert result["state"] == "accepted"
+            assert result["reason"] == "runner_adaptive_moe_fit_capacity_unknown"
+            assert result["vram_estimate_source"] == "runner_adaptive_moe_fit"
+            assert result["vram_capacity_state"] == "unknown"
+        else:
+            assert result["state"] == "rejected"
+            assert result["reason"] == "vram_telemetry_unavailable"
+    finally:
+        scheduler.close()
+
+
+def test_post_unload_admission_uses_runner_fit_only_for_explicit_strategy() -> None:
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 8192,
+        "vram_available_mb": 1024,
+    }, model_vram_estimates_bytes={"fast": 4 * 1024**3})
+    observed_strategies = []
+    scheduler.runtime.adaptive_moe_fit_for_model = lambda model, *, task_strategy=None: (
+        observed_strategies.append(task_strategy) or (model == "fast" and task_strategy == "vision")
+    )
+    try:
+        result = scheduler._post_unload_vram_admission("fast", task_strategy="vision")
+        assert result["state"] == "admitted"
+        assert result["vram_admission"] == "adaptive"
+        assert result["vram_estimate_source"] == "runner_adaptive_moe_fit"
+        assert observed_strategies == ["vision"]
+    finally:
+        scheduler.close()
+
+
+def test_observed_resident_model_uses_the_effective_request_context() -> None:
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 8192,
+        "vram_available_mb": 512,
+    }, max_loaded_models=2)
+    scheduler._model_vram_bytes = {"fast": 3 * 1024**3}
+    scheduler._active_model = "other"
+    scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
+        "name": "fast", "size_bytes": 6 * 1024**3,
+        "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
+        "context_length": 8192, "placement_observed": True,
+    }]
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=32768))
+    try:
+        result = scheduler._admission(
+            background=False, model="fast", request_context_tokens=8192,
+        )
+        assert result["vram_admission"] == "admitted"
+        assert result["vram_incremental_required_bytes"] == 0
+        assert result["vram_estimate_source"] == "resident"
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize(("task_strategy", "expected"), [("fast", True), ("smart", False)])
+def test_resident_context_uses_explicit_task_strategy(task_strategy: str, expected: bool) -> None:
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    scheduler = _scheduler(None)
+    scheduler.runtime.supports_task_strategy_routing = True
+    scheduler.runtime.model_policy = ModelExecutionPolicy({
+        "model_execution": {
+            "fast": {"context_tokens": 8192, "large_context_tokens": 8192},
+            "smart": {"context_tokens": 16384, "large_context_tokens": 16384},
+        },
+    })
+    row = {
+        "name": "shared-model", "size_bytes": 6 * 1024**3,
+        "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
+        "context_length": 8192, "placement_observed": True,
+    }
+    scheduler.runtime.loaded_model_details_for_strategy = (
+        lambda model, *, task_strategy=None, **_kwargs: [row]
+    )
+    try:
+        assert scheduler._is_gpu_resident_for_model(
+            "shared-model", task_strategy=task_strategy,
+        ) is expected
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize("task_strategy", [None, "fast"])
+def test_residency_from_other_tier_does_not_bypass_vram_admission(task_strategy: str | None) -> None:
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 8192,
+        "vram_available_mb": 512,
+    }, model_vram_estimates_bytes={"shared-model": 3 * 1024**3})
+    scheduler.runtime.supports_task_strategy_routing = True
+    scheduler.runtime.model_policy = SimpleNamespace(
+        profile=lambda _model, **_kwargs: SimpleNamespace(num_ctx=8192),
+    )
+    scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
+        "name": "shared-model", "size_bytes": 6 * 1024**3,
+        "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
+        "context_length": 8192, "placement_observed": True,
+    }]
+    routed_calls = []
+    scheduler.runtime.loaded_model_details_for_strategy = (
+        lambda model, *, task_strategy=None, **_kwargs: routed_calls.append((model, task_strategy)) or []
+    )
+    try:
+        result = scheduler._admission(
+            background=False, model="shared-model", task_strategy=task_strategy,
+        )
+        assert result["state"] == "rejected"
+        assert result["reason"] == "vram_budget"
+        assert result["vram_admission"] == "rejected"
+        assert routed_calls == [("shared-model", task_strategy)]
+    finally:
+        scheduler.close()
+
+
+def test_observed_resident_model_is_not_recharged_against_external_gpu_lease() -> None:
+    scheduler = _scheduler(None, {
+        "available": True, "telemetry_stale": False, "sample_age_seconds": 0.0,
+        "pressure_level": "nominal", "context_budget_factor": 1.0,
+        "throttle_background": False, "vram_total_mb": 8192,
+        "vram_available_mb": 512,
+    }, max_loaded_models=2)
+    scheduler._model_vram_bytes = {"fast": 3 * 1024**3}
+    scheduler._active_model = "other"
+    scheduler.runtime.loaded_model_details = lambda **_kwargs: [{
+        "name": "fast", "size_bytes": 6 * 1024**3,
+        "vram_bytes": 5 * 1024**3, "cpu_bytes": 1024**3,
+        "context_length": 16384, "placement_observed": True,
+    }]
+    scheduler.runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=16384))
+    scheduler._owned_internal_gpu_digest = lambda: None
+    scheduler._external_gpu_store = SimpleNamespace(capacity_snapshot_with_reason=lambda **_kwargs: ({
+        "reservation": None,
+        "leases": [{"requested_bytes": 1024**3}],
+    }, "ok"))
+    try:
+        result = scheduler._admission(background=False, model="fast")
+        assert result["vram_admission"] == "admitted"
+        assert result["vram_incremental_required_bytes"] == 0
+        assert result["vram_estimate_source"] == "resident"
     finally:
         scheduler.close()
 
@@ -745,8 +1025,44 @@ def test_scheduler_status_marks_bounded_pending_and_cache_stats() -> None:
         assert status["pending_jobs_total"] == 3
         assert status["pending_jobs_truncated"] is True
         assert status["cache_stats"]["truncated"] is True
+        assert status["cache_stats"]["state"] == "limited"
         assert len(status["cache_stats"]["items"]) == 3
         assert all(not job.done.is_set() for job in jobs)
+    finally:
+        scheduler.close()
+
+
+@pytest.mark.parametrize(("provider", "expected_state", "expected_total"), [
+    (None, "unknown", None),
+    (lambda: {}, "known", 0),
+    (lambda: [], "unknown", None),
+])
+def test_scheduler_cache_stats_distinguish_unknown_from_observed_zero(
+    provider, expected_state: str, expected_total: int | None,
+) -> None:
+    runtime = _Runtime()
+    runtime.cache_stats = provider
+    scheduler = AffinityScheduler(runtime, {"models": {"fast_code": "fast"}})
+    try:
+        stats = scheduler.status()["cache_stats"]
+        assert stats["state"] == expected_state
+        assert stats["total"] == expected_total
+    finally:
+        scheduler.close()
+
+
+def test_scheduler_cache_stats_report_provider_failure_without_fabricating_zero() -> None:
+    runtime = _Runtime()
+
+    def fail():
+        raise RuntimeError("synthetic provider failure")
+
+    runtime.cache_stats = fail
+    scheduler = AffinityScheduler(runtime, {"models": {"fast_code": "fast"}})
+    try:
+        stats = scheduler.status()["cache_stats"]
+        assert stats["state"] == "degraded"
+        assert stats["total"] is None
     finally:
         scheduler.close()
 

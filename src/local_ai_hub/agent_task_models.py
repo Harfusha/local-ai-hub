@@ -20,7 +20,7 @@ MAX_TRAINING_DATASET_BYTES = 16 * 1024 * 1024
 
 
 class CompletionGateError(RuntimeError):
-    """Raised when task completion is attempted without verified criteria receipts."""
+    """Raised when a requested task state transition cannot be completed."""
 
 
 class CheckpointResponseBudgetError(CompletionGateError):
@@ -484,6 +484,8 @@ class TaskPage:
 def _validate_checkpoint_memory_context(
     current_state_data: Mapping[str, Any],
     requested_state_data: Mapping[str, Any],
+    *,
+    allow_server_scope_snapshot_update: bool = False,
 ) -> None:
     """Prevent checkpoint clients from replacing server-injected memory."""
     if "memory_context" in requested_state_data and (
@@ -497,7 +499,21 @@ def _validate_checkpoint_memory_context(
         "_agent_task_scope" not in current_state_data
         or requested_state_data["_agent_task_scope"] != current_state_data["_agent_task_scope"]
     ):
-        raise ValueError("Cannot checkpoint: _agent_task_scope is server-managed and cannot be modified")
+        current_scope = current_state_data.get("_agent_task_scope")
+        requested_scope = requested_state_data.get("_agent_task_scope")
+        current_without_snapshot = dict(current_scope) if isinstance(current_scope, Mapping) else None
+        requested_without_snapshot = dict(requested_scope) if isinstance(requested_scope, Mapping) else None
+        if current_without_snapshot is not None:
+            current_without_snapshot.pop("snapshot_id", None)
+        if requested_without_snapshot is not None:
+            requested_without_snapshot.pop("snapshot_id", None)
+        if not (
+            allow_server_scope_snapshot_update
+            and current_without_snapshot == requested_without_snapshot
+            and isinstance(requested_scope, Mapping)
+            and type(requested_scope.get("snapshot_id")) is str
+        ):
+            raise ValueError("Cannot checkpoint: _agent_task_scope is server-managed and cannot be modified")
     if "repo_root" in requested_state_data:
         current_root = current_state_data.get("repo_root")
         if current_root is None:
@@ -530,9 +546,13 @@ def _preserve_checkpoint_memory_state(
     allow_server_execution_update: bool = False,
     allow_server_contract_update: bool = False,
     allow_server_mutation_freshness: bool = False,
+    allow_server_scope_snapshot_update: bool = False,
 ) -> TaskCheckpoint:
     if not allow_server_memory_refresh:
-        _validate_checkpoint_memory_context(current_state_data, checkpoint.state_data)
+        _validate_checkpoint_memory_context(
+            current_state_data, checkpoint.state_data,
+            allow_server_scope_snapshot_update=allow_server_scope_snapshot_update,
+        )
     merged_state_data = dict(checkpoint.state_data)
     from .execution_problems import PROBLEM_DISPOSITION_KEY, PROBLEM_REPORT_KEY, PROBLEM_STATE_KEY
 
@@ -692,7 +712,7 @@ def _task_scope_root(task: TaskState) -> str:
         or scope.get("version") != 4
         or not isinstance(scope.get("project_id"), str)
         or not isinstance(scope.get("worktree_id"), str)
-        or not isinstance(scope.get("snapshot_id"), str)
+        or (scope.get("snapshot_id") is not None and not isinstance(scope.get("snapshot_id"), str))
     ):
         if supported_update_scope:
             raise RuntimeError(
@@ -763,6 +783,8 @@ class TaskScopeSnapshot:
                 return False
             if scope.get("project_id") != self.project_id:
                 return False
+            if not self.project_id.startswith("local:") and not (Path(self.root) / ".local-ai-hub" / "project.json").is_file():
+                return False
             if require_current_snapshot and (self.snapshot_id is None or scope.get("snapshot_id") != self.snapshot_id):
                 return False
             if getattr(task, "owner", "") == "canonical-git":
@@ -787,8 +809,13 @@ class TaskScopeSnapshot:
 
 def _task_matches_scope(
     task: TaskState, repo_root: str, task_id: str | None = None, *,
-    require_current_snapshot: bool = True,
+    require_current_snapshot: bool | None = None,
 ) -> bool:
+    if require_current_snapshot is None:
+        profile = getattr(getattr(task, "contract", None), "slo_profile", None)
+        if not isinstance(profile, Mapping):
+            return False
+        require_current_snapshot = "verified_execution" in profile
     if task_id and task.task_id != task_id:
         return False
     try:
@@ -796,7 +823,10 @@ def _task_matches_scope(
         if not isinstance(scope, Mapping) or scope.get("version") != 4:
             return False
         canonical_root = _canonical_repository_root(repo_root)
-        if scope.get("project_id") != project_scope_id(canonical_root):
+        project_id = project_scope_id(canonical_root)
+        if not project_id.startswith("local:") and not (Path(canonical_root) / ".local-ai-hub" / "project.json").is_file():
+            return False
+        if scope.get("project_id") != project_id:
             return False
         if require_current_snapshot and scope.get("snapshot_id") != repository_snapshot_id(canonical_root):
             return False

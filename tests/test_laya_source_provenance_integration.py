@@ -268,6 +268,7 @@ def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, mon
 
     evidence_id = "E" + "a" * 20
     app = LocalAIApp.__new__(LocalAIApp)
+    app._laya_runtime_adapter_lock = threading.Lock()
     app._laya_inference_enabled = lambda: True
     app.config = {
         "laya": {
@@ -345,6 +346,7 @@ def test_typed_retrieval_advisory_accepts_pipeline_hybrid_baseline(tmp_path, mon
 def test_taskless_context_source_uses_repository_scope_and_skips_supervised_capture(tmp_path, monkeypatch, pinned_test_checkpoint):
     evidence_ids = ("E" + "a" * 20, "F" + "b" * 20)
     app = LocalAIApp.__new__(LocalAIApp)
+    app._laya_runtime_adapter_lock = threading.Lock()
     app._laya_inference_enabled = lambda: True
     app.config = {
         "laya": {"runtime": pinned_test_checkpoint},
@@ -491,6 +493,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(
     monkeypatch, tmp_path, capture_fails, session_id, pinned_test_checkpoint,
 ):
     app = LocalAIApp.__new__(LocalAIApp)
+    app._laya_runtime_adapter_lock = threading.Lock()
     observations = []
     eligibility = []
     decisions = []

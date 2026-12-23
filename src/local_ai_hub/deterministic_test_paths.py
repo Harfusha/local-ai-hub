@@ -34,7 +34,7 @@ def is_test_matrix_source(rel_path: str) -> bool:
     """Recognize test-matrix source names without inspecting repository state."""
     normalized = rel_path.replace("\\", "/").lower()
     suffix = Path(normalized).suffix
-    if suffix not in {".py", ".go", ".cs", ".ts", ".tsx", ".js", ".jsx", ".java", ".rs", ".cpp", ".cc", ".c", ".php"}:
+    if suffix not in {".py", ".go", ".cs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".java", ".rs", ".cpp", ".cc", ".c", ".php"}:
         return False
     name = Path(normalized).name
     original_name = Path(rel_path.replace("\\", "/")).name
@@ -48,6 +48,7 @@ def is_test_matrix_source(rel_path: str) -> bool:
         or name.endswith((
             "_test.py", "_test.go", ".spec.ts", ".spec.js", ".spec.tsx", ".spec.jsx",
             ".test.ts", ".test.js", ".test.tsx", ".test.jsx",
+            ".spec.mjs", ".test.mjs", ".spec.cjs", ".test.cjs",
         ))
         or php_test_name
         or any(part in {"test", "tests", "spec", "specs"} for part in Path(normalized).parts)
@@ -62,7 +63,7 @@ def extract_test_case_names(
 ) -> tuple[list[str], bool]:
     """Extract the test names currently supported by the deterministic matrix."""
     cases: list[str] = []
-    scan_complete = suffix in {".py", ".cs"}
+    scan_complete = suffix in {".py", ".cs", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
     can_continue = should_continue or (lambda: True)
 
     if suffix == ".py":
@@ -92,8 +93,107 @@ def extract_test_case_names(
                     break
             elif attribute_pending:
                 attribute_pending -= 1
+    elif suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}:
+        call_pattern = re.compile(
+            r"\b(?:test|it)(?:\.(?:only|skip|todo|concurrent|fails))*\s*\("
+        )
+        case_pattern = re.compile(
+            r"\b(?:test|it)(?:\.(?:only|skip|todo|concurrent|fails))*\s*\(\s*"
+            r"(?:\"(?P<double>(?:\\.|[^\"\\])*)\"|"
+            r"'(?P<single>(?:\\.|[^'\\])*)'|"
+            r"`(?P<template>(?:\\.|[^`\\])*)`)"
+        )
+        dynamic_each_pattern = re.compile(
+            r"\b(?:test|it)(?:\.(?:only|skip|todo|concurrent|fails))*\s*\.\s*each\b"
+        )
+        in_block_comment = False
+        quote: str | None = None
+        for line in content.splitlines():
+            if not can_continue():
+                scan_complete = False
+                break
+            code_line, in_block_comment, quote, dynamic_template = _javascript_code_line(
+                line, in_block_comment, quote,
+            )
+            if dynamic_template:
+                scan_complete = False
+            if not code_line.strip():
+                continue
+            dynamic_each = dynamic_each_pattern.search(code_line) is not None
+            if dynamic_each:
+                scan_complete = False
+            calls = list(call_pattern.finditer(code_line))
+            for call in calls:
+                # Match the title against the original text at a code-confirmed call
+                # offset so test-like strings and comment text are not counted.
+                match = case_pattern.match(line, call.start())
+                if match is None:
+                    # Variable names and multiline declarations need a parser to
+                    # count safely; keep the matrix explicitly incomplete.
+                    scan_complete = False
+                    continue
+                name = match.group("double") or match.group("single") or match.group("template") or ""
+                if match.group("template") is not None and "${" in name:
+                    scan_complete = False
+                    continue
+                cases.append(name)
+                if len(cases) > 15:
+                    scan_complete = False
+                    break
+            if len(cases) > 15:
+                break
+        if in_block_comment:
+            scan_complete = False
+        if quote is not None:
+            scan_complete = False
 
     return cases, scan_complete
+
+
+def _javascript_code_line(
+    line: str,
+    in_block_comment: bool,
+    quote: str | None,
+) -> tuple[str, bool, str | None, bool]:
+    """Mask JavaScript comments and strings while preserving source offsets."""
+    result = list(line)
+    escaped = False
+    dynamic_template = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        next_char = line[index + 1] if index + 1 < len(line) else ""
+        if in_block_comment:
+            result[index] = " "
+            if char == "*" and next_char == "/":
+                result[index + 1] = " "
+                index += 2
+                in_block_comment = False
+                continue
+        elif quote is not None:
+            result[index] = " "
+            if quote == "`" and char == "$" and next_char == "{":
+                dynamic_template = True
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in {"'", '"', "`"}:
+            result[index] = " "
+            quote = char
+        elif char == "/" and next_char == "*":
+            result[index] = result[index + 1] = " "
+            index += 2
+            in_block_comment = True
+            continue
+        elif char == "/" and next_char == "/":
+            for pos in range(index, len(line)):
+                result[pos] = " "
+            break
+        index += 1
+    return "".join(result), in_block_comment, quote, dynamic_template
 
 
 def build_test_file_result(
@@ -118,6 +218,12 @@ def build_test_file_result(
         "case_detection": {
             ".py": "python_test_function_name_heuristic",
             ".cs": "csharp_test_attribute_method_heuristic",
+            ".js": "javascript_test_call_heuristic",
+            ".jsx": "javascript_test_call_heuristic",
+            ".ts": "javascript_test_call_heuristic",
+            ".tsx": "javascript_test_call_heuristic",
+            ".mjs": "javascript_test_call_heuristic",
+            ".cjs": "javascript_test_call_heuristic",
         }.get(suffix, "not_implemented_for_language"),
     }
 
@@ -194,6 +300,7 @@ def build_test_matrix_response(
     *,
     max_depth: int,
     max_files: int,
+    scope: str = "current supported test files emitted by repo_tools iterator",
 ) -> dict[str, object]:
     """Build the public response while keeping scan scope explicit."""
     scan_complete = not incomplete
@@ -206,7 +313,7 @@ def build_test_matrix_response(
         "coverage": {
             "scan_complete": scan_complete,
             "scan_complete_within_scope": scan_complete,
-            "scope": "current supported test files emitted by repo_tools iterator",
+            "scope": scope,
             "max_depth": max_depth,
             "max_files": max_files,
             "inventory_omissions_unknown": True,

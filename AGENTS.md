@@ -42,8 +42,8 @@ are snapshots and vary with hardware profile and feature configuration.
   for ordinary, focused edits.
 - Use plans, tasks and receipts only for requested tracking, formal acceptance,
   or coordination across owners and sessions.
-- `local_ai_work` submission depends on the active profile, feature gates,
-  qualified model, explicit bounded delegation and operation permissions.
+- `local_ai_work` submission requires enabled work orchestration, explicit
+  bounded scope and operation permissions. Model evaluation is advisory.
   A visible tool name does not imply that `submit` is available.
 - Tests, lint and builds are optional for ordinary local changes. Run them
   when requested or useful to diagnose a concrete issue.

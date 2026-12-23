@@ -25,8 +25,7 @@ port = 11436
 
 [security]
 # HTTP access is loopback-only and requires no API credential.
-# Business observations publish only to exact operator-approved checkout roots.
-knowledge_auto_publish_roots = []
+# Business observations publish only inside repositories allowed by security.allowed_roots.
 
 [telemetry]
 mode = "minimal" # Options: "off" (0 overhead) | "minimal" (in-memory request counts & fatal errors) | "full" (detailed traces & endpoint latencies)
@@ -42,11 +41,11 @@ enabled = false # Default: false (zero overhead, no training data disk I/O)
 
 [laya]
 enabled = true # Set false to disable active Laya decisions and automatic capture.
-# Laya loads on request and unloads 600 seconds after the latest completed request.
+# Laya unloads 600 seconds after the latest completed request; 0 disables idle unload.
 idle_unload_seconds = 600
 
 [laya.runtime]
-# Network fallback is enabled by default; set models.allow_hf_downloads = false for cache-only use.
+# Missing Hugging Face model files stay local-only unless explicitly enabled.
 checkpoint_path = ""
 revision = ""
 expected_sha256 = {}
@@ -93,7 +92,7 @@ profile = "auto"
 auto_tune = true
 
 [models]
-allow_hf_downloads = true
+allow_hf_downloads = false
 # These are baseline model IDs, not the effective routing for every machine.
 # [hardware].profile="auto" overlays the detected profile; explicit profile
 # and model overrides take precedence. See hardware.py for the role maps.
@@ -267,17 +266,20 @@ request_timeout_seconds = 90
 flash_attention = true
 kv_cache_type = "q4_0"
 gpu_overhead_bytes = 268435456
-max_cpu_offload_fraction = 0.12
 profile_retry_cooldown_seconds = 120.0
 file_batch_size = 4
 module_batch_size = 4
 
 [scheduler]
+# While OpenCode is running, leave at least this fraction and byte count free
+# when admitting Hub auxiliary models to the GPU.
+opencode_gpu_headroom_fraction = 0.20
+opencode_gpu_headroom_bytes = 2147483648
 # Balanced baseline; the hardware profile overlays this before explicit user values.
 # Optional conservative per-model VRAM upper bounds for cold-start admission.
 external_gpu_reservation_path = ""
 # shortcut: measured Q4_K_M baselines at 8192 context; 3B max observed at 32768. Same-shape Qwen2 preprocessing finetunes reuse these conservative bounds; 0.5B uses the larger 1.5B bound. These aliases are configured estimates, not per-tag measurements; refresh on digest, quantization, or context changes.
-model_vram_estimates_bytes = {"qwen2.5-coder:0.5b" = 1266606406, "qwen2.5-coder-prep-v3:0.5b" = 1266606406, "qwen2.5-coder:1.5b" = 1266606406, "qwen2.5-coder-prep-v3:1.5b" = 1266606406, "qwen2.5-coder-prep-v4:3b" = 3075452435, "qwen2.5-coder:3b" = 3075452435, "qwen2.5-coder:3b-instruct-q4_K_M" = 3075452435, "qwen3.5:4b-nvfp4" = 6442450944, "qwen3.5:9b" = 6096900060, "qwen3.5:9b-q4_K_M" = 6096900060, "mimo-v2.6:9b-q4_K_M" = 8589934592, "qwen3.5:9b-nvfp4" = 6096900060, "qwen2.5-coder:7b" = 6853448695, "qwen2.5-coder:7b-instruct-q4_K_M" = 6853448695, "qwen2.5-coder:14b" = 10737418240, "qwen2.5-coder:14b-instruct-q4_K_M" = 10737418240, "qwen2.5-coder:32b" = 21474836480, "qwen2.5-coder:32b-instruct-q4_K_M" = 21474836480, "mistral-nemo:12b" = 8589934592, "minicpm-v:8b" = 6442450944, "gemma4:12b" = 8589934592, "gemma4:12b-128k" = 8589934592}
+model_vram_estimates_bytes = {"qwen3-embedding:0.6b" = 2147483648, "qwen2.5-coder:0.5b" = 1266606406, "qwen2.5-coder-prep-v3:0.5b" = 1266606406, "qwen2.5-coder:1.5b" = 1266606406, "qwen2.5-coder-prep-v3:1.5b" = 1266606406, "qwen2.5-coder-prep-v4:3b" = 3075452435, "qwen2.5-coder:3b" = 3075452435, "qwen2.5-coder:3b-instruct-q4_K_M" = 3075452435, "qwen3.5:4b-nvfp4" = 6442450944, "qwen3.5:9b" = 6096900060, "qwen3.5:9b-q4_K_M" = 6096900060, "mimo-v2.6:9b-q4_K_M" = 8589934592, "qwen3.5:9b-nvfp4" = 6096900060, "qwen2.5-coder:7b" = 6853448695, "qwen2.5-coder:7b-instruct-q4_K_M" = 6853448695, "qwen2.5-coder:14b" = 10737418240, "qwen2.5-coder:14b-instruct-q4_K_M" = 10737418240, "qwen2.5-coder:32b" = 21474836480, "qwen2.5-coder:32b-instruct-q4_K_M" = 21474836480, "mistral-nemo:12b" = 8589934592, "minicpm-v:8b" = 6442450944, "gemma4:12b" = 8589934592, "gemma4:12b-128k" = 8589934592}
 max_parallel = 2
 max_loaded_models = 1
 max_queue = 256
@@ -303,7 +305,12 @@ cache_stats_max_items = 32
 enabled = true
 max_pending = 256
 wait_max_seconds = 900
-lease_seconds = 3600
+# Bulk RAG indexing has separate limits from interactive inference.
+rag_index_timeout_seconds = 3600
+rag_index_max_auxiliary_calls = 8192
+rag_index_max_auxiliary_input_tokens = 134217728
+# Live jobs renew their leases. Keep crash recovery independent of job duration.
+lease_seconds = 120
 result_ttl_seconds = 259200
 max_attempts = 3
 stats_max_items = 32
@@ -333,14 +340,14 @@ default_response_profile = "compact"
 default_max_output_tokens = 1600
 
 [work_orchestrator.tool_exploration]
-# Optional read-only exploration requires reviewed evidence for this exact model digest.
+# Optional local read-only exploration; tool allowlist and work call budget bound execution.
 enabled = false
 model = ""
-qualification_artifact_id = ""
 
 [transcription]
-# The optional Whisper CLI uses verified cached weights; downloads require operator opt-in.
-enabled = false
+# Local transcription is available when its verified CLI/checkpoint is present.
+# Missing weights stay unavailable; downloads still require explicit opt-in.
+enabled = true
 allow_model_downloads = false
 # GPU CLI transcription is not admitted without a separate resource admission implementation.
 device = "cpu"
@@ -544,8 +551,8 @@ inline_output_chars = 5000
 environment_keys = ["CI", "NODE_ENV", "APP_ENV", "PYTHONPATH"]
 
 [prewarm]
-# Warm the cheap default coder once the hub starts. Scheduler still owns all later model switches.
-enabled = true
+# Optional startup loading; otherwise models load on demand through the scheduler.
+enabled = false
 startup_model = "fast_code"
 delay_seconds = 1.5
 # Allow managed backends to finish startup before abandoning prewarm.
@@ -653,7 +660,7 @@ local_diagnostic_dispatch = false # opt in to bounded local failure diagnosis
 reranker = true
 install_local_nlp_dependencies = true
 install_openvino_dependencies = true
-pull_models_during_setup = true
+pull_models_during_setup = false
 
 [rag]
 chunk_chars = 4500
@@ -662,7 +669,7 @@ embedding_batch_size = 12
 rerank_candidates = 16
 max_file_bytes = 2000000
 extensions = [
-  ".txt", ".md", ".rst", ".py", ".php", ".js", ".jsx", ".ts", ".tsx",
+  ".txt", ".md", ".markdown", ".rst", ".feature", ".py", ".php", ".js", ".jsx", ".ts", ".tsx",
   ".java", ".cs", ".go", ".rs", ".cpp", ".c", ".h", ".hpp", ".rb",
   ".kt", ".kts", ".swift", ".scala", ".sh", ".ps1", ".yaml", ".yml", ".toml",
   ".json", ".xml", ".html", ".css", ".sql", ".tf", ".tfvars", ".proto",
@@ -685,6 +692,10 @@ compact_max_evidence = 16
 # MCP calls are intentionally bounded. Preprocessing is asynchronous, so no normal
 # foreground tool should need an unbounded multi-hour socket wait.
 quick_timeout_seconds = 180
+# Stored job status, result and cancellation use a separate transport budget.
+job_control_timeout_seconds = 15
+state_control_timeout_seconds = 15
+job_submit_timeout_seconds = 30
 context_timeout_seconds = 600
 model_timeout_seconds = 600
 long_timeout_seconds = 600
@@ -701,13 +712,16 @@ ledger_size = 512
 tool_tokens = { local_ai_status = 2000, local_ai_task = 8192, local_ai_repo = 8192, local_ai_rag = 6000, local_ai_coord = 8192, local_ai_artifact = 8192, local_ai_work = 8192 }
 
 [workflow]
+# Optional extra model pass for adaptive context; deterministic retrieval works without it.
+context_model_relevance = false
 direct_repo_context_tokens = 3000
 # Deterministic policy hints used by the compact task/repo tools.
 fast_repo_context_tokens = 8000
 heavy_repo_context_tokens = 16000
 impact_max_symbols = 48
 impact_max_dependents = 30
-root_family_token_budget = 250000
+# Optional MCP task-family fanout budget; 0 leaves scheduling to the runtime.
+root_family_token_budget = 0
 root_family_max_active_scopes = 1
 
 [agents]
@@ -734,6 +748,7 @@ extra_vscode_mcp_paths = []
 
 [setup]
 install_dir = "~/.local-ai-hub"
+# Personal installs do not keep extra copies of agent config files by default.
 backup_existing_configs = true
 install_agent_configs = true
 install_service = true
@@ -761,7 +776,7 @@ l1_entries = 256
 l1_ttl_seconds = 3600
 
 [local_pipeline]
-# fast = explorer only; adaptive = worker/critic only when justified; quality = all stages.
+# Simple work uses one pass; complex work uses preparation then worker. No automatic critic.
 enabled = true
 default_mode = "adaptive"
 worker_min_complexity_score = 2
@@ -890,11 +905,12 @@ max_bytes = 268435456
 # ---------------- Idle project preprocessing ----------------
 [preprocessing]
 model = "qwen2.5-coder-prep-v4:3b"
-draft_model = "qwen2.5-coder-prep-v3:0.5b"
+# Set a draft model explicitly to run an additional draft before each card.
+draft_model = ""
 refiner_model = "qwen2.5-coder-prep-v3:1.5b"
 cascade_enabled = true
 # Optional bounded task-goal prediction; normal cache/freshness gates still apply.
-task_context_warmup = true
+task_context_warmup = false
 # Opportunistic whole-project warmup. Every expensive unit is a low-priority,
 # checkpointed micro-job and yields as soon as foreground work appears.
 enabled = true
@@ -905,6 +921,8 @@ cpu_runs_during_foreground = false
 poll_seconds = 0.75
 # Watch registrations are reconciled independently from project scan cadence.
 watcher_refresh_seconds = 3.0
+# Windows creates an OS reader per watched root. Other roots use periodic inventory.
+max_filesystem_watches = 16
 auto_recheck_seconds = 1800
 # Background work is globally pausable; only this many projects preprocess simultaneously.
 max_preprocessing_projects = 6
@@ -929,7 +947,8 @@ deterministic_lexical_max_chars = 12000
 db_maintenance_interval_seconds = 1800
 orphan_cleanup_roots_per_run = 4
 lexical_files_per_step = 128
-code_index_files_per_step = 256
+# Sequential parsing yields after at most eight files per step.
+code_index_files_per_step = 8
 deterministic_files_per_step = 256
 # Build fast provisional cards from parsers, then enrich eligible cards from source.
 prefer_deterministic_cards = true
@@ -1006,10 +1025,6 @@ max_index_bytes = 536870912
 max_entries = 100000
 
 [execution_planner]
-enabled = true
-direct_confidence = 0.93
-worker_below_confidence = 0.78
-critic_below_confidence = 0.68
 critic_risk_score = 4
 graph_weight = 0.65
 evidence_weight_per_item = 0.045
@@ -1104,8 +1119,6 @@ live_max_batch = 200
 install_global_instructions = true
 
 [diagnostics]
-max_fast_cpu_offload_fraction = 0.08
-max_smart_cpu_offload_fraction = 0.20
 warn_if_external_ollama_profile_unknown = true
 
 [normalization]
@@ -1161,6 +1174,9 @@ max_source_bytes = 68719476736
 # Declared provenance for Qwen2 estimates documented in [scheduler] above.
 # Bind context coverage to exact scalar so an estimate override becomes unverified.
 [scheduler.model_vram_estimate_calibrations]
+# Qwen embedding on Ollama CUDA at 16K context used 1,365,371,780 bytes.
+# The 2 GiB estimate includes headroom above the observed resident allocation.
+"qwen3-embedding:0.6b" = { bytes = 2147483648, context_tokens = 16384 }
 "qwen2.5-coder:0.5b" = { bytes = 1266606406, context_tokens = 8192 }
 "qwen2.5-coder-prep-v3:0.5b" = { bytes = 1266606406, context_tokens = 8192 }
 "qwen2.5-coder:1.5b" = { bytes = 1266606406, context_tokens = 8192 }

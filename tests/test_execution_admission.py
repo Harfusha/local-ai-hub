@@ -298,3 +298,23 @@ def test_capability_snapshot_separates_configured_actions_from_evaluations():
     assert snapshot["provider_readiness"] == "not_checked"
     disabled = capability_snapshot({"features": {"tasks": False}}, manifest)
     assert "advisory_text" not in disabled["available_kinds"]
+
+
+def test_chat_image_bytes_are_not_counted_as_text_tokens():
+    from local_ai_hub.execution_admission import model_input_tokens
+
+    def payload(image):
+        return {"messages": [{"role": "user", "content": "Describe the image", "images": [image]}]}
+
+    assert model_input_tokens(payload("a" * 1000000)) == model_input_tokens(payload("abc"))
+    assert model_input_tokens(payload("abc")) < 512
+
+
+def test_chat_image_transport_checks_text_context_without_base64_inflation():
+    runtime = SimpleNamespace(config={})
+    payload = {"model": "vision", "messages": [{"role": "user", "content": "Describe",
+               "images": ["a" * 1000000]}], "options": {"num_ctx": 512, "num_predict": 64}}
+    with generation_boundary({}, "vision", {"model": "vision", "model_override": True}):
+        assert admit_transport(runtime, "/api/chat", payload, provider="ollama") is None
+        oversized = {**payload, "messages": [{"role": "user", "content": "word " * 4000}]}
+        assert admit_transport(runtime, "/api/chat", oversized, provider="ollama")["error_code"] == "context_budget_exceeded"

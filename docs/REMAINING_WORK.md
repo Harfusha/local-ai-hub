@@ -1,4 +1,9 @@
-# Remaining work
+<!-- historical-document -->
+
+# Remaining work — historical handoffs through 2026-12-13
+
+This file preserves dated handoffs and acceptance evidence from 13 December
+2026. Its checkpoints are historical and are not the current work queue.
 
 ## 2026-12-13 release and installer checkpoint
 
@@ -26,9 +31,12 @@ passed on the dirty tree based on `9a685cefae0451cac4aa0e1d6675ff2e04c62072`:
 - `python -m pytest -n 0 tests/test_setup_state_owner.py -q --tb=short` — exit 0, 5 passed in 1.11 s.
 - `python tools/sync_provider_docs.py --check` — exit 0, 67 files checked, 0 stale.
 
-These are local focused checks only. The exact candidate remains unpublished and
-has no new GitHub CI receipt. The installer remains uninstalled; actual Codex
-Stop, plugin activation, and free GUI slot remain unverified.
+These are local focused checks only. The candidate is now published as
+`f6b4216139bc665523595fa8597ad48c3bf36e64`; Documentation run `49050709465` is
+in progress and CI run `49050709420` is pending for that exact SHA. The
+installer remains uninstalled. Actual Codex Stop and plugin activation remain
+unverified; the GUI slot is occupied as shown by the read-only process check
+below.
 
 Source/test SHA-256 for the reruns: `src/local_ai_hub/generator.py`
 `fca7d79286b159b9dd273118d3c4759a371ee75a159c3b829c58627f7ea32a13`,
@@ -57,6 +65,61 @@ and `tools/setup.py`
 At this evidence capture, `git status` showed 104 modified tracked files, 7
 untracked files, 0 staged files. All test evidence came from this dirty tree;
 no unrelated paths were staged.
+
+### Model pin and integrity restoration
+
+Reviewed WIP had removed immutable model revisions and SHA-256 checks from the
+Laya, embedding, and reranker paths. Those gates are restored to the existing
+published pins. The model loader validates hash manifests before cache/network
+access, rejects POSIX and Windows absolute/traversal paths, and hashes files in
+bounded chunks. Downloads remain opt-in.
+
+- `python -m pytest -n 0 tests/test_trained_models.py -q --tb=short` — exit 0,
+  16 passed in 0.65 s; mocked Hub download only, no network. Source SHA-256
+  `src/local_ai_hub/trained_models.py` `96002ac6effd9ab563dc0b677f589fdcf61a9a791f31bbcde56a9b996161b063`;
+  test SHA-256 `tests/test_trained_models.py`
+  `4554fc59f756bacb29ff7c23b004270a875bf9c0bbc87a4d1c0bbf86581f542f`.
+- `python -m pytest -n 0 tests/test_integrated_acceleration.py::test_reranker_device_switch_to_unqualified_gpu_fails_before_cache_write -q --tb=short`
+  — exit 0, 1 passed in 0.76 s. `src/local_ai_hub/reranker.py` SHA-256
+  `2c55c81e9cd3551dde4647a6089f17cdd40888c2e647a62d1acb8278f8917d44`;
+  test SHA-256 `tests/test_integrated_acceleration.py`
+  `e07cb8bb6bbbe29b9be7ee071ac24969f6f1aa1e5992707e7c4b91db960a3350`.
+- `python -m pytest -n 0 tests/test_embedding_cache.py::test_embedding_trust_remote_code_fails_closed_without_pinned_review tests/test_embedding_cache.py::test_embedding_trust_remote_code_stays_disabled_with_pinned_hash_only -q --tb=short`
+  — exit 0, 2 passed in 1.11 s. `src/local_ai_hub/embeddings.py` SHA-256
+  `9244d80d508edc580ed889c5049925b758086d3a138108b750fbe8e60dc8eaf9`;
+  test SHA-256 `tests/test_embedding_cache.py`
+  `a1ff44117fb3dc5410a0d8f7f4c403092bc1cc9ba65b223cbb3993d6b8ee45ff`.
+- `python -m pytest -n 0 tests/test_setup.py::test_laya_only_accepts_a_verified_cpu_fallback -q --tb=short`
+  — exit 0, 1 passed in 1.21 s. `tools/setup.py` SHA-256
+  `9bdc3270e7734b61384116bdf7806ab67406136b4dd196f27c9913aeadd94c51`;
+  test SHA-256 `tests/test_setup.py`
+  `6dc8ec4aa8352acbea900c7dedc8fed4fd1b9390055872f18a43e2626700dd5b`.
+- `python -m pytest -n 0 tests/test_windows_setup.py::test_install_uses_reviewed_options_and_fails_unready_service -q --tb=short`
+  — exit 0, 1 passed in 1.69 s. `tools/windows_setup.py` SHA-256
+  `f50867778326eb3ebd34dfc573175f82e966a5892d2228210ef943574a4b7bc1`;
+  test SHA-256 `tests/test_windows_setup.py`
+  `e60dec2580f6aa62d76ccb591dcc3e81f8bfef8be3d1a1ee4df8929c9f34a37b`.
+- `python -m pytest -n 0 tests/test_update_install_state_owner.py -q --tb=short`
+  — exit 0, 5 passed in 4.69 s; test SHA-256
+  `51568f78c495f81c98424343a43d1b8ac032ad30dc200f6c98f1a8c74790f741`.
+- `python -m pytest -n 0 tests/test_setup_state_owner.py -q --tb=short` — exit 0,
+  5 passed in 1.18 s; test SHA-256
+  `87612b32fecb68bc519b2258e2b1c168a510c785d2b1e2be319a5a4d957a6288`.
+- A `tomllib` check confirmed root/package defaults match and contain 3 pinned
+  40-hex revisions plus valid SHA-256 manifests; exit 0. Both defaults SHA-256
+  `06a55f6157db81cb979c49acd2f24ef1f8ad482426ad39d83e85c2dca0f5c3a3`.
+
+After this evidence capture, `git status` showed 103 modified tracked files,
+8 untracked files, 0 staged files. These remain dirty-tree checks; no Laya
+inference, model download, installation, or release acceptance occurred.
+
+Read-only GUI/process check on 2026-12-13:
+`Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'local-ai-hub|ollama|codex' } | Select-Object ProcessId,Name,ExecutablePath | Format-Table -AutoSize`
+exited 0 and returned 11 matching processes. Repo desktop PID 37832 is
+`<HUB_ROOT>\desktop\target\debug\local-ai-hub-desktop.exe`;
+Codex and Ollama processes also exist. No process was modified. This does not
+prove Hub HTTP readiness; it confirms the GUI slot is occupied and PID 37832
+must remain untouched until its owner releases it.
 
 Targeted installer evidence, all with normal pytest cache enabled and `-n 0`:
 
@@ -885,3 +948,9 @@ Removed by this cleanup: clean detached worktrees `checkout-id-probe-7dcaa` (`19
 ## Not verified at this checkpoint
 
 No tests, builds, formatter, installer runs, live Hub actions, Hub restart, physical GPU/model/Laya runs, or current native GUI journeys were performed during this integration, per user instruction. Exact-head CI and authenticated individual PR details remain unverified. The draft-card regression was closed at candidate `f1c19922bb16b43b40461e9d769c2a627933463e` after its focused 4/4 run. The detailed historical controls and platform acceptance matrix remain in [Desktop parity](DESKTOP_PARITY.md) and [the completion plan](FINAL_COMPLETION_PLAN.md); dated evidence in those files must be revalidated against the final revision.
+
+## Superseding addendum — 2026-12-22 OpenVINO reranker dispatch
+
+The 13 December model-integrity notes above are historical. Immutable model revisions and SHA-256 checks remain in force. Separate evaluation/qualification receipts no longer gate ordinary OpenVINO GPU reranker dispatch. The stale test `test_reranker_device_switch_to_unqualified_gpu_fails_before_cache_write` was replaced by `test_reranker_device_switch_caches_only_actual_route`; the old fail-closed expectation no longer describes current behavior.
+
+Current dirty-checkout evidence: `tests/test_integrated_acceleration.py` passed 27/27; `tests/unit/test_rag_direct_cpu_bypass.py` passed 11/11; bounded admission, qualification and capability tests passed 157/157. These are synthetic/local tests, not proof of physical OpenVINO placement or installed package provenance. GPU reservation, request budgets, deadlines, cancellation and configured CPU fallback remain enforced. No service or desktop restart occurred.

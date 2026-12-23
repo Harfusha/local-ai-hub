@@ -7,12 +7,24 @@ if TYPE_CHECKING:
     from .preprocess import _FileCardClaim  # noqa: F401
 
 
+_RESOURCE_REJECTIONS = frozenset({
+    "cpu_pressure", "cpu_session_capacity", "system_memory_pressure",
+    "insufficient_capacity", "resource_pressure", "vram_budget",
+    "cpu_memory_estimate_unavailable", "cpu_memory_telemetry_unavailable",
+    "target_vram_estimate_unavailable", "vram_telemetry_unavailable",
+    "post_unload_vram_unavailable", "resource_telemetry_invalid",
+    "gpu_capacity_store_unavailable", "gpu_capacity_unknown",
+})
+
 ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")
 ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_MODELS)
 FILE_CARD_ENRICHMENT_BLOCKED = """(
     e.status='outcome_unknown'
+    OR (e.status='terminal_failure' AND COALESCE(e.last_error,'') NOT IN
+        ('no_qualified_route_within_envelope','model_task_not_qualified'))
     OR (e.status='running' AND e.lease_until>?)
-    OR (e.retry_after>? AND COALESCE(e.last_error,'') NOT IN ('no_qualified_route_within_envelope','model_task_not_qualified'))
+    OR (e.retry_after>? AND COALESCE(e.last_error,'') NOT IN
+        ('no_qualified_route_within_envelope','model_task_not_qualified'))
 )"""
 DETERMINISTIC_FILE_CARD_MODELS = frozenset({
     *ENRICHABLE_DETERMINISTIC_MODELS,
@@ -132,7 +144,7 @@ class PreprocessCardStoreMixin:
             "sha": content_hash,
             "model": bg_model,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
-            "schema": services_module.CARD_SCHEMA,
+            "schema": services_module.FILE_CARD_GENERATION_SCHEMA,
             "pipeline_version": self._file_card_pipeline_version(),
         })
 
@@ -148,7 +160,7 @@ class PreprocessCardStoreMixin:
         return services_module.stable_hash({
             "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
-            "schema": services_module.CARD_SCHEMA,
+            "schema": services_module.FILE_CARD_GENERATION_SCHEMA,
             "primary_model": graph.primary_model,
             "cascade_enabled": graph.cascade_enabled,
             "draft_model": graph.draft_model,
@@ -213,9 +225,10 @@ class PreprocessCardStoreMixin:
                    ) VALUES(?,?,?,'running',1,0,?,?,NULL,?)
                    ON CONFLICT(content_hash,model,pipeline_version) DO UPDATE SET
                        status='running',attempts=CASE
-                           WHEN e.last_error IN ('no_qualified_route_within_envelope','model_task_not_qualified') THEN 1
+                           WHEN e.last_error IN
+                               ('no_qualified_route_within_envelope','model_task_not_qualified') THEN 1
                            ELSE e.attempts+1 END,
-                       lease_until=excluded.lease_until,claim_id=excluded.claim_id,last_error=NULL,updated_at=excluded.updated_at
+                       retry_after=0,lease_until=excluded.lease_until,claim_id=excluded.claim_id,last_error=NULL,updated_at=excluded.updated_at
                    WHERE e.status!='complete' AND NOT {FILE_CARD_ENRICHMENT_BLOCKED}""",
                 (*identity, lease_until, claim.claim_id, now, now, now),
             )
@@ -247,14 +260,24 @@ class PreprocessCardStoreMixin:
     @staticmethod
     def _finish_file_card_claim(
         con: sqlite3.Connection, claim: _FileCardClaim, *, success: bool,
-        error: str | None = None, preempted: bool = False, outcome_unknown: bool = False, retry_after_seconds: float | None = None,
+        error: str | None = None, preempted: bool = False, outcome_unknown: bool = False,
+        terminal_failure: bool = False, retry_after_seconds: float | None = None,
     ) -> bool:
         from . import preprocess as services_module
         now = services_module.time.time()
-        status = "complete" if success else ("outcome_unknown" if outcome_unknown else "pending" if preempted else "failed")
+        status = ("complete" if success else "outcome_unknown" if outcome_unknown
+                  else "pending" if preempted else "terminal_failure" if terminal_failure else "failed")
         safe_error = str(error)[:240] if error else None
         if safe_error in {"no_qualified_route_within_envelope", "model_task_not_qualified"}:
             safe_error = "runtime_route_unavailable"
+            # A route denial happens before inference. Do not spend a card's
+            # attempt allowance on an obsolete admission gate. Preserve an
+            # uncertain outcome and delay a confirmed unstarted retry.
+            if not success and not outcome_unknown:
+                status = "pending"
+                preempted = True
+                if retry_after_seconds is None:
+                    retry_after_seconds = 60.0
         retry_after = (
             0.0 if outcome_unknown else now + services_module._safe_float(retry_after_seconds, 0.0, min_val=0.0, max_val=300.0)
             if preempted else (now + 60.0 if not success else 0.0)
@@ -271,10 +294,12 @@ class PreprocessCardStoreMixin:
 
     def _finish_file_card_enrichment(
         self, claim: _FileCardClaim, *, success: bool, error: str | None = None,
-        preempted: bool = False, outcome_unknown: bool = False, retry_after_seconds: float | None = None,
+        preempted: bool = False, outcome_unknown: bool = False, terminal_failure: bool = False,
+        retry_after_seconds: float | None = None,
     ) -> bool:
         return bool(self._write_retry(lambda con: self._finish_file_card_claim(
-            con, claim, success=success, error=error, preempted=preempted, outcome_unknown=outcome_unknown, retry_after_seconds=retry_after_seconds,
+            con, claim, success=success, error=error, preempted=preempted, outcome_unknown=outcome_unknown,
+            terminal_failure=terminal_failure, retry_after_seconds=retry_after_seconds,
         )))
 
     @staticmethod
@@ -282,10 +307,16 @@ class PreprocessCardStoreMixin:
         from . import preprocess as services_module
         if file_card_outcome_uncertain(result):
             return None
-        missing_estimate = result.get("last_admission_reason") == "target_vram_estimate_unavailable"
-        # A confirmed preemption ends this attempt and can be rescheduled.
+        reason = result.get("last_admission_reason")
+        missing_estimate = reason == "target_vram_estimate_unavailable"
+        # A terminal request can still be a confirmed, unstarted resource
+        # rejection. Defer the card without spending an inference attempt.
         if result.get("preempted") is True:
             default = 0.0
+        elif (result.get("operation_not_started") is True
+              and result.get("last_admission_state") == "rejected"
+              and isinstance(reason, str) and reason in _RESOURCE_REJECTIONS):
+            default = 300.0 if "unavailable" in reason or "telemetry" in reason or "unknown" in reason else 60.0
         elif result.get("terminal") is True:
             return None
         elif result.get("retryable") is True or (missing_estimate and result.get("last_admission_state") == "rejected"):
@@ -336,12 +367,13 @@ class PreprocessCardStoreMixin:
                 cache[root] = (now + 15.0, queries, index_signature, result)
         return result
 
-    def _find_next_files(self, root: str, limit: int) -> list[sqlite3.Row]:
+    def _find_next_files(self, root: str, limit: int, *, enrich_cards: bool | None = None) -> list[sqlite3.Row]:
         from . import preprocess as services_module
         max_bytes = int(self.cfg.get("file_card_max_bytes", 180000))
         limit = max(1, int(limit))
         priority_paths = self._learned_priority_paths(root) if limit > 1 else ()
-        enrich_cards = self._file_card_enrichment_enabled()
+        if enrich_cards is None:
+            enrich_cards = self._file_card_enrichment_enabled()
         background_model = self._configured_preprocessing_model()
         now = services_module.time.time()
         with self._db_lock, services_module.closing(self._connect()) as con:
@@ -431,7 +463,7 @@ class PreprocessCardStoreMixin:
             if (
                 isinstance(item, dict)
                 and isinstance(item.get("field"), str)
-                and item["field"] in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"}
+                and item["field"] in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow", "business_rules"}
                 and isinstance(item.get("quote"), str)
                 and item["quote"].strip()
                 and item["quote"].casefold() in source_folded
@@ -531,6 +563,16 @@ class PreprocessCardStoreMixin:
                 data.pop("process_flow", None)
             if not evidence_by_field.get("process_flow"):
                 data.pop("process_flow", None)
+        rule_values = {
+            str(item["value"]).strip().casefold()
+            for item in evidence_by_field.get("business_rules", [])
+            if str(item.get("value", "")).strip()
+        }
+        raw_rules = data.get("business_rules", [])
+        data["business_rules"] = list(dict.fromkeys(
+            rule.strip() for rule in raw_rules
+            if isinstance(rule, str) and rule.strip() and rule.strip().casefold() in rule_values
+        ))[:12] if isinstance(raw_rules, list) else []
         # A quotation is provenance for reviewed model output, not proof of its
         # meaning or calibration. Keep all generated claims provisional and
         # omit confidence because no independent calibration is available.
@@ -643,6 +685,7 @@ class PreprocessCardStoreMixin:
                 "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
                 "files": [(x["path"], x["hash"]) for x in cards],
                 "cards": [x["card"] for x in cards[:card_limit]],
+                "synthesis_disabled": bool(self.cfg.get("disable_llm_card_synthesis", False)),
             })
             if existing.get(module) != revision:
                 needed.append((module, revision, cards))

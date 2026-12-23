@@ -58,7 +58,7 @@ def atomic_json(path: Path | str, data: dict[str, Any]) -> bool:
 
 class Supervisor:
     def __init__(self, config_path: str | None = None):
-        self.config = load_config(config_path)
+        self.config = load_config(config_path, include_capability_evidence=False)
         self.config_path = self.config["_config_path"]
         self.cfg = self.config.get("headless", {})
         from .state_paths import configured_state_dir
@@ -252,7 +252,8 @@ class Supervisor:
             return None
 
     def _remove_stale_owner(self, pid_path: Path, owner_path: Path, role: str) -> None:
-        if self._lock_fd is None:
+        lease = getattr(self, "_state_directory_lease", None)
+        if lease is None or not lease.active:
             return
         owner = self._read_owner(owner_path)
         if owner is None or process_owner_state(owner, self.state_dir, role) != "stale":
@@ -267,45 +268,41 @@ class Supervisor:
             pass
 
     def _lock_guard(self) -> bool:
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_BINARY", 0)
+        active_lease = getattr(self, "_state_directory_lease", None)
+        if active_lease is not None:
+            if active_lease.active:
+                return False
+            self._state_directory_lease = None
+        lease = None
         try:
-            fd = os.open(self.lock_guard_path, flags, 0o600)
-        except OSError:
+            from .install_identity import (
+                state_directory_lease,
+                validate_runtime_identity,
+            )
+
+            lease = state_directory_lease(self.state_dir, timeout=0.0)
+            lease.__enter__()
+            validate_runtime_identity(lease)
+        except (ImportError, OSError, TimeoutError, ValueError):
+            if lease is not None and lease.active:
+                try:
+                    lease.__exit__(None, None, None)
+                except (ImportError, OSError):
+                    pass
             return False
-        try:
-            if os.fstat(fd).st_size == 0:
-                os.write(fd, b"\0")
-                os.fsync(fd)
-            os.lseek(fd, 0, os.SEEK_SET)
-            if os.name == "nt":
-                import msvcrt
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except (OSError, ImportError):
-            os.close(fd)
-            return False
-        self._lock_fd = fd
+        self._state_directory_lease = lease
         return True
 
     def _unlock_guard(self) -> None:
-        fd = self._lock_fd
+        lease = getattr(self, "_state_directory_lease", None)
+        self._state_directory_lease = None
         self._lock_fd = None
-        if fd is None:
+        if lease is None:
             return
         try:
-            if os.name == "nt":
-                import msvcrt
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(fd, fcntl.LOCK_UN)
+            lease.__exit__(None, None, None)
         except (OSError, ImportError):
             pass
-        finally:
-            os.close(fd)
 
     def acquire(self) -> bool:
         owner = process_owner_record(os.getpid(), self.state_dir, "supervisor")
@@ -846,14 +843,17 @@ class Supervisor:
                 # metadata. Do not recycle a live child using the much shorter runtime
                 # unhealthy grace; that creates a self-sustaining restart storm.
                 deadline = time.monotonic() + startup_grace
+                startup_healthy = False
                 while not self.stopping and time.monotonic() < deadline:
                     if self.hub_ready():
                         self.child_ready = True
-                        break
+                        if self.hub_online():
+                            startup_healthy = True
+                            break
                     if self.child is not None and self.child.poll() is not None:
                         break
                     self._wait_interruptibly(0.25)
-                if not self.child_ready or not self.hub_online():
+                if not self.child_ready or not startup_healthy:
                     self.log("hub failed startup health check; recycling after backoff")
                     if not self.terminate_child():
                         self.write_status("degraded", "safe hub termination unavailable", ollama_online=ollama_online)
@@ -864,11 +864,23 @@ class Supervisor:
                     self.write_status("degraded", "hub failed health check", ollama_online=ollama_online)
                     self._wait_interruptibly(backoff)
                     backoff = min(max_backoff, backoff * 2)
+                else:
+                    # A healthy cold start starts a fresh runtime grace period.
+                    # Readiness and startup health retries above must not count as
+                    # a post-start runtime outage.
+                    unhealthy_since = 0.0
         except BaseException:
             self._stop_reason = "unhandled_exception"
             self.log(f"supervisor exception pid={os.getpid()}\n{traceback.format_exc()}")
             raise
         finally:
+            if self._stop_reason == "disabled_marker" and self.child is not None:
+                # The child watches the same marker and closes its GPU leases.
+                # Bound the drain before falling back to retained-handle termination.
+                try:
+                    self.child.wait(timeout=15.0)
+                except subprocess.TimeoutExpired:
+                    self.log("hub cooperative shutdown timed out")
             self._stop_managed_llama_cpp()
             self._stop_signal_wakeup()
             try:

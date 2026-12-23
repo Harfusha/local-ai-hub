@@ -54,8 +54,8 @@ def _qualified_mutation_config(monkeypatch) -> dict[str, Any]:
     manifest = execution_manifest_for_operations((("local_ai_work", "submit"),))
     load_manifest = model_capability_matrix.load_execution_manifest
 
-    def load_with_work_route(config):
-        current = load_manifest(config)
+    def load_with_work_route(config, **kwargs):
+        current = load_manifest(config, **kwargs)
         current["tasks"]["bounded_local_work"] = manifest["tasks"]["bounded_local_work"]
         return current
 
@@ -75,7 +75,7 @@ def _qualified_mutation_config(monkeypatch) -> dict[str, Any]:
 def qualified_bounded_work_evidence(monkeypatch):
     from local_ai_hub import model_capability_matrix
 
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: {
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config, **_kwargs: {
         "tasks": {"bounded_local_work": {
             "state": "green", "routes": [{"purpose": "local_ai_work.submit"}],
         }},
@@ -710,12 +710,13 @@ def test_failed_partial_publish_is_replayed_without_reexecution(tmp_path, path: 
 def test_rag_index_publish_failure_keeps_previous_snapshot(tmp_path) -> None:
     class _EmbeddingServices:
         def embed(self, texts, **_kwargs):
-            return {"success": True, "embeddings": [[1.0, 0.0] for _ in texts]}
+            return {"success": True, "model": "fixture-embedding", "backend": "fixture", "device": "cpu",
+                    "embeddings": [[1.0, 0.0] for _ in texts]}
 
     store = RAGStore(
         {
             "server": {"state_dir": str(tmp_path / "state")},
-            "models": {},
+            "models": {"embedding": "fixture-embedding"},
             "cpu_retrieval": {},
             "workspace_cache": {},
             "rag": {"extensions": [".py"], "ignore_dirs": [], "chunk_chars": 4096, "chunk_overlap_chars": 0, "rerank_candidates": 8},
@@ -905,7 +906,7 @@ def test_client_replay_safe_coalescing_timeout_returns_owner_request_id(tmp_path
     assert waiter["outcome_unknown"] is True
     assert waiter["in_progress"] is True
     assert waiter["retry_timeout"] is True
-    assert waiter["retryable"] is True
+    assert waiter["retryable"] is False
     assert waiter["request_id"] == seen_request_ids[0]
     assert len(seen_request_ids) == 1
 
@@ -1615,7 +1616,7 @@ def test_tool_accounting_retry_does_not_duplicate_event_batch(tmp_path, monkeypa
     for _ in range(2):
         handler = object.__new__(http_server.Handler)
         handler.path = "/api/telemetry/tool-accounting"
-        handler.headers = {"Content-Type": "application/json"}
+        handler.headers = {"Content-Type": "application/json", "X-LocalAI-Request-ID": "req-accounting"}
         http_server.Handler.do_POST(handler)
 
     assert recorded == events
@@ -1947,7 +1948,7 @@ def test_direct_async_submit_keeps_journal_request_id_out_of_job_payload(tmp_pat
 
     config = {**_qualified_mutation_config(monkeypatch), "hardware": {"profile": "balanced"}}
     manifest = execution_manifest_for_operations((("local_ai_task", "reason"),))
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config, **_kwargs: manifest)
     submitted: list[dict[str, Any]] = []
     app = SimpleNamespace(
         config=config,

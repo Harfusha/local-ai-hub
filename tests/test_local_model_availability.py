@@ -425,7 +425,7 @@ def test_model_length_stop_is_partial_not_success_or_retry():
     assert result["stop_reason"] == "length" and result["text"] == "A partial answer"
     assert result["terminal"] is True and result["retryable"] is False
     assert result["_lah_backend_completed"] is True
-    assert result["_cacheable"] is False and calls == ["request"]
+    assert "_cacheable" not in result and calls == ["request"]
 
 
 def test_completed_preprocess_draft_truncation_uses_configured_primary_once():
@@ -596,8 +596,13 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
             return True
 
         def request_stream(self, _endpoint, payload, _on_chunk, **_kwargs):
+            from local_ai_hub.execution_admission import admit_transport
+
             model = str(payload.get("model", ""))
             requested_models.append(model)
+            assert admit_transport(self, _endpoint, payload, provider="ollama") is None
+            mismatch = admit_transport(self, _endpoint, {**payload, "model": "other"}, provider="ollama")
+            assert mismatch is not None and mismatch["error_code"] == "model_route_mismatch"
             if model == requested_model:
                 return {
                     "_lah_repetition_loop_detected": True,
@@ -627,11 +632,36 @@ def test_generate_fallback_does_not_downgrade_model_tier(allow_model_fallback) -
         allow_model_fallback=allow_model_fallback,
     )
 
-    assert result["success"] is allow_model_fallback
+    assert result["success"] is allow_model_fallback, result
     assert requested_models == ([requested_model, fallback_model] if allow_model_fallback else [requested_model])
     if allow_model_fallback:
         assert result["fallback_used"] is True
         assert result["model"] == fallback_model
+    else:
+        assert result["error_code"] == "model_repetition_detected"
+
+
+@pytest.mark.parametrize("extra", [
+    {"_lah_backend_completed": False}, {"outcome_unknown": True},
+    {"cleanup_unconfirmed": True}, {"terminal": False}, {"retryable": False},
+])
+def test_repetition_fallback_requires_confirmed_completion(extra):
+    services = _offline_services()
+    services.config["models"] = {"heavy_code": "code:7b", "reasoning": "reason:14b"}
+    services.model_policy = ModelExecutionPolicy(services.config)
+    calls = []
+
+    def request_stream(_endpoint, payload, _on_chunk, **_kwargs):
+        calls.append(payload["model"])
+        return {"error": "repetition", "_lah_repetition_loop_detected": True,
+                "_lah_partial_response": True, "_lah_backend_completed": True, **extra}
+
+    services.runtime = SimpleNamespace(is_online=lambda: True, request_stream=request_stream)
+    services.scheduler = SimpleNamespace(submit=lambda _model, *, execute, **_kwargs: execute())
+    result = LocalAIServices._generate(services, "code:7b", "Review code", "", 64, 0.0,
+                                       source="review", priority=5, allow_model_fallback=True, use_cache=False)
+    assert result["success"] is False
+    assert calls == ["code:7b"]
 
 
 def _scheduler_harness(*, max_queue: int = 4) -> AffinityScheduler:
@@ -1016,7 +1046,9 @@ def test_interruptible_json_retries_http_5xx(monkeypatch) -> None:
             return body
 
     @contextmanager
-    def open_response(request, _deadline, _should_stop):
+    def open_response(request, _deadline, _should_stop, *, on_dispatch=None):
+        if on_dispatch is not None:
+            on_dispatch()
         calls.append(len(calls) + 1)
         if len(calls) == 1:
             raise HTTPError(request.full_url, 503, "temporarily unavailable", {}, BytesIO(b"retry"))
@@ -1066,3 +1098,52 @@ def test_loaded_model_details_passes_controls_to_adapter_fallback() -> None:
 
     assert runtime.loaded_model_details(should_stop=stop, deadline=deadline) == [{"name": "adapter-model"}]
     assert received == {"should_stop": stop, "deadline": deadline}
+
+@pytest.mark.parametrize("unknown", [False, True])
+def test_completed_cancelled_worker_preserves_cleanup_state(unknown, monkeypatch):
+    from local_ai_hub.scheduler import SchedulerCancelledError
+
+    services = _offline_services()
+    services.runtime = type("OnlineRuntime", (), {"is_online": lambda self: True})()
+    done = threading.Event()
+    done.set()
+    worker = SimpleNamespace(
+        id=19, done=done, gpu_outcome_unknown=unknown,
+        result={"outcome_unknown": True} if unknown else {"operation_not_started": True},
+    )
+
+    class CancelledScheduler:
+        def submit(self, *_args, **_kwargs):
+            raise SchedulerCancelledError(worker, "running" if unknown else "pending")
+
+    services.scheduler = CancelledScheduler()
+    monkeypatch.setattr(services.breakers, "failure", lambda *a, **k: pytest.fail("cancellation penalized model"))
+    result = services._generate("fast", "bounded request", "", 64, 0.0,
+                                source="delegate:general", priority=5)
+    assert result["cancelled"] is True and result["retryable"] is False
+    assert bool(result.get("outcome_unknown")) is unknown
+    if unknown:
+        assert result["cleanup_unconfirmed"] is True and result["scheduler_job_id"] == 19
+    else:
+        assert result["operation_not_started"] is True
+
+def test_scheduler_timeout_does_not_cancel_sibling_requests():
+    from local_ai_hub.scheduler import SchedulerTimeoutError
+
+    services = _offline_services()
+    services.runtime = type("OnlineRuntime", (), {"is_online": lambda self: True})()
+    caller_cancel = threading.Event()
+    worker = SimpleNamespace(id=23, done=threading.Event())
+    child_events = []
+
+    class TimeoutScheduler:
+        def submit(self, *_args, cancel_event=None, **_kwargs):
+            child_events.append(cancel_event)
+            raise SchedulerTimeoutError(worker, "running", 0.05)
+
+    services.scheduler = TimeoutScheduler()
+    result = services._generate("fast", "bounded request", "", 64, 0.0,
+                                source="delegate:general", priority=5, cancel_event=caller_cancel)
+    assert result["outcome_unknown"] is True
+    assert len(child_events) == 1 and child_events[0].is_set()
+    assert not caller_cancel.is_set()

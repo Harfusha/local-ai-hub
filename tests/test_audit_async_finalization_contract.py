@@ -76,7 +76,6 @@ def _manager(tmp_path, executor, *, artifacts=None, verification_store=None):
         _Scheduler(),
         artifacts,
         executor,
-        verification_store=verification_store,
     )
     return manager, artifacts
 
@@ -140,9 +139,7 @@ def test_stale_attempt_cannot_publish_result_artifact_or_positive_receipt(tmp_pa
         assert len(artifacts.items) == 1
         stored = json.loads(next(iter(artifacts.items.values())))
         assert stored.get("value") == "current"
-        assert len(verification.receipts) == 1
-        assert verification.receipts[0].passed is True
-        assert verification.receipts[0].evidence_id == next(iter(artifacts.items))
+        assert verification.receipts == []
     finally:
         release_first.set()
         manager.close()
@@ -264,7 +261,6 @@ def test_only_explicit_boolean_true_can_publish_success_artifact_or_receipt(tmp_
     manager, artifacts = _manager(
         tmp_path,
         lambda _action, _payload: dict(envelope),
-        verification_store=verification,
     )
     try:
         submitted = manager.submit(
@@ -274,7 +270,8 @@ def test_only_explicit_boolean_true_can_publish_success_artifact_or_receipt(tmp_
         terminal = manager.wait(submitted["job_id"], 5)
         result = manager.result(submitted["job_id"])
 
-        assert terminal["state"] == result["state"] == "failed"
+        expected_state = "failed" if envelope.get("success") is False else "outcome_unknown"
+        assert terminal["state"] == result["state"] == expected_state
         assert result["success"] is False
         assert result.get("artifact_id", "") == ""
         assert artifacts.items == {}

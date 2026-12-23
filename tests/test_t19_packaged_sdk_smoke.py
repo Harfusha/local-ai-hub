@@ -243,7 +243,8 @@ assert pathlib.Path(sdk.config["_config_path"]) == configuration
 assert pathlib.Path(sdk.config["_defaults_path"]) == package / "defaults.toml"
 assert pathlib.Path(sdk.config["server"]["state_dir"]) == scratch / "state"
 schemas = schema_wire_payload(generator.generate_mcp_tool_schemas(sdk.config))
-expected = {"local_ai_status", "local_ai_repo", "local_ai_coord", "local_ai_artifact", "local_ai_rag"}
+expected = {"local_ai_status", "local_ai_repo", "local_ai_coord", "local_ai_artifact",
+            "local_ai_rag", "local_ai_task", "local_ai_work"}
 assert set(schemas) == expected, sorted(schemas)
 for name, schema in schemas.items():
     assert schema["name"] == name and schema["parameters"]["type"] == "object"
@@ -348,6 +349,8 @@ def _verify_package(source: Path, scratch: Path) -> dict:
                 with stream:
                     assert _sha(stream.read()) == expected_hash, f"sdist source mismatch: {relative}"
             assert not any("docs/superpowers/" in name for name in files)
+            assert "docs/REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md" not in files
+            assert "docs/PLAN_TASK_RECONCILIATION_2026-12-16.md" not in files
             archive.extractall(extracted, filter="data")
         roots = list(extracted.iterdir())
         assert len(roots) == 1 and roots[0].is_dir()

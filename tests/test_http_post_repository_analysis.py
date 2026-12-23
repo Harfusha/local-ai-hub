@@ -383,3 +383,35 @@ def test_unrelated_route_is_not_consumed_and_family_priority_is_stable():
     )
     assert calls == [("git_status", ("." ,), {})]
     assert handler.responses == [(200, {"route": "git_status"})]
+
+
+def test_test_matrix_route_forwards_explicit_changed_paths():
+    app, calls = _app()
+    handler = Handler()
+    paths = ["plugins/opencode/local-ai-hub/index.test.js"]
+
+    assert handle_post_repository_analysis(
+        handler,
+        {"root": "repo", "changed_paths": paths},
+        ("post_test_matrix_1",),
+        app,
+    ) is True
+
+    assert calls == [("test_matrix", ("repo",), {"changed_paths": paths})]
+    assert handler.responses == [(200, {"route": "test_matrix"})]
+
+
+def test_test_matrix_route_rejects_malformed_changed_paths():
+    app, calls = _app()
+    handler = Handler()
+
+    assert handle_post_repository_analysis(
+        handler,
+        {"root": "repo", "changed_paths": "tests/test_one.py"},
+        ("post_test_matrix_1",),
+        app,
+    ) is True
+
+    assert calls == []
+    assert handler.responses[0][0] == 400
+    assert handler.responses[0][1]["terminal"] is True

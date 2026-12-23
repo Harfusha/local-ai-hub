@@ -36,8 +36,6 @@ def _active_task_mode(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_code_generation_qualified", True)
     monkeypatch.setattr(mcp_server.FEATURES, "vision", True)
     monkeypatch.setattr(mcp_server.FEATURES, "transcription_task_enabled", True, raising=False)
     monkeypatch.setattr(mcp_server.FEATURES, "transcription_enabled", True, raising=False)
@@ -98,8 +96,6 @@ def test_registered_task_handler_rejects_retired_aliases_before_dispatch(
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_code_generation_qualified", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
     result = asyncio.run(mcp_server.mcp.call_tool(
@@ -149,7 +145,7 @@ def test_registered_candidate_handler_requires_canonical_fields(action, argument
      {"prefix": "prefix", "suffix": "suffix", "max_tokens": 80}),
     ("complete_code", {}, "/api/complete", {"prefix": "", "suffix": "", "max_tokens": 80}),
     ("scaffold", {"prompt": "spec", "language": "python", "context": "ctx"}, "/api/task/scaffold",
-     {"spec": "spec", "context": "ctx", "language": "python", "max_tokens": 4096, "model": ""}),
+     {"prompt": "spec", "context": "ctx", "language": "python", "max_tokens": 4096}),
     ("transcribe", {"candidate": "audio.wav", "model": "m", "language": "fr"}, "/api/task/transcribe",
      {"audio_path": "audio.wav", "model": "m", "language": "fr"}),
     ("eval_suite", {"task": "suite-a", "model": "m", "cases": [

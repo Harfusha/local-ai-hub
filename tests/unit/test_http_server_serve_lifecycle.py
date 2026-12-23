@@ -57,7 +57,11 @@ def test_serve_closes_bound_server_and_app_when_telemetry_start_fails(monkeypatc
     app.close = lambda: setattr(app, "closed", True)
 
     monkeypatch.setattr(http_server, "APP", None)
-    monkeypatch.setattr(http_server, "load_config", lambda _path: config)
+    def startup_config(_path, **kwargs):
+        assert kwargs["include_capability_evidence"] is False
+        return config
+
+    monkeypatch.setattr(http_server, "load_config", startup_config)
     monkeypatch.setattr(http_server, "validate_network_security", lambda _config: None)
     monkeypatch.setattr(http_server, "_require_owned_supervisor_parent", lambda _state: None)
     monkeypatch.setattr(http_server, "LocalAIHTTPServer", lambda *_args, **_kwargs: server)

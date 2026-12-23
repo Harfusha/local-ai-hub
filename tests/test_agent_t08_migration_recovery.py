@@ -1,4 +1,6 @@
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -104,6 +106,36 @@ def test_current_schema_reopen_preserves_agent_state(tmp_path):
         }
         _assert_rows_exist(connection, task, event, memory, receipt)
     assert not list(tmp_path.glob("*.bak"))
+
+
+def test_backup_restore_reopens_durable_state_in_fresh_process(tmp_path):
+    from tools.state_migrations import _make_backup, restore_state_backup
+
+    state = tmp_path / "hub-state"
+    state.mkdir()
+    task, event, memory, receipt = _seed_durable_state(state / "agent_state.sqlite")
+    backup = _make_backup(state, 1)
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as connection:
+        connection.execute("DELETE FROM agent_tasks_projection WHERE task_id=?", (task.task_id,))
+        connection.commit()
+    failed = restore_state_backup(state, backup)
+    assert failed is not None and failed.is_dir()
+    with closing(sqlite3.connect(failed / "agent_state.sqlite")) as connection:
+        assert connection.execute("SELECT task_id FROM agent_tasks_projection WHERE task_id=?",
+                                  (task.task_id,)).fetchone() is None
+    subprocess.run(
+        [sys.executable, "-c",
+         "import sys; from pathlib import Path; "
+         "from local_ai_hub.agent_events import AgentStateStore; "
+         "from local_ai_hub.agent_tasks import TaskStore; "
+         "state=AgentStateStore(Path(sys.argv[1])); "
+         "assert TaskStore(state).get('t08-migration-task').contract.goal == 'preserve durable state'; "
+         "assert len(state.events('t08-migration-stream')) == 1",
+         str(state / "agent_state.sqlite")],
+        check=True, timeout=30,
+    )
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as connection:
+        _assert_rows_exist(connection, task, event, memory, receipt)
 
 
 def test_incompatible_database_version_rejects_without_backup_or_writes(tmp_path):

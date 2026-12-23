@@ -130,6 +130,39 @@ def test_page_joins_registered_root_and_keeps_stable_workspace_ids(workspace_han
     assert unregistered["workspace_id"] in {"a", "b", "c"}
 
 
+def test_query_filters_all_rag_indexes_before_paging_with_exact_total(workspace_handler: Handler) -> None:
+    workspace_handler._handle_get_rag_workspaces({
+        "limit": ["1"], "offset": ["0"], "query": ["registered-project"],
+    })
+
+    status, page = workspace_handler.responses[0]
+    assert status == 200
+    assert page["query"] == "registered-project"
+    assert page["total"] == 1
+    assert page["offset"] == 0
+    assert page["workspaces"][0]["workspace_id"] == workspace_handler.registered_workspace
+
+
+def test_query_uses_unicode_casefold_for_workspace_paths(workspace_handler: Handler) -> None:
+    workspace = "C:/Users/Müller/Straße"
+    store = http_api_get.services_module.APP.rag
+    con = store._connect()
+    try:
+        con.execute("INSERT INTO chunks VALUES (?, ?)", (workspace, workspace + "/file.py"))
+        con.commit()
+    finally:
+        con.close()
+
+    workspace_handler._handle_get_rag_workspaces({
+        "limit": ["1"], "offset": ["0"], "query": ["STRASSE"],
+    })
+
+    status, page = workspace_handler.responses[0]
+    assert status == 200
+    assert page["total"] == 1
+    assert page["workspaces"][0]["workspace_id"] == workspace
+
+
 def test_page_marks_registry_failure_unknown(
     workspace_handler: Handler, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -137,7 +170,7 @@ def test_page_marks_registry_failure_unknown(
     monkeypatch.setattr(
         workspace_handler,
         "list_workspaces",
-        lambda *_: ([{"workspace": "a", "chunks": 2, "files": 1}], 1),
+        lambda *_, **__: ([{"workspace": "a", "chunks": 2, "files": 1}], 1),
         raising=False,
     )
     # Simulate an unavailable registry without requiring a filesystem probe.
@@ -168,6 +201,9 @@ def test_empty_page_keeps_total(workspace_handler: Handler) -> None:
         {"limit": ["x"], "offset": ["0"]},
         {"limit": ["1", "2"], "offset": ["0"]},
         {"limit": ["1"], "offset": ["0"], "unexpected": ["x"]},
+        {"limit": ["1"], "offset": ["0"], "query": ["x", "y"]},
+        {"limit": ["1"], "offset": ["0"], "query": ["x" * 257]},
+        {"limit": ["1"], "offset": ["0"], "query": ["bad\nquery"]},
     ],
 )
 def test_invalid_page_params_return_400(workspace_handler: Handler, query: dict) -> None:

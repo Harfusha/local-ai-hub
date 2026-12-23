@@ -337,3 +337,55 @@ def test_all_public_plan_http_paths_are_registered():
     for action in actions:
         assert select_http_routes("POST", f"/api/coord/{action}")
     assert select_http_routes("POST", "/api/coord/plan_adopt_legacy_board") == ()
+
+
+def test_legacy_board_archive_reader_is_reachable_only_from_state_migrations():
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    allowed = root / "tools" / "state_migrations.py"
+    archive = root / "tools" / "legacy_board_archive.py"
+    violations = []
+    for base in (root / "src", root / "tools"):
+        for path in base.rglob("*.py"):
+            if path in {allowed, archive}:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            importlib_names = set()
+            import_module_names = set()
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    importlib_names.update(
+                        item.asname or item.name.split(".")[0]
+                        for item in node.names if item.name == "importlib"
+                    )
+                elif isinstance(node, ast.ImportFrom) and node.module == "importlib":
+                    import_module_names.update(
+                        item.asname or item.name for item in node.names if item.name == "import_module"
+                    )
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "tools.legacy_board_archive":
+                    violations.append(f"{path.relative_to(root)}:{node.lineno}")
+                elif isinstance(node, ast.Import):
+                    violations.extend(
+                        f"{path.relative_to(root)}:{node.lineno}"
+                        for item in node.names if item.name == "tools.legacy_board_archive"
+                    )
+                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                      and node.func.id == "__import__" and node.args
+                      and isinstance(node.args[0], ast.Constant)
+                      and node.args[0].value == "tools.legacy_board_archive"):
+                    violations.append(f"{path.relative_to(root)}:{node.lineno}")
+                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                      and isinstance(node.func.value, ast.Name)
+                      and node.func.value.id in importlib_names and node.func.attr == "import_module"
+                      and node.args and isinstance(node.args[0], ast.Constant)
+                      and node.args[0].value == "tools.legacy_board_archive"):
+                    violations.append(f"{path.relative_to(root)}:{node.lineno}")
+                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                      and node.func.id in import_module_names and node.args
+                      and isinstance(node.args[0], ast.Constant)
+                      and node.args[0].value == "tools.legacy_board_archive"):
+                    violations.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not violations, f"legacy board reader imported outside one-time migration: {violations}"

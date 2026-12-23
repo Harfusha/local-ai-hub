@@ -1,5 +1,6 @@
 import queue
 import threading
+from collections import deque
 
 from local_ai_hub.telemetry import TelemetryStore
 
@@ -58,7 +59,9 @@ def test_queue_full_does_not_publish_rejected_event_to_live_feed():
         "rejected_overflow": 0, "lost_after_acceptance": 0,
     }
     store._live_lock = threading.Lock()
-    store._live_events = []
+    store._live_events = deque(maxlen=100)
+    store._live_inference_count = 0
+    store._active_requests = {}
     store._live_seq = 0
 
     assert store._enqueue("http", {"action": "/api/test", "success": True}) is False
@@ -79,7 +82,9 @@ def test_concurrent_queue_acceptance_keeps_live_feed_in_queue_order():
         "rejected_overflow": 0, "lost_after_acceptance": 0,
     }
     store._live_lock = threading.Lock()
-    store._live_events = []
+    store._live_events = deque(maxlen=100)
+    store._live_inference_count = 0
+    store._active_requests = {}
     store._live_seq = 0
     first_publish_entered = threading.Event()
     second_publish_entered = threading.Event()
@@ -132,3 +137,29 @@ def test_concurrent_queue_acceptance_keeps_live_feed_in_queue_order():
     assert store._stats["rejected_overflow"] == 0
     assert queued_actions == ["event-1", "event-2"]
     assert live_actions == queued_actions
+
+
+def test_tool_report_separates_operation_outcomes_from_accounting_success(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        for outcome in ("used", "fallback_used", "failed", "blocked", "in_progress", "outcome_unknown"):
+            assert store.record_tool_accounting({
+                "tool": "local_ai_repo", "operation": "search", "operation_outcome": outcome,
+            })
+        assert store.record_tool_accounting({"tool": "local_ai_repo", "operation": "search"})
+        assert store.flush(10)
+        report = store.report(days=1, recent_errors=0)
+        row = next(r for r in report["by_operation"]
+                   if r["action"] == "local_ai_repo" and r["event_type"] == "tool_accounting")
+    finally:
+        store.close()
+    assert row["calls"] == 7
+    assert row["failures"] == 1
+    assert row["outcomes"] == {
+        "used": 1, "fallback_used": 1, "failed": 1, "blocked": 1,
+        "in_progress": 1, "outcome_unknown": 2,
+    }
+    from local_ai_hub.mcp_instrumentation import _telemetry_status_projection
+    projected = _telemetry_status_projection({"report": report})
+    projected_row = next(r for r in projected["by_operation"] if r["action"] == "local_ai_repo")
+    assert projected_row["outcomes"] == row["outcomes"]

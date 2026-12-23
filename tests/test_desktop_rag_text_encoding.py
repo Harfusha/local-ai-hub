@@ -120,6 +120,15 @@ def test_splitlines_cached_override_matches_live_unicode_separators():
     assert cached != decoded
 
 
+def test_mixed_cr_and_crlf_normalize_to_cached_source_lines():
+    raw = b"alpha\r\r\nbeta\rgamma\r\n"
+    decoded = decode_rag_text(raw)
+    cached = "\n".join(raw.decode("utf-8", errors="replace").splitlines())
+
+    assert decoded == "alpha\n\nbeta\ngamma\n"
+    assert source_override_matches(raw, decoded, cached)
+
+
 def test_bom_legacy_override_must_be_derived_from_current_raw_bytes():
     raw = codecs.BOM_UTF16_LE + "current text\n".encode("utf-16-le")
     decoded = decode_rag_text(raw)

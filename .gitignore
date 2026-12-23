@@ -50,6 +50,8 @@ backups/
 migration-backups/
 dist/
 build/
+# Locally generated static API coverage reports
+/build/api-coverage/
 *.egg-info/
 *.whl
 .local-ai-hub.zip
@@ -130,3 +132,6 @@ MagicMock/
 
 # Installed native desktop release binaries
 /bin/desktop/
+
+# Installed optional WinApp CLI helper
+/tools/winappcli-package/

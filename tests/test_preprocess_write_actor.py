@@ -60,6 +60,41 @@ def test_preprocess_write_actor_exception_handling(tmp_path: Path) -> None:
         actor.stop()
 
 
+def test_actor_recovers_after_real_sqlite_full_without_replaying_writes(tmp_path: Path) -> None:
+    db_path = tmp_path / "limited.sqlite3"
+    actor = PreprocessWriteActor(db_path)
+    calls = []
+
+    def limit_pages(con):
+        pages = con.execute("PRAGMA page_count").fetchone()[0]
+        assert con.execute(f"PRAGMA max_page_count={pages}").fetchone()[0] == pages
+
+    def exceed_limit(con):
+        calls.append("write")
+        con.execute("UPDATE items SET val='partial' WHERE id=1")
+        con.execute("INSERT INTO items(val) VALUES (zeroblob(131072))")
+
+    actor.start()
+    try:
+        actor.submit(lambda con: con.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, val BLOB)"))
+        actor.submit(lambda con: con.execute("INSERT INTO items(val) VALUES ('original')"))
+        actor.submit(limit_pages)
+        with pytest.raises(sqlite3.OperationalError) as failed:
+            actor.submit(exceed_limit)
+        assert failed.value.sqlite_errorcode == sqlite3.SQLITE_FULL
+        assert actor.is_alive
+        actor.submit(lambda con: con.execute("PRAGMA max_page_count=1024").fetchone())
+        actor.submit(lambda con: con.execute("INSERT INTO items(val) VALUES (zeroblob(131072))"))
+    finally:
+        actor.stop()
+
+    assert calls == ["write"]
+    with closing(sqlite3.connect(db_path)) as con:
+        assert con.execute("SELECT id, length(val) FROM items ORDER BY id").fetchall() == [(1, 8), (2, 131072)]
+        assert con.execute("SELECT val FROM items WHERE id=1").fetchone() == ("original",)
+        assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+
+
 def test_write_queue_saturation_uses_backoff() -> None:
     from local_ai_hub.preprocess import _RetryablePreprocessingError
     from local_ai_hub.preprocess_write_actor import WriteQueueTimeout
@@ -80,6 +115,107 @@ def test_write_queue_saturation_uses_backoff() -> None:
         processor._write_retry(lambda _connection: None)
 
     assert raised.value.retry_after_seconds == 30.0
+
+
+def test_write_queue_capacity_uses_short_backoff_before_enqueue() -> None:
+    from local_ai_hub.preprocess import _RetryablePreprocessingError
+    from local_ai_hub.preprocess_write_actor import WriteQueueSaturated
+
+    class FullActor:
+        is_alive = True
+
+        def is_current_thread(self) -> bool:
+            return False
+
+        def submit(self, *_args, **_kwargs):
+            raise WriteQueueSaturated("write actor admission capacity is full")
+
+    processor = object.__new__(ProjectPreprocessor)
+    processor._write_actor = FullActor()
+
+    with pytest.raises(_RetryablePreprocessingError) as raised:
+        processor._write_retry(lambda _connection: None)
+
+    assert raised.value.retry_after_seconds == 1.0
+    assert raised.value.error_code == "preprocess_write_queue_saturated"
+
+
+def test_write_actor_bounds_background_queue_and_preserves_project_state_reserve(tmp_path: Path) -> None:
+    from local_ai_hub.preprocess_write_actor import WriteQueueSaturated
+
+    actor = PreprocessWriteActor(tmp_path / "bounded-queue.sqlite3", queue_capacity=2, project_state_reserve=1)
+    actor.start()
+    started = threading.Event()
+    release = threading.Event()
+    order: list[str] = []
+
+    def active_write(_con):
+        started.set()
+        release.wait(timeout=2)
+        order.append("active")
+        return "active"
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            active = executor.submit(actor.submit, active_write)
+            assert started.wait(timeout=2)
+            background = executor.submit(actor.submit, lambda _con: order.append("background") or "background")
+            deadline = time.monotonic() + 2
+            while actor._queue.qsize() != 1 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert actor._queue.qsize() == 1
+
+            with pytest.raises(WriteQueueSaturated):
+                actor.submit(lambda _con: order.append("rejected"), priority=1)
+
+            project = executor.submit(actor.submit, lambda _con: order.append("project") or "project", priority=0)
+            deadline = time.monotonic() + 2
+            while actor._queue.qsize() != 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert actor._queue.qsize() == 2
+            release.set()
+
+            assert active.result(timeout=2) == "active"
+            assert project.result(timeout=2) == "project"
+            assert background.result(timeout=2) == "background"
+    finally:
+        release.set()
+        actor.stop(timeout=2)
+
+    assert order == ["active", "project", "background"]
+
+
+def test_write_actor_stop_can_enqueue_sentinel_when_admission_queue_is_full(tmp_path: Path) -> None:
+    actor = PreprocessWriteActor(tmp_path / "bounded-stop.sqlite3", queue_capacity=1, project_state_reserve=0)
+    actor.start()
+    started = threading.Event()
+    release = threading.Event()
+
+    def active_write(_con):
+        started.set()
+        release.wait(timeout=2)
+        return "active"
+
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+            active = executor.submit(actor.submit, active_write)
+            assert started.wait(timeout=2)
+            queued = executor.submit(actor.submit, lambda _con: "queued")
+            deadline = time.monotonic() + 2
+            while actor._queue.qsize() != 1 and time.monotonic() < deadline:
+                time.sleep(0.005)
+            assert actor._queue.qsize() == 1
+
+            actor.stop(timeout=0.01)
+            assert actor.is_alive
+            release.set()
+            assert active.result(timeout=2) == "active"
+            assert queued.result(timeout=2) == "queued"
+            actor._thread.join(timeout=2)
+            assert not actor.is_alive
+    finally:
+        release.set()
+        actor.stop(timeout=2)
 
 
 def test_live_write_queue_timeout_uses_backoff_and_cancels_queued_callback(tmp_path: Path) -> None:
@@ -174,7 +310,9 @@ def test_cancellation_during_failure_delivery_does_not_strand_other_writes(tmp_p
         expected_error = preprocess_write_actor.BatchRolledBackError
     else:
         for index, operation in enumerate(operations):
-            actor._queue.put((1, index, operation))
+            assert actor._background_slots.acquire(blocking=False)
+            assert actor._queue_slots.acquire(blocking=False)
+            actor._queue.put_nowait((1, index, operation))
         actor._fail_queued()
         expected_error = RuntimeError
 

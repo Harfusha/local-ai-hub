@@ -100,7 +100,11 @@ class ModelRouter:
 
     def model_for_role(self, role: str) -> str:
         clean_role = str(role or "").strip().lower()
-        return str(self.models.get(clean_role) or self.models.get("fast_code") or "qwen2.5-coder:3b")
+        for candidate in (clean_role, "fast_code", "general", "heavy_code", "reasoning", "background_code"):
+            model = self.models.get(candidate)
+            if isinstance(model, str) and model.strip() and model == model.strip() and "\x00" not in model:
+                return model
+        return ""
 
     def complexity_score(self, task: str, context: str = "") -> int:
         task_str = str(task or "").replace("\x00", "")
@@ -142,12 +146,12 @@ class ModelRouter:
         # default role; an explicit configured model can still override it.
         heavy = score >= heavy_threshold
         if t_type in {"code", "review"}:
-            model = self.models.get("heavy_code") if heavy else self.models.get("fast_code")
+            model = self.model_for_role("heavy_code" if heavy else "fast_code")
         elif t_type == "reasoning":
-            # Ordinary reasoning uses the complex tier; only heavy reasoning uses the reasoning tier.
-            model = (self.models.get("reasoning") or self.models.get("heavy_code")) if heavy else self.models.get("heavy_code")
+            # Fall back to the configured fast tier when a complex tier is absent.
+            model = self.model_for_role("reasoning" if heavy and self.models.get("reasoning") else "heavy_code")
         else:
-            model = self.models.get("general") or self.models.get("fast_code")
+            model = self.model_for_role("general")
 
         return {
             "task_type": t_type,

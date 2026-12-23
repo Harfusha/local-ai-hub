@@ -44,6 +44,7 @@ pub(super) fn finish_read(
 #[test]
 fn paging_reads_are_not_misclassified_as_mutations_or_dropped() {
     let mut app = Desktop::new();
+        app.installation_open = false;
     app.auto_probe = false;
     for (operation, args) in [
         ("timeline_page", json!({"before":10})),
@@ -88,6 +89,7 @@ fn late_page_or_error_cannot_replace_the_latest_filtered_response() {
         Err("Old page failed".into()),
     ] {
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Requests").unwrap();
         let older = begin_read(
@@ -113,6 +115,7 @@ fn late_page_or_error_cannot_replace_the_latest_filtered_response() {
 #[test]
 fn late_success_cannot_hide_a_newer_read_failure() {
     let mut app = Desktop::new();
+        app.installation_open = false;
     app.auto_probe = false;
     let older = begin_read(
         &mut app,
@@ -147,6 +150,7 @@ fn diagnostic_reads_do_not_reclassify_or_replay_mutations() {
         assert!(request_operation_key(&request(operation, json!({"action":action}))).1);
     }
     let mut app = Desktop::new();
+        app.installation_open = false;
     app.auto_probe = false;
     let write = request(
         "task",

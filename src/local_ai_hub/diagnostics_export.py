@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import re
@@ -9,6 +10,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote_plus
@@ -39,6 +41,33 @@ _SECRET_KEY_PARTS = (
 _URL_CREDENTIALS = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/?#\s]*@")
 _QUERY_PARAMETER_HEAD = re.compile(r"[?&]([^=?&#\s]+)=")
 _QUERY_PARAMETER_BOUNDARY = re.compile(r"[&\s]")
+_PRIVATE_KEY_HEADER = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\r?\n|\\n)")
+_PRIVATE_SOURCE_NAMES = re.compile(
+    r"^(?:\.env|\.netrc|\.local-ai|config\.toml|credentials?|secrets?|private[_-]?key|"
+    r"service[_-]?account|id_(?:rsa|dsa|ecdsa|ed25519))(?:\.|$)", re.IGNORECASE,
+)
+
+
+def _private_source_name(archive_name: str) -> bool:
+    parts = Path(archive_name).parts
+    return (any(part.casefold() in {".ssh", ".aws", "secrets", "credentials"} for part in parts[:-1])
+            or bool(_PRIVATE_SOURCE_NAMES.match(parts[-1])))
+
+
+def _source_contains_private_key(path: Path, *, max_bytes: int, cancelled: Callable[[], bool] | None) -> bool:
+    """Inspect bounded chunks, including headers split across chunk boundaries."""
+    total = 0
+    tail = b""
+    with path.open("rb") as source:
+        while chunk := source.read(_COPY_CHUNK_SIZE):
+            _cancelled(cancelled)
+            total += len(chunk)
+            _check_limits(total, max_source_bytes=max_bytes, category="source data")
+            window = tail + chunk
+            if _PRIVATE_KEY_HEADER.search(window):
+                return True
+            tail = window[-256:]
+    return False
 
 
 class DiagnosticArchive:
@@ -368,8 +397,69 @@ def _sanitize_laya_snapshot(
         connection.close()
 
 
+def _support_laya_telemetry(value: Any) -> dict[str, Any]:
+    """Keep only recognized aggregate fields and bounded scalar values."""
+    from .telemetry import _LAYA_DECISION_OPTIONS, _LAYA_DECISION_STATUSES, _LAYA_REASON_CODES
+
+    fields = {
+        "generated_at", "window_days", "decisions", "runtime", "available", "scope",
+        "records", "counts_by_mode", "counts_by_category", "counts_by_status", "by_mode",
+        "invalid_records", "truncated", "uncalibrated_estimates", "counts_by_category_status",
+        "counts_by_category_scope", "eligible_by_category", "baseline_comparison",
+        "baseline_by_category", "counts_by_reason_code", "abstentions", "errors", "skips",
+        "eligible_decisions", "recorded_decisions", "matched", "diverged", "not_comparable",
+        "comparable", "agreement_rate", "coverage", "rate", "latency_ms", "samples", "mean",
+        "max", "inference_samples", "inference_mean", "queue_wait_samples", "queue_wait_mean",
+        "fallbacks", "used", "not_used", "unknown", "reasons", "backend", "reason", "status",
+        "provider_close_configured", "idle_unload_seconds", "inflight", "loading", "closing",
+        "shutdown", "unload_count", "runtime_verification",
+        "advisory", "request", "task", "success", "abstain", "skipped", "error",
+        *_LAYA_DECISION_OPTIONS, *_LAYA_DECISION_STATUSES, *_LAYA_REASON_CODES,
+    }
+    literals = {
+        "window", "process", "installation", "advisory", "NOT_VERIFIED", "unavailable",
+        "process_identity_not_recorded", "eligible_decision_count_not_recorded",
+        "runtime_latency_not_recorded", "runtime_backend_not_recorded",
+        "fallback_outcome_not_recorded", "laya_window_truncated", "eligible_count_incomplete",
+    }
+
+    def project(item: Any, depth: int) -> Any:
+        if depth > 8:
+            return None
+        if isinstance(item, dict):
+            return {key: project(val, depth + 1) for key, val in item.items()
+                    if isinstance(key, str) and key in fields}
+        if item is None or type(item) in (bool, int):
+            return item
+        if type(item) is float:
+            return item if math.isfinite(item) else None
+        if isinstance(item, str) and item in literals:
+            return item
+        return None
+
+    projected = project(value, 0) if isinstance(value, dict) else {}
+    timestamp = value.get("generated_at") if isinstance(value, dict) else None
+    if "generated_at" in projected and type(timestamp) not in (int, float):
+        projected["generated_at"] = None
+    if isinstance(timestamp, str) and len(timestamp) <= 40:
+        try:
+            parsed = datetime.fromisoformat(timestamp)
+            if parsed.tzinfo is not None:
+                projected["generated_at"] = parsed.isoformat()
+        except ValueError:
+            pass
+    for field in ("decisions", "runtime"):
+        if field in projected and not isinstance(projected[field], dict):
+            del projected[field]
+    return projected
+
+
 def _laya_candidate_metadata(database: Path) -> dict[str, Any]:
     """Return aggregate-only candidate status/category/language counts."""
+    from .laya_decisions import DecisionCategory
+
+    categories = {item.value for item in DecisionCategory}
+    statuses = {"captured", "pending", "reviewed", "verified", "rejected", "ambiguous", "exported"}
     connection = connect_sqlite(database, timeout_seconds=1.0, read_only=True, foreign_keys=False)
     result: dict[str, Any] = {
         "schema_version": 1,
@@ -394,7 +484,9 @@ def _laya_candidate_metadata(database: Path) -> dict[str, Any]:
             for status, count in connection.execute(
                 "SELECT status,COUNT(*) FROM laya_candidates GROUP BY status"
             ):
-                result["candidate_status_counts"][str(status)] = int(count)
+                label = status if status in statuses else "unknown"
+                counts = result["candidate_status_counts"]
+                counts[label] = counts.get(label, 0) + int(count)
         if "candidate_json" not in columns:
             return result
         for (payload,) in connection.execute("SELECT candidate_json FROM laya_candidates"):
@@ -402,9 +494,17 @@ def _laya_candidate_metadata(database: Path) -> dict[str, Any]:
                 candidate = json.loads(payload)
             except (TypeError, ValueError):
                 continue
+            if not isinstance(candidate, dict):
+                continue
             for key, field in (("category_counts", "category"), ("language_counts", "language")):
                 value = candidate.get(field)
                 if isinstance(value, str):
+                    # Corrupt or attacker-controlled labels must never become
+                    # arbitrary text in an aggregate-only support report.
+                    if field == "category":
+                        value = value if value in categories else "unknown"
+                    elif not re.fullmatch(r"[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,2}", value):
+                        value = "unknown"
                     counts = result[key]
                     counts[value] = counts.get(value, 0) + 1
         return result
@@ -423,8 +523,10 @@ def _write_member(
     cancelled: Callable[[], bool] | None,
     source_bytes_written: int = 0,
     max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
+    reject_private_keys: bool = False,
 ) -> int:
     written = 0
+    tail = b""
     with archive.open(name, "w", force_zip64=True) as output:
         if data is not None:
             output.write(data)
@@ -436,6 +538,11 @@ def _write_member(
                     chunk = source.read(_COPY_CHUNK_SIZE)
                     if not chunk:
                         break
+                    if reject_private_keys:
+                        window = tail + chunk
+                        if _PRIVATE_KEY_HEADER.search(window):
+                            raise ValueError("private key appeared during diagnostics source export")
+                        tail = window[-256:]
                     written += len(chunk)
                     _check_limits(source_bytes_written + written, max_source_bytes=max_source_bytes, category="source data")
                     output.write(chunk)
@@ -454,7 +561,6 @@ def create_diagnostics_archive(
     max_archive_bytes: int = DEFAULT_MAX_ARCHIVE_BYTES,
     max_source_bytes: int = DEFAULT_MAX_SOURCE_BYTES,
     telemetry_flush_complete: bool = True,
-    laya_metadata: dict[str, Any] | None = None,
     laya_candidate_payload: bytes | None = None,
     laya_telemetry: dict[str, Any] | None = None,
     temp_dir: Path | str | None = None,
@@ -502,6 +608,7 @@ def create_diagnostics_archive(
         entries: list[dict[str, Any]] = []
         candidate_status_counts: dict[str, int] = {}
         candidate_total_count = 0
+        laya_telemetry = _support_laya_telemetry(laya_telemetry)
         laya_aggregate: dict[str, Any] = {
             "schema_version": 1,
             "exported_at": time.time(),
@@ -592,12 +699,8 @@ def create_diagnostics_archive(
                 },
                 "reason": "explicit_opt_in_required" if laya_candidate_payload is None else None,
             }
-            laya_report = laya_metadata if laya_metadata is not None else laya_aggregate
-            if type(laya_report) is not dict:
-                raise ValueError("Laya metadata report must be an object")
-            # The archive contents are authoritative; caller metadata must not
-            # claim candidate rows were included when the private member was omitted.
-            laya_report = dict(laya_report)
+            # Only the bounded snapshot-derived aggregate may enter this report.
+            laya_report = dict(laya_aggregate)
             laya_report["candidate_text_export"] = laya_aggregate["candidate_text_export"]
             laya_report_bytes = json.dumps(laya_report, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8")
             source_total += len(laya_report_bytes)
@@ -639,15 +742,25 @@ def create_diagnostics_archive(
                           max_archive_bytes=max_archive_bytes, cancelled=cancelled)
             entries.append({"name": config_name, "category": "redacted_effective_config", "status": "included", "bytes": len(config_bytes)})
 
+            private_source_excluded = 0
             for path, archive_name in source_files:
                 _cancelled(cancelled)
                 resolved = path.resolve(strict=True)
                 if not _inside(source_base, resolved):
                     continue
+                if _private_source_name(archive_name):
+                    private_source_excluded += 1
+                    continue
+                remaining = max_source_bytes - source_total
+                _check_limits(resolved.stat().st_size, max_source_bytes=remaining, category="source data")
+                if _source_contains_private_key(resolved, max_bytes=remaining, cancelled=cancelled):
+                    private_source_excluded += 1
+                    continue
                 member_bytes = _write_member(
                     archive, archive_path, archive_name, resolved, None,
                     max_archive_bytes=max_archive_bytes, cancelled=cancelled,
                     source_bytes_written=source_total, max_source_bytes=max_source_bytes,
+                    reject_private_keys=True,
                 )
                 source_total += member_bytes
                 entries.append({"name": archive_name, "category": "hub_source", "status": "included", "bytes": member_bytes})
@@ -665,6 +778,7 @@ def create_diagnostics_archive(
                 "redacted_config": True,
                 "included_files": len(entries),
                 "source_files": sum(item["category"] == "hub_source" for item in entries),
+                "private_source_files_excluded": private_source_excluded,
                 "source_bytes": source_total,
                 "files": entries,
                 "excluded_categories": ["environment secrets", "model weights", "other project source"],

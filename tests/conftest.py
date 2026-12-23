@@ -115,6 +115,16 @@ _ORIGINAL_CONFIG_PRESENT = False
 _ORIGINAL_CONFIG: str | None = None
 _ORIGINAL_GIT_CONFIG_ENV: dict[str, str] = {}
 _ORIGINAL_OFFLINE_ENV: dict[str, str | None] = {}
+_ORIGINAL_HOME_ENV: dict[str, str | None] = {}
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_configure_node(node):
+    """Pass the original live config to xdist workers before isolated homes take over."""
+    if os.environ.get("LOCAL_AI_TEST_LIVE_MCP_HTTP") == "1":
+        home = _ORIGINAL_HOME_ENV.get("USERPROFILE") or _ORIGINAL_HOME_ENV.get("HOME")
+        path = _ORIGINAL_CONFIG or (str(Path(home) / ".local-ai-hub" / "config.toml") if home else None)
+        node.workerinput["local_ai_live_config"] = path
 
 
 def pytest_configure(config):
@@ -123,6 +133,7 @@ def pytest_configure(config):
     global _ORIGINAL_CONFIG_CAPTURED, _ORIGINAL_CONFIG_PRESENT, _ORIGINAL_CONFIG
     global _ORIGINAL_GIT_CONFIG_ENV
     global _ORIGINAL_OFFLINE_ENV
+    global _ORIGINAL_HOME_ENV
     if _ORIGINAL_CONFIG_CAPTURED:
         return
     _ORIGINAL_CONFIG_CAPTURED = True
@@ -164,6 +175,23 @@ def pytest_configure(config):
             "[setup]\ninstall_optional_tools = false\n",
             encoding="utf-8",
         )
+        # A subprocess may deliberately remove LOCAL_AI_CONFIG. Give its
+        # default-home lookup an isolated configuration as well.
+        home = root / "home"
+        home_config = home / ".local-ai-hub" / "config.toml"
+        home_config.parent.mkdir(parents=True)
+        home_config.write_text(config_path.read_text(encoding="utf-8"), encoding="utf-8")
+        _ORIGINAL_HOME_ENV = {key: os.environ.get(key) for key in (
+            "HOME", "USERPROFILE", "TREE_SITTER_LANGUAGE_PACK_CACHE_DIR",
+        )}
+        # Preserve access to already installed parser grammars when HOME changes.
+        cache_base = (os.environ.get("LOCALAPPDATA") if os.name == "nt"
+                      else os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+        if (cache_base and not os.environ.get("TREE_SITTER_LANGUAGE_PACK_CACHE_DIR")
+                and (Path(cache_base) / "tree-sitter-language-pack").is_dir()):
+            os.environ["TREE_SITTER_LANGUAGE_PACK_CACHE_DIR"] = cache_base
+        os.environ["HOME"] = str(home)
+        os.environ["USERPROFILE"] = str(home)
         _TEST_PORT_GUARD = guard
         os.environ["LOCAL_AI_CONFIG"] = str(config_path)
     except BaseException:
@@ -173,13 +201,19 @@ def pytest_configure(config):
 
 def pytest_unconfigure(config):
     """Restore inherited environment; retain isolated config/state as artifacts."""
-    global _TEST_PORT_GUARD, _ORIGINAL_CONFIG_CAPTURED, _ORIGINAL_GIT_CONFIG_ENV, _ORIGINAL_OFFLINE_ENV
+    global _TEST_PORT_GUARD, _ORIGINAL_CONFIG_CAPTURED, _ORIGINAL_GIT_CONFIG_ENV, _ORIGINAL_OFFLINE_ENV, _ORIGINAL_HOME_ENV
     if not _ORIGINAL_CONFIG_CAPTURED:
         return
     if _ORIGINAL_CONFIG_PRESENT:
         os.environ["LOCAL_AI_CONFIG"] = _ORIGINAL_CONFIG or ""
     else:
         os.environ.pop("LOCAL_AI_CONFIG", None)
+    for key, value in _ORIGINAL_HOME_ENV.items():
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
+    _ORIGINAL_HOME_ENV = {}
     if _TEST_PORT_GUARD is not None:
         _TEST_PORT_GUARD.close()
         _TEST_PORT_GUARD = None

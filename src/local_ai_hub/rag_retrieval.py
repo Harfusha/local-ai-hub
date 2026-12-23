@@ -26,6 +26,7 @@ from .rag_constants import (
     _MAX_RERANK_CANDIDATES,
 )
 from .rag_search_helpers import _search_limit_reached
+from .rag_outcomes import unconfirmed_embedding_result
 from .search_modes import search_execution_stopped
 from .sqlite_support import connect_sqlite, write_transaction
 
@@ -33,6 +34,22 @@ from .sqlite_support import connect_sqlite, write_transaction
 RAGStore = None
 
 _MAX_QUALIFIED_DOCUMENT_ROUTE_PAIRS = 4096
+
+
+def _embedding_failure_fields(result: Any) -> dict[str, Any]:
+    """Project bounded failure metadata without exposing provider exception text."""
+    value = result if isinstance(result, dict) else {}
+    code = value.get("error_code")
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", code):
+        code = "embedding_request_failed"
+    fields: dict[str, Any] = {"embedding_error_code": code}
+    retryable = value.get("retryable")
+    if type(retryable) is bool:
+        fields["embedding_retryable"] = retryable
+    failure_kind = value.get("failure_kind")
+    if isinstance(failure_kind, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", failure_kind):
+        fields["embedding_failure_kind"] = failure_kind
+    return fields
 
 
 class RAGRetrievalMixin:
@@ -113,6 +130,7 @@ class RAGRetrievalMixin:
                     "backend": query_route.get("backend"),
                     "device": query_route.get("device"),
                     "model_digest": query_route.get("model_digest"),
+                    "model_revision": query_route.get("model_revision"),
                 }
                 route_cache[language] = (route, stable_hash(route))
             elif language not in route_cache:
@@ -325,19 +343,26 @@ class RAGRetrievalMixin:
         def visible(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
             return [item for item in candidates if "*" not in uncertain_paths and str(item.get("path", "")) not in uncertain_paths]
 
-        def deadline_result(fallbacks: list[str] | None = None) -> dict[str, Any]:
+        def deadline_result(stage: str) -> dict[str, Any]:
+            cancelled = cancel_event is not None and cancel_event.is_set()
+            code = "cancelled" if cancelled else "deadline_exceeded"
             return {
-                "success": True, "workspace": workspace, "results": [],
-                "degraded": True, "fallback": "deadline_exceeded",
-                "fallbacks": fallbacks or ["deadline_exceeded"], "reason": "search deadline was exceeded",
+                "success": False, "workspace": workspace, "results": [],
+                "cancelled": cancelled, "timed_out": not cancelled, "fully_indexed": False,
+                "degraded": True, "fallback": code, "error_code": code, "fallbacks": [code],
+                "reason": "search was cancelled" if cancelled else "search deadline was exceeded",
+                "component_status": {"stopped_at": stage},
             }
 
         remaining = deadline - time.perf_counter() if deadline is not None else None
         if (remaining is not None and remaining <= 0) or (cancel_event is not None and cancel_event.is_set()):
-            return deadline_result()
+            return deadline_result("preflight")
 
         if lexical_only:
-            query_result = {"success": False, "error": "embedding_disabled"}
+            query_result = {"success": False, "error_code": "embedding_disabled", "retryable": False}
+        elif query_route is None and self._embedding_route_disabled():
+            # No configured route means no model dispatch, including on cold start.
+            query_result = {"success": False, "error_code": "embedding_route_unavailable", "retryable": False}
         else:
             try:
                 embed_options: dict[str, Any] = {}
@@ -353,38 +378,47 @@ class RAGRetrievalMixin:
                     priority=priority, query=True, **embed_options, **operation_options,
                 )
             except Exception as exc:
-                query_result = {"success": False, "error": str(exc)}
+                reason = getattr(exc, "reason", None)
+                if not isinstance(reason, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,64}", reason):
+                    reason = "embedding_request_failed"
+                query_result = {
+                    "success": False,
+                    "error_code": reason,
+                    "failure_kind": type(exc).__name__,
+                    **({"retryable": exc.retryable} if type(getattr(exc, "retryable", None)) is bool else {}),
+                }
+            unconfirmed = unconfirmed_embedding_result(query_result)
+            if unconfirmed is not None:
+                query_result = unconfirmed
             if search_execution_stopped(query_result):
                 return {**query_result, "success": False, "workspace": workspace, "results": []}
             if _search_limit_reached(deadline, cancel_event):
-                return deadline_result()
+                return deadline_result("embedding")
         if query_result.get("success") and query_route is None:
             query_route = self._observed_query_embedding_route(query_result)
             if query_route is None:
                 query_result = {
                     **query_result, "success": False,
                     "error_code": "query_embedding_identity_unavailable",
-                    "error": "query embedding did not report a pinned model, backend, device, and digest",
                 }
                 query_result.pop("embeddings", None)
         if query_result.get("success"):
-            route_mismatch = False
-            if query_route is not None:
-                for key in ("model", "backend", "device", "model_digest", "model_revision"):
-                    expected = query_route.get(key)
-                    if expected is None or expected == "" or expected == "auto":
-                        continue
-                    observed = query_result.get(key)
-                    if observed is not None and observed != expected:
-                        route_mismatch = True
-                        break
+            # Compare the actual query encoder using the same identity rules
+            # as document indexing. Missing pinned identity cannot establish
+            # that these vectors share an embedding space.
+            route_mismatch = (
+                query_route is not None
+                and not self._embedding_route_matches(query_route, query_result)
+            )
             if route_mismatch:
                 query_result = {
                     **query_result,
                     "success": False,
+                    "error_code": "query_embedding_identity_mismatch",
                     "error": "query_embedding_identity_mismatch",
                 }
         qualified_document_routes: tuple[tuple[str, str], ...] = ()
+        document_route_mismatch = False
         if query_result.get("success") and query_route is not None:
             try:
                 qualified_document_routes, _route_evidence, has_indexed_routes = (
@@ -393,15 +427,12 @@ class RAGRetrievalMixin:
                     )
                 )
             except TimeoutError:
-                return deadline_result()
+                return deadline_result("document_routes")
             if has_indexed_routes and not qualified_document_routes:
-                return {
-                    "success": True, "workspace": workspace, "results": [],
-                    "degraded": True,
-                    "fallback": "document_embedding_identity_mismatch",
-                    "reindex_required": True,
-                    "reason": "no indexed document route matches the configured query embedding space",
-                }
+                # Never compare incompatible vectors. Ordinary searches can
+                # still use the independently maintained lexical index.
+                document_route_mismatch = True
+                query_result = {"success": False, "error_code": "document_embedding_identity_mismatch"}
         if query_result.get("success"):
             embeddings = query_result.get("embeddings")
             try:
@@ -418,22 +449,30 @@ class RAGRetrievalMixin:
             except (IndexError, KeyError, TypeError, ValueError, OverflowError):
                 valid_query_vector = False
             if not valid_query_vector:
-                query_result = {**query_result, "success": False, "error": "invalid_query_embedding"}
+                query_result = {
+                    **query_result, "success": False,
+                    "error_code": "invalid_query_embedding",
+                }
         if not query_result.get("success"):
+            failure_fields = _embedding_failure_fields(query_result)
+            failure_code = failure_fields["embedding_error_code"]
             if semantic_only:
                 return {"success": True, "workspace": workspace, "results": [], "degraded": True,
                         "fallback": (
                             "embedding_identity_unavailable"
-                            if query_result.get("error_code") == "query_embedding_identity_unavailable"
+                            if failure_code == "query_embedding_identity_unavailable"
+                            else "document_embedding_identity_mismatch" if document_route_mismatch
                             else "embedding_backend"
-                        ), "reason": str(query_result.get("error", "embedder_unavailable"))}
+                        ), "reason": failure_code,
+                        **({"reindex_required": True} if document_route_mismatch else {}), **failure_fields}
             lexical_backend = "fts5"
             fts_raw = self._search_fts_candidates(
                 query, workspace, max(16, top_k * 2), scope_path,
                 excluded_paths=uncertain_paths,
+                deadline=deadline, cancel_event=cancel_event,
             )
             if _search_limit_reached(deadline, cancel_event):
-                return deadline_result()
+                return deadline_result("fts5")
             fts_result = (
                 fts_raw if isinstance(fts_raw, dict)
                 else {"status": "MATCHES_FOUND" if fts_raw else "MATCHES_EMPTY", "candidates": fts_raw}
@@ -448,7 +487,7 @@ class RAGRetrievalMixin:
                         excluded_paths=uncertain_paths, deadline=deadline, cancel_event=cancel_event,
                     ))
                 except TimeoutError:
-                    return deadline_result()
+                    return deadline_result("token_overlap")
                 fallback_used = True
             results = [
                 {
@@ -460,6 +499,19 @@ class RAGRetrievalMixin:
                 }
                 for c in candidates[:top_k]
             ]
+            if lexical_only:
+                return {
+                    "success": True,
+                    "workspace": workspace,
+                    "results": results,
+                    "retrieval_mode": "lexical",
+                    "lexical_backend": lexical_backend,
+                    "degraded": bool(uncertain_paths),
+                    "fully_indexed": not bool(uncertain_paths),
+                    **({"fallback": "source_read_uncertain"} if uncertain_paths else {}),
+                    "component_status": {"fts": fts_result["status"]},
+                    "fallback_used": fallback_used,
+                }
             return {
                 "success": True,
                 "workspace": workspace,
@@ -473,7 +525,9 @@ class RAGRetrievalMixin:
                     "lexical_fallback": "FALLBACK_USED" if fallback_used else "not_used",
                 },
                 "fallback_used": fallback_used,
-                "reason": str(query_result.get("error", "embedder_unavailable")),
+                "reason": failure_code,
+                **({"reindex_required": True} if document_route_mismatch else {}),
+                **failure_fields,
             }
         query_vec = query_result["embeddings"][0]
         embedding_space = self._embedding_space_id(query_result)
@@ -572,21 +626,18 @@ class RAGRetrievalMixin:
                     centroid_active = True
             last_path: str | None = None
             last_chunk_no: int | None = None
-            route_sql = "0"
             if _search_limit_reached(deadline, cancel_event):
-                fallbacks.append("deadline_exceeded")
-            else:
-                try:
-                    route_sql = self._document_route_sql(
-                        con, "f", qualified_document_routes,
-                        deadline=deadline, cancel_event=cancel_event,
-                    )
-                except TimeoutError:
-                    return deadline_result()
+                return deadline_result("vector_setup")
+            try:
+                route_sql = self._document_route_sql(
+                    con, "f", qualified_document_routes,
+                    deadline=deadline, cancel_event=cancel_event,
+                )
+            except TimeoutError:
+                return deadline_result("document_routes")
             while True:
                 if _search_limit_reached(deadline, cancel_event):
-                    fallbacks.append("deadline_exceeded")
-                    break
+                    return deadline_result("vector_scan")
                 predicates = ["workspace=?", "embedding_space=?", "embedding_space<>''"]
                 params: list[Any] = [workspace, embedding_space]
                 predicates.append(
@@ -605,8 +656,10 @@ class RAGRetrievalMixin:
                     predicates.append("(path=? OR path LIKE ? || '/%')")
                     params.extend((norm_scope, norm_scope))
                 if last_path is not None:
-                    predicates.append("(path>? OR (path=? AND chunk_no>?))")
-                    params.extend((last_path, last_path, last_chunk_no))
+                    # Seek into the composite index. The expanded OR scans
+                    # all preceding chunks again on each page in SQLite.
+                    predicates.append("(path, chunk_no) > (?, ?)")
+                    params.extend((last_path, last_chunk_no))
                 cursor = con.execute(
                     "SELECT chunks.path, chunks.chunk_no, chunks.embedding, chunks.content_hash FROM chunks AS chunks WHERE "
                     + " AND ".join(predicates)
@@ -617,6 +670,8 @@ class RAGRetrievalMixin:
                     batch = cursor.fetchmany(batch_size)
                 finally:
                     cursor.close()
+                if _search_limit_reached(deadline, cancel_event):
+                    return deadline_result("vector_scan")
                 if not batch:
                     break
                 rows_seen += len(batch)
@@ -682,10 +737,9 @@ class RAGRetrievalMixin:
                             score = 0.0
                         offer(row, score)
             has_stale_embedding_rows = self._workspace_has_stale_vectors(con, workspace, embedding_space)
-            can_repair_metadata = (
-                embedding_space_resolved and rows_seen > 0 and not has_stale_embedding_rows
-                and "deadline_exceeded" not in fallbacks
-            )
+            if _search_limit_reached(deadline, cancel_event):
+                return deadline_result("vector_metadata")
+            can_repair_metadata = embedding_space_resolved and rows_seen > 0 and not has_stale_embedding_rows
             if can_repair_metadata:
                 try:
                     stored_embedding_space = self._stored_workspace_embedding_space(con, workspace)
@@ -710,17 +764,16 @@ class RAGRetrievalMixin:
             fallbacks.append("embedding_space_rebuild_pending")
 
         if rows_seen == 0:
-            if "deadline_exceeded" in fallbacks:
-                return deadline_result(fallbacks)
             fallback_label = "source_read_uncertain" if uncertain_paths else ("embedding_space_mismatch" if has_stale_embedding_rows else None)
             if not semantic_only:
                 lexical_backend = "fts5"
                 fts_raw = self._search_fts_candidates(
                     query, workspace, max(16, top_k * 2), scope_path,
                     excluded_paths=uncertain_paths,
+                    deadline=deadline, cancel_event=cancel_event,
                 )
                 if _search_limit_reached(deadline, cancel_event):
-                    return deadline_result()
+                    return deadline_result("fts5")
                 fts_result = (
                     fts_raw if isinstance(fts_raw, dict)
                     else {"status": "MATCHES_FOUND" if fts_raw else "MATCHES_EMPTY", "candidates": fts_raw}
@@ -735,7 +788,7 @@ class RAGRetrievalMixin:
                             excluded_paths=uncertain_paths, deadline=deadline, cancel_event=cancel_event,
                         ))
                     except TimeoutError:
-                        return deadline_result()
+                        return deadline_result("token_overlap")
                     fallback_used = True
                 if candidates:
                     results = [
@@ -857,10 +910,11 @@ class RAGRetrievalMixin:
 
         reranked = False
         reranker_failed = False
+        reranker_status = "NOT_REQUESTED" if not use_reranker else "NO_CANDIDATES"
         heuristic_fallback = False
         if use_reranker and candidates:
             if _search_limit_reached(deadline, cancel_event):
-                fallbacks.append("reranker_deadline_skipped")
+                return deadline_result("candidate_selection")
             elif self.config.get("features", {}).get("reranker", True) and hasattr(self, "reranker") and self.reranker:
                 reranker_device = str(
                     getattr(self.reranker, "active_device", None)
@@ -877,8 +931,26 @@ class RAGRetrievalMixin:
                         if cancel_event is not None:
                             rerank_options["cancel_event"] = cancel_event
                         if deadline is not None:
-                            rerank_options["deadline"] = deadline
+                            # Leave time to return the completed retrieval if
+                            # the optional cross-encoder exhausts its budget.
+                            remaining = max(0.0, deadline - time.perf_counter())
+                            rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
                         rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
+                        if any(rr.get(flag) is True for flag in (
+                            "outcome_unknown", "cleanup_unconfirmed", "in_progress",
+                        )):
+                            # The worker may still own a GPU lease. Do not mask
+                            # an unsettled operation with a successful fallback.
+                            return {
+                                "success": False, "terminal": False, "retryable": False,
+                                "outcome_unknown": True, "results": [], "reranked": False,
+                                "error": "reranker completion is unconfirmed",
+                                "error_code": "reranker_outcome_unknown",
+                                **{key: rr[key] for key in (
+                                    "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled",
+                                    "operation_not_started", "request_not_sent",
+                                ) if type(rr.get(key)) is bool},
+                            }
                         if cancel_event is not None and cancel_event.is_set():
                             return {
                                 "success": False, "cancelled": True, "terminal": True,
@@ -899,11 +971,21 @@ class RAGRetrievalMixin:
                                 ordered.append(base)
                             candidates = ordered
                             reranked = True
+                            reranker_status = "OK"
                         else:
                             reranker_failed = True
-                    except Exception:
+                            code = rr.get("error_code")
+                            reranker_status = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,80}", code) else "BACKEND_UNAVAILABLE"
+                    except Exception as exc:
                         reranker_failed = True
+                        reranker_status = "EXCEPTION_" + type(exc).__name__
+                else:
+                    reranker_status = "DEVICE_UNAVAILABLE"
+            else:
+                reranker_status = "DISABLED"
 
+            if _search_limit_reached(deadline, cancel_event):
+                return deadline_result("reranker")
             if not reranked:
                 q_terms = [t.lower() for t in re.findall(r"\w+", query) if len(t) > 1]
                 if q_terms:
@@ -978,6 +1060,8 @@ class RAGRetrievalMixin:
         except Exception:
             pass
 
+        if _search_limit_reached(deadline, cancel_event):
+            return deadline_result("result_assembly")
         return {
             "success": True,
             "workspace": workspace,
@@ -988,6 +1072,7 @@ class RAGRetrievalMixin:
             "component_status": {
                 "fts": fts_result["status"],
                 "lexical_fallback": "FALLBACK_USED" if fts_failed else "not_used",
+                "reranker": reranker_status,
             },
             "fallback_used": fts_failed,
             "reindex_required": has_stale_embedding_rows,

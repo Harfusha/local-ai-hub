@@ -41,6 +41,14 @@ pub(super) struct Failure {
 }
 
 impl Failure {
+    pub(super) fn has_label(&self, label: &str) -> bool {
+        self.label == label
+    }
+
+    pub(super) fn detail(&self) -> &str {
+        &self.detail
+    }
+
     pub(super) fn new(label: &str, error: &str) -> Self {
         let safe = |text: &str, limit| {
             let value = inspector::sanitized_record(&json!(text));
@@ -97,6 +105,42 @@ impl Failure {
 
     pub(super) fn detailed_telemetry_disabled(&self) -> bool {
         self.detailed_telemetry_disabled && !self.unknown
+    }
+
+    fn recovery_view(&self, current: &str) -> Option<&'static str> {
+        if self.unknown || self.access_denied() || self.label != current
+            || crate::navigation::view_destination(current).is_none()
+        {
+            return None;
+        }
+        if self.detail.trim().eq_ignore_ascii_case("internal server error") {
+            return (current != "Service health").then_some("Service health");
+        }
+        let detail = self.detail.to_ascii_lowercase();
+        if detail.contains("timed out") || detail.contains("timeout") {
+            return match current {
+                "Tasks" => Some("Run history"),
+                "Runtime health" => None,
+                _ => Some("Runtime health"),
+            };
+        }
+        None
+    }
+
+    pub(super) fn recovery_link(
+        &self,
+        ui: &mut egui::Ui,
+        current: &str,
+        locale: crate::settings::Locale,
+        enabled: bool,
+    ) -> Option<(usize, usize)> {
+        let target = self.recovery_view(current)?;
+        let label = crate::navigation::localized_view_label(locale, target);
+        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            crate::navigation::view_destination(target)
+        } else {
+            None
+        }
     }
 
     pub(super) fn selected_project_unavailable_for(&self, root: &str) -> bool {
@@ -203,8 +247,14 @@ impl Failure {
             "This plan changed. Read the latest version, reapply your edits, then save again."
         } else if self.access_denied() {
             "The Hub denied this request. Check the selected project and your permissions before trying again."
+        } else if self.detail.trim().eq_ignore_ascii_case("internal server error") {
+            "The Hub encountered an internal error. Open Service logs in Diagnostics and check the latest errors for this request."
         } else if self.detail.starts_with("Hub is not reachable") {
             "Local AI Hub isn't responding."
+        } else if self.recovery_view(&self.label) == Some("Run history") {
+            "The current task list timed out. Run history shows recorded attempts and may be out of date."
+        } else if self.recovery_view(&self.label) == Some("Runtime health") {
+            "The Hub did not respond in time. Check the queue and running jobs."
         } else if self.selected_project_unavailable {
             "The requested project path could not be found."
         } else if self
@@ -314,6 +364,20 @@ impl Failure {
 mod tests {
     use super::*;
 
+    #[test]
+    fn recovery_links_are_scoped_to_failed_reads() {
+        let failure = Failure::new("Tasks", "Read timed out");
+        assert_eq!(failure.recovery_view("Tasks"), Some("Run history"));
+        assert_eq!(failure.recovery_view("Commands"), None);
+        assert_eq!(Failure::new("Projects", "timeout").recovery_view("Projects"), Some("Runtime health"));
+        assert_eq!(Failure::new("Projects", "internal server error").recovery_view("Projects"), Some("Service health"));
+        for reason in ["access_denied: timeout", "timeout; outcome unknown"] {
+            assert_eq!(Failure::new("Tasks", reason).recovery_view("Tasks"), None);
+        }
+        assert_eq!(Failure::new("Save", "timeout").recovery_view("Tasks"), None);
+        assert_eq!(Failure::new("Runtime health", "timeout").recovery_view("Runtime health"), None);
+    }
+
     fn compact_input(events: Vec<egui::Event>) -> egui::RawInput {
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -327,6 +391,7 @@ mod tests {
 
     fn home() -> Desktop {
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.auto_probe = false;
         app.repo = "/workspace/project".into();
         app.scope_id = 10;

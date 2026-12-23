@@ -19,7 +19,8 @@ def test_disabled_ollama_is_not_enabled_by_autostart(auto_start):
                            "llama_cpp": {"mode": "off"}})
     assert features.ollama is False
     assert features.tasks is False
-    assert features.work_orchestrator is False
+    assert features.bounded_work_enabled is False
+    assert not {"submit", "continue"} & set(features.supported_work_actions())
 
 
 @pytest.mark.parametrize("enabled", [None, 1, "true"])

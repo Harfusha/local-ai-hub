@@ -21,7 +21,7 @@ from .command_transactions import (
     RollbackFileSnapshot,
     RollbackSnapshot,
 )
-from .process_utils import hidden_run_kwargs
+from .process_utils import hidden_run_kwargs, run_hidden
 from .work_fencing import WorkAttemptFence
 
 class CommandTransactionJournalMixin:
@@ -379,17 +379,20 @@ class CommandTransactionJournalMixin:
         if not executable:
             return False, "docker executable not found for private command transaction"
         try:
-            probe = subprocess.run(
+            probe = run_hidden(
                 [executable, "info", "--format", "{{.ServerVersion}}"],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=8,
+                max_output_bytes=8_000,
                 **hidden_run_kwargs(),
             )
         except (OSError, subprocess.SubprocessError) as exc:
             return False, f"Docker engine unavailable for private command transaction: {str(exc)[:240]}"
-        if probe.returncode != 0 or not probe.stdout.strip():
+        if (probe.returncode != 0 or not probe.stdout.strip()
+                or getattr(probe, "stdout_truncated", False)
+                or getattr(probe, "stderr_truncated", False)):
             detail = (probe.stderr or probe.stdout or "Docker engine unavailable").strip()[:240]
             return False, f"Docker engine unavailable for private command transaction: {detail}"
         return True, ""
@@ -454,32 +457,44 @@ class CommandTransactionJournalMixin:
             return False
         name = f"local-ai-{transaction_id}"
         try:
-            probe = subprocess.run(
+            probe = run_hidden(
                 [executable, "info", "--format", "{{.ServerVersion}}"],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=8,
+                max_output_bytes=8_000,
                 **hidden_run_kwargs(),
             )
-            if probe.returncode != 0 or not probe.stdout.strip():
+            if (probe.returncode != 0 or not probe.stdout.strip()
+                    or getattr(probe, "stdout_truncated", False)
+                    or getattr(probe, "stderr_truncated", False)):
                 return False
-            subprocess.run(
+            removed = run_hidden(
                 [executable, "rm", "--force", name],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=20,
+                max_output_bytes=8_000,
                 **hidden_run_kwargs(),
             )
-            remaining = subprocess.run(
-                [executable, "inspect", name],
+            if removed.returncode != 0:
+                return False
+            remaining = run_hidden(
+                [executable, "ps", "--all", "--no-trunc", "--filter", f"name=^/{name}$", "--format", "{{.ID}}"],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=8,
+                max_output_bytes=8_000,
                 **hidden_run_kwargs(),
             )
-            return remaining.returncode != 0
+            return (
+                remaining.returncode == 0
+                and not getattr(remaining, "stdout_truncated", False)
+                and not getattr(remaining, "stderr_truncated", False)
+                and not remaining.stdout.strip()
+            )
         except (OSError, subprocess.SubprocessError):
             return False

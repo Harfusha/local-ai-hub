@@ -1,6 +1,12 @@
 use crate::settings::Locale;
 
 const CATALOG: &[(&str, &str)] = &[
+    ("The current task list timed out. Run history shows recorded attempts and may be out of date.", "Načtení úloh překročilo časový limit. Historie běhů obsahuje zaznamenané pokusy a nemusí být aktuální."),
+    ("The Hub did not respond in time. Check the queue and running jobs.", "Hub neodpověděl včas. Zkontrolujte frontu a běžící úlohy."),
+    (
+        "The Hub encountered an internal error. Open Service logs in Diagnostics and check the latest errors for this request.",
+        "V Hubu došlo k vnitřní chybě. V Diagnostice otevřete Protokoly služby a zkontrolujte poslední chyby tohoto požadavku.",
+    ),
     ("Outcome needs checking", "Je třeba ověřit výsledek"),
     ("Request failed", "Požadavek selhal"),
     ("Plan changed", "Plán se změnil"),

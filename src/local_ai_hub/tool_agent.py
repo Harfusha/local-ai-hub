@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from .monotonic_deadline import current_deadline
-from .scheduler import SchedulerCancelledError
+from .scheduler import QueueFullError, SchedulerCancelledError
 from .execution_admission import generation_boundary, measured_usage, model_input_tokens, request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
 
@@ -15,11 +15,25 @@ import time
 from typing import Any, Callable
 
 from .cache import stable_hash
-from .model_policy import ModelExecutionPolicy
+from .model_policy import ModelExecutionPolicy, resource_device_for_model
 from .ollama_subagents import OllamaSubagentCatalog, OllamaSubagentProfile
 from .prompt_contracts import build_prompt
 from .telemetry_attempts import inference_attempt_callback
 from .trace_context import observer
+
+
+def tool_format_unavailable(result: Any) -> bool:
+    """Identify a rejected tool format without treating every tool error as one."""
+    if not isinstance(result, dict):
+        return False
+    if result.get("error_code") in {"tool_format_unsupported", "tool_calling_unsupported"}:
+        return True
+    error = str(result.get("error") or "").casefold()
+    return any(marker in error for marker in (
+        "tool format unsupported", "does not support tools", "does not support tool calling",
+        "does not support tool calls", "tools are not supported", "local tooling disabled",
+        "model returned no tool call",
+    ))
 
 
 def _safe_int(val: Any, default: int = 0, min_val: int | None = None, max_val: int | None = None) -> int:
@@ -262,6 +276,23 @@ class ToolAwareLocalAgent:
                    success=isinstance(response, dict) and not result.get("error") and result.get("done_reason") != "length")
         except Exception:
             pass
+        input_tokens = measured_usage(result, "prompt_eval_count")
+        output_tokens = measured_usage(result, "eval_count")
+        if (input_tokens is None or output_tokens is None or output_tokens <= 0
+                or result.get("done") is not True or result.get("error")
+                or any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed",
+                                                   "in_progress", "_lah_partial_response"))):
+            return
+        record_usage = getattr(telemetry, "record", None)
+        if callable(record_usage):
+            try:
+                # The direct tool loop uses the raw model transport. Its
+                # attempt event does not account for reported token usage.
+                record_usage(event_type="inference", action=f"tool-agent:{role}", model=model,
+                             input_tokens=input_tokens, output_tokens=output_tokens,
+                             success=result.get("done_reason") != "length")
+            except Exception:
+                pass
 
     @staticmethod
     def _validated_call(call: Any, tools: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
@@ -454,14 +485,57 @@ class ToolAwareLocalAgent:
             text = text.strip("`")
             if text.lower().startswith("json"):
                 text = text[4:].lstrip()
+        def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            value = dict(pairs)
+            if len(value) != len(pairs):
+                raise ValueError("duplicate JSON key")
+            return value
+
+        def reject_constant(_value: str) -> Any:
+            raise ValueError("non-finite JSON number")
+
         try:
-            value = json.loads(text)
+            value = json.loads(text, object_pairs_hook=unique_object, parse_constant=reject_constant)
             if isinstance(value, dict):
                 value.setdefault("role", role)
                 return value
         except Exception:
             return None
         return None
+
+    @classmethod
+    def _invalid_json_answer(cls, content: str, role: str, model: str) -> dict[str, Any] | None:
+        """Reject malformed declared JSON before it enters the stage cache."""
+        text = content.strip()
+        fenced = text.startswith("```")
+        body = text[3:].lstrip() if fenced else text
+        declared_json = fenced and body[:4].lower() == "json" and (len(body) == 4 or body[4].isspace())
+        if not (declared_json or body.startswith("{")):
+            return None
+        structured = cls._parse_structured(text, role) if not fenced or text.endswith("```") else None
+        code = "model_output_invalid_json"
+        if structured is not None:
+            role_name = "worker" if role == "worker-refine" else role
+            summary = isinstance(structured.get("summary"), str) and bool(structured["summary"].strip())
+            lists = ("actions", "hypotheses", "candidate_files", "missing_evidence", "evidence_ids")
+            valid_lists = all(key not in structured or isinstance(structured[key], list) for key in lists)
+            valid_summary = "summary" not in structured or isinstance(structured["summary"], str)
+            confidence = structured.get("confidence", 0)
+            valid_confidence = type(confidence) in (int, float) and 0 <= confidence <= 1 and math.isfinite(confidence)
+            role_ok = structured.get("role") in (role, role_name)
+            shape_ok = (
+                (role_name == "worker" and (summary or bool(structured.get("actions"))))
+                or (role_name == "critic" and summary)
+                or (role_name == "explorer" and (summary or any(key in structured for key in lists[1:])))
+            )
+            if role_name not in {"worker", "critic", "explorer"} or (
+                role_ok and valid_lists and valid_summary and valid_confidence and shape_ok
+            ):
+                return None
+            code = "model_output_invalid_shape"
+        return {"success": False, "model": model, "error": "Local model returned invalid structured output",
+                "error_code": code, "output_invalid": True,
+                "terminal": True, "retryable": False, "_cacheable": False}
 
     @request_budgeted
     def run(
@@ -515,7 +589,8 @@ class ToolAwareLocalAgent:
                 except BudgetExceededError as error:
                     return error.result()
             with generation_boundary(self.config, f"pipeline:{role}",
-                                     {"preference": preference, "recipe_version": "bounded-tool-loop-v1"}):
+                                     {"preference": preference, "recipe_version": "bounded-tool-loop-v1",
+                                      "model": model, "model_override": True, "local_only": True}):
                 runtime = self.services.runtime
                 attempt_callback = inference_attempt_callback(
                     runtime, getattr(self.services, "telemetry", None),
@@ -548,11 +623,16 @@ class ToolAwareLocalAgent:
             return result
 
         def uncertain_result(response: Any) -> dict[str, Any] | None:
+            if stopped():
+                return cancelled()
             if isinstance(response, dict) and any(
                 response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
             ):
                 terminal = not response.get("in_progress") and response.get("terminal") is not False
                 return {**response, "success": False, "model": model, "terminal": terminal,
+                        "retryable": False, "_cacheable": False}
+            if isinstance(response, dict) and (response.get("cancelled") is True or response.get("preempted") is True):
+                return {**response, "success": False, "model": model, "terminal": True,
                         "retryable": False, "_cacheable": False}
             return None
 
@@ -608,7 +688,6 @@ class ToolAwareLocalAgent:
             context_revision = self.preprocessor.context_revision(root)
         except Exception:
             context_revision = "cold"
-        tool_capability = (self._tool_capability(self.services.runtime, model) if tool_capability_observation is ... else tool_capability_observation)
         if stopped():
             return cancelled()
         def compute() -> dict[str, Any]:
@@ -681,6 +760,14 @@ class ToolAwareLocalAgent:
             direct = bool(det_boot.get("direct_answer") and float(det_boot.get("confidence", 0.0) or 0.0) >= direct_threshold)
             messages: list[dict[str, Any]] = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             tools = [] if direct else selected_tools
+            # Cached and direct-synthesis answers do not need tool metadata.
+            tool_capability = (
+                self._tool_capability(self.services.runtime, model)
+                if tools and tool_capability_observation is ... else
+                tool_capability_observation if tools else None
+            )
+            # Missing metadata is not evidence that the backend cannot accept
+            # tools. Let the actual request decide; only skip known non-tools.
             tool_fallback = bool(tools and tool_capability is False)
             if tool_fallback:
                 tools = []
@@ -724,10 +811,11 @@ class ToolAwareLocalAgent:
                     output_tokens=int(max_tokens), preserve_explicit_think=False,
                     context_budget_factor=self.services._battery_context_budget_factor(),
                     vram_free_mb=self.services._available_vram_mb(),
+                    resource_device=resource_device_for_model(self.services.runtime, model),
                 )
                 trace_observer = observer()
                 response = request_model(request_payload, trace_observer)
-                if response.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified"}:
+                if response.get("error_code") in {"execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing"}:
                     return response
                 self._record_model_response(role, model, response)
                 interrupted = uncertain_result(response)
@@ -740,12 +828,15 @@ class ToolAwareLocalAgent:
                     error = str(response.get("error") or "model output repetition loop detected")
                     loop_detected = bool(response.get("_lah_repetition_loop_detected"))
                     return {
+                        **{key: response[key] for key in (
+                            "error_code", "terminal", "retryable", "operation_not_started", "admission", "timed_out",
+                        ) if key in response},
                         "success": False,
-                        "unsupported": "tool" in error.lower(),
+                        "unsupported": tool_format_unavailable(response),
                         "error": error,
                         "model": model,
-                        "terminal": loop_detected,
-                        "retryable": not loop_detected,
+                        "terminal": response.get("terminal", loop_detected),
+                        "retryable": response.get("retryable", not loop_detected),
                         "repetition_loop_detected": loop_detected,
                     }
                 if response.get("done_reason") == "length":
@@ -762,6 +853,8 @@ class ToolAwareLocalAgent:
                     content = str(message.get("content", "")).strip()
                     if not content:
                         return {"success": False, "error": "empty model response", "model": model}
+                    if invalid := self._invalid_json_answer(content, role, model):
+                        return invalid
                     return {
                         "success": True, "model": model, "text": content, "structured": self._parse_structured(content, role),
                         "tool_agent": {"role": role, "steps": step + 1, "tool_calls": call_count, "tool_evidence": dict(tool_evidence), "workspace": workspace, "direct_synthesis": direct, "preprocessed": bool(pre), "bootstrap_sources": sorted(prepared_bootstrap), "tool_capability": tool_capability, "tool_fallback": tool_fallback},
@@ -839,10 +932,11 @@ class ToolAwareLocalAgent:
                 role=role, input_tokens=max(1, len(json_dumps(final_messages, ensure_ascii=False, default=str)) // 4), output_tokens=int(max_tokens), preserve_explicit_think=False,
                 context_budget_factor=self.services._battery_context_budget_factor(),
                 vram_free_mb=self.services._available_vram_mb(),
+                resource_device=resource_device_for_model(self.services.runtime, model),
             )
             trace_observer = observer()
             response = request_model(request_payload, trace_observer)
-            if response.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified"}:
+            if response.get("error_code") in {"execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing"}:
                 return response
             self._record_model_response(role, model, response)
             interrupted = uncertain_result(response)
@@ -851,7 +945,9 @@ class ToolAwareLocalAgent:
             if stopped():
                 return cancelled()
             if "error" in response:
-                return {"success": False, "error": response["error"], "model": model}
+                return {**{key: response[key] for key in (
+                    "error_code", "terminal", "retryable", "operation_not_started", "admission", "timed_out",
+                ) if key in response}, "success": False, "error": response["error"], "model": model}
             if response.get("done_reason") == "length":
                 return truncated(max_steps, response)
             if not isinstance(response.get("message"), dict) or response["message"].get("tool_calls"):
@@ -859,6 +955,8 @@ class ToolAwareLocalAgent:
             content = str(response.get("message", {}).get("content", "")).strip()
             if not content:
                 return {"success": False, "error": "empty model response", "model": model}
+            if invalid := self._invalid_json_answer(content, role, model):
+                return invalid
             return {
                 "success": True, "model": model, "text": content, "structured": self._parse_structured(content, role),
                 "tool_agent": {"role": role, "steps": max_steps, "tool_calls": call_count, "tool_evidence": dict(tool_evidence), "workspace": workspace, "bounded": True, "preprocessed": bool(pre), "bootstrap_sources": sorted(prepared_bootstrap), "tool_capability": tool_capability, "tool_fallback": tool_fallback},
@@ -883,6 +981,11 @@ class ToolAwareLocalAgent:
                 )
             except BudgetExceededError as exc:
                 return exc.result()
+            except QueueFullError as exc:
+                return {"success": False, "error": str(exc), "model": model,
+                        "error_code": exc.reason, "operation_not_started": True,
+                        "terminal": exc.terminal, "retryable": exc.retryable,
+                        "admission": exc.admission, "_cacheable": False}
             except SchedulerCancelledError as exc:
                 done = exc.job.done.is_set()
                 return {"success": False, "error": str(exc), "model": model,
@@ -892,11 +995,16 @@ class ToolAwareLocalAgent:
                         "scheduler_job_id": exc.job_id, "scheduler_state": exc.state}
             except TimeoutError as exc:
                 result = {"success": False, "error": str(exc), "model": model,
-                          "timed_out": True, "retryable": False,
+                          "timed_out": True, "retryable": getattr(exc, "retryable", False) is True,
                           "error_code": getattr(exc, "error_code", "request_deadline_exceeded")}
                 if getattr(exc, "job_id", None) is not None:
-                    result.update({"scheduler_job_id": exc.job_id, "scheduler_state": getattr(exc, "state", "unknown"),
-                                   "terminal": False, "in_progress": True, "outcome_unknown": True})
+                    state = getattr(exc, "state", "unknown")
+                    result.update({"scheduler_job_id": exc.job_id, "scheduler_state": state})
+                    if state == "pending":
+                        result.update(terminal=True, operation_not_started=True, request_not_sent=True)
+                    else:
+                        result.update(terminal=False, retryable=False, in_progress=True,
+                                      outcome_unknown=True, cleanup_unconfirmed=True)
                 else:
                     result["terminal"] = True
                 return result
@@ -929,19 +1037,19 @@ class ToolAwareLocalAgent:
         workspace: str | None = None,
         seed_context: str = "",
         priority: int = 5,
+        model_override: str = "",
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         if not self.profile_catalog.enabled:
             return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
         try:
-            available = set(str(x) for x in self.services.runtime.installed_models())
-        except Exception:
-            available = None
-        try:
-            profile = self.profile_catalog.resolve(profile_name, available_models=available)
+            runtime = getattr(getattr(self, "services", None), "runtime", None)
+            profile, available = self.profile_catalog.resolve_for_runtime(
+                profile_name, runtime, **({"model_override": model_override} if model_override else {}),
+            )
         except ValueError as exc:
             return {"success": False, "unsupported": True, "error": str(exc)}
-        if available and profile.model not in available:
+        if available is not None and profile.model not in available and not self.profile_catalog.is_managed_model(profile.model):
             return {
                 "success": False,
                 "unsupported": True,

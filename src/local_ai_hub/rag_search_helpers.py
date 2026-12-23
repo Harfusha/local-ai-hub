@@ -7,6 +7,18 @@ from typing import Any
 from .normalizer import normalize_query
 from .rag_constants import _INSTALL_INTENT_RE, _INSTALL_SEMANTIC_TERMS
 
+_FTS_STOP_WORDS = frozenset({
+    "a", "an", "the", "is", "are", "of", "to", "in", "on", "for", "and", "or",
+    "how", "what", "when", "where", "why", "does", "do", "during", "with", "from",
+    "jak", "co", "kde", "pro", "pri", "při", "ve", "na", "se", "je", "jsou", "až",
+})
+
+
+def fts_query_terms(query: str) -> list[str]:
+    words = list(dict.fromkeys(re.findall(r"\w+", query)))
+    useful = [word for word in words if len(word) > 1 and word.casefold() not in _FTS_STOP_WORDS]
+    return (useful or [word for word in words if len(word) > 1])[:8]
+
 
 def _semantic_embedding_query(query: str) -> str:
     """Add bounded cross-language aliases for clear installation intent only."""

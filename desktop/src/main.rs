@@ -101,9 +101,17 @@ const AGENT_OPERATIONS: &[(&str, &str)] = &[
     ("Inspect agent storage", "Agent storage inventory"),
     ("Generate agent artifacts", "Generate agent artifacts"),
 ];
+const KNOWLEDGE_QUERY_MAX_RESULTS: i64 = 8;
 const KNOWLEDGE_OPERATIONS: &[&str] = &[
     "Knowledge catalog",
+    "Private chat list",
+        "Inspect business test receipt",
+    "Private chat get",
+    "Private chat ask",
+    "Private chat delete",
     "Knowledge query",
+    "Refresh project business logic",
+    "Export project business logic",
     "Knowledge validate",
     "Knowledge audit",
     "Knowledge sync status",
@@ -630,6 +638,7 @@ fn operation_result_label(
         None => match label.as_str() {
             "Operator catalog" => localized_view_label(locale, "Approved actions").into(),
             "Knowledge query" => translations::text(locale, "Knowledge query").into(),
+            "Export project business logic" => translations::text(locale, "Export project business logic").into(),
             "Knowledge catalog" => translations::text(locale, "Knowledge catalog").into(),
             knowledge_workflow::editor::PREVIEW => translations::text(locale, knowledge_workflow::editor::PREVIEW).into(),
             knowledge_workflow::editor::SAVE => translations::text(locale, knowledge_workflow::editor::SAVE).into(),
@@ -722,9 +731,10 @@ fn relocalize_cached_response_status(
     None
 }
 
-fn workspace_page_request(mut request: Value, offset: usize) -> Value {
+fn workspace_page_request(mut request: Value, offset: usize, query: &str) -> Value {
     request["args"]["limit"] = json!(100);
     request["args"]["offset"] = json!(offset);
+    request["args"]["query"] = json!(query);
     request
 }
 
@@ -845,6 +855,7 @@ struct Desktop {
     memory_status: String,
     memory_limit: i64,
     lease_owner: String,
+    release_worktree_id: String,
     task_scope: String,
     task_non_goals: String,
     task_constraints: String,
@@ -1012,6 +1023,8 @@ struct Desktop {
     pending: Option<Pending>,
     busy: Option<String>,
     operations: Vec<RunningOperation>,
+    #[cfg(test)]
+    test_transport: Option<BTreeMap<u64, mpsc::Sender<Completed>>>,
     deferred_read_refresh: Option<refresh::DeferredReadRefresh>,
     background_results: BTreeMap<u64, Completed>,
     next_request_id: u64,
@@ -1041,6 +1054,16 @@ struct Desktop {
     hide_on_first_paint: bool,
 }
 impl Desktop {
+    #[cfg(test)]
+    fn ready_for_test() -> Self {
+        let mut app = Self::new();
+        app.installation_open = false;
+        app.installation_prompted = false;
+        app.auto_probe = false;
+        app.test_transport = Some(BTreeMap::new());
+        app
+    }
+
     fn new() -> Self {
         let install = Install::from_env();
         let installation_error = install.root_error();
@@ -1126,6 +1149,7 @@ impl Desktop {
             memory_status: String::new(),
             memory_limit: 100,
             lease_owner: String::new(),
+            release_worktree_id: String::new(),
             task_scope: "task".into(),
             task_non_goals: String::new(),
             task_constraints: String::new(),
@@ -1182,7 +1206,7 @@ impl Desktop {
             trace_content_offset: 0,
             task_offset: 0,
             task_back: Vec::new(),
-            task_limit: 25,
+            task_limit: inventory_prefetch::FIRST_TASK_PAGE,
             task_status: String::new(),
             task_query: String::new(),
             task_target: "active".into(),
@@ -1278,7 +1302,7 @@ impl Desktop {
             knowledge_review_operation_id: String::new(),
             knowledge_batch_operation_id: String::new(),
             knowledge_preview_digest: String::new(),
-            knowledge_limit: 100,
+            knowledge_limit: KNOWLEDGE_QUERY_MAX_RESULTS,
             rows: Vec::new(),
             snapshot: None,
             response_error: None,
@@ -1292,6 +1316,8 @@ impl Desktop {
             pending: None,
             busy: None,
             operations: Vec::new(),
+            #[cfg(test)]
+            test_transport: None,
             deferred_read_refresh: None,
             background_results: BTreeMap::new(),
             next_request_id: 0,
@@ -1549,6 +1575,8 @@ impl Desktop {
     }
     fn restore_view(&mut self, page: usize, view: usize) {
         self.clear_response();
+        // Technical data belongs to its cached view. A new destination starts in its workspace.
+        self.raw_view = false;
         self.filter.clear();
         self.entity.clear();
         self.reason.clear();
@@ -1581,7 +1609,9 @@ impl Desktop {
         if matches!(target, "Tasks" | "Run history") {
             self.task_offset = 0;
             self.task_back.clear();
-            self.task_limit = if target == "Run history" { 25 } else { 100 };
+            // Start both inventories with one small page. Cached views restore
+            // the user's page size and cursor below.
+        self.task_limit = inventory_prefetch::FIRST_TASK_PAGE;
             self.task_status.clear();
             self.task_query.clear();
             self.history_cursor = 0;
@@ -1807,6 +1837,13 @@ impl Desktop {
             receiver: rx,
         });
         self.sync_busy();
+        #[cfg(test)]
+        if let Some(senders) = self.test_transport.as_mut() {
+            ui_visual_review::observe_test_request(&payload);
+            // Keep the request pending until the test supplies a receipt.
+            senders.insert(request_id, tx);
+            return;
+        }
         let ctx = ctx.clone();
         thread::spawn(move || {
             let result = install.call(&payload, |update| {
@@ -2519,7 +2556,7 @@ impl Desktop {
                 if done.label == "Project and diagnostics archives" {
                     self.archive_index_observation = Some((Instant::now(), value.clone()));
                 }
-                let auto_open_project_export = views::should_auto_open_project_export_receipt(
+                let auto_open_archive = views::should_auto_open_archive_receipt(
                     &done.label,
                     self.current(),
                     done.scope_id == self.scope_id,
@@ -2529,7 +2566,7 @@ impl Desktop {
                 );
                 self.snapshot = Some(value);
                 self.snapshot_view = views::execution::result_view(&done.label).to_owned();
-                if auto_open_project_export {
+                if auto_open_archive {
                     self.pending_archive_result_auto_open = Some((
                         done.scope_id,
                         done.view_id,
@@ -2695,6 +2732,7 @@ impl Desktop {
     // A root or installation switch invalidates all scope-bound selection and
     // continuation state, not just the visible rows.
     fn reset_scope(&mut self) {
+        self.raw_view = false;
         self.reset_request_filters();
         self.scope_id = self.scope_id.wrapping_add(1);
         self.plan_observed_draft = None;
@@ -2801,6 +2839,7 @@ impl Desktop {
         self.archive_path.clear();
         self.semaphore.clear();
         self.lease_owner.clear();
+        self.release_worktree_id.clear();
         self.stream_id.clear();
         self.task_offset = 0;
         self.task_back.clear();
@@ -2842,7 +2881,7 @@ impl Desktop {
         self.knowledge_review_operation_id.clear();
         self.knowledge_batch_operation_id.clear();
         self.knowledge_preview_digest.clear();
-        self.knowledge_limit = 100;
+        self.knowledge_limit = KNOWLEDGE_QUERY_MAX_RESULTS;
         self.filter.clear();
     }
     // Switching selected records must not silently throw away an edited plan.
@@ -3365,7 +3404,7 @@ impl Desktop {
             ),
             "Requests" => request(
                 "timeline_page",
-                json!({"before": self.telemetry_before, "limit": self.telemetry_limit, "event_type":"http"}),
+                json!({"before": self.telemetry_before, "limit": self.telemetry_limit, "event_type":"http", "search": self.filter.trim()}),
             ),
             "Recovery journal" => self.recovery_journal_inventory_request(),
             "Async jobs" => self.async_job_inventory_request(),
@@ -3446,12 +3485,13 @@ mod workspace_paging_tests {
 
     #[test]
     fn desktop_workspace_read_requests_a_bounded_stable_page() {
-        let request = workspace_page_request(view_request("Search workspaces", "", ""), 200);
+        let request = workspace_page_request(view_request("Search workspaces", "", ""), 200, "scan");
 
         assert_eq!(request["op"], "read");
         assert_eq!(request["args"]["view"], "Search workspaces");
         assert_eq!(request["args"]["limit"], 100);
         assert_eq!(request["args"]["offset"], 200);
+        assert_eq!(request["args"]["query"], "scan");
     }
 }
 #[cfg(test)]
@@ -3629,6 +3669,10 @@ mod read_order_tests;
 mod request_history_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ui_layout_audit;
+#[cfg(test)]
+mod ui_visual_review;
 #[cfg(test)]
 mod tray_tests;
 #[cfg(test)]

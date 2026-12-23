@@ -6,9 +6,11 @@ import sqlite3
 import time
 from typing import Any
 
+from .code_index_compact_graph import CompactCodeGraph
 from .code_index_constants import _PARSER_ANALYZER_VERSION
 from .code_index_scoring import _escape_like_literal, _root_archive_path_sql
 from .code_index_spans import _edge_endpoint_name
+from .json_utils import dumps as json_dumps
 from .process_utils import canonical_root
 from .repo_tools import is_root_archive_path
 from .search_pagination import pagination_bounds_error
@@ -24,7 +26,7 @@ class CodeIndexNavigationMixin:
         decl = self.find_declaration(root, symbol_name)
         if decl.get("success"):
             d = decl["declaration"]
-            return {
+            result = {
                 "success": True,
                 "root": canonical_root(root),
                 "name": d["name"],
@@ -36,41 +38,46 @@ class CodeIndexNavigationMixin:
                 "signature": d.get("signature", ""),
                 "snippet": d.get("body", ""),
             }
-        return {"success": False, "error": f"Symbol '{symbol_name}' not found"}
+            if "coverage" in decl:
+                result["coverage"] = decl["coverage"]
+            return result
+        result = {"success": False, "error": f"Symbol '{symbol_name}' not found"}
+        if "coverage" in decl:
+            result["coverage"] = decl["coverage"]
+        return result
 
     def find_dead_code(self, root: str, limit: int = 50) -> dict[str, Any]:
         """Detect unreferenced symbols using the precomputed symbols and refs tables."""
         resolved_root = canonical_root(root)
+        eviction_coverage = self._eviction_coverage(resolved_root)
         try:
             with self._lock, closing(self._connect(register_archive_function=False)) as con:
-                con.execute("CREATE TEMP TABLE dead_code_archive_paths(path TEXT PRIMARY KEY)")
+                archive_paths = []
                 with closing(
                     con.execute(
-                        "SELECT path FROM symbols WHERE root=? UNION SELECT path FROM refs WHERE root=?",
+                        "SELECT path FROM symbols WHERE root=? UNION SELECT f.path FROM compact_graph_files f "
+                        "JOIN compact_graph_contents c ON c.id=f.content_id WHERE f.root=? AND c.ref_count>0",
                         (resolved_root, resolved_root),
                     )
                 ) as path_rows:
                     while path_batch := path_rows.fetchmany(250):
-                        con.executemany(
-                            "INSERT INTO dead_code_archive_paths(path) VALUES(?)",
-                            (
-                                (path,)
-                                for row in path_batch
-                                if is_root_archive_path(path := str(row[0]))
-                            ),
-                        )
+                        archive_paths.extend(str(row[0]) for row in path_batch if is_root_archive_path(str(row[0])))
                 sql = """
+                WITH dead_code_archive_paths AS MATERIALIZED (SELECT value AS path FROM json_each(?))
                 SELECT s.path, s.name, s.kind, s.line, s.end_line, s.container, s.name_path, s.access
                 FROM symbols s
-                LEFT JOIN refs r ON s.root = r.root AND s.name = r.name
-                    AND NOT EXISTS (
-                        SELECT 1 FROM dead_code_archive_paths archived WHERE archived.path = r.path
-                    )
                 WHERE s.root = ?
                   AND NOT EXISTS (
                       SELECT 1 FROM dead_code_archive_paths archived WHERE archived.path = s.path
                   )
-                  AND r.name IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM compact_graph_terms t
+                      JOIN compact_graph_files f ON f.content_id=t.content_id
+                      WHERE t.term=s.name AND (t.roles & 1)<>0 AND f.root=s.root
+                        AND NOT EXISTS (
+                            SELECT 1 FROM dead_code_archive_paths archived WHERE archived.path=f.path
+                        )
+                  )
                   AND s.name NOT IN (
                       'main', 'run', 'cli', 'app', 'handler', '__init__', '__str__', '__repr__',
                       'setUp', 'tearDown', 'setUpClass', 'tearDownClass', 'test'
@@ -80,7 +87,7 @@ class CodeIndexNavigationMixin:
                 ORDER BY s.path, s.line
                 LIMIT ?
                 """
-                rows = con.execute(sql, (resolved_root, max(1, int(limit)))).fetchall()
+                rows = con.execute(sql, (json_dumps(archive_paths), resolved_root, max(1, int(limit)))).fetchall()
 
             dead_symbols = []
             for r in rows:
@@ -96,12 +103,15 @@ class CodeIndexNavigationMixin:
                     "access": r["access"] or "public",
                     "reason": "no indexed references found",
                 })
-            return {
+            result = {
                 "success": True,
                 "candidate_count": len(dead_symbols),
                 "dead_code": dead_symbols,
                 "indexed": True,
             }
+            if eviction_coverage is not None:
+                result["coverage"] = eviction_coverage
+            return result
         except Exception as exc:
             return {"success": False, "error": str(exc), "candidate_count": 0, "dead_code": []}
 
@@ -115,15 +125,15 @@ class CodeIndexNavigationMixin:
         try:
             # Table names are compile-time constants; validate against explicit whitelist
             # before f-string interpolation as defence-in-depth.
-            _ALLOWED_TABLES = {"files", "symbols", "refs", "edges"}
-            # A fresh WAL reader sees committed counts without waiting for the
-            # Python lock held by a large indexing transaction.
+            # Count logical relations without expanding their payloads.
             with closing(self._connect()) as con:
-                where = " WHERE root=?" if root else ""
-                args = (canonical_root(root),) if root else ()
-                vals = ({t: int(con.execute(f"SELECT COUNT(*) FROM {t}{where}", args).fetchone()[0])  # noqa: S608
-                         for t in _ALLOWED_TABLES} if root else
-                        global_row_counts(con, ("files", "symbols", "refs", "edges")))
+                root_key = canonical_root(root) if root else None
+                where = " WHERE root=?" if root_key else ""
+                args = (root_key,) if root_key else ()
+                vals = ({t: int(con.execute(f"SELECT COUNT(*) FROM {t}{where}", args).fetchone()[0])
+                         for t in ("files", "symbols")} if root_key else
+                        global_row_counts(con, ("files", "symbols")))
+                vals["refs"], vals["edges"] = CompactCodeGraph(con).counts(root_key)
             res = {"success": True, "healthy": True, **vals}
             self._status_cache[key] = {"time": now, "data": res}
             return res
@@ -139,6 +149,7 @@ class CodeIndexNavigationMixin:
             return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "symbol cannot be empty", "callers": []}
         resolved = canonical_root(root)
         sym = symbol.strip()
+        eviction_coverage = self._eviction_coverage(resolved)
         result_limit = limit
         escaped_sym = _escape_like_literal(sym)
         try:
@@ -151,7 +162,7 @@ class CodeIndexNavigationMixin:
                     (resolved,),
                 ).fetchone() is not None
                 rows = con.execute(
-                    f"""SELECT src, dst, kind, path, line FROM edges
+                    f"""SELECT src, dst, kind, path, line FROM compact_graph_edge_targets
                        WHERE root=? AND kind=? AND dst_name=?
                          AND {_root_archive_path_sql("path")}
                          AND (dst=? OR dst LIKE ? ESCAPE '!' OR dst LIKE ? ESCAPE '!')
@@ -206,6 +217,8 @@ class CodeIndexNavigationMixin:
             "index_available": index_available,
         }
         result["coverage"]["index_available"] = index_available
+        if eviction_coverage is not None:
+            result["coverage"].update(eviction_coverage)
         if not truncated and (offset == 0 or callers):
             result["total_matches"] = offset + len(callers)
         if truncated:
@@ -221,6 +234,7 @@ class CodeIndexNavigationMixin:
             return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "symbol cannot be empty", "callees": []}
         resolved = canonical_root(root)
         sym = symbol.strip()
+        eviction_coverage = self._eviction_coverage(resolved)
         result_limit = limit
         escaped_sym = _escape_like_literal(sym)
         try:
@@ -233,7 +247,7 @@ class CodeIndexNavigationMixin:
                     (resolved,),
                 ).fetchone() is not None
                 rows = con.execute(
-                    f"""SELECT src, dst, kind, path, line FROM edges
+                    f"""SELECT src, dst, kind, path, line FROM compact_graph_edge_sources
                        WHERE root=? AND kind=? AND src_name=?
                          AND {_root_archive_path_sql("path")}
                          AND (src=? OR src LIKE ? ESCAPE '!' OR src LIKE ? ESCAPE '!')
@@ -288,6 +302,8 @@ class CodeIndexNavigationMixin:
             "index_available": index_available,
         }
         result["coverage"]["index_available"] = index_available
+        if eviction_coverage is not None:
+            result["coverage"].update(eviction_coverage)
         if not truncated and (offset == 0 or callees):
             result["total_matches"] = offset + len(callees)
         if truncated:
@@ -297,6 +313,7 @@ class CodeIndexNavigationMixin:
     def python_module_import_graph(self, root: str) -> dict[str, Any]:
         """Return the fresh Python import edges already stored for one indexed root."""
         resolved_root = canonical_root(root)
+        eviction_coverage = self._eviction_coverage(resolved_root)
         root_path = Path(resolved_root)
         if not root_path.is_dir():
             return {"success": False, "state": "unindexed", "error": f"directory not found: {root}"}
@@ -307,7 +324,10 @@ class CodeIndexNavigationMixin:
                 (resolved_root,),
             ).fetchall()
             if not rows:
-                return {"success": False, "state": "unindexed", "error": "no indexed Python files"}
+                result = {"success": False, "state": "unindexed", "error": "no indexed Python files"}
+                if eviction_coverage is not None:
+                    result["coverage"] = eviction_coverage
+                return result
 
             stale_paths: list[str] = []
             for row in rows:
@@ -326,7 +346,7 @@ class CodeIndexNavigationMixin:
                 if not fresh:
                     stale_paths.append(str(row["path"]))
             if stale_paths:
-                return {
+                result = {
                     "success": False,
                     "state": "stale",
                     "error_code": "index_stale",
@@ -336,16 +356,22 @@ class CodeIndexNavigationMixin:
                     "error": "indexed Python files need reindexing",
                     "stale_paths": stale_paths[:20],
                 }
+                if eviction_coverage is not None:
+                    result["coverage"] = eviction_coverage
+                return result
 
             imports = con.execute(
                 "SELECT e.path, e.dst FROM edges AS e JOIN files AS f ON f.root=e.root AND f.path=e.path "
                 "WHERE e.root=? AND f.language='python' AND e.kind='imports' ORDER BY e.path, e.line, e.dst",
                 (resolved_root,),
             ).fetchall()
-        return {
+        result = {
             "success": True,
             "state": "indexed",
             "paths": [str(row["path"]) for row in rows],
             "imports": [{"path": str(row["path"]), "target": str(row["dst"] or "")} for row in imports],
         }
+        if eviction_coverage is not None:
+            result["coverage"] = eviction_coverage
+        return result
 

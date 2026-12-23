@@ -176,3 +176,37 @@ def test_starved_foreground_model_forces_switch_but_background_does_not() -> Non
 
     old_background = _job(3, "background-model", priority=9, created_at=0.0, background=True)
     assert not scheduler._should_switch(now=100.0, jobs=[active, old_background])
+
+
+@pytest.mark.parametrize("mode", ["idle", "cpu", "gpu"])
+def test_dispatch_reads_gpu_reservation_only_for_gpu_work(mode):
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._running = True
+    scheduler._gpu_prepare_in_progress = False
+    scheduler._internal_gpu_digest = None
+    scheduler._pending = [] if mode == "idle" else [object()]
+    scheduler._inflight = 0
+    scheduler._background_gpu_lease = False
+    scheduler._active_execution_resource = None
+    scheduler._active_model = None
+    scheduler._run_idle_maintenance_callbacks = lambda: None
+    scheduler._eligible_jobs = lambda _now: ([] if mode == "idle" else
+        [SimpleNamespace(model="fixture", execution_resource={} if mode == "cpu" else None)])
+    scheduler._choose_initial_model = lambda *_args, **_kwargs: None
+    scheduler._claim_idle_unload = lambda _now: None
+    reads = []
+    scheduler._external_gpu_blocks_scheduler = lambda: reads.append(True) or True
+
+    class Condition:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def wait(self, **_kwargs):
+            scheduler._running = False
+
+    scheduler._cond = Condition()
+    scheduler._dispatch_loop()
+    assert reads == ([True] if mode == "gpu" else [])

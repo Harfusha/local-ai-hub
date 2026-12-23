@@ -109,3 +109,22 @@ def apply_knowledge_batch(
         candidates, owner="local-operator", idempotency_key=operation_id, lease_check_fn=fence,
     )
     return {**result, "canonical_cutover_supported": False}
+
+
+def withdraw_migration_knowledge_batch(
+    store: RepoKnowledgeStore, records: Any, *, preview_digest: str, operation_id: str,
+    authorize_write: Callable[[], bool],
+) -> dict[str, Any]:
+    """Updater-only withdrawal of an unchanged batch of newly created records."""
+    candidates, preview = _prepare(store, records)
+    if preview["preview_digest"] != preview_digest or not preview["writable_mode"]:
+        raise RepoPlanConflictError("Migration withdrawal content or manifest changed")
+    if any(expected or not path.startswith((".local-ai-hub/agent-os/tasks/",
+                                             ".local-ai-hub/agent-os/memory/",
+                                             ".local-ai-hub/agent-os/incidents/"))
+           for path, _data, expected in candidates[1:]):
+        raise RepoPlanConflictError("Migration withdrawal requires new agent state records")
+    targets = {path: (expected, hashlib.sha256(data).hexdigest()) for path, data, expected in candidates}
+    return store.storage.withdraw_migration_knowledge_batch(
+        operation_id, targets, authorize_write=authorize_write,
+    )

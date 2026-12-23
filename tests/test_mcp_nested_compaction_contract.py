@@ -74,6 +74,22 @@ def test_git_status_path_filter_counts_only_matching_paths(monkeypatch, tmp_path
     assert result["modified_count"] == 1
 
 
+def test_git_status_path_filter_includes_untracked_ancestor_directory(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(mcp_server.FEATURES, "repo", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(get=lambda *args, **kwargs: {
+        "success": True, "root": str(tmp_path), "modified_count": 0, "modified": [],
+        "staged_count": 0, "staged": [], "untracked_count": 1,
+        "untracked": [".local-ai-hub/knowledge/"],
+    }))
+    result = mcp_server.local_ai_repo(
+        action="git_status", root=str(tmp_path),
+        path=".local-ai-hub/knowledge/processes/example.json",
+    )
+    assert result["untracked"] == [".local-ai-hub/knowledge/"]
+    assert result["untracked_count"] == 1
+    assert result["clean"] is False
+
+
 def test_git_status_path_filter_does_not_call_incomplete_scope_clean(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(mcp_server.FEATURES, "repo", True)
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(get=lambda *args, **kwargs: {

@@ -112,7 +112,7 @@ fn receipt_outcome(kind: ArchiveKind, receipt: &Value) -> ArchiveOutcome {
     }
 }
 
-pub(crate) fn should_auto_open_project_export_receipt(
+pub(crate) fn should_auto_open_archive_receipt(
     label: &str,
     current_view: &str,
     same_scope: bool,
@@ -120,12 +120,15 @@ pub(crate) fn should_auto_open_project_export_receipt(
     workspace_form_open: bool,
     receipt: &Value,
 ) -> bool {
-    label == "Export project"
-        && current_view == "Project and diagnostics archives"
+    let kind = match ArchiveKind::from_label(label) {
+        Some(kind @ (ArchiveKind::Export | ArchiveKind::Diagnostics)) => kind,
+        _ => return false,
+    };
+    current_view == "Project and diagnostics archives"
         && same_scope
         && same_view
         && workspace_form_open
-        && receipt_outcome(ArchiveKind::Export, receipt) == ArchiveOutcome::Complete
+        && receipt_outcome(kind, receipt) == ArchiveOutcome::Complete
 }
 
 fn receipt_path(kind: ArchiveKind, receipt: &Value) -> Option<&str> {
@@ -447,10 +450,10 @@ impl Desktop {
                     },
                 );
                 if progress.total > 0 && progress.completed <= progress.total {
-                    ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                    theme::meter(ui, progress.fraction(), Some(&format!(
                         "{direction}: {} / {} B",
                         progress.completed, progress.total,
-                    )));
+                    )), 280.0, theme::accent(ui));
                 } else {
                     ui.label(format!("{direction}: {} B", progress.completed));
                 }
@@ -547,6 +550,12 @@ impl Desktop {
             }
             if kind == ArchiveKind::Diagnostics && outcome == ArchiveOutcome::Complete && !close_password {
                 ui.separator();
+                ui.group(|ui| {
+                    ui.label(egui::RichText::new(translations::text(
+                        self.locale,
+                        "This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients.",
+                    )).strong());
+                });
                 if let Some(password) = receipt_text(&receipt["archive_password"]) {
                     ui.small(translations::text(self.locale, "Save the password separately. Closing its display discards it."));
                     if self.reveal_trace {
@@ -619,8 +628,36 @@ fn import_indexing_message(receipt: &Value) -> &'static str {
 
 #[cfg(test)]
 mod auto_open_receipt_tests {
-    use super::should_auto_open_project_export_receipt;
+    use super::should_auto_open_archive_receipt;
     use serde_json::json;
+
+    #[test]
+    fn completed_diagnostics_open_the_password_receipt_only_in_the_original_view() {
+        let receipt = json!({
+            "success": true, "file": "C:/exports/support.zip", "bytes": 128,
+            "archive_password": "fixture-password",
+            "desktop_transfer": {"operation": "diagnostics_export", "http_status": 200}
+        });
+        let should_open = |view, scope, same_view, form, value: &serde_json::Value| {
+            should_auto_open_archive_receipt(
+                "Export encrypted diagnostics", view, scope, same_view, form, value,
+            )
+        };
+        let view = "Project and diagnostics archives";
+        assert!(should_open(view, true, true, true, &receipt));
+        assert!(!should_open("Projects", true, true, true, &receipt));
+        assert!(!should_open(view, false, true, true, &receipt));
+        assert!(!should_open(view, true, false, true, &receipt));
+        assert!(!should_open(view, true, true, false, &receipt));
+        for invalid in [
+            json!({"success": false}),
+            json!({"success": true, "file": "C:/exports/support.zip"}),
+            json!({"success": true, "file": "C:/exports/support.zip", "bytes": 128,
+                "desktop_transfer": {"operation": "bundle_export"}}),
+        ] {
+            assert!(!should_open(view, true, true, true, &invalid));
+        }
+    }
 
     #[test]
     fn only_a_complete_saved_project_export_receipt_is_eligible_for_auto_open() {
@@ -630,7 +667,7 @@ mod auto_open_receipt_tests {
             "desktop_transfer": {"operation": "bundle_export"}
         });
         let should_open = |label, current, same_scope, same_view, workspace, receipt: &serde_json::Value| {
-            should_auto_open_project_export_receipt(
+            should_auto_open_archive_receipt(
                 label, current, same_scope, same_view, workspace, receipt,
             )
         };

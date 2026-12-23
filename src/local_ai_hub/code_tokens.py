@@ -31,9 +31,8 @@ _CODE_PIECES = re.compile(r"[A-Z]+(?=[A-Z][a-z]|\b)|[A-Z]?[a-z]+|\d{1,3}|_+|[^\w
 _GLOBAL_FAST_TOKENIZER_CACHE: Any = None
 
 
-@lru_cache(maxsize=2)
 def offline_encoding(name: str) -> Any | None:
-    """Read verified existing ranks; never calls any downloader or get_encoding."""
+    """Read verified existing ranks without downloading or caching a missing file."""
     if name not in _ENCODINGS:
         raise ValueError("supported encodings: cl100k_base, o200k_base")
     cache_dir = os.environ.get("TIKTOKEN_CACHE_DIR", os.environ.get("DATA_GYM_CACHE_DIR",
@@ -43,7 +42,18 @@ def offline_encoding(name: str) -> Any | None:
     url = f"https://openaipublic.blob.core.windows.net/encodings/{name}.tiktoken"
     cache_key = hashlib.sha1(url.encode(), usedforsecurity=False).hexdigest()
     try:
-        with (Path(cache_dir) / cache_key).open("rb") as handle:
+        path = (Path(cache_dir) / cache_key).resolve()
+        stat = path.stat()
+        identity = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+    except OSError:
+        return None
+    return _load_offline_encoding(name, path, identity)
+
+
+@lru_cache(maxsize=4)
+def _load_offline_encoding(name: str, path: Path, identity: tuple[int, ...]) -> Any | None:
+    try:
+        with path.open("rb") as handle:
             data = handle.read(8_000_001)
         expected_hash, pattern = _ENCODINGS[name]
         if len(data) > 8_000_000 or hashlib.sha256(data).hexdigest() != expected_hash:
@@ -54,8 +64,7 @@ def offline_encoding(name: str) -> Any | None:
             ranks[base64.b64decode(encoded, validate=True)] = int(rank)
         import tiktoken
 
-        # Treat special-token-looking source as ordinary source text. Encoding
-        # requires only merge ranks and its pre-tokenizer for that behavior.
+        # Treat special-token-looking source text as ordinary source text.
         return tiktoken.Encoding(name=name, pat_str=pattern, mergeable_ranks=ranks, special_tokens={})
     except (OSError, ImportError, ValueError, TypeError, RuntimeError):
         return None
@@ -81,7 +90,9 @@ def count_code_tokens(text: str, *, encoding: str = "o200k_base") -> dict[str, A
             if "_GLOBAL_FAST_TOKENIZER_CACHE" not in globals() or _GLOBAL_FAST_TOKENIZER_CACHE is None:
                 _GLOBAL_FAST_TOKENIZER_CACHE = FastTokenizerCache(max_cached_tokens=2_000_000)
 
-            cached_tokens = _GLOBAL_FAST_TOKENIZER_CACHE.get_tokens(text)
+            # Token IDs depend on the encoding as well as the source text.
+            cache_text = f"{encoding}\0{text}"
+            cached_tokens = _GLOBAL_FAST_TOKENIZER_CACHE.get_tokens(cache_text)
             if cached_tokens is not None:
                 return {
                     "tokens": len(cached_tokens),
@@ -92,7 +103,7 @@ def count_code_tokens(text: str, *, encoding: str = "o200k_base") -> dict[str, A
                 }
 
             token_ids = tokenizer.encode(text, disallowed_special=())
-            _GLOBAL_FAST_TOKENIZER_CACHE.store_tokens(text, token_ids)
+            _GLOBAL_FAST_TOKENIZER_CACHE.store_tokens(cache_text, token_ids)
             return {
                 "tokens": len(token_ids),
                 "encoding": encoding,

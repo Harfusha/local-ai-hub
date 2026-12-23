@@ -93,3 +93,40 @@ def test_performance_probe_stage_validation_percentile_and_helpers() -> None:
     assert "stage=http" in summary
     assert "p95=12.34ms" in summary
     assert format_probe_summary("not-a-dict") == ""
+
+
+def test_performance_probe_bounds_diagnostics_and_separates_warmup(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from local_ai_hub import performance_probe
+
+    calls = []
+
+    def fake_run_hidden(command, **kwargs):
+        calls.append((list(command), kwargs["max_output_bytes"], kwargs["timeout"]))
+        return SimpleNamespace(returncode=0, stderr=b"capped", stderr_truncated=True)
+
+    monkeypatch.setattr(performance_probe, "run_hidden", fake_run_hidden)
+    report = performance_probe.run_probe(
+        "mcp", ["synthetic-probe"], iterations=2, warmup=0, timeout_seconds=2.5,
+    )
+
+    assert report["success"] is True
+    assert report["warmup"] == 0
+    assert report["iterations"] == 2
+    assert len(calls) == 2
+    assert all(call == (["synthetic-probe"], 64_000, 2.5) for call in calls)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"iterations": 0}, "iterations must be an integer"),
+        ({"timeout_seconds": 0}, "timeout_seconds must be a positive finite number"),
+    ],
+)
+def test_performance_probe_rejects_zero_measured_attempts_and_timeout(kwargs, message) -> None:
+    from local_ai_hub.performance_probe import run_probe
+
+    with pytest.raises(ValueError, match=message):
+        run_probe("mcp", ["synthetic-probe"], **kwargs)

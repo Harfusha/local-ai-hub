@@ -5,14 +5,15 @@ from __future__ import annotations
 
 def semantic_handoff_contract(enabled: bool, status_enabled: bool = True) -> str:
     if not enabled:
-        return " Semantic delegation actions are unavailable under the active profile, feature gates, or local-inference configuration."
+        return " Semantic delegation actions are unavailable in the current schema or local task configuration."
     return (
-        " Semantic assistance is optional: after deterministic/indexed evidence, use a matching qualified `local_ai_task`"
-        " action only when the requested output still needs semantic work and its measured benefit fits the remaining budget."
+        " Semantic assistance is optional: after deterministic/indexed evidence, use an exposed `local_ai_task`"
+        " action on a configured local route when the requested output still needs semantic work and fits its request budget."
         " Exact work uses zero model calls; complete exact evidence also suffices in quality mode. Prefer one suitable direct pass;"
         " profile labels do not require scouting, refinement, or a critic. Independent review requires a fresh assessment and"
-        " cannot reuse a previous generation as its review. Follow action-specific inputs and privacy, authorization, backend, and"
-        " quality gates. Output is advisory; deterministic facts, tests, approval, permissions, and model capability limits remain authoritative."
+        " cannot reuse a previous generation as its review. Follow action inputs, privacy, authorization, backend availability,"
+        " resource limits, and concrete operation-specific evidence requirements. Output is advisory; deterministic facts, tests,"
+        " approval and permissions remain authoritative. Model evaluation describes quality; it is not a general availability gate."
     )
 
 

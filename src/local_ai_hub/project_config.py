@@ -23,7 +23,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, Mapping
 
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
 from .sqlite_support import connect_sqlite
 
 
@@ -425,6 +425,34 @@ def _git_common_dir(root: Path) -> Path | None:
     """Return Git common directory using one bounded, shell-free subprocess."""
     marker = root / ".git"
     commondir = marker / "commondir"
+    # Standard linked worktrees carry a gitdir pointer and a reciprocal
+    # gitdir file. Validate both before using the common repository identity.
+    # Unusual layouts continue through Git's authoritative resolver.
+    if not _is_redirecting_link(marker) and marker.is_file():
+        try:
+            def read_pointer(path: Path) -> str:
+                if _is_redirecting_link(path) or not path.is_file():
+                    raise ValueError("invalid Git pointer")
+                with path.open("rb") as stream:
+                    raw = stream.read(4097)
+                if len(raw) > 4096:
+                    raise ValueError("oversized Git pointer")
+                return raw.decode("utf-8").strip()
+
+            pointer = read_pointer(marker)
+            if not pointer.startswith("gitdir: ") or "\n" in pointer or "\r" in pointer:
+                raise ValueError("invalid Git worktree pointer")
+            git_dir = (root / pointer[8:]).resolve(strict=True)
+            if git_dir.parent.name != "worktrees" or _is_redirecting_link(git_dir):
+                raise ValueError("nonstandard Git worktree directory")
+            common = (git_dir / read_pointer(git_dir / "commondir")).resolve(strict=True)
+            backlink = (git_dir / read_pointer(git_dir / "gitdir")).resolve(strict=True)
+            if (common == git_dir.parent.parent and common.name == ".git"
+                    and backlink == marker.resolve(strict=True)
+                    and _git_common_dir(common.parent) == common):
+                return common
+        except (OSError, RuntimeError, UnicodeError, ValueError):
+            pass
     if (not _is_redirecting_link(marker) and marker.is_dir()
             and not commondir.exists() and not _is_redirecting_link(commondir)):
         # A normal repository's common directory is its real .git directory.
@@ -498,15 +526,18 @@ def _git_common_dir(root: Path) -> Path | None:
         "errors": "replace",
         "timeout": _GIT_TIMEOUT_SECONDS,
         "check": False,
+        "max_output_bytes": 8_000,
         **hidden_run_kwargs(),
     }
     try:
-        result = subprocess.run(
+        result = run_hidden(
             ["git", "rev-parse", "--git-common-dir"], **kwargs
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if result.returncode != 0 or not result.stdout.strip():
+    if (result.returncode != 0 or not result.stdout.strip()
+            or getattr(result, "stdout_truncated", False)
+            or getattr(result, "stderr_truncated", False)):
         return None
     candidate = Path(result.stdout.strip())
     if not candidate.is_absolute():
@@ -563,13 +594,15 @@ def _git_primary_worktree_root(root: Path, common_dir: Path | None) -> Path | No
         "errors": "replace",
         "timeout": _GIT_TIMEOUT_SECONDS,
         "check": False,
+        "max_output_bytes": 1_000_000,
         **hidden_run_kwargs(),
     }
     try:
-        result = subprocess.run(["git", "worktree", "list", "--porcelain"], **kwargs)
+        result = run_hidden(["git", "worktree", "list", "--porcelain"], **kwargs)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    if result.returncode != 0:
+    if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+            or getattr(result, "stderr_truncated", False)):
         return None
     for line in result.stdout.splitlines():
         if not line.startswith("worktree "):

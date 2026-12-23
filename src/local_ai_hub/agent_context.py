@@ -54,6 +54,7 @@ class ContextRequest:
     repo_revision: str = ""
     since_hash: str = ""
     scoped_task_only: bool = False
+    include_git_changes: bool = True
     coordination_id: str = ""
     settings_digest: str | None = None
     path_hints: tuple[ContextPathHint, ...] = ()
@@ -395,12 +396,8 @@ def _canonical_project_memory_records(
         manifest, manifest_revision = store.manifest()
     except (OSError, ValueError):
         return []
-    try:
-        from .repo_plan.storage import get_git_context
-
-        current_branch, _ = get_git_context(Path(request.root))
-    except (OSError, ValueError, RuntimeError):
-        current_branch = None
+    current_branch = None
+    branch_checked = False
     epoch = store.read_epoch()
     inventory = scan_project_memory_candidates(store, max_records=_MAX_CANONICAL_MEMORY_SCAN)
     if not inventory["complete"] and warnings is not None:
@@ -436,6 +433,13 @@ def _canonical_project_memory_records(
                 continue
             memory_scope, memory_scope_id = AgentScope.TASK, scope_id
         elif scope == "branch":
+            if not branch_checked:
+                from .repo_plan.storage import get_git_context
+                try:
+                    current_branch, _ = get_git_context(Path(request.root))
+                except (OSError, ValueError, RuntimeError):
+                    current_branch = None
+                branch_checked = True
             if not current_branch or scope_id != current_branch:
                 continue
             memory_scope, memory_scope_id = AgentScope.REPOSITORY, manifest["project_id"]
@@ -504,7 +508,7 @@ def _canonical_project_memory_records(
     return records
 
 
-def _canonical_project_business_observations(
+def _canonical_project_business_interpretations(
     request: ContextRequest, limit: int = 10,
 ) -> list[ContextElement]:
     if not request.root:
@@ -512,20 +516,20 @@ def _canonical_project_business_observations(
     from .repo_knowledge import RepoKnowledgeStore
     from .repo_knowledge_privacy import contains_private_project_data
 
-    store = RepoKnowledgeStore(request.root)
+    store = RepoKnowledgeStore(request.root, read_only=True)
     manifest, _ = store.manifest()
     catalog = store.catalog(verify_sources=True, max_records=128)
     if catalog.get("complete") is not True:
         raise ValueError("canonical business observation inventory is incomplete")
     changed_paths = {str(path).replace("\\", "/").strip("/") for path in request.changed_paths if str(path).strip()}
-    observations: list[ContextElement] = []
+    interpretations: list[ContextElement] = []
     for item in catalog["records"]:
         record = item["record"]
         kind = record.get("kind")
         payload = record.get("payload", {})
         provenance = record.get("provenance", {})
         if (
-            kind not in {"observation", "process"}
+            kind not in {"observation", "process", "business_rule"}
             or record.get("project_id") != manifest.get("project_id")
             or payload.get("layer") != "interpretation"
             or item.get("freshness") != "matching_sources"
@@ -568,11 +572,15 @@ def _canonical_project_business_observations(
                 process_detail = (
                     f" Flow omitted by 400-token bound; inspect canonical process {record.get('id')} before editing."
                 )
+        elif kind == "business_rule":
+            source_kind = "business_rule"
+            label = "PROJECT BUSINESS RULE"
+            reason = "source-current business-rule interpretation; not verified policy"
         content = (
             f"[{label}; {review_status}; source-current; interpretation only] "
             f"{payload.get('title', 'Business interpretation')}: {payload.get('statement', '')}{process_detail}"
         )[:3000]
-        observations.append(ContextElement(
+        interpretations.append(ContextElement(
             element_id=f"{source_kind}_{record.get('id', '')}",
             source_kind=source_kind,
             content=content,
@@ -588,9 +596,9 @@ def _canonical_project_business_observations(
                 "evidence_paths": normalized_paths,
             },
         ))
-        if len(observations) >= max(1, min(10, limit)):
+        if len(interpretations) >= max(1, min(10, limit)):
             break
-    return observations
+    return interpretations
 
 
 def _log_rollback_failure(operation: str, cleanup_error: Exception) -> None:
@@ -1073,7 +1081,7 @@ class ContextCompiler:
         self, request: ContextRequest, warnings: list[dict[str, Any]],
     ) -> ContextElement | None:
         phase = request.phase.strip().lower()
-        if phase not in CONTEXT_PHASES or not request.root or self.git_change_service is None:
+        if not request.include_git_changes or phase not in CONTEXT_PHASES or not request.root or self.git_change_service is None:
             return None
         try:
             result = self.git_change_service.split_changes(request.root, mode="summary")
@@ -1257,6 +1265,7 @@ class ContextCompiler:
             "changed_paths": changed_paths,
             "token_budget": request.token_budget,
             "include_diagnostics": request.include_diagnostics,
+            "include_git_changes": request.include_git_changes,
             "settings_digest": settings_digest,
             "path_hints": path_hints,
         }
@@ -1341,14 +1350,14 @@ class ContextCompiler:
             ))
         candidates.extend(self._load_preloads(request, warnings, canonical_project_memory))
         try:
-            business_observations = _canonical_project_business_observations(request, 10)
+            business_interpretations = _canonical_project_business_interpretations(request, 10)
         except Exception as exc:
-            business_observations = []
+            business_interpretations = []
             warnings.append(self._warning(
-                "business_observation_unavailable", "canonical business observations unavailable",
+                "business_interpretation_unavailable", "canonical business interpretations unavailable",
                 error=type(exc).__name__,
             ))
-        candidates.extend((40, item) for item in business_observations)
+        candidates.extend((40, item) for item in business_interpretations)
         if changed_paths_truncated and request.include_diagnostics:
             diagnostic_content = (
                 "[CONTEXT DIAGNOSTICS] changed_paths_truncated=true "
@@ -1778,7 +1787,7 @@ class ContextCompiler:
             try:
                 from .repo_knowledge import RepoKnowledgeStore
                 from .repo_project_incidents import list_project_incidents
-                project_store = RepoKnowledgeStore(request.root)
+                project_store = RepoKnowledgeStore(request.root, read_only=True)
                 manifest, _ = project_store.manifest()
                 incidents = [item for item in list_project_incidents(request.root)
                              if item.get("project_id") == manifest.get("project_id")][:10]

@@ -64,7 +64,7 @@ def test_review_diff_consensus_explicit():
     assert len(delegate_calls) == 2
 
 
-def test_review_diff_auto_consensus_on_breaking_changes():
+def test_review_diff_does_not_run_an_unrequested_second_model_on_breaking_changes():
     services = MagicMock(spec=LocalAIServices)
     configure_review_routing(services)
     services.deterministic = MagicMock()
@@ -89,10 +89,9 @@ def test_review_diff_auto_consensus_on_breaking_changes():
 
     services.delegate = fake_delegate
 
-    # Without explicit consensus flag, breaking_changes should auto-trigger consensus
+    # A detected breaking change informs the primary review; it does not spend
+    # another model request unless the caller asks for consensus.
     res = LocalAIServices.review_diff(services, {"root": "."})
     assert res["success"] is True
-    assert "consensus" in res
-    assert res["consensus"]["enabled"] is True
-    assert res["consensus"]["triggered_by"] == "breaking_changes"
-    assert len(delegate_calls) == 2
+    assert "consensus" not in res
+    assert len(delegate_calls) == 1

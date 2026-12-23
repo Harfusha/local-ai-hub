@@ -5,7 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
-from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS
+from .preprocess_card_store import (
+    ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS, FILE_CARD_ENRICHMENT_BLOCKED,
+)
 from .project_config import ProjectPathPolicy
 
 
@@ -31,6 +33,14 @@ class PreprocessRoleGraph:
 
 
 class PreprocessControlsMixin:
+    CPU_INDEX_PHASES = frozenset({"inventory", "hash", "code_index", "deterministic", "lexical"})
+    CPU_INDEX_MEMORY_BYTES = 512 * 1024**2
+
+    def _cpu_index_allow_foreground(self) -> bool:
+        # Exclusive preprocessing has already drained foreground work and
+        # rejects new foreground requests. It need not wait for the idle grace.
+        return self.cpu_runs_during_foreground or self._exclusive_mode_active()
+
     def _wake_all(self) -> None:
         self._cpu_wakeup.set()
         self._gpu_wakeup.set()
@@ -116,16 +126,16 @@ class PreprocessControlsMixin:
         if not self._file_card_enrichment_enabled():
             return 0
         background_model = self._configured_preprocessing_model()
+        now = services_module.time.time()
         with self._db_lock, services_module.closing(self._connect()) as con:
             return int(con.execute(
                 "SELECT COUNT(*) FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key "
                 f"WHERE f.root=? AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS}) "
                 "AND f.size<=? AND NOT EXISTS (SELECT 1 FROM file_card_enrichment e "
                 "WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=? "
-                "AND e.status='failed' AND e.attempts>=3)",
+                f"AND e.status!='complete' AND {FILE_CARD_ENRICHMENT_BLOCKED})",
                 (root, *ENRICHABLE_DETERMINISTIC_MODELS, int(self.cfg.get("file_card_max_bytes", 180000)),
-                 background_model,
-                 self._file_card_pipeline_version()),
+                 background_model, self._file_card_pipeline_version(), now, now),
             ).fetchone()[0])
 
     @staticmethod
@@ -147,6 +157,10 @@ class PreprocessControlsMixin:
         for field, rule in properties.items():
             if rule["type"] != "array" or field == "evidence":
                 continue
+            if field not in data:
+                if field in required_fields:
+                    return False
+                continue
             values = data.get(field)
             if not isinstance(values, list) or len(values) > rule["maxItems"]:
                 return False
@@ -167,7 +181,7 @@ class PreprocessControlsMixin:
             for item in evidence:
                 if (not isinstance(item, dict) or set(item) != {"field", "value", "quote"}
                         or not isinstance(item["field"], str)
-                        or item["field"] not in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"}
+                        or item["field"] not in {"purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow", "business_rules"}
                         or not all(isinstance(item[key], str) and item[key].strip() for key in ("value", "quote"))
                         or len(item["value"]) > 500 or len(item["quote"]) > 500):
                     return False
@@ -198,14 +212,22 @@ class PreprocessControlsMixin:
             return self._background_work_allowed() and not self.scheduler.foreground_busy()
         return self.scheduler.background_allowed()
 
-    def _rebalance_processing_slots(self, con: sqlite3.Connection, preferred_root: str | None = None) -> None:
+    def _rebalance_processing_slots(
+        self, con: sqlite3.Connection, preferred_root: str | None = None, *, cpu_index_only: bool = False,
+    ) -> None:
         """Keep all registered projects active; cap only runnable preprocessing work."""
         from . import preprocess as services_module
         limit = self._project_limit()
         now = services_module.time.time()
         fairness_cutoff = now - 300.0
+        # Older temporary yields used status=paused without the operator's
+        # paused flag. Restore those checkpoints to the runnable queue.
+        con.execute(
+            "UPDATE projects SET status='queued' WHERE paused=0 AND status='paused' AND phase<>?",
+            (self.PHASES[-1],),
+        )
         candidates = con.execute(
-            """SELECT root,status FROM projects
+            """SELECT root,status,phase FROM projects
                WHERE paused=0 AND phase<>?
                  AND (status='running' OR (status IN ('queued','waiting','error') AND retry_after<=?))
                ORDER BY force_refresh DESC,
@@ -223,7 +245,26 @@ class PreprocessControlsMixin:
         guard = getattr(self, "_step_locks_guard", None)
         with guard if guard is not None else services_module.nullcontext():
             locks = getattr(self, "_step_locks", {})
-            candidates.sort(key=lambda row: not bool(locks.get(str(row["root"])) and locks[str(row["root"])].locked()))
+            gpu_blocked = (callable(getattr(getattr(self, "scheduler", None), "background_allowed", None))
+                           and self._scheduler_background_allowed() is False)
+            candidates.sort(key=lambda row: (
+                not bool(locks.get(str(row["root"])) and locks[str(row["root"])].locked()),
+                cpu_index_only and row["phase"] not in self.CPU_INDEX_PHASES,
+                gpu_blocked and row["phase"] in {"rag", "file_card_enrichment"},
+            ))
+            if not cpu_index_only and limit > 1 and not any(
+                row["phase"] in self.CPU_INDEX_PHASES for row in candidates[:limit]
+            ):
+                # GPU and CPU workers share project slots. Keep one slot for
+                # independent indexing even when older GPU work cannot run.
+                cpu_index = next((i for i, row in enumerate(candidates)
+                                  if row["phase"] in self.CPU_INDEX_PHASES), None)
+                replace = next((i for i in range(min(limit, len(candidates)) - 1, -1, -1)
+                                if candidates[i]["root"] != preferred_root
+                                and not (locks.get(str(candidates[i]["root"]))
+                                         and locks[str(candidates[i]["root"])].locked())), None)
+                if cpu_index is not None and cpu_index >= limit and replace is not None:
+                    candidates.insert(replace, candidates.pop(cpu_index))
             for index, row in enumerate(candidates):
                 root = str(row["root"])
                 cur_status = str(row["status"])
@@ -339,6 +380,8 @@ class PreprocessControlsMixin:
         if guard is None:
             return rows[0] if rows else None
         with guard:
+            if sum(lock.locked() for lock in self._step_locks.values()) >= self._project_limit():
+                return None
             for row in rows:
                 lock = self._step_locks.get(str(row["root"]))
                 if lock is None or not lock.locked():

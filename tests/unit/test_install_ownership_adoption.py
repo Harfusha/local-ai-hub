@@ -112,6 +112,32 @@ class ExternalBlockAdoptionTests(unittest.TestCase):
         manifest = json.loads((self.root / install_ownership.MANIFEST_NAME).read_text(encoding="utf-8"))
         self.assertEqual(manifest["external_ownership"], [])
 
+    def test_state_owner_manifest_round_trip_and_refuses_legacy_claim(self) -> None:
+        state_dir = self.root.parent / "state"
+        state_dir.mkdir()
+
+        marker_path = install_ownership.write_state_owner_manifest(state_dir, self.root)
+        owner = install_ownership.read_state_owner_manifest(state_dir)
+
+        self.assertIsNotNone(owner)
+        self.assertEqual(owner["install_id"], install_ownership.read_install_manifest(self.root)["install_id"])
+        self.assertEqual(owner["install_root"], str(self.root.resolve()))
+        self.assertEqual(install_ownership.write_state_owner_manifest(state_dir, self.root), marker_path)
+
+        other_root = self.root.parent / "other-install"
+        other_root.mkdir()
+        install_ownership.write_install_manifest(other_root, [])
+        with self.assertRaisesRegex(ValueError, "different installation"):
+            install_ownership.write_state_owner_manifest(state_dir, other_root)
+        self.assertEqual(install_ownership.read_state_owner_manifest(state_dir), owner)
+
+        legacy_state = self.root.parent / "legacy-state"
+        legacy_state.mkdir()
+        (legacy_state / "service.managed").write_text("managed 1\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "not empty"):
+            install_ownership.write_state_owner_manifest(legacy_state, self.root)
+        self.assertFalse((legacy_state / install_ownership.STATE_OWNER_MANIFEST_NAME).exists())
+
 
 if __name__ == "__main__":
     unittest.main()

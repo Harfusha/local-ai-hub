@@ -200,6 +200,7 @@ _CURRENT_ROUTE_PATHS = {
 _CURRENT_ADDED_ROUTES = {
     'post_assist_1': {'paths': ['/api/assist'], 'before': 'post_second_opinion_1'},
     'post_opencode_gateway_1': {'paths': ['/api/chat/completions'], 'before': 'post_chat_1'},
+    'post_ollama_show_1': {'paths': ['/api/show'], 'before': 'post_chat_1'},
     'post_project_config_1': {'paths': ['/api/project/config'], 'before': 'post_browser_capability_1'},
     'post_recovery_journal_1': {'paths': ['/api/recovery-journal'], 'before': 'post_agent_state_tasks_1'},
     'post_managed_updates_1': {'paths': ['/api/managed-updates'], 'before': 'post_admin_mode_1'},
@@ -498,7 +499,7 @@ def test_async_named_handler_dispatches_action_without_tenant_identity(monkeypat
     assert responses == [(200, {"success": True, "observed": expected})]
 
 
-def test_async_named_handler_safe_retry_requires_exact_confirmed_root(monkeypatch, tmp_path):
+def test_async_named_handler_safe_retry_requires_exact_root_and_no_extra_fields(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from local_ai_hub import http_server
 
@@ -511,7 +512,7 @@ def test_async_named_handler_safe_retry_requires_exact_confirmed_root(monkeypatc
     handler._send = lambda status, payload: responses.append((status, payload))
     root = str(tmp_path.resolve())
     handler._handle_post_async_jobs({
-        "action": "retry", "job_id": "failed-1", "root": root, "confirmed": True,
+        "action": "retry", "job_id": "failed-1", "root": root,
     })
     assert responses == [(200, {"success": True, "job_id": "retry-1"})]
     assert calls == [("failed-1", root)]
@@ -524,13 +525,13 @@ def test_async_named_handler_safe_retry_requires_exact_confirmed_root(monkeypatc
     assert len(calls) == 1
 
     handler._handle_post_async_jobs({
-        "action": "retry", "job_id": "failed-1", "root": root, "confirmed": False,
+        "action": "retry", "job_id": "failed-1", "root": root, "confirmed": True,
     })
     assert responses[-1][0] == 400
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("action", ["status", "wait", "result", "cancel"])
+@pytest.mark.parametrize("action", ["status", "wait", "result", "cancel", "retry"])
 @pytest.mark.parametrize("job_id", [None, "", "   ", 7, {}])
 def test_async_named_handler_rejects_invalid_job_id_before_dispatch(monkeypatch, action, job_id):
     from types import SimpleNamespace
@@ -539,7 +540,7 @@ def test_async_named_handler_rejects_invalid_job_id_before_dispatch(monkeypatch,
     calls = []
     jobs = SimpleNamespace(**{
         name: (lambda *args, name=name: calls.append((name, args)))
-        for name in ("status", "wait", "result", "cancel")
+        for name in ("status", "wait", "result", "cancel", "retry")
     })
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=jobs))
     handler = http_server.Handler.__new__(http_server.Handler)
@@ -746,8 +747,8 @@ def test_telemetry_timeline_handler_preserves_success_and_error_contract(monkeyp
     calls = []
     page = {"events": [{"event_id": "evt-1"}], "next_before_id": "evt-1"}
 
-    def get_timeline_page(limit, *, before_id):
-        calls.append((limit, before_id))
+    def get_timeline_page(limit, *, before_id, event_type=None, search=None):
+        calls.append((limit, before_id, event_type, search))
         return page
 
     monkeypatch.setattr(
@@ -759,11 +760,13 @@ def test_telemetry_timeline_handler_preserves_success_and_error_contract(monkeyp
     responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 
-    handler._handle_post_telemetry_timeline({"limit": "25", "before_id": "evt-8"})
-    assert calls == [("25", "evt-8")]
+    handler._handle_post_telemetry_timeline({
+        "limit": "25", "before_id": "evt-8", "event_type": "http", "search": "needle",
+    })
+    assert calls == [("25", "evt-8", "http", "needle")]
     assert responses == [(200, {"success": True, **page})]
 
-    def fail_timeline_page(_limit, *, before_id):
+    def fail_timeline_page(_limit, *, before_id, event_type=None, search=None):
         raise RuntimeError(f"timeline read failed before={before_id}")
 
     monkeypatch.setattr(

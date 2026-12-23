@@ -10,7 +10,8 @@ from dataclasses import asdict
 from typing import Any
 from .execution_admission import generation_boundary, installed_policy, measured_usage, model_input_tokens, request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
-from .scheduler import QueueFullError, SchedulerCancelledError
+from .scheduler import QueueFullError, SchedulerAdmissionTimeoutError, SchedulerCancelledError, SchedulerTimeoutError
+from .service_cancellation import resolve_request_cancel_event
 
 from .frontend_review import build_coder_context, compare_screens
 from .vision_contracts import (
@@ -57,7 +58,7 @@ class VisionService:
                 tokens = int(max_output_tokens) if math.isfinite(max_output_tokens) else 1200
             except Exception:
                 tokens = 1200
-        self.max_output_tokens = max(64, tokens)
+        self.max_output_tokens = max(1, tokens)
 
     def is_vision_enabled(self) -> bool:
         features = self.config.get("features", {})
@@ -66,19 +67,30 @@ class VisionService:
         return True
 
     def configured_vision_model(self) -> str:
-        models = self.config.get("models", {})
-        if isinstance(models, dict):
-            return str(models.get("vision", "qwen3-vl:4b") or "qwen3-vl:4b").strip()
-        return "qwen3-vl:4b"
+        model, error = select_vision_model({}, self.config)
+        return model if error is None else ""
 
-    def _runtime_cpu_resource(self, model: str, payload: dict[str, Any], show: dict[str, Any]) -> dict[str, Any] | None:
+    def _runtime_cpu_resource(
+        self, model: str, payload: dict[str, Any], show: dict[str, Any], *,
+        deadline: float | None = None, should_stop: Any | None = None,
+    ) -> dict[str, Any] | None:
         options = payload.get("options")
         if not isinstance(options, dict) or type(options.get("num_gpu")) is not int or options["num_gpu"] != 0:
             return None
         if self.scheduler is None:
             return {"success": False, "error_code": "cpu_scheduler_unavailable",
-                    "error": "CPU vision needs the shared resource scheduler", "request_not_sent": True,
+                    "error": "CPU vision needs the shared resource scheduler", "request_not_sent": True, "operation_not_started": True,
                     "terminal": True, "retryable": False}
+        native_route = getattr(self.runtime, "cpu_route_device_for_model", None)
+        if callable(native_route) and native_route(model) == "none":
+            from .backend_execution_identity import managed_cpu_execution_resource
+
+            resource = managed_cpu_execution_resource(self.runtime, model, payload, deadline=deadline, should_stop=should_stop)
+            if resource is None:
+                return {"success": False, "error_code": "cpu_resource_metadata_unavailable",
+                        "error": "Managed CPU route identity or current RAM estimate is unavailable",
+                        "request_not_sent": True, "operation_not_started": True, "terminal": False, "retryable": True}
+            return resource
         threads = options.get("num_thread")
         if type(threads) is not int or not 1 <= threads <= 256:
             threads = max(1, min(4, os.cpu_count() or 1))
@@ -95,7 +107,7 @@ class VisionService:
         if type(size) is not int or size <= 0 or not isinstance(architecture, str) or not architecture.strip():
             return {"success": False, "error_code": "cpu_resource_metadata_unavailable",
                     "error": "Ollama did not provide model size and architecture for CPU admission",
-                    "request_not_sent": True, "terminal": True, "retryable": False}
+                    "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
         prefix = architecture.strip() + "."
         def positive_int(key: str) -> int | None:
             value = model_info.get(prefix + key) if isinstance(model_info, dict) else None
@@ -109,7 +121,7 @@ class VisionService:
                 or type(context) is not int or context <= 0):
             return {"success": False, "error_code": "cpu_resource_metadata_unavailable",
                     "error": "Ollama did not provide a complete CPU context-memory estimate",
-                    "request_not_sent": True, "terminal": True, "retryable": False}
+                    "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
         # Weights use the actual local file size with runtime headroom. KV uses
         # fp16 K+V at the requested context and the model's GQA head ratio.
         kv_bytes = math.ceil(context * layers * width * 4 * (kv_heads / heads))
@@ -137,8 +149,8 @@ class VisionService:
         return result
 
     @staticmethod
-    def default_schema() -> dict[str, Any]:
-        return {
+    def default_schema(*, image_only: bool = False) -> dict[str, Any]:
+        schema = {
             "type": "object",
             "required": ["summary", "findings", "unknowns", "recommended_checks"],
             "properties": {
@@ -222,6 +234,12 @@ class VisionService:
             },
             "additionalProperties": False,
         }
+        if image_only:
+            fields = schema['properties']['findings']['items']['properties']
+            fields['element_ids']['maxItems'] = 0
+            fields['observation_facts']['maxItems'] = 0
+            fields['bbox'] = {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4}
+        return schema
 
     def _compare_artifacts(
         self, args: dict[str, Any], cancel_event: threading.Event | None
@@ -272,6 +290,8 @@ class VisionService:
             return {"success": False, "operation_not_started": True, "terminal": True,
                     "retryable": False, "error_code": "vision_resource_admission_unavailable",
                     "error": "Vision needs the shared resource scheduler in an installed Hub."}
+
+        cancel_event = resolve_request_cancel_event(cancel_event)
 
         def is_cancelled() -> bool:
             return cancel_event is not None and cancel_event.is_set()
@@ -342,7 +362,7 @@ class VisionService:
             model_context=model_context,
             model_policy=self.model_policy,
             max_output_tokens=self.max_output_tokens,
-            default_schema=(self.default_schema() if bool(self.config.get("ollama", {}).get("enabled", False)) else None),
+            default_schema=(self.default_schema(image_only=model_context is None) if bool(self.config.get("ollama", {}).get("enabled", False)) else None),
             image_size=image_size,
             context_budget_factor=self.context_budget_factor,
         )
@@ -370,6 +390,7 @@ class VisionService:
             "advisory_model": model,
             "local_only": True,
         }
+        generation_started = threading.Event()
         try:
             if is_cancelled():
                 return self.cancelled_result(model)
@@ -381,15 +402,24 @@ class VisionService:
             capability_error = vision_capability_error(capability_response, model)
             if is_cancelled():
                 return self.cancelled_result(model)
-            if capability_error:
+            # A failed metadata probe cannot prove incompatibility. Let the
+            # admitted generation establish availability; CPU admission still
+            # requires its actual memory metadata below.
+            if capability_error and capability_error.get("error_code") != "vision_preflight_failed":
                 return capability_error
-            cpu_resource = self._runtime_cpu_resource(model, payload, capability_response)
+            cpu_resource = self._runtime_cpu_resource(
+                model, payload, capability_response,
+                deadline=budget.deadline.deadline if budget is not None else None,
+                should_stop=is_cancelled,
+            )
             if isinstance(cpu_resource, dict) and cpu_resource.get("success") is False:
                 return cpu_resource
             if cpu_resource is not None:
                 prime_cpu = getattr(self.scheduler, "prime_cpu_resource_status", None)
                 if callable(prime_cpu):
-                    prime_cpu()
+                    prime_cpu(deadline=budget.deadline.deadline if budget is not None else None, should_stop=is_cancelled)
+                if is_cancelled():
+                    return {**self.cancelled_result(model), "operation_not_started": True}
             def generate() -> dict[str, Any]:
                 remaining_timeout = min(timeout, budget.deadline.remaining_seconds) if budget is not None else timeout
                 ticket = None
@@ -405,13 +435,14 @@ class VisionService:
                         self.runtime, self.telemetry, action="vision", model=model,
                     )
                     attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
+                    generation_started.set()
                     if cancel_event is not None:
                         has_interruptible = callable(getattr(type(self.runtime), "request_interruptible", None))
                         if not has_interruptible:
                             # A runtime without interrupt support can still honor
                             # cancellation after generation by discarding its result.
                             res = self.runtime.request(
-                                "/api/generate", payload, timeout=remaining_timeout,
+                                "/api/generate", payload, timeout=remaining_timeout, should_stop=is_cancelled,
                                 **deadline_options, **attempt_kwargs,
                             )
                         else:
@@ -444,6 +475,7 @@ class VisionService:
                 return {"success": False, "complete": False, "model": model,
                         "error": str(res.get("error") or "Vision worker cleanup is unconfirmed.")[:2000],
                         "terminal": res.get("terminal") is True, "retryable": False,
+                        **({"cancelled": True} if is_cancelled() or res.get("cancelled") else {}),
                         **{key: res[key] for key in ("error_code", "job_id", "scheduler_job_id", "scheduler_state", "admission",
                             "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response", "timed_out") if key in res}}
             if is_cancelled() and not any(res.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")):
@@ -565,16 +597,28 @@ class VisionService:
             return {"success": False, "model": model, "operation_not_started": True,
                     "terminal": exc.terminal, "retryable": exc.retryable, "error_code": exc.reason,
                     "admission": dict(exc.admission), "error": str(exc)}
-        except SchedulerCancelledError as exc:
-            done = exc.job.done.is_set()
-            return {"success": False, "cancelled": True, "terminal": done, "retryable": False,
+        except SchedulerAdmissionTimeoutError as exc:
+            return exc.result(model)
+        except (SchedulerCancelledError, SchedulerTimeoutError) as exc:
+            cancelled = isinstance(exc, SchedulerCancelledError)
+            pending = exc.state == "pending"
+            done = pending or (cancelled and exc.job.done.is_set())
+            return {"success": False, "model": model, "error_code": exc.error_code,
+                    ("cancelled" if cancelled else "timed_out"): True, "terminal": done, "retryable": False,
                     "in_progress": not done, "outcome_unknown": not done, "cleanup_unconfirmed": not done,
+                    **({"operation_not_started": True, "request_not_sent": True} if pending else {}),
                     "scheduler_job_id": exc.job_id, "scheduler_state": exc.state, "error": str(exc)}
         except Exception as exc:
             if isinstance(exc, TimeoutError) and getattr(exc, "job_id", None) is not None:
                 return {"success": False, "timed_out": True, "terminal": False, "retryable": False,
                         "in_progress": True, "outcome_unknown": True, "error": str(exc),
                         "scheduler_job_id": exc.job_id, "scheduler_state": getattr(exc, "state", "unknown")}
+            if generation_started.is_set():
+                # A transport exception cannot establish whether inference ran.
+                return {"success": False, "model": model, "outcome_unknown": True,
+                        "cleanup_unconfirmed": True, "terminal": False, "retryable": False,
+                        "error_code": "vision_outcome_unknown",
+                        "error": "Vision generation outcome is unknown; do not repeat automatically."}
             if is_cancelled():
                 return self.cancelled_result(model)
             detail = str(exc).lower()

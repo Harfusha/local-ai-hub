@@ -159,7 +159,7 @@ class HTTPAdminModesMixin:
                 services_module._ACTIVE_CONVERSATIONS.enter_active()
             self._send(503, {
                 "success": False, "error": "operational mode could not be persisted",
-                "error_code": "mode_persistence_failed", "terminal": True, "retryable": True,
+                "error_code": "mode_persistence_failed", "terminal": True, "retryable": False,
             }); return
         self._telemetry_finished = True
         snap_dict = snapshot.to_dict() if hasattr(snapshot, "to_dict") else dict(snapshot.__dict__)
@@ -194,7 +194,7 @@ class HTTPAdminModesMixin:
             tracked_actions = {
                 "delegate", "reason", "review", "review_diff", "second_opinion", "compress",
                 "route", "batch", "embed", "rerank", "transcribe", "vision", "benchmark",
-                "complete_code", "scaffold", "speculative_draft", "generate_tests", "solve",
+                "complete_code", "scaffold", "speculative_draft", "generate_tests", "generate_tests_for_diff", "solve",
                 "eval_suite", "prompt_eval", "eval_drift",
             }
             if callable(drain_waiter):

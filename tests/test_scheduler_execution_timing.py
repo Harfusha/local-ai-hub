@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import contextvars
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
-from local_ai_hub.scheduler import AffinityScheduler, current_execution_timing
+from local_ai_hub.scheduler import AffinityScheduler
 from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
@@ -23,7 +21,7 @@ def _scheduler(tmp_path, *, loaded=False, prepare=None, parallel=1):
 
     runtime = SimpleNamespace(
         loaded_models=lambda: ["model"] if loaded else [],
-        loaded_model_details=lambda: [{"name": "model", "context_length": 1_000_000}] if loaded else [],
+        loaded_model_details=lambda **_kwargs: [{"name": "model", "context_length": 1_000_000}] if loaded else [],
         prepare_model=prepare_model, resource_status=fresh_gpu_resource,
     )
     scheduler = AffinityScheduler(runtime, {"server": {"state_dir": str(tmp_path)},
@@ -32,92 +30,101 @@ def _scheduler(tmp_path, *, loaded=False, prepare=None, parallel=1):
     return scheduler, prepared
 
 
-def _record_timing():
-    return {"success": True, "timing": current_execution_timing()}
+def test_embedding_admission_expired_before_enqueue():
+    from local_ai_hub.scheduler import SchedulerAdmissionTimeoutError
+    from local_ai_hub.service_repository import ServiceRepositoryMixin
+
+    def submit(*args, **kwargs):
+        raise SchedulerAdmissionTimeoutError("expired before enqueue")
+
+    service = ServiceRepositoryMixin()
+    service.config = {"models": {"embedding": "fixture", "embedding_backend": "ollama"}}
+    service.scheduler = SimpleNamespace(submit=submit)
+    result = service.embed(["text"], wait_timeout=0.1)
+    assert result["error_code"] == "scheduler_admission_timeout"
+    assert result["terminal"] and result["timed_out"] and not result["retryable"]
+    assert result["request_not_sent"] and result["operation_not_started"]
 
 
-def test_scheduler_charges_preparation_once_then_records_verified_warm_residency(tmp_path):
-    scheduler, prepared = _scheduler(tmp_path)
-    caller_marker = contextvars.ContextVar("caller_marker", default="empty")
-    caller_marker.set("retained caller context")
+def test_cancelled_submit_cannot_displace_pending_background_work(tmp_path):
+    import pytest
+    from local_ai_hub.scheduler import SchedulerCancelledError
 
-    def first_callback():
-        assert caller_marker.get() == "retained caller context"
-        snapshot = current_execution_timing()
-        snapshot["queue_ms"] = -100
-        return _record_timing()
-
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    cancelled = threading.Event()
+    cancelled.set()
     try:
-        first = scheduler.submit("model", source="test", execute=first_callback, wait_timeout=3)["timing"]
-        second = scheduler.submit("model", source="test", execute=_record_timing, wait_timeout=3)["timing"]
-        assert first["load_state"] == "cold" and first["preparation_ms"] > 0
-        assert second["load_state"] == "warm" and second["preparation_ms"] == 0
-        assert first["queue_ms"] >= 0 and second["queue_ms"] >= 0
-        assert first["concurrency"] == second["concurrency"] == 1
-        assert first["job_id"] != second["job_id"] and prepared == ["model"]
-        assert current_execution_timing() is None
+        with scheduler._cond:
+            scheduler.max_queue = 1
+            queued = scheduler.enqueue("model", source="background", execute=lambda: {"success": True})
+            with pytest.raises(SchedulerCancelledError) as caught:
+                scheduler.submit("model", source="foreground", execute=lambda: {}, cancel_event=cancelled)
+            assert caught.value.state == "pending" and caught.value.job.done.is_set()
+            assert scheduler._pending == [queued]
+            assert not queued.done.is_set()
+            assert scheduler._stats["submitted"] == 1
     finally:
         scheduler.close()
 
 
-def test_verified_external_resident_and_completed_prewarm_are_warm(tmp_path):
-    scheduler, prepared = _scheduler(tmp_path / "resident", loaded=True)
+def test_deadline_during_admission_cannot_displace_pending_work(tmp_path, monkeypatch):
+    import pytest
+    from local_ai_hub.scheduler import SchedulerAdmissionTimeoutError
+
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
     try:
-        resident = scheduler.submit("model", source="test", execute=_record_timing, wait_timeout=3)["timing"]
-        assert resident["load_state"] == "warm" and resident["preparation_ms"] == 0 and prepared == []
+        with scheduler._cond:
+            scheduler.max_queue = 1
+            queued = scheduler.enqueue("model", source="background", execute=lambda: {"success": True})
+            def slow_admission(**kwargs):
+                time.sleep(0.03)
+                return {"state": "admitted"}
+
+            monkeypatch.setattr(scheduler, "_admission", slow_admission)
+            with pytest.raises(SchedulerAdmissionTimeoutError):
+                scheduler.submit("model", source="foreground", execute=lambda: {}, wait_timeout=0.01)
+            assert scheduler._pending == [queued]
+            assert not queued.done.is_set()
     finally:
         scheduler.close()
-    scheduler, prepared = _scheduler(tmp_path / "prewarm")
-    try:
-        assert scheduler.prewarm("model")
-        warmed = scheduler.submit("model", source="test", execute=_record_timing, wait_timeout=3)["timing"]
-        assert warmed["load_state"] == "warm" and warmed["preparation_ms"] == 0 and prepared == ["model"]
-    finally:
-        scheduler.close()
 
 
-def test_queued_cohort_shares_preparation_cost_but_has_separate_physical_callbacks(tmp_path):
-    preparing, release = threading.Event(), threading.Event()
+def test_cancel_during_probe_stops_only_that_waiter(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import pytest
+    from local_ai_hub import vram_balancer
+    from local_ai_hub.scheduler import SchedulerCancelledError
 
-    def prepare():
-        preparing.set()
+    scheduler, _ = _scheduler(tmp_path)
+    started, release, cancelled = threading.Event(), threading.Event(), threading.Event()
+
+    def probe():
+        started.set()
         assert release.wait(3)
+        return {"available": True, "vendor": "nvidia", "vram_total_mb": 8192,
+                "vram_used_mb": 1024, "vram_available_mb": 7168, "timestamp": time.time()}
 
-    scheduler, prepared = _scheduler(tmp_path, prepare=prepare)
+    monkeypatch.setattr(vram_balancer, "get_gpu_telemetry", probe)
+    monkeypatch.setattr(vram_balancer, "get_host_resource_telemetry", lambda: {})
+    balancer = vram_balancer.VRAMBalancer()
+    scheduler.runtime.vram_balancer = balancer
+    scheduler.runtime.resource_status = balancer.status
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            first = pool.submit(scheduler.submit, "model", source="test", execute=_record_timing, wait_timeout=3)
+            future = pool.submit(scheduler.submit, "model", source="foreground",
+                                 execute=lambda: {}, cancel_event=cancelled, wait_timeout=2)
             try:
-                assert preparing.wait(2)
-                second = scheduler.enqueue("model", source="test", execute=_record_timing, background=False)
+                assert started.wait(1)
+                cancelled.set()
+                with pytest.raises(SchedulerCancelledError):
+                    future.result(timeout=0.8)
+                assert scheduler._stats["submitted"] == 0
+                assert balancer.status()["telemetry_sampling"] is True
             finally:
                 release.set()
-            first_result = first.result(timeout=3)
-        assert second.done.wait(3)
-        values = [first_result["timing"], second.result["timing"]]
-        assert [value["load_state"] for value in values] == ["cold", "warm"]
-        assert values[0]["preparation_ms"] > 0 and values[1]["preparation_ms"] == 0
-        assert prepared == ["model"]
-    finally:
-        release.set()
-        scheduler.close()
-
-
-def test_overlapping_physical_callbacks_report_peak_concurrency_in_owned_context(tmp_path):
-    scheduler, _ = _scheduler(tmp_path, loaded=True, parallel=2)
-    overlap = threading.Barrier(2)
-
-    def execute():
-        overlap.wait(timeout=3)
-        return _record_timing()
-
-    try:
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            futures = [pool.submit(scheduler.submit, "model", source="test", execute=execute, wait_timeout=3)
-                       for _ in range(2)]
-            results = [future.result(timeout=4)["timing"] for future in futures]
-        assert all(row["load_state"] == "warm" and row["concurrency"] == 2 for row in results)
-        assert current_execution_timing() is None
+            with balancer._condition:
+                assert balancer._condition.wait_for(lambda: not balancer._sampling, timeout=1)
+            assert balancer.status()["vram_available_mb"] == 7168
     finally:
         scheduler.close()
 
@@ -144,6 +151,42 @@ def test_live_dispatch_uses_existing_priority_selector_instead_of_queue_insertio
         release.set()
         assert first.done.wait(3) and low.done.wait(3) and high.done.wait(3)
         assert order == ["high", "low"]
+    finally:
+        release.set()
+        scheduler.close()
+
+
+def test_queue_deadline_does_not_limit_running_work(tmp_path):
+    import pytest
+    from local_ai_hub.scheduler import SchedulerTimeoutError
+
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    entered, release = threading.Event(), threading.Event()
+    ran = []
+
+    def occupied():
+        entered.set()
+        assert release.wait(3)
+        return {"success": True}
+
+    try:
+        first = scheduler.enqueue("model", source="test", execute=occupied, background=False)
+        assert entered.wait(2)
+        with pytest.raises(SchedulerTimeoutError) as error:
+            scheduler.submit("model", source="test", execute=lambda: ran.append(True),
+                             wait_timeout=2, queue_timeout_seconds=0.1)
+        assert error.value.state == "pending" and error.value.retryable
+        assert not ran
+        release.set()
+        assert first.done.wait(2)
+
+        def running():
+            time.sleep(0.25)
+            return {"success": True}
+
+        result = scheduler.submit("model", source="test", execute=running,
+                                  wait_timeout=2, queue_timeout_seconds=0.15)
+        assert result["success"] is True
     finally:
         release.set()
         scheduler.close()

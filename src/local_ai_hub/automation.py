@@ -34,6 +34,14 @@ AUTOMATION_REQUEST_SCHEMA = {
 }
 
 
+class InvalidAutomationInput(ValueError):
+    """Adapter validation failed before dispatching a UI operation."""
+
+
+class PhysicalInputDisabled(PermissionError):
+    """The configured session does not allow physical input."""
+
+
 def error(code: str, message: str, status: int = 400, **fields: Any) -> dict[str, Any]:
     return {"success": False, "error_code": code, "error": message, "status_code": status,
             "terminal": True, "retryable": False, **fields}
@@ -359,6 +367,10 @@ class AutomationBroker:
                         session.fenced = True
                 else:
                     result = {"success": True, "automation": result}
+            except InvalidAutomationInput as exc:
+                result = error("invalid_automation_request", str(exc), operation_not_started=True)
+            except PhysicalInputDisabled as exc:
+                result = error("physical_input_disabled", str(exc), 403, operation_not_started=True)
             except Exception as exc:
                 session.fenced = True
                 result = error("automation_outcome_unknown", f"operation did not complete reliably ({type(exc).__name__}); do not replay", 504,

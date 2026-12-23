@@ -1,4 +1,4 @@
-"""Owned, qualified Whisper decoding with finite audio and token envelopes."""
+"""Owned, bounded Whisper decoding with finite audio and token envelopes."""
 from __future__ import annotations
 
 import hashlib
@@ -12,20 +12,59 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Mapping
 import wave
 
 from . import process_utils
 from .auxiliary_execution import AuxiliaryAdmissionError, auxiliary_timeout, check_auxiliary_budget
+from .telemetry_attempts import run_auxiliary_inference_attempt
 from .execution_admission import capability_rejection
 from .model_capability_matrix import execution_settings_identity
 from .request_budget import BudgetExceededError, current_execution_budget
-from .whisper_policy import MODEL_SHA256, prepare_whisper_model
+from .whisper_policy import MODEL_SHA256, locate_whisper_model_for_worker
 
 RECIPE = "whisper-bounded-v2"
 SAMPLE_RATE = 16000
 CHUNK_SECONDS = 30
 MAX_AUDIO_SECONDS = 300
+WORKER_PHASE_TIMEOUT_SECONDS = 60.0
+
+
+class WorkerPhaseCancellation:
+    """Stop a stalled worker phase while preserving caller cancellation."""
+
+    def __init__(self, cancellation: Any, marker: Path):
+        self.cancellation = cancellation
+        self.marker = marker
+        self.phase = "load"
+        self.started = time.monotonic()
+        self.expired = False
+
+    def is_set(self) -> bool:
+        if self.cancellation.is_set():
+            return True
+        try:
+            if self.marker.stat().st_size <= 64:
+                phase = self.marker.read_text(encoding="ascii")
+                if phase != self.phase and phase in {f"decode:{i}" for i in range(math.ceil(MAX_AUDIO_SECONDS / CHUNK_SECONDS))}:
+                    self.phase, self.started = phase, time.monotonic()
+        except (OSError, UnicodeError):
+            pass
+        self.expired = time.monotonic() - self.started >= WORKER_PHASE_TIMEOUT_SECONDS
+        return self.expired
+
+
+def _whisper_worker_succeeded(result: Any, output: Path, maximum_bytes: int) -> bool:
+    if getattr(result, "returncode", 1) != 0:
+        return False
+    try:
+        if not output.is_file() or output.stat().st_size > maximum_bytes:
+            return False
+        payload = json.loads(output.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return False
+    return isinstance(payload, dict) and payload.get("success") is True
 
 
 def whisper_payload(language: str | None, max_tokens: int) -> dict[str, Any]:
@@ -121,11 +160,19 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
     cancellation_token = CURRENT_REQUEST_CANCEL_EVENT.set(cancellation)
     try:
         check_auxiliary_budget("Whisper preparation")
-        policy = prepare_whisper_model(model, cache_dir=cfg.get("cache_dir"), allow_downloads=False,
+        policy = locate_whisper_model_for_worker(model, cache_dir=cfg.get("cache_dir"),
             device=cfg.get("device", "cpu"), cancel_event=cancellation, deadline=budget.deadline.deadline)
         if not policy.ok or not policy.cached_model:
+            if policy.reason == "cancelled":
+                return {"success": False, "cancelled": True, "reason": "cancelled",
+                        "request_not_sent": True, "terminal": True, "retryable": False}
+            if policy.reason == "model_verify_timeout":
+                return {"success": False, "error": policy.error, "reason": policy.reason,
+                        "error_code": "transcription_model_verify_timeout",
+                        "request_not_sent": True, "terminal": False, "retryable": True}
             return {"success": False, "error": policy.error, "reason": policy.reason,
-                    "error_code": "transcription_model_unavailable", "terminal": True, "retryable": False}
+                    "error_code": "transcription_model_unavailable", "request_not_sent": True,
+                    "terminal": True, "retryable": False}
         with tempfile.TemporaryDirectory(prefix="local-ai-hub-whisper-") as directory:
             root = Path(directory)
             try:
@@ -165,8 +212,11 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
             prime_cpu_status = getattr(scheduler, "prime_cpu_resource_status", None)
             if callable(prime_cpu_status):
                 check_auxiliary_budget("Whisper CPU capacity sampling")
-                prime_cpu_status()
+                prime_cpu_status(deadline=budget.deadline.deadline, should_stop=cancellation.is_set)
                 check_auxiliary_budget("Whisper CPU capacity sampling")
+            if cancellation.is_set():
+                return {"success": False, "cancelled": True, "operation_not_started": True,
+                        "terminal": True, "retryable": False}
             owner = "whisper:" + budget.budget_id
             lease = acquire(owner, whisper_cpu_reservation_bytes(policy.cached_model), cpu_threads=1, allow_during_foreground=True)
             if lease.get("state") != "accepted":
@@ -175,45 +225,77 @@ def transcribe_bounded(services: Any, args: dict[str, Any], path: Path, model: s
             cleanup_confirmed = True
             segments = []
             try:
+                chunk_specs = []
+                tickets = []
                 for index, chunk in enumerate(chunks):
                     check_auxiliary_budget("Whisper decode handoff")
                     seconds = math.ceil(len(chunk) / (2 * SAMPLE_RATE))
-                    validate_whisper_execution(payload, whisper_identity(model, payload))
                     chunk_path = root / f"chunk-{index}.wav"
                     _write_pcm(chunk_path, chunk)
-                    output = root / f"result-{index}.json"
-                    worker_spec = {"model": model, "weights": policy.cached_model, "audio": str(chunk_path),
-                        "audio_sha256": hashlib.sha256(chunk_path.read_bytes()).hexdigest(),
-                        "audio_seconds": seconds, "payload": payload, "execution": execution,
-                        "deadline": budget.deadline.deadline, "output": str(output)}
-                    spec_path = root / f"request-{index}.json"
-                    spec_path.write_text(
-                        json.dumps(worker_spec, allow_nan=False, separators=(",", ":")), encoding="utf-8",
+                    chunk_specs.append({"audio": str(chunk_path),
+                        "audio_sha256": hashlib.sha256(chunk_path.read_bytes()).hexdigest(), "audio_seconds": seconds})
+                    tickets.append(budget.reserve("whisper:" + model, 4, allocation, kind="audio"))
+                # The worker rechecks the full execution identity before loading.
+                # Re-reading the tokenizer here only revalidated the same settings.
+                output = root / "result.json"
+                worker_spec = {"model": model, "weights": policy.cached_model, "chunks": chunk_specs,
+                    "payload": payload, "execution": execution, "deadline": budget.deadline.deadline, "output": str(output)}
+                spec_path = root / "request.json"
+                spec_path.write_text(json.dumps(worker_spec, allow_nan=False, separators=(",", ":")), encoding="utf-8")
+                worker = Path(__file__).with_name("whisper_worker.py")
+                phase_cancel = WorkerPhaseCancellation(cancellation, output.with_suffix(".phase"))
+                try:
+                    proc = run_auxiliary_inference_attempt(
+                        getattr(services, "telemetry", None), action="auxiliary.transcription", model=model,
+                        operation=lambda: process_utils.run_hidden(
+                            [sys.executable, "-I", str(worker), str(spec_path)],
+                            capture_output=True, text=True,
+                            timeout=auxiliary_timeout(default=budget.deadline.remaining_seconds), check=False,
+                            cancel_event=phase_cancel, cancel_grace_seconds=1.0,
+                        ),
+                        success_predicate=lambda result: _whisper_worker_succeeded(
+                            result, output, len(chunks) * (allocation * 1024 + 8192),
+                        ),
                     )
-                    ticket = budget.reserve("whisper:" + model, 4, allocation, kind="audio")
-                    worker = Path(__file__).with_name("whisper_worker.py")
-                    proc = process_utils.run_hidden([sys.executable, "-I", str(worker), str(spec_path)],
-                        capture_output=True, text=True, timeout=auxiliary_timeout(), check=False,
-                        cancel_event=cancellation, cancel_grace_seconds=1.0)
-                    if proc.returncode or not output.is_file() or output.stat().st_size > allocation * 1024 + 8192:
-                        ticket.complete()
-                        return {"success": False, "error_code": "transcription_worker_failed", "error": "Bounded Whisper worker did not produce a valid result.",
-                                "terminal": True, "retryable": False}
+                except process_utils.ProcessCancelledError:
+                    if phase_cancel.expired and not cancellation.is_set():
+                        return {"success": False, "timed_out": True, "reason": "worker_phase_timeout",
+                                "phase": phase_cancel.phase, "terminal": True, "retryable": False}
+                    raise
+                if proc.returncode or not output.is_file() or output.stat().st_size > len(chunks) * (allocation * 1024 + 8192):
+                    return {"success": False, "error_code": "transcription_worker_failed", "error": "Bounded Whisper worker did not produce a valid result.",
+                            "terminal": True, "retryable": False}
+                try:
                     result = json.loads(output.read_text(encoding="utf-8"))
-                    if result.get("success") is not True:
-                        ticket.complete()
-                        return result
+                except (ValueError, UnicodeError):
+                    return {"success": False, "error_code": "transcription_worker_invalid",
+                            "error": "Whisper worker returned invalid JSON.", "terminal": True, "retryable": False}
+                if not isinstance(result, dict) or type(result.get("success")) is not bool:
+                    return {"success": False, "error_code": "transcription_worker_invalid",
+                            "error": "Whisper worker returned an invalid result.", "terminal": True, "retryable": False}
+                if result.get("success") is not True:
+                    return result
+                results = result.get("segments")
+                if (not isinstance(results, list) or len(results) != len(chunks) or any(
+                        not isinstance(segment, dict) or type(segment.get("eval_count")) is not int
+                        or not 0 <= segment["eval_count"] <= allocation or not isinstance(segment.get("text"), str)
+                        or type(segment.get("output_truncated")) is not bool
+                        or not isinstance(segment.get("language", ""), (str, type(None))) for segment in results)):
+                    return {"success": False, "error_code": "transcription_worker_invalid",
+                            "error": "Whisper worker returned invalid segments.", "terminal": True, "retryable": False}
+                truncated = False
+                for index, result in enumerate(results):
                     count = result.get("eval_count")
-                    if type(count) is not int or not 0 <= count <= allocation or not isinstance(result.get("text"), str):
-                        raise ValueError("Whisper worker usage or output contract is invalid")
+                    ticket = tickets[index]
                     ticket.complete(input_tokens=4, output_tokens=count, confirmed=True)
                     check_auxiliary_budget("Whisper decode completion")
                     segments.append({"start_seconds": index * CHUNK_SECONDS, "text": result["text"],
                                      "language": result.get("language") or language})
-                    if result.get("output_truncated") is True:
-                        return {"success": False, "text": " ".join(item["text"] for item in segments),
-                            "incomplete": True, "output_truncated": True, "error_code": "transcription_output_limit",
-                            "error": "Transcription reached its admitted token limit.", "terminal": True, "retryable": False}
+                    truncated = truncated or result.get("output_truncated") is True
+                if truncated:
+                    return {"success": False, "text": " ".join(item["text"] for item in segments),
+                        "incomplete": True, "output_truncated": True, "error_code": "transcription_output_limit",
+                        "error": "Transcription reached its admitted token limit.", "terminal": True, "retryable": False}
             except process_utils.ProcessCleanupUnverifiedError as error:
                 cleanup_confirmed = False
                 if error.tree_termination_confirmed:

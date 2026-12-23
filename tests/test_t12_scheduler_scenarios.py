@@ -10,12 +10,13 @@ from tests.scheduler_fixture_support import fresh_gpu_resource
 
 
 SCENARIOS = ("scheduler", "batch", "deadline", "overload", "cancel", "fallback")
-_FRESH_GPU_TELEMETRY = {"telemetry_stale": False, "sample_age_seconds": 0.0}
+_FRESH_GPU_TELEMETRY = {"available": True, "telemetry_stale": False, "sample_age_seconds": 0.0}
 
 
 def _scheduler(runtime: Any) -> AffinityScheduler:
     scheduler = object.__new__(AffinityScheduler)
     scheduler.runtime = runtime
+    scheduler._internal_gpu_uncertain = False
     return scheduler
 
 
@@ -79,6 +80,7 @@ def test_t12_model_switch_uses_fresh_post_unload_vram_and_records_admission() ->
 
         def resource_status(self) -> dict[str, Any]:
             return {
+                **_FRESH_GPU_TELEMETRY,
                 "pressure_level": "nominal",
                 "vram_total_mb": 8192.0,
                 "vram_available_mb": self.available_mb,
@@ -137,6 +139,7 @@ def test_t12_post_unload_rejection_is_reported_without_model_cooldown() -> None:
 
         def resource_status(self) -> dict[str, Any]:
             return {
+                **_FRESH_GPU_TELEMETRY,
                 "pressure_level": "nominal",
                 "vram_total_mb": 8192.0,
                 "vram_available_mb": self.available_mb,
@@ -232,7 +235,7 @@ def test_app_connects_vram_balancer_to_scheduler(tmp_path: Path, monkeypatch: An
 
 def test_t12_scheduler_seeds_startup_vram_for_loaded_models() -> None:
     class Runtime:
-        def loaded_model_details(self) -> list[dict[str, Any]]:
+        def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
             return [
                 {"name": "resident-model", "context_length": 8192, "vram_bytes": 1_234_567},
                 {"name": "second-resident", "context_length": 8192, "vram_bytes": 2_345_678},
@@ -475,7 +478,7 @@ def test_t12_scheduler_observes_loaded_model_vram_bytes() -> None:
 
 def test_t12_scheduler_observes_vram_from_facade_without_optional_keywords() -> None:
     class Runtime:
-        def loaded_model_details(self) -> list[dict[str, Any]]:
+        def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
             return [{"name": "target-model", "vram_bytes": 2048}]
 
     scheduler = _scheduler(Runtime())
@@ -641,7 +644,7 @@ def test_t12_scheduler_close_signals_running_job_cancellation() -> None:
         def resource_status(self) -> dict[str, Any]:
             return fresh_gpu_resource()
 
-        def loaded_model_details(self) -> list[dict[str, Any]]:
+        def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
             return [{"name": "fast", "context_length": 131072}]
 
         def loaded_models(self) -> list[str]:
@@ -708,7 +711,7 @@ def test_t12_preempt_hook_obeys_caller_deadline_before_dispatch() -> None:
         def resource_status(self) -> dict[str, Any]:
             return fresh_gpu_resource()
 
-        def loaded_model_details(self) -> list[dict[str, Any]]:
+        def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
             return [{"name": "fast", "context_length": 131072}]
 
         def loaded_models(self) -> list[str]:
@@ -768,7 +771,8 @@ def test_t12_active_cancel_keeps_worker_admission_until_child_exits() -> None:
         def resource_status(self) -> dict[str, Any]:
             return fresh_gpu_resource()
 
-        def loaded_model_details(self) -> list[dict[str, Any]]:
+        def loaded_model_details(self, *, deadline: float | None = None) -> list[dict[str, Any]]:
+            assert deadline is not None
             return [{"name": "fast", "context_length": 131072}]
 
         def loaded_models(self) -> list[str]:
@@ -883,6 +887,7 @@ def test_t12_cancelled_dispatched_job_does_not_start_execute() -> None:
     scheduler._inflight_jobs = {job.id: job}
     scheduler._inflight_background = 0
     scheduler._last_foreground_activity = 0.0
+    scheduler._active_model = None
 
     scheduler._run_job(job)
 

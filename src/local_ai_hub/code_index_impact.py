@@ -171,17 +171,12 @@ class CodeIndexImpactMixin:
                             item["edge_kinds"].add("symbol_reference")
                         item["mentions"] += int(r["mentions"] or 0)
                     edge_rows = con.execute(
-                        f"SELECT path,src,dst,kind,line FROM edges WHERE root=? AND {_root_archive_path_sql('path')} "
-                        f"AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders})) LIMIT ?",
-                        (resolved_root, *name_params, *name_params, dependent_scan_limit),
+                        f"SELECT DISTINCT path,ordinal,src,dst,kind,line,src_name FROM compact_graph_edge_target_terms "
+                        f"WHERE root=? AND {_root_archive_path_sql('path')} AND matched_term IN ({name_placeholders}) "
+                        "ORDER BY kind,src_name,path,ordinal LIMIT ?",
+                        (resolved_root, *name_params, dependent_scan_limit + 1),
                     ).fetchall()
-                    if len(edge_rows) == dependent_scan_limit:
-                        has_more_edges = con.execute(
-                            f"SELECT 1 FROM edges WHERE root=? AND {_root_archive_path_sql('path')} "
-                            f"AND (dst IN ({name_placeholders}) OR dst_name IN ({name_placeholders})) LIMIT 1 OFFSET ?",
-                            (resolved_root, *name_params, *name_params, dependent_scan_limit),
-                        ).fetchone()
-                        dependent_source_truncated = dependent_source_truncated or has_more_edges is not None
+                    dependent_source_truncated = dependent_source_truncated or len(edge_rows) > dependent_scan_limit
                     for r in edge_rows[:dependent_scan_limit]:
                         path = self._norm_rel(str(r["path"]))
                         if path in changed:
@@ -210,7 +205,8 @@ class CodeIndexImpactMixin:
                 # references alone miss tests of intermediate modules when a
                 # shared module changes (shared -> core -> app -> tests).
                 import_rows = con.execute(
-                    f"SELECT path,dst FROM edges WHERE root=? AND {_root_archive_path_sql('path')} AND kind='imports' LIMIT ?",
+                    f"SELECT path,dst FROM compact_graph_edge_kinds WHERE root=? AND {_root_archive_path_sql('path')} AND kind='imports' "
+                    "ORDER BY src_name,path,ordinal LIMIT ?",
                     (resolved_root, dependent_scan_limit + 1),
                 ).fetchall()
                 if len(import_rows) > dependent_scan_limit:

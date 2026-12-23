@@ -55,7 +55,7 @@ fn queue_running(app: &mut Desktop, label: &str, key: &str, mutating: bool) {
 
 #[test]
 fn changing_selected_task_fences_even_an_empty_late_event_page() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let (page, view) = view_destination("Run history").unwrap();
     assert!(app.navigate(page, view));
     app.entity = "task_previous".into();
@@ -106,7 +106,7 @@ fn timestamps_are_readable_without_reinterpreting_identifiers_or_unknown_values(
 
 #[test]
 fn visible_request_errors_remain_scoped_and_do_not_replay_failed_writes() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let (page, view) = view_destination("Tasks").unwrap();
     assert!(app.navigate(page, view));
     queue_completion(
@@ -285,7 +285,7 @@ fn language_selection_persists_and_defaults_to_english() {
 
 #[test]
 fn compact_board_uses_narrower_cards_and_shorter_titles() {
-    assert!(Desktop::new().board_compact);
+    assert!(Desktop::ready_for_test().board_compact);
     let (compact_width, compact_title_chars, compact_spacing) = board_density(true);
     let (full_width, full_title_chars, full_spacing) = board_density(false);
 
@@ -310,7 +310,7 @@ fn work_order_inventory_is_root_scoped_and_scope_reset_drops_its_cursor() {
         })
     );
 
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.work_order_status = "queued".into();
     app.work_order_offset = 50;
     app.work_order_sort = "state".into();
@@ -328,7 +328,7 @@ fn work_order_inventory_is_root_scoped_and_scope_reset_drops_its_cursor() {
 
 #[test]
 fn async_job_inventory_request_preserves_repository_filters_and_cursor() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.repo = "C:/repo".into();
     app.async_job_state = "failed".into();
     app.async_job_action = "reason".into();
@@ -347,8 +347,32 @@ fn async_job_inventory_request_preserves_repository_filters_and_cursor() {
 }
 
 #[test]
+fn async_job_filter_reset_restores_inventory_defaults_and_keeps_repository() {
+    let mut app = Desktop::ready_for_test();
+    app.repo = "C:/repo".into();
+    app.async_job_state = "failed".into();
+    app.async_job_action = "reason".into();
+    app.async_job_since_seconds = 86400;
+    app.async_job_limit = 25;
+    app.async_job_offset = 75;
+    app.async_job_sort = "updated_at".into();
+    app.async_job_descending = false;
+
+    app.reset_async_job_filters();
+
+    assert_eq!(app.repo, "C:/repo");
+    assert!(app.async_job_state.is_empty());
+    assert!(app.async_job_action.is_empty());
+    assert_eq!(app.async_job_since_seconds, 0);
+    assert_eq!(app.async_job_limit, 50);
+    assert_eq!(app.async_job_offset, 0);
+    assert_eq!(app.async_job_sort, "created_at");
+    assert!(app.async_job_descending);
+}
+
+#[test]
 fn recovery_journal_inventory_uses_bounded_paging() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.recovery_journal_limit = 100;
     app.recovery_journal_offset = 50;
     app.recovery_journal_state = "failed".into();
@@ -367,7 +391,7 @@ fn recovery_journal_inventory_uses_bounded_paging() {
 
 #[test]
 fn async_job_inventory_requires_selected_repository_before_refresh() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let (page, view) = view_destination("Async jobs").expect("async jobs view exists");
     app.page = page;
     app.view = view;
@@ -384,7 +408,7 @@ fn async_job_inventory_requires_selected_repository_before_refresh() {
 
 #[test]
 fn work_order_reset_restores_inventory_filter_and_paging_defaults() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.work_order_status = "failed".into();
     app.work_order_limit = 100;
     app.work_order_offset = 75;
@@ -424,7 +448,7 @@ fn update_actions_use_explicit_check_and_exact_candidate_confirmation() {
 
 #[test]
 fn updates_shows_one_check_and_only_offers_an_eligible_release() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (page, view) = view_destination("Updates").unwrap();
     app.navigate(page, view);
@@ -522,7 +546,7 @@ fn update_install_requires_an_available_candidate_in_the_current_view() {
 
 #[test]
 fn failed_request_history_shortcut_resets_filters_and_cursor() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.filter = "stale query".into();
     app.request_status = "all".into();
     app.request_action = "old.action".into();
@@ -544,7 +568,7 @@ fn failed_request_history_shortcut_resets_filters_and_cursor() {
 
 #[test]
 fn request_history_reset_restores_unfiltered_defaults() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.filter = "stale query".into();
     app.request_status = "failed".into();
     app.request_action = "old.action".into();
@@ -566,7 +590,7 @@ fn request_history_reset_restores_unfiltered_defaults() {
 
 #[test]
 fn telemetry_history_paging_tracks_newer_and_newest_page_cursors() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
 
     app.telemetry_page_older(90);
     app.telemetry_page_older(40);
@@ -743,7 +767,10 @@ fn approved_all_agent_action_confirmation_omits_repository_root() {
 
 #[test]
 fn knowledge_operations_are_named_and_bounded() {
-    assert_eq!(KNOWLEDGE_OPERATIONS.len(), 22);
+    assert_eq!(KNOWLEDGE_OPERATIONS.len(), 29);
+    assert!(KNOWLEDGE_OPERATIONS.contains(&"Inspect business test receipt"));
+    assert_eq!(KNOWLEDGE_OPERATIONS.iter().collect::<std::collections::BTreeSet<_>>().len(), KNOWLEDGE_OPERATIONS.len());
+    assert!(KNOWLEDGE_OPERATIONS.contains(&"Refresh project business logic"));
     assert_eq!(KNOWLEDGE_OPERATIONS.first(), Some(&"Knowledge catalog"));
     assert_eq!(KNOWLEDGE_OPERATIONS.last(), Some(&"Handoff resume apply"));
 }
@@ -1001,7 +1028,7 @@ fn rows_are_bounded() {
 }
 #[test]
 fn context_switch_discards_scope_bound_targets_and_cursors() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.entity = "old-task".into();
     app.plan_task = "old-plan-card".into();
     app.revision = "old-revision".into();
@@ -1054,7 +1081,7 @@ fn context_switch_discards_scope_bound_targets_and_cursors() {
 }
 #[test]
 fn inspecting_exact_task_loads_full_contract_and_revision_into_editor() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.entity = "task-1".into();
     app.repo = "/repo".into();
     let task = json!({
@@ -1121,7 +1148,7 @@ fn all_native_views_render_offline_without_spawning_adapter() {
             (settings::Locale::Czech, "Obnovit"),
         ] {
             for appearance in [settings::Appearance::Light, settings::Appearance::Dark] {
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.repo = "/repo".into();
                 app.locale = locale;
@@ -1310,7 +1337,7 @@ fn all_native_views_render_offline_without_spawning_adapter() {
 
 #[test]
 fn compact_task_workspace_leaves_room_for_the_result_below_app_navigation() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.repo = "/repo".into();
     let (page, view) = view_destination("Tasks").unwrap();
@@ -1348,7 +1375,7 @@ fn compact_task_workspace_leaves_room_for_the_result_below_app_navigation() {
         "Verification",
         "More actions",
         "Back to task list",
-        "Data",
+        "Details",
         "Next step",
         "Review the exact current evidence.",
     ] {
@@ -1373,7 +1400,7 @@ fn compact_task_workspace_leaves_room_for_the_result_below_app_navigation() {
 }
 #[test]
 fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     assert!(!app.auto_log);
     let (service_page, service_view) = view_destination("Service health").unwrap();
     let (health_page, health_view) = view_destination("Runtime health").unwrap();
@@ -1392,7 +1419,7 @@ fn log_follow_is_opt_in_and_stops_on_navigation_or_failed_read() {
 
 #[test]
 fn log_catalog_receipt_keeps_the_accepted_tail_and_navigation_reloads_it() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let logs = view_destination("Service health").unwrap();
     let health = view_destination("Runtime health").unwrap();
     app.navigate(logs.0, logs.1);
@@ -1460,7 +1487,7 @@ fn named_observability_reads_have_distinct_keys_and_bounded_deadlines() {
 
 #[test]
 fn a_fresh_degraded_health_receipt_updates_connectivity_without_rewriting_failure() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let health = view_destination("Runtime health").unwrap();
     app.navigate(health.0, health.1);
     app.service = Some(false);
@@ -1475,7 +1502,7 @@ fn a_fresh_degraded_health_receipt_updates_connectivity_without_rewriting_failur
 }
 #[test]
 fn support_archive_password_is_not_indexed_by_generic_search() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     queue_completion(
         &mut app,
         "Export encrypted diagnostics",
@@ -1506,7 +1533,7 @@ fn support_archive_password_is_not_indexed_by_generic_search() {
 }
 #[test]
 fn failed_worker_invalidates_previous_snapshot_and_mutation_revision() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.snapshot = Some(json!({"success":true}));
     app.revision = "stale".into();
     queue_completion(&mut app, "Edit plan task", Err("conflict".into()), true);
@@ -1518,7 +1545,7 @@ fn failed_worker_invalidates_previous_snapshot_and_mutation_revision() {
 
 #[test]
 fn rejected_plan_write_preserves_edits_without_authorizing_a_retry() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.entity = "plan_alpha".into();
     app.revision = "r1".into();
     app.plan_draft = PlanDraft::from_response(
@@ -1558,7 +1585,7 @@ fn plan_task_save_reuses_only_an_exact_receipt_without_losing_later_edits() {
         ("unknown", "Submitted title", false),
         ("other selection", "Other title", true),
     ] {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = PathBuf::from("/nonexistent-plan-save-test-installation");
         app.repo = "/plan-save-repo".into();
@@ -1641,7 +1668,7 @@ fn plan_task_save_reuses_only_an_exact_receipt_without_losing_later_edits() {
 
 #[test]
 fn ui_async_stale_view_completion_does_not_replace_current_view() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     queue_completion(
         &mut app,
         "Plans",
@@ -1659,7 +1686,7 @@ fn ui_async_stale_view_completion_does_not_replace_current_view() {
 
 #[test]
 fn root_scope_change_discards_cached_view_payloads_and_fences_late_results() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.repo = "/repo-a".into();
     app.snapshot_view = "Projects".into();
     app.snapshot = Some(json!({"success":true,"items":["repo-a"]}));
@@ -1689,7 +1716,7 @@ fn root_scope_change_discards_cached_view_payloads_and_fences_late_results() {
 
 #[test]
 fn navigating_restores_this_views_response_and_shared_draft_without_changing_scope() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.repo = "/repo".into();
     app.snapshot_view = "Overview".into();
@@ -1719,7 +1746,7 @@ fn navigating_restores_this_views_response_and_shared_draft_without_changing_sco
 
 #[test]
 fn evicted_view_response_is_reported_when_reopened() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.snapshot_view = "Overview".into();
     app.snapshot = Some(json!({"success":true}));
     app.cache_current_view();
@@ -1740,7 +1767,7 @@ fn ui_async_trace_index_destination_follows_page_order() {
 
 #[test]
 fn ui_async_read_and_mutation_navigation_preserves_operation_scope() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     queue_running(&mut app, "Overview", "read:{\"view\":\"Overview\"}", false);
     assert!(app.can_navigate());
     assert!(app.can_edit_context());
@@ -1753,7 +1780,7 @@ fn ui_async_read_and_mutation_navigation_preserves_operation_scope() {
 
 #[test]
 fn ui_async_operation_admission_allows_distinct_keys_and_rejects_same_scope_conflict() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let first = json!({"op":"read", "args":{"view":"Overview"}});
     let second = json!({"op":"read", "args":{"view":"Projects"}});
     let (first_key, _) = request_operation_key(&first);
@@ -1774,7 +1801,7 @@ fn ui_async_operation_admission_allows_distinct_keys_and_rejects_same_scope_conf
 
 #[test]
 fn ui_async_stale_mutation_completion_is_retained_without_replacing_new_view() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     queue_completion(
         &mut app,
         "Save settings",
@@ -1795,7 +1822,7 @@ fn ui_async_stale_mutation_completion_is_retained_without_replacing_new_view() {
 
 #[test]
 fn ui_async_mismatched_request_id_is_marked_unknown() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     queue_completion(&mut app, "Overview", Ok(json!({"success": true})), false);
     app.operations[0].request_id += 1;
     app.receive();
@@ -1805,7 +1832,7 @@ fn ui_async_mismatched_request_id_is_marked_unknown() {
 
 #[test]
 fn ui_async_escape_does_not_claim_running_worker_was_cancelled() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (tx, receiver) = mpsc::channel();
     app.operations.push(RunningOperation {
@@ -1922,7 +1949,7 @@ fn macos_minimize_shortcut_does_not_capture_other_keys_platforms_or_unfocused_wi
 
 #[test]
 fn ui_async_disconnected_worker_reports_unknown_outcome() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     queue_running(&mut app, "Save settings", "mutation", true);
     app.receive();
     assert!(app.operations.is_empty());
@@ -1946,7 +1973,7 @@ fn overview_workload_drilldowns_resolve_to_existing_native_views() {
         ("Preprocessing projects", "Projects"),
     ];
     assert_eq!(OVERVIEW_DRILLDOWNS, expected.as_slice());
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     for (_, target) in OVERVIEW_DRILLDOWNS {
         let (page, view) = view_destination(target).expect("drilldown target exists");
         assert_eq!(PAGES[page].1[view], *target);
@@ -1957,7 +1984,7 @@ fn overview_workload_drilldowns_resolve_to_existing_native_views() {
 
 #[test]
 fn navigation_preserves_view_state_and_repository_scope() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.repo = "/repo".into();
     app.entity = "old".into();
     app.memory_record_id = "old-record".into();
@@ -2101,7 +2128,7 @@ fn response_paths_are_stable() {
 
 #[test]
 fn navigation_restores_exact_task_form_with_its_selection() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let (page, view) = view_destination("Tasks").unwrap();
     app.navigate(page, view);
     app.entity = "task-original".into();
@@ -2138,7 +2165,7 @@ fn operator_batch_preview_unwraps_only_a_successful_cli_envelope() {
 
 #[test]
 fn selecting_another_plan_preserves_and_restores_dirty_revision_bound_draft() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let value = json!({"success":true,"file_revision":"r1","plan":{"id":"plan_alpha", "title":"Original", "description":""}});
     app.plan_draft = PlanDraft::from_response(&value, "plan_alpha", "");
     app.plan_draft
@@ -2160,7 +2187,7 @@ fn selecting_another_plan_preserves_and_restores_dirty_revision_bound_draft() {
 
 #[test]
 fn plan_list_and_board_restore_their_own_selection_and_dirty_draft() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let plans = view_destination("Plans").unwrap();
     let board = view_destination("Plan board").unwrap();
     app.navigate(plans.0, plans.1);
@@ -2199,7 +2226,7 @@ fn plan_list_and_board_restore_their_own_selection_and_dirty_draft() {
 
 #[test]
 fn plan_detail_keeps_the_board_and_uses_the_observed_record_revision() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     let (page, view) = view_destination("Plan board").unwrap();
     app.navigate(page, view);
     app.entity = "plan_alpha".into();

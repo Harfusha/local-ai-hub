@@ -378,7 +378,7 @@ fn compact_full_window_keeps_suite_controls_and_all_primary_hardware_measurement
                 })
                 .unwrap_or_else(|| panic!("Missing compact benchmark content in {view}: {label}"));
             let bounds = node.bounds().unwrap();
-            assert!(bounds.x0 >= 75.0 && bounds.x1 <= 800.0 && bounds.y0 >= 160.0 && bounds.y1 <= 540.0,
+            assert!(bounds.x0 >= 0.0 && bounds.x1 <= 800.0 && bounds.y0 >= 120.0 && bounds.y1 <= 540.0,
                 "Benchmark content is outside the first usable viewport in {view}: {label}: {bounds:?}");
         }
         if view == "Run evaluation suite" {

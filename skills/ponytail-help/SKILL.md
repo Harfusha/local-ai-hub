@@ -7,6 +7,14 @@ description: >
 
 # Ponytail Help
 
+## Quick start
+
+- Trigger: User asks how Ponytail modes or companion skills work.
+- Skip: User requests a mode change; apply the explicit command instead.
+- Example: `Explain Ponytail modes and the available companion skills.`
+- Expected: This reference card, without changing mode or writing settings.
+- On failure: Clarify that host skill names and slash-command support vary.
+
 Display this reference card when invoked. One-shot, do NOT change mode,
 write flag files, or persist anything.
 

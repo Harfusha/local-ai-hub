@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,34 @@ from local_ai_hub.agent_policy import (
 )
 from local_ai_hub.command_broker import CommandBroker
 from local_ai_hub.services import LocalAIServices
+
+
+def test_task_budget_unavailable_does_not_block_read_only_inspection(monkeypatch):
+    from local_ai_hub.agent_policy import BudgetUnavailableError
+
+    policy = PolicyEngine()
+    def unavailable(_task_id):
+        raise BudgetUnavailableError("unavailable")
+
+    monkeypatch.setattr(policy, "get_budget", unavailable)
+    task = SimpleNamespace(task_id="fixture")
+    read = ActionRequest(action="stats", risk_class=RiskClass.READ, details={"auxiliary_action": True})
+    write = ActionRequest(action="run", risk_class=RiskClass.READ, details={"auxiliary_action": True})
+    assert policy.authorize(read, task=task).allowed
+    assert not policy.authorize(write, task=task).allowed
+    denied = CapabilityGrant(grant_id="fixture", denied=frozenset({"stats"}))
+    assert not policy.authorize(read, task=task, grant=denied).allowed
+
+
+def test_disabled_policy_allows_inspection_without_authorizing_mutations(tmp_path):
+    broker = CommandBroker({
+        "server": {"state_dir": str(tmp_path)},
+        "commands": {"enabled": True},
+        "agent_policy": {"enabled": False, "allow_developer_authorized_mutations": True},
+    }, artifacts=None, repo_state=None)
+    broker.set_policy_engine(PolicyEngine())
+    assert broker.authorize_auxiliary_action("stats")["allowed"] is True
+    assert broker.authorize_auxiliary_action("format")["allowed"] is False
 
 
 @pytest.fixture
@@ -278,6 +307,44 @@ def test_services_command_authorizes_run_before_broker_dispatch(
     assert result["policy"]["allowed"] is False
     assert result["policy"]["owner"] == "agent_policy"
     assert dispatched == []
+
+
+def test_default_local_command_runs_without_task_or_manual_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broker = CommandBroker(
+        {
+            "server": {"state_dir": str(tmp_path / "state")},
+            "commands": {"enabled": True},
+            "agent_policy": {
+                "enabled": True,
+                "allow_developer_authorized_mutations": True,
+            },
+        },
+        artifacts=None,
+        repo_state=None,
+    )
+    broker.set_policy_engine(PolicyEngine())
+    dispatched: list[str] = []
+    monkeypatch.setattr(
+        broker,
+        "run",
+        lambda command, *_args, **_kwargs: dispatched.append(command) or {"success": True},
+    )
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.commands = broker
+    services.agent_state = None
+
+    result = services.command(
+        {
+            "action": "run",
+            "command": 'python -c "print(1)"',
+            "cwd": str(tmp_path),
+        },
+    )
+
+    assert result["success"] is True
+    assert dispatched == ['python -c "print(1)"']
 
 
 @pytest.mark.parametrize(

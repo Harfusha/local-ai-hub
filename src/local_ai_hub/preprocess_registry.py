@@ -2,11 +2,31 @@ from __future__ import annotations
 
 import sqlite3
 import stat
+import json
 from pathlib import Path
 from typing import Any, Literal
 
+from .preprocess_code_index import code_index_progress_stats
+
+
+_CODE_INDEX_EVICTED_ERROR = "code_index_evicted"
+
 class PreprocessRegistryMixin:
     def _set_project(self, root: str, *, actor_priority: int | None = None, **values: Any) -> None:
+        if values.get("status") == "complete" and values.get("phase") == "complete":
+            from . import preprocess as services_module
+            current = self._project_row(root)
+            stats = code_index_progress_stats(
+                {"stats_json": values["stats_json"]} if "stats_json" in values else (current or {})
+            )
+            if stats.get("code_index_deferred"):
+                # Keep the project visibly incomplete until the graph fits.
+                stats["code_index_retry"] = True
+                retry_at = services_module.time.time() + 300.0
+                values.pop("last_complete_at", None)
+                values.update(phase="code_index", status="waiting", last_error="code_index_budget_limited",
+                              retry_after=retry_at, next_check_at=retry_at,
+                              stats_json=json.dumps(stats, separators=(",", ":")))
         super()._set_project(root, actor_priority=actor_priority, **values)
         if values.get("status") == "complete" and values.get("phase") == "complete":
             self._wake_discovered_worktrees(root)
@@ -176,6 +196,108 @@ class PreprocessRegistryMixin:
         except (services_module.sqlite3.Error, TimeoutError) as exc:
             services_module.logger.debug("preprocessor project touch failed error_type=%s", type(exc).__name__)
             return False
+
+    def note_code_index_evictions(self, paths: list[tuple[str, str]]) -> int:
+        """Mark completed roots whose derived symbols were removed by the shared LRU."""
+        from . import preprocess as services_module
+        roots: set[str] = set()
+        for item in paths[:512]:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                continue
+            try:
+                root = self._root(str(item[0]))
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if services_module.Path(root).is_absolute():
+                roots.add(root)
+        if not roots:
+            return 0
+        now = services_module.time.time()
+
+        def mark(con: sqlite3.Connection) -> int:
+            changed = 0
+            for root in sorted(roots):
+                cursor = con.execute(
+                    "UPDATE projects SET last_error=?,updated_at=? "
+                    "WHERE root=? AND status='complete' AND phase='complete' AND paused=0",
+                    (_CODE_INDEX_EVICTED_ERROR, now, root),
+                )
+                changed += max(0, int(cursor.rowcount or 0))
+            return changed
+
+        try:
+            changed = int(self._write_retry(mark, actor_priority=1) or 0)
+        except (services_module.sqlite3.Error, TimeoutError) as exc:
+            services_module.logger.debug(
+                "code-index eviction coverage update skipped error_type=%s", type(exc).__name__,
+            )
+            return 0
+        if changed:
+            self._invalidate_status_cache()
+        return changed
+
+    def request_code_index_rebuild(self, root: str) -> dict[str, bool]:
+        """Lazily requeue only a registered root whose rows were actually LRU-evicted."""
+        from . import preprocess as services_module
+        try:
+            resolved = self._root(root)
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                row = con.execute(
+                    "SELECT status,phase,last_error,paused,stats_json FROM projects WHERE root=?", (resolved,),
+                ).fetchone()
+        except (services_module.sqlite3.Error, OSError, RuntimeError, ValueError):
+            return {"evicted": False, "queued": False, "available": False}
+        if row is not None and str(row[2] or "") != _CODE_INDEX_EVICTED_ERROR:
+            if code_index_progress_stats({"stats_json": row[4]}).get("code_index_deferred"):
+                return {"evicted": False, "queued": False, "available": True, "deferred": True}
+            if str(row[1]) == "code_index":
+                return {"evicted": False, "queued": row[0] in {"queued", "running"},
+                        "available": True, "indexing": True}
+        if row is None or str(row[2] or "") != _CODE_INDEX_EVICTED_ERROR:
+            return {"evicted": False, "queued": False, "available": True}
+        if bool(row[3]):
+            # Pausing prevents automatic work, but does not restore index coverage.
+            return {"evicted": True, "queued": False, "available": True}
+        status, phase = str(row[0]), str(row[1])
+        if status in {"queued", "running"} and phase == "code_index":
+            return {"evicted": True, "queued": True, "available": True}
+        if status != "complete" or phase != "complete":
+            return {"evicted": True, "queued": False, "available": True}
+        now = services_module.time.time()
+
+        def queue(con: sqlite3.Connection) -> tuple[bool, bool]:
+            cursor = con.execute(
+                "UPDATE projects SET status='queued',phase='code_index',next_check_at=0,"
+                "retry_after=0,updated_at=? WHERE root=? AND status='complete' AND phase='complete' "
+                "AND last_error=? AND paused=0",
+                (now, resolved, _CODE_INDEX_EVICTED_ERROR),
+            )
+            if cursor.rowcount:
+                self._rebalance_processing_slots(con, preferred_root=resolved)
+                return True, True
+            # Another demand may have queued the same root after our first read.
+            current = con.execute(
+                "SELECT status,phase,last_error,paused FROM projects WHERE root=?", (resolved,),
+            ).fetchone()
+            already_queued = bool(
+                current and not current[3] and current[0] in {"queued", "running"}
+                and current[1] == "code_index" and current[2] == _CODE_INDEX_EVICTED_ERROR
+            )
+            return False, already_queued
+
+        try:
+            changed, queued = self._write_retry(queue, actor_priority=0)
+        except (services_module.sqlite3.Error, TimeoutError) as exc:
+            services_module.logger.debug(
+                "code-index eviction rebuild request skipped error_type=%s", type(exc).__name__,
+            )
+            changed, queued = False, False
+        if changed:
+            wake = getattr(self, "_cpu_wakeup", None)
+            if wake is not None:
+                wake.set()
+            self._invalidate_status_cache()
+        return {"evicted": True, "queued": queued, "available": True}
 
     def _get_cached_project_extensions(self, root: Path) -> set[str]:
         # Watcher roots are canonicalized at registration/event dispatch; avoid
@@ -375,18 +497,23 @@ class PreprocessRegistryMixin:
 
         if content is not None:
             text = content
-            stat_size = len(text.encode("utf-8"))
+            raw_content = text.encode("utf-8", errors="replace")
+            stat_size = len(raw_content)
             stat_mtime = int(services_module.time.time() * 1e9)
         else:
             try:
                 st = full_path.stat()
                 stat_size = int(st.st_size)
                 stat_mtime = int(st.st_mtime_ns)
-                text = full_path.read_text(encoding="utf-8", errors="replace")
+                raw_content = full_path.read_bytes()
+                text = raw_content.decode("utf-8", errors="replace")
             except Exception as read_exc:
                 return {"success": False, "error": str(read_exc)}
 
-        new_hash = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+        # Match the raw-byte digest used by the full inventory and code index.
+        # Path.read_text() normalizes CRLF, which made a fast update claim a
+        # different content identity from the same file after a full scan.
+        new_hash = hashlib.sha256(raw_content).hexdigest()
 
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
             self.ingest_cache.put(clean_rel, text, new_hash, root=resolved)
@@ -520,17 +647,70 @@ class PreprocessRegistryMixin:
             try:
                 def _queue_changed(con: sqlite3.Connection, r: str = root) -> None:
                     con.execute(
-                        "UPDATE projects SET status='queued',phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,next_check_at=0 WHERE root=?", (r,)
+                        "UPDATE projects SET status='queued',phase=CASE WHEN phase='complete' THEN 'inventory' ELSE phase END,next_check_at=0 WHERE root=? AND paused=0", (r,)
                     )
                     self._rebalance_processing_slots(con, preferred_root=r)
                 self._write_retry(_queue_changed)
             except Exception:
-                # The in-memory dirty set is retained. A periodic recheck remains the
-                # correctness fallback if another process owns the WAL writer briefly.
+                # The CPU selector reconciles retained paths on its next writer turn.
                 pass
         if matched_any:
             self._cpu_wakeup.set()
         return matched_any
+
+    def request_project_inventory(self, root: str) -> bool:
+        """Persist a full-root inventory request without interrupting an active step."""
+        from . import preprocess as services_module
+        try:
+            resolved = self._root(root)
+        except (OSError, RuntimeError, ValueError):
+            return False
+        now = services_module.time.time()
+
+        def request(con: sqlite3.Connection) -> bool:
+            project = con.execute("SELECT paused FROM projects WHERE root=?", (resolved,)).fetchone()
+            if project is None:
+                return False
+            if bool(project["paused"]):
+                return True
+            cursor = con.execute(
+                """UPDATE projects SET
+                       inventory_request_generation=inventory_request_generation+1,
+                       force_refresh=1,
+                       status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
+                       phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
+                       next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
+                       retry_after=0,
+                       updated_at=?
+                   WHERE root=? AND paused=0""",
+                (now, resolved),
+            )
+            if cursor.rowcount:
+                con.execute("DELETE FROM external_index_state WHERE root=?", (resolved,))
+            return cursor.rowcount == 1
+
+        with self._dirty_lock:
+            pending_before = int(self._pending_inventory_requests.get(resolved, 0))
+        try:
+            requested = bool(self._write_retry(request, actor_priority=0))
+        except Exception:
+            with self._dirty_lock:
+                self._pending_inventory_requests[resolved] = (
+                    int(self._pending_inventory_requests.get(resolved, 0)) + 1
+                )
+            self._wake_all()
+            return False
+        with self._dirty_lock:
+            pending_now = int(self._pending_inventory_requests.get(resolved, 0))
+            remaining = max(0, pending_now - pending_before) if requested else 0
+            if remaining:
+                self._pending_inventory_requests[resolved] = remaining
+            else:
+                self._pending_inventory_requests.pop(resolved, None)
+        if requested:
+            self._invalidate_status_cache()
+            self._wake_all()
+        return requested
 
     def recent_change_events(self, root: str, paths: list[str]) -> dict[str, dict[str, Any]]:
         """Return bounded, ephemeral watcher observations; never infer authorship."""
@@ -551,9 +731,9 @@ class PreprocessRegistryMixin:
         without spawning Git while a project is being incrementally refreshed.
         """
         from . import preprocess as services_module
-        if not self._watcher_active:
-            return None
         resolved = self._root(root)
+        if not self._watcher_covers(resolved):
+            return None
         try:
             with services_module.closing(self._read_connection()) as con:
                 row = con.execute("SELECT status,phase,generation,inventory_hash,structural_hash FROM projects WHERE root=? AND paused=0", (resolved,)).fetchone()
@@ -599,7 +779,7 @@ class PreprocessRegistryMixin:
         try:
             with services_module.closing(self._read_connection(deadline=deadline)) as con:
                 p = con.execute("SELECT generation,inventory_hash,structural_hash,status FROM projects WHERE root=?", (resolved,)).fetchone()
-                project = con.execute("SELECT revision_hash FROM project_cards WHERE root=?", (resolved,)).fetchone()
+                project = con.execute("SELECT revision_hash,updated_at FROM project_cards WHERE root=?", (resolved,)).fetchone()
                 modules = [tuple(row) for row in con.execute(
                     "SELECT module,revision_hash,updated_at FROM module_cards WHERE root=? ORDER BY module",
                     (resolved,),
@@ -607,7 +787,7 @@ class PreprocessRegistryMixin:
                 cap = con.execute("SELECT MAX(updated_at) FROM task_capsules WHERE root=?", (resolved,)).fetchone()
             return services_module.stable_hash({
                 "project": tuple(p) if p else None,
-                "project_card": project[0] if project else None,
+                "project_card": tuple(project) if project else None,
                 "modules": modules,
                 "capsules": cap[0] if cap else None,
             })
@@ -626,7 +806,10 @@ class PreprocessRegistryMixin:
         try:
             roots = services_module.discover_worktree_roots(root)
         except Exception:
-            roots = []
+            return []
+        if roots is None:
+            # Unknown inventory must not become a fresh cached empty sibling set.
+            return []
         related = [item for item in roots if item != root][:self.max_discovered_worktrees]
         with self._worktree_lock:
             if len(self._worktree_cache) > 256:
@@ -906,7 +1089,7 @@ class PreprocessRegistryMixin:
                 )
             elif force:
                 con.execute(
-                    "UPDATE projects SET status='queued', phase='inventory', paused=0, force_refresh=1, updated_at=?, last_requested_at=?, next_check_at=?, registration_source=? WHERE root=?",
+                    "UPDATE projects SET status='queued', phase='inventory', paused=0, force_refresh=1, inventory_request_generation=inventory_request_generation+1, updated_at=?, last_requested_at=?, next_check_at=?, registration_source=? WHERE root=?",
                     (now, now, now, str(source or "agent")[:32], resolved),
                 )
                 # A forced rebuild must not expose old backend failures while the
@@ -932,6 +1115,57 @@ class PreprocessRegistryMixin:
 
     def refresh(self, root: str) -> dict[str, Any]:
         return self.register(root, force=True, source="agent")
+
+    def refresh_business_logic(self, root: str) -> dict[str, Any]:
+        """Queue project synthesis using existing cards without rebuilding the index."""
+        from . import preprocess as services_module
+
+        if not self.enabled:
+            return {"success": False, "error": "preprocessing disabled", "terminal": True, "retryable": False}
+        resolved = self._root(root)
+        lock = self._project_step_lock(resolved)
+        if not lock.acquire(blocking=False):
+            return {"success": False, "error": "project step active", "retryable": True}
+        try:
+            def queue(con: sqlite3.Connection) -> dict[str, Any]:
+                row = con.execute("SELECT status,phase,paused FROM projects WHERE root=?", (resolved,)).fetchone()
+                if row is None:
+                    return {"success": False, "error": "project is not registered", "terminal": True, "retryable": False}
+                if row["paused"] or self._paused.is_set() or not self._background_work_allowed():
+                    return {"success": False, "error": "preprocessing paused", "retryable": True}
+                if row["phase"] != "complete" or row["status"] != "complete":
+                    return {"success": False, "error": "project preprocessing active", "retryable": True}
+                card = con.execute("SELECT card_json FROM project_cards WHERE root=?", (resolved,)).fetchone()
+                if card is None:
+                    return {"success": False, "error": "project card unavailable", "terminal": True, "retryable": False}
+                try:
+                    data = services_module.json.loads(card["card_json"])
+                except (TypeError, ValueError):
+                    return {"success": False, "error": "invalid project card", "terminal": True, "retryable": False}
+                if not isinstance(data, dict):
+                    return {"success": False, "error": "invalid project card", "terminal": True, "retryable": False}
+                data["synthesis_pending"] = True
+                source_scan = data.get("business_source_scan")
+                if isinstance(source_scan, dict) and source_scan.get("status") == "publication_unavailable":
+                    source_scan["status"] = "pending"
+                    if isinstance(data.get("business_logic"), dict):
+                        from .preprocess_cards import _public_business_source_scan
+
+                        data["business_logic"]["source_scan"] = _public_business_source_scan(source_scan)
+                now = services_module.time.time()
+                con.execute("UPDATE project_cards SET card_json=? WHERE root=?",
+                            (services_module.json_dumps(data, ensure_ascii=False), resolved))
+                con.execute("""UPDATE projects SET phase='project',status='queued',retry_after=0,
+                               next_check_at=0,updated_at=? WHERE root=?""", (now, resolved))
+                return {"success": True, "queued": True, "root": resolved}
+
+            result = self._write_retry(queue, actor_priority=0)
+        finally:
+            lock.release()
+        if result.get("queued"):
+            self._invalidate_status_cache()
+            self._wake_all()
+        return result
 
     def apply_battery_power_policy(self, power_status: dict[str, Any]) -> None:
         from .gpu_monitor import is_battery_saver_active
@@ -980,37 +1214,53 @@ class PreprocessRegistryMixin:
         # Unknown outcomes and active claims must never be replayed here.
         scope = " AND content_hash IN (SELECT content_hash FROM file_refs WHERE root=?)" if root is not None else ""
         con.execute(
-            "UPDATE file_card_enrichment SET attempts=0,retry_after=0,updated_at=? "
-            "WHERE status='failed' AND attempts>=3 AND lease_until<=?" + scope,
+            "UPDATE file_card_enrichment SET status='failed',attempts=0,retry_after=0,updated_at=? "
+            "WHERE (status='terminal_failure' OR (status='failed' AND attempts>=3)) AND lease_until<=?" + scope,
             (now, now, root) if root is not None else (now, now),
         )
+
+    def _resume_all_projects(self, source: str, *, recheck_completed: bool = False) -> dict[str, Any]:
+        from . import preprocess as services_module
+        if source == "battery":
+            try:
+                self.battery_pause_marker.unlink(missing_ok=True)
+            except OSError:
+                return {"success": False, "error": "battery pause marker could not be removed"}
+            if self.pause_marker.exists():
+                self._paused.set()
+                return self.status()
+        self._paused.clear()
+        try:
+            self.pause_marker.unlink(missing_ok=True)
+            self.battery_pause_marker.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+        def resume_all(con: sqlite3.Connection) -> None:
+            now = services_module.time.time()
+            con.execute(
+                "UPDATE projects SET paused=0, status=CASE WHEN status='paused' THEN 'queued' ELSE status END, "
+                "retry_after=0, next_check_at=?, updated_at=?", (now, now),
+            )
+            if source == "manual":
+                self._retry_exhausted_card_failures(con, now)
+            if recheck_completed:
+                con.execute(
+                    "UPDATE projects SET status='waiting',phase='inventory',next_check_at=0,updated_at=? "
+                    "WHERE status='complete' AND phase='complete'", (now,),
+                )
+            self._rebalance_processing_slots(con)
+
+        self._write_retry(resume_all, actor_priority=0)
+        self._wake_all()
+        return self.status()
 
     def resume(self, root: str | None = None, *, source: str = "manual") -> dict[str, Any]:
         from . import preprocess as services_module
         if source not in {"manual", "battery"}:
             raise ValueError("unsupported preprocessing resume source")
         if root is None:
-            if source == "battery":
-                try:
-                    self.battery_pause_marker.unlink(missing_ok=True)
-                except OSError:
-                    return {"success": False, "error": "battery pause marker could not be removed"}
-                if self.pause_marker.exists():
-                    self._paused.set()
-                    return self.status()
-            self._paused.clear()
-            try:
-                self.pause_marker.unlink(missing_ok=True)
-                self.battery_pause_marker.unlink(missing_ok=True)
-            except OSError: pass
-            def _resume_all(con: sqlite3.Connection) -> None:
-                con.execute("UPDATE projects SET paused=0, status=CASE WHEN status='paused' THEN 'queued' ELSE status END, retry_after=0, next_check_at=?, updated_at=?", (services_module.time.time(), services_module.time.time()))
-                if source == "manual":
-                    self._retry_exhausted_card_failures(con, services_module.time.time())
-                self._rebalance_processing_slots(con)
-            self._write_retry(_resume_all, actor_priority=0)
-            self._wake_all()
-            return self.status()
+            return self._resume_all_projects(source)
         resolved = self._root(root)
         def _resume_tx(con: sqlite3.Connection) -> None:
             now = services_module.time.time()
@@ -1026,19 +1276,9 @@ class PreprocessRegistryMixin:
 
         This keeps content-addressed caches and leaves in-flight phases untouched.
         """
-        from . import preprocess as services_module
         if not self.enabled:
             return {"success": False, "error": "preprocessing is disabled"}
-        resumed = self.resume()
-        if not isinstance(resumed, dict) or resumed.get("success") is not True:
-            return resumed
-        def requeue_completed(con: sqlite3.Connection) -> None:
-            con.execute("UPDATE projects SET status='waiting',phase='inventory',next_check_at=0,updated_at=? "
-                        "WHERE status='complete' AND phase='complete'", (services_module.time.time(),))
-            self._rebalance_processing_slots(con)
-        self._write_retry(requeue_completed)
-        self._wake_all()
-        return self.status()
+        return self._resume_all_projects("manual", recheck_completed=True)
 
     def cancel(self, root: str) -> dict[str, Any]:
         # Cancel means stop scheduling this project but keep all reusable derived cache.
@@ -1113,6 +1353,9 @@ class PreprocessRegistryMixin:
 
     def unregister(self, root: str, purge_data: bool = False) -> dict[str, Any]:
         """Remove scheduler registration; optionally purge workspace derived data."""
+        if type(purge_data) is not bool:
+            return {"success": False, "error_code": "invalid_request", "error": "purge_data must be a boolean",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         from . import preprocess as services_module
         resolved = self._root(root)
         if purge_data:
@@ -1138,6 +1381,8 @@ class PreprocessRegistryMixin:
                     self._delete_fts_rows(con, "root=?", (resolved,))
                     con.execute("DELETE FROM module_cards WHERE root=?", (resolved,))
                     con.execute("DELETE FROM project_cards WHERE root=?", (resolved,))
+                    con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (resolved,))
+                    con.execute("DELETE FROM project_business_logic_terms WHERE root=?", (resolved,))
                     con.execute("DELETE FROM hot_query_state WHERE root=?", (resolved,))
                     con.commit()
             except Exception as exc:
@@ -1206,6 +1451,8 @@ class PreprocessRegistryMixin:
                     self._delete_fts_rows(con, "root=?", (root,))
                     con.execute("DELETE FROM module_cards WHERE root=?", (root,))
                     con.execute("DELETE FROM project_cards WHERE root=?", (root,))
+                    con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (root,))
+                    con.execute("DELETE FROM project_business_logic_terms WHERE root=?", (root,))
                     con.execute("DELETE FROM hot_query_state WHERE root=?", (root,))
                     con.commit()
                 self._forget_project_runtime(root)
@@ -1223,6 +1470,8 @@ class PreprocessRegistryMixin:
                 self._delete_fts_rows(con, "root NOT IN (SELECT root FROM projects)", ())
                 con.execute("DELETE FROM module_cards WHERE root NOT IN (SELECT root FROM projects)")
                 con.execute("DELETE FROM project_cards WHERE root NOT IN (SELECT root FROM projects)")
+                con.execute("DELETE FROM project_business_logic_pages WHERE root NOT IN (SELECT root FROM projects)")
+                con.execute("DELETE FROM project_business_logic_terms WHERE root NOT IN (SELECT root FROM projects)")
                 con.execute("DELETE FROM hot_query_state WHERE root NOT IN (SELECT root FROM projects)")
                 con.execute("DELETE FROM task_capsules WHERE root NOT IN (SELECT root FROM projects)")
                 con.commit()

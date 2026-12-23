@@ -82,22 +82,43 @@ def local_ai_artifact(action: ArtifactAction = "get", artifact_id: str = "", off
     if action == "list":
         return services_module._compact(services_module.CLIENT.post("/api/artifact/list", {"limit": 20}), "artifact")
     if artifact_id.startswith("E"):
+        if section or binary:
+            return {"success": False, "error": "evidence supports text slices only"}
+        result = services_module.CLIENT.post("/api/evidence/get", {"evidence_id": artifact_id, "verify": True})
+        if not isinstance(result, dict) or result.get("success") is not True:
+            return services_module._compact(result, "artifact")
+        content = result.get("text")
+        if not isinstance(content, str):
+            return {"success": False, "error": "evidence text unavailable"}
+        metadata = {key: value for key, value in result.items() if key != "text"}
         if slices is not None:
-            return {"success": False, "error": "multi-slice retrieval does not support evidence IDs"}
-        return services_module._compact(services_module.CLIENT.post("/api/evidence/get", {"evidence_id": artifact_id, "verify": True}), "artifact")
+            if any(item["offset"] > len(content) for item in slices):
+                return {"success": False, "error": "slice offset exceeds evidence length"}
+            return services_module._compact({**metadata, "total_chars": len(content),
+                "slices": [{"offset": item["offset"], "text": content[item["offset"]:item["offset"] + item["max_chars"]]}
+                           for item in slices], "truncated": False}, "artifact")
+        if offset > len(content):
+            return {"success": False, "error": "offset exceeds evidence length"}
+        text = content[offset:offset + max_chars]
+        next_offset = offset + len(text) if offset + len(text) < len(content) else None
+        return services_module._compact({**metadata, "text": text, "offset": offset, "total_chars": len(content),
+            "next_offset": next_offset, "truncated": offset != 0 or next_offset is not None}, "artifact")
     if slices is not None:
         return services_module._compact(services_module.CLIENT.post("/api/artifact/get", {
             "artifact_id": artifact_id,
             "slices": slices,
             "binary": False,
         }), "artifact")
-    result = services_module.CLIENT.post("/api/artifact/get", {
+    request_payload = {
         "artifact_id": artifact_id,
         "offset": offset,
         "max_chars": max_chars,
         "section": section,
         "binary": binary,
-    })
+    }
+    if binary:
+        request_payload["metadata_only"] = True
+    result = services_module.CLIENT.post("/api/artifact/get", request_payload)
     if binary and isinstance(result, dict) and result.get("success"):
         result = {key: value for key, value in result.items() if key != "data_base64"}
         result["binary_payload"] = "available through /api/artifact/get with binary=true"

@@ -21,6 +21,14 @@ def scheduler(tmp_path, monkeypatch):
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
             last_error TEXT
         )""")
+        con.executescript("""
+            CREATE TABLE file_refs (root TEXT, size INTEGER, card_key TEXT, content_hash TEXT);
+            CREATE TABLE content_cards (card_key TEXT, model TEXT);
+            CREATE TABLE file_card_enrichment (
+                content_hash TEXT, model TEXT, pipeline_version TEXT, status TEXT,
+                attempts INTEGER, retry_after REAL, lease_until REAL, updated_at REAL
+            );
+        """)
         con.commit()
     instance = ProjectPreprocessor.__new__(ProjectPreprocessor)
     instance._sqlite_busy_seconds = 5.0
@@ -81,6 +89,7 @@ def test_cpu_selection_survives_retryable_rebalance_failure(scheduler):
 def test_waiting_project_outside_admitted_slots_cannot_run_on_gpu(scheduler):
     instance, connect = scheduler
     instance.max_preprocessing_projects = 1
+    instance._file_card_enrichment_enabled = lambda: True
     add(connect, "active", "running", 9999, 9999, phase="hash")
     add(connect, "waiting", "waiting", 9998, 9000)
     assert instance._next_gpu_project() is None

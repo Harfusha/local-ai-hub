@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from .preprocess_write_actor import BatchRolledBackError
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
     ENRICHABLE_MODEL_PLACEHOLDERS,
@@ -14,6 +16,15 @@ if TYPE_CHECKING:
 
 
 class PreprocessSchedulerMixin:
+    def _watcher_covers(self, root: str) -> bool:
+        return bool(getattr(self, "_watcher_active", False)
+                    and root in getattr(self, "_watched_roots", frozenset()))
+
+    @staticmethod
+    def _is_selection_io_error(exc: Exception) -> bool:
+        code = getattr(exc, "sqlite_errorcode", None)
+        return isinstance(exc, sqlite3.OperationalError) and isinstance(code, int) and (code & 255) == sqlite3.SQLITE_IOERR
+
     @staticmethod
     def _scheduler_order(now: float) -> tuple[str, tuple[float, ...]]:
         """Share bounded age, activity, and phase ordering across workers."""
@@ -42,18 +53,99 @@ class PreprocessSchedulerMixin:
              now - 60.0, now - 300.0),
         )
 
-    def _next_cpu_project(self, *, rebalance: bool = True) -> sqlite3.Row | None:
+    def _selection_candidate_limit(self) -> int:
+        # Locked roots cannot advance on this worker. Include enough candidates
+        # to select an unowned root without exceeding the processing-slot limit.
+        guard = getattr(self, "_step_locks_guard", None)
+        if guard is None:
+            return self._project_limit()
+        with guard:
+            locked = sum(lock.locked() for lock in self._step_locks.values())
+        return self._project_limit() + locked
+
+    def _next_cpu_project(self, *, rebalance: bool = True, cpu_index_only: bool = False) -> sqlite3.Row | None:
         from . import preprocess as services_module
         now = services_module.time.time()
         order_sql, order_params = self._scheduler_order(now)
+        cpu_phases = tuple(sorted(self.CPU_INDEX_PHASES))
         watcher_active = bool(getattr(self, "_watcher_active", False))
         if rebalance:
+            # A watcher queues only the first edit in a coalesced batch. If
+            # that write timed out, a watched project has no periodic scan to
+            # pick up the retained paths. Reconcile in the existing writer turn.
+            with getattr(self, "_dirty_lock", services_module.nullcontext()):
+                dirty_roots = [(root, now) for root, paths in getattr(self, "_dirty_paths", {}).items() if paths]
+                pending_inventory_requests = dict(getattr(self, "_pending_inventory_requests", {}))
+            inventory_recovery_needed = not getattr(self, "_inventory_recovery_checked", False)
+            recover_inventory = inventory_recovery_needed or bool(dirty_roots or pending_inventory_requests)
+
+            def recover_and_rebalance(con: sqlite3.Connection) -> dict[str, int]:
+                con.executemany(
+                    "UPDATE projects SET status='queued',phase='inventory',next_check_at=0 "
+                    "WHERE root=? AND paused=0 AND phase='complete' AND status='complete' AND retry_after<=?",
+                    dirty_roots,
+                )
+                # Durable requests can outlive the in-memory watcher batch and
+                # an in-flight step that finishes after the overflow callback.
+                con.execute(
+                    """UPDATE projects SET
+                           status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
+                           phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
+                           force_refresh=1,
+                           next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
+                           retry_after=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE retry_after END
+                       WHERE paused=0
+                         AND inventory_request_generation>inventory_completed_generation""",
+                )
+                for root, count in pending_inventory_requests.items():
+                    cursor = con.execute(
+                        """UPDATE projects SET
+                               inventory_request_generation=inventory_request_generation+?,
+                               force_refresh=1,
+                               status=CASE WHEN status IN ('complete','paused','waiting') THEN 'queued' ELSE status END,
+                               phase=CASE WHEN status IN ('complete','paused','waiting') THEN 'inventory' ELSE phase END,
+                               next_check_at=CASE WHEN status IN ('complete','paused','waiting') THEN 0 ELSE next_check_at END,
+                               retry_after=0,
+                               updated_at=?
+                           WHERE root=? AND paused=0""",
+                        (count, now, root),
+                    )
+                    if cursor.rowcount:
+                        con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
+                self._rebalance_processing_slots(con)
+                return pending_inventory_requests
+
             try:
-                self._write_retry(
-                    self._rebalance_processing_slots,
+                def rebalance_index_slots(con: sqlite3.Connection) -> dict[str, int]:
+                    if recover_inventory:
+                        pending = recover_and_rebalance(con)
+                    else:
+                        pending = {}
+                    self._rebalance_processing_slots(con, cpu_index_only=True)
+                    return pending
+
+                persist = rebalance_index_slots if cpu_index_only else (
+                    recover_and_rebalance
+                    if recover_inventory
+                    else self._rebalance_processing_slots
+                )
+                persisted_inventory_requests = self._write_retry(
+                    persist,
                     actor_timeout=0.25,
                     actor_priority=0,
                 )
+                if recover_inventory:
+                    self._inventory_recovery_checked = True
+                if isinstance(persisted_inventory_requests, dict) and persisted_inventory_requests:
+                    with getattr(self, "_dirty_lock", services_module.nullcontext()):
+                        for root, persisted_count in persisted_inventory_requests.items():
+                            pending_count = int(getattr(self, "_pending_inventory_requests", {}).get(root, 0))
+                            remaining = max(0, pending_count - persisted_count)
+                            if remaining:
+                                self._pending_inventory_requests[root] = remaining
+                            else:
+                                self._pending_inventory_requests.pop(root, None)
+                    self._invalidate_status_cache()
             except (TimeoutError, services_module._RetryablePreprocessingError):
                 # Slot bookkeeping is advisory; a busy writer must not stall selection.
                 pass
@@ -63,16 +155,90 @@ class PreprocessSchedulerMixin:
                    WHERE paused=0 AND retry_after<=?
                      AND status IN ('queued','running','error')
                      AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
-                   ORDER BY """ + order_sql + " LIMIT ?",
-                (now, *order_params, self._project_limit()),
+                     AND (?=0 OR phase IN (""" + ",".join("?" for _ in cpu_phases) + ")) "
+                + "ORDER BY " + order_sql + " LIMIT ?",
+                (now, int(cpu_index_only), *cpu_phases, *order_params, self._selection_candidate_limit()),
             ).fetchall()
             if rows:
                 return self._first_unowned_project(rows)
+            if cpu_index_only:
+                return None
             processing = int(con.execute(
                 "SELECT COUNT(*) FROM projects WHERE paused=0 AND status IN ('queued','running','error') AND phase<>?",
                 (self.PHASES[-1],),
             ).fetchone()[0] or 0)
             if processing >= self._project_limit():
+                return None
+            # Neither a policy change nor GPU admission produces a file event.
+            # Rebuild a card with changed policy even while the GPU is busy:
+            # the CPU step can publish source candidates and clear stale waits.
+            disabled = bool(self.cfg.get("disable_llm_card_synthesis", False))
+            pending = con.execute(
+                """SELECT p.*,
+                          COALESCE(json_extract(CASE WHEN json_valid(c.card_json) THEN c.card_json END,
+                                                '$.synthesis_disabled'), 0) <> ? AS policy_changed
+                   FROM projects p JOIN project_cards c ON c.root=p.root
+                   WHERE p.paused=0 AND p.retry_after<=? AND p.next_check_at<=?
+                     AND p.status='complete' AND p.phase='complete'
+                     AND (policy_changed OR json_extract(
+                            CASE WHEN json_valid(c.card_json) THEN c.card_json END, '$.synthesis_pending')=1)
+                   ORDER BY p.next_check_at,p.root LIMIT 1""", (disabled, now, now),
+            ).fetchone()
+            if pending is not None:
+                if pending["policy_changed"] or not self._gpu_yield():
+                    if self._first_unowned_project([pending]) is None:
+                        return None
+                    # Resume directly without restarting the entire inventory.
+                    con.execute(
+                        "UPDATE projects SET status='queued',phase='project',next_check_at=0,updated_at=? "
+                        "WHERE root=? AND paused=0 AND retry_after<=? AND status='complete' "
+                        "AND phase='complete' AND next_check_at=?",
+                        (now, pending["root"], now, pending["next_check_at"]),
+                    )
+                    self._rebalance_processing_slots(con, preferred_root=pending["root"])
+                    con.commit()
+                    return None
+                con.execute("UPDATE projects SET next_check_at=? WHERE root=? AND next_check_at=?",
+                            (now + 30, pending["root"], pending["next_check_at"]))
+                con.commit()
+            # File watchers cannot observe extractor upgrades. Reconcile old
+            # source scans separately without waking every full inventory.
+            from .preprocess_cards import BUSINESS_SOURCE_SCAN_VERSION
+            from .repo_knowledge_discovery import source_business_scan_enabled
+
+            cursor = getattr(self, "_business_scan_reconcile_cursor", "")
+            scan_candidates = con.execute(
+                """SELECT p.* FROM projects p JOIN project_cards c ON c.root=p.root
+                   WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
+                     AND p.root>? AND (json_extract(CASE WHEN json_valid(c.card_json) THEN c.card_json END,
+                         '$.business_source_scan.version') IS NOT ? OR json_extract(
+                         CASE WHEN json_valid(c.card_json) THEN c.card_json END,
+                         '$.business_source_scan.status') = 'authorization_unavailable')
+                   ORDER BY p.root LIMIT 32""", (now, cursor, BUSINESS_SOURCE_SCAN_VERSION),
+            ).fetchall()
+            self._business_scan_reconcile_cursor = str(scan_candidates[-1]["root"]) if len(scan_candidates) == 32 else ""
+            denied_until = getattr(self, "_business_scan_denied_until", None)
+            if denied_until is None:
+                denied_until = self._business_scan_denied_until = {}
+            if len(denied_until) >= 1024:
+                denied_until.clear()
+            for candidate in scan_candidates:
+                candidate_root = str(candidate["root"])
+                if denied_until.get(candidate_root, 0) > now:
+                    continue
+                if not source_business_scan_enabled(self.config, candidate_root):
+                    denied_until[candidate_root] = now + 60
+                    continue
+                denied_until.pop(candidate_root, None)
+                if self._first_unowned_project([candidate]) is None:
+                    continue
+                con.execute(
+                    "UPDATE projects SET status='queued',phase='project',next_check_at=0,updated_at=? "
+                    "WHERE root=? AND paused=0 AND retry_after<=? AND status='complete' AND phase='complete'",
+                    (now, candidate["root"], now),
+                )
+                self._rebalance_processing_slots(con, preferred_root=candidate["root"])
+                con.commit()
                 return None
             # A healthy filesystem watcher queues only changed paths. Avoid waking
             # completed projects into a full-tree inventory while that signal is
@@ -88,6 +254,19 @@ class PreprocessSchedulerMixin:
                        ORDER BY next_check_at ASC LIMIT 1""",
                     (now, now),
                 ).fetchone()
+            # Projects beyond the OS watch budget still need periodic inventory.
+            watched = tuple(sorted(getattr(self, "_watched_roots", frozenset())))
+            if not watched:
+                watched_filter = ""
+            else:
+                watched_filter = " AND root NOT IN (" + ",".join("?" for _ in watched) + ")"
+            unwatched = con.execute(
+                """SELECT * FROM projects WHERE paused=0 AND next_check_at<=? AND retry_after<=?
+                   AND status='complete' AND phase='complete'""" + watched_filter +
+                " ORDER BY next_check_at ASC LIMIT 1", (now, now, *watched),
+            ).fetchone()
+            if unwatched is not None:
+                return unwatched
         return self._reconcile_completed_rag_index(now)
 
     def _reconcile_completed_rag_index(self, now: float) -> sqlite3.Row | None:
@@ -250,36 +429,50 @@ class PreprocessSchedulerMixin:
             return True
         if not services_module.stat.S_ISREG(info.st_mode):
             return True
-        with candidate.open("r", encoding="utf-8", errors="replace") as stream:
+        # Match the BOM-aware decoder used by RAG indexing. Reading UTF-16 as
+        # UTF-8 makes whitespace-only files appear nonempty forever.
+        with candidate.open("rb") as raw:
+            prefix = raw.read(4)
+            raw.seek(0)
+            if prefix.startswith((b"\x00\x00\xfe\xff", b"\xff\xfe\x00\x00")):
+                encoding = "utf-32"
+            elif prefix.startswith((b"\xfe\xff", b"\xff\xfe")):
+                encoding = "utf-16"
+            else:
+                encoding = "utf-8-sig"
+            stream = io.TextIOWrapper(raw, encoding=encoding, errors="replace")
             for text in iter(lambda: stream.read(64 * 1024), ""):
+                if "\x00" in text:
+                    return False
                 if text.strip():
                     return True
         return False
 
-    def _next_gpu_project(self) -> sqlite3.Row | None:
+    def _next_gpu_project(self, *, rag_only: bool = False) -> sqlite3.Row | None:
         from . import preprocess as services_module
         now = services_module.time.time()
         order_sql, order_params = self._scheduler_order(now)
-        self._write_retry(self._rebalance_processing_slots, actor_priority=0)
+        try:
+            self._write_retry(self._rebalance_processing_slots, actor_timeout=0.25, actor_priority=0)
+        except (TimeoutError, services_module._RetryablePreprocessingError):
+            # Selection can proceed from the last durable slot allocation.
+            pass
         with self._db_lock, services_module.closing(self._connect()) as con:
-            # GPU-bound phases: files, modules, project, hot_queries
+            # CPU phases have their own workers. They must not block ready
+            # GPU work belonging to another project at the head of the queue.
+            phase_filter = "phase='rag'" if rag_only else (
+                "phase IN ('rag', 'files', 'file_card_enrichment', 'modules', 'project', 'hot_queries')"
+            )
             rows = con.execute(
                 """SELECT * FROM projects
                    WHERE paused=0 AND retry_after<=? AND status IN ('queued','running','error')
-                     AND phase IN ('inventory', 'hash', 'code_index', 'deterministic', 'lexical', 'rag', 'files', 'serena_optional', 'file_card_enrichment', 'modules', 'project', 'hot_queries', 'diagnostics')
-                   ORDER BY """ + order_sql + " LIMIT ?",
-                (now, *order_params, self._project_limit()),
+                     AND """ + phase_filter + " ORDER BY " + order_sql + " LIMIT ?",
+                (now, *order_params, self._selection_candidate_limit()),
             ).fetchall()
             if rows:
-                preferred_phase = str(rows[0]["phase"])
-                gpu_phases = {"files", "file_card_enrichment", "modules", "project", "hot_queries"}
-                if preferred_phase not in gpu_phases:
-                    return None
-                # A project already owned by a CPU worker is unavailable to this
-                # worker. Select another admitted root in the same preferred
-                # phase, while keeping later GPU phases behind it.
-                same_phase = [row for row in rows if str(row["phase"]) == preferred_phase]
-                return self._first_unowned_project(same_phase)
+                return self._first_unowned_project(rows)
+            if rag_only:
+                return None
 
             # Completed projects can predate model enrichment. Schedule only roots
             # with eligible provisional cards, through the ordinary bounded GPU
@@ -381,7 +574,15 @@ class PreprocessSchedulerMixin:
                 self._cpu_wakeup.wait(min(0.1, poll))
                 self._cpu_wakeup.clear()
                 continue
+            cpu_index_only = False
             if not self.cpu_runs_during_foreground and not self._scheduler_background_allowed():
+                admission = getattr(getattr(self, "scheduler", None), "background_cpu_admission", None)
+                acquire = getattr(getattr(self, "scheduler", None), "acquire_background_cpu", None)
+                result = (admission(required_memory_bytes=self.CPU_INDEX_MEMORY_BYTES, cpu_threads=1,
+                                    allow_during_foreground=self._cpu_index_allow_foreground())
+                          if callable(admission) and callable(acquire) else None)
+                cpu_index_only = isinstance(result, dict) and result.get("state") == "accepted"
+            if not self.cpu_runs_during_foreground and not self._scheduler_background_allowed() and not cpu_index_only:
                 # Foreground activity interrupts every project's recovery streak
                 # even when the scheduler defers the step before _step_rag runs.
                 with self._db_lock:
@@ -390,12 +591,21 @@ class PreprocessSchedulerMixin:
                 self._cpu_wakeup.clear()
                 continue
             try:
-                row = self._next_cpu_project(rebalance=worker_index == 0)
+                row = (self._next_cpu_project(rebalance=worker_index == 0, cpu_index_only=True)
+                       if cpu_index_only else self._next_cpu_project(rebalance=worker_index == 0))
+                acquire_cpu = getattr(getattr(self, "scheduler", None), "acquire_background_cpu", None)
+                if (not cpu_index_only and row is not None and callable(acquire_cpu)
+                        and row["phase"] not in self.CPU_INDEX_PHASES):
+                    # The GPU worker can advance its own phases. Prefer the
+                    # reserved CPU slot here without changing slot ownership.
+                    index_row = self._next_cpu_project(rebalance=False, cpu_index_only=True)
+                    if index_row is not None:
+                        row = index_row
             except services_module._RetryablePreprocessingError as exc:
                 services_module.logger.warning("CPU preprocessing project selection deferred (%s)", type(exc).__name__)
                 with self._stats_lock:
                     self._stats["yields"] += 1
-                self._stop.wait(min(300.0, max(1.0, float(exc.retry_after_seconds))))
+                self._cpu_wakeup.wait(min(max(1.0, poll), max(1.0, float(exc.retry_after_seconds))))
                 self._cpu_wakeup.clear()
                 continue
             except TimeoutError as exc:
@@ -404,6 +614,10 @@ class PreprocessSchedulerMixin:
                 self._cpu_wakeup.clear()
                 continue
             except Exception as exc:
+                if self._is_selection_io_error(exc):
+                    services_module.logger.warning("CPU preprocessing selection deferred after SQLite I/O error")
+                    self._stop.wait(min(30.0, max(1.0, poll * 5)))
+                    continue
                 if not self._is_locked_error(exc):
                     raise
                 with self._stats_lock:
@@ -412,19 +626,23 @@ class PreprocessSchedulerMixin:
                 self._cpu_wakeup.clear()
                 continue
             if row is None:
-                self._run_idle_database_maintenance()
+                if not cpu_index_only:
+                    self._run_idle_database_maintenance()
                 self._cpu_wakeup.wait(poll)
                 self._cpu_wakeup.clear()
                 continue
             root = str(row["root"])
             try:
-                progressed = (self._run_project_step(dict(row), exclusive_only=True) if worker_index
-                              else self._run_project_step(dict(row)))
+                acquire = getattr(getattr(self, "scheduler", None), "acquire_background_cpu", None)
+                if cpu_index_only or (callable(acquire) and dict(row).get("phase") in getattr(self, "CPU_INDEX_PHASES", ())):
+                    progressed = self._run_project_step(dict(row), exclusive_only=bool(worker_index), cpu_index_only=True)
+                else:
+                    progressed = (self._run_project_step(dict(row), exclusive_only=True) if worker_index
+                                  else self._run_project_step(dict(row)))
                 if progressed is None:
                     self._cpu_wakeup.wait(min(0.1, poll))
                     self._cpu_wakeup.clear()
                     continue
-                self._mark_step_recovered(root)
                 if progressed:
                     with self._stats_lock:
                         self._stats["steps"] += 1
@@ -437,56 +655,101 @@ class PreprocessSchedulerMixin:
                     self.scheduler.note_background_yield()
                     self._stop.wait(min(0.5, poll))
             except services_module._RetryablePreprocessingError as exc:
-                with self._stats_lock:
-                    self._stats["yields"] += 1
-                try:
-                    delay = min(300.0, max(1.0, float(exc.retry_after_seconds)))
-                    self._set_project(
-                        root,
-                        status="waiting",
-                        last_error=str(exc)[:1000],
-                        retry_after=services_module.time.time() + delay,
-                        actor_priority=0,
-                    )
-                except Exception as record_exc:
-                    services_module.logger.error("Could not record deferred preprocessing state (%s)", type(record_exc).__name__)
-                    self._stop.wait(min(0.5, poll))
+                self._defer_project_step(root, exc, poll)
             except Exception as exc:
-                with self._stats_lock:
-                    self._stats["errors"] += 1
-                current = None
+                self._record_project_step_failure(root, exc, poll)
+
+    def _wait_after_state_write_failure(self, error: Exception, poll: float) -> None:
+        # A full database cannot persist retry_after. Avoid immediately selecting
+        # the same work again while keeping the worker interruptible on shutdown.
+        delay = min(0.5, poll)
+        code = error.cause_sqlite_code if isinstance(error, BatchRolledBackError) else getattr(error, "sqlite_errorcode", None)
+        if isinstance(code, int) and (code & 255) == sqlite3.SQLITE_FULL:
+            delay = min(30.0, max(1.0, float(self.cfg.get("max_error_backoff_seconds", 300))))
+        self._stop.wait(delay)
+
+    def _defer_project_step(self, root: str, exc: Any, poll: float) -> None:
+        from . import preprocess as services_module
+        with self._stats_lock:
+            self._stats["yields"] += 1
+        try:
+            delay = min(300.0, max(1.0, float(exc.retry_after_seconds)))
+            deferred_at = services_module.time.time()
+            saved_stats: dict[str, Any] | None = None
+            try:
+                current = self._project_row(root)
+                if current:
+                    parsed_stats = services_module.json.loads(current["stats_json"] or "{}")
+                    if isinstance(parsed_stats, dict):
+                        saved_stats = parsed_stats
+            except Exception as stats_exc:
+                # Safe diagnostic metadata is optional. A read/parse problem
+                # must not suppress the retry state or its internal error.
+                services_module.logger.warning(
+                    "Deferred preprocessing diagnostics unavailable (%s)", type(stats_exc).__name__
+                )
+            if saved_stats is not None:
+                saved_stats["last_error_class"] = type(exc).__name__
+                saved_stats["last_error_at"] = deferred_at
+            updates = {
+                "status": "waiting",
+                "last_error": str(exc)[:1000],
+                "retry_after": deferred_at + delay,
+                "actor_priority": 0,
+            }
+            if saved_stats is not None:
+                updates["stats_json"] = services_module.json_dumps(saved_stats)
+            self._set_project(root, **updates)
+        except Exception as record_exc:
+            services_module.logger.error("Could not record deferred preprocessing state (%s)", type(record_exc).__name__)
+            self._wait_after_state_write_failure(record_exc, poll)
+
+    def _record_project_step_failure(self, root: str, exc: Exception, poll: float) -> None:
+        from . import preprocess as services_module
+        with self._stats_lock:
+            self._stats["errors"] += 1
+        current = None
+        try:
+            current = self._project_row(root)
+            prev = 0
+            saved_stats = {}
+            if current:
                 try:
-                    current = self._project_row(root)
-                    prev = 0
-                    if current:
-                        try:
-                            saved_stats = services_module.json.loads(current["stats_json"] or "{}")
-                            if isinstance(saved_stats, dict):
-                                prev = int(saved_stats.get("consecutive_errors", 0))
-                        except (services_module.json.JSONDecodeError, TypeError, ValueError) as stats_exc:
-                            services_module.logger.warning("Preprocessing error counter reset (%s)", type(stats_exc).__name__)
-                    errors = prev + 1
-                    retryable = getattr(exc, "retryable", True) is not False
-                    backoff = min(float(self.cfg.get("max_error_backoff_seconds", 300)), 2 ** min(errors, 8))
-                    self._set_project(
-                        root,
-                        status="error",
-                        paused=not retryable,
-                        last_error=str(exc)[:1000],
-                        retry_after=services_module.time.time() + backoff if retryable else 0,
-                        stats_json=services_module.json_dumps({"consecutive_errors": errors}),
-                        actor_priority=0,
-                    )
-                except Exception:
-                    services_module.logger.exception(
-                        "Could not record preprocessing failure state for root %s after %s: %s",
-                        root,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    self._stop.wait(min(0.5, poll))
-                finally:
-                    self._record_failure_telemetry(current, exc)
+                    saved_stats = services_module.json.loads(current["stats_json"] or "{}")
+                    if isinstance(saved_stats, dict):
+                        prev = int(saved_stats.get("consecutive_errors", 0))
+                    else:
+                        saved_stats = {}
+                except (services_module.json.JSONDecodeError, TypeError, ValueError) as stats_exc:
+                    saved_stats = {}
+                    services_module.logger.warning("Preprocessing error counter reset (%s)", type(stats_exc).__name__)
+            errors = prev + 1
+            saved_stats["consecutive_errors"] = errors
+            failed_at = services_module.time.time()
+            saved_stats["last_error_class"] = type(exc).__name__
+            saved_stats["last_error_at"] = failed_at
+            retryable = getattr(exc, "retryable", True) is not False
+            backoff = min(float(self.cfg.get("max_error_backoff_seconds", 300)), 2 ** min(errors, 8))
+            self._set_project(
+                root,
+                status="error",
+                paused=not retryable,
+                last_error=str(exc)[:1000],
+                retry_after=failed_at + backoff if retryable else 0,
+                stats_json=services_module.json_dumps(saved_stats),
+                actor_priority=0,
+            )
+        except Exception as record_exc:
+            services_module.logger.exception(
+                "Could not record preprocessing failure state for root %s after %s: %s",
+                root,
+                type(exc).__name__,
+                exc,
+            )
+            self._wait_after_state_write_failure(record_exc, poll)
+        finally:
+            self._record_failure_telemetry(current, exc)
+
 
     def _gpu_loop(self) -> None:
         from . import preprocess as services_module
@@ -503,18 +766,31 @@ class PreprocessSchedulerMixin:
                 self._gpu_wakeup.wait(min(0.1, poll))
                 self._gpu_wakeup.clear()
                 continue
-            if self.background_gpu is None or not self.background_gpu.ready():
+            generation_ready = self.background_gpu is not None and self.background_gpu.ready()
+            if not generation_ready and getattr(self, "rag", None) is None:
                 self._gpu_wakeup.wait(poll)
                 self._gpu_wakeup.clear()
                 continue
             try:
-                row = self._next_gpu_project()
+                row = self._next_gpu_project() if generation_ready else self._next_gpu_project(rag_only=True)
+            except services_module._RetryablePreprocessingError as exc:
+                # A busy selection writer is temporary. Keep the worker alive
+                # and wake promptly for new work or shutdown.
+                with self._stats_lock:
+                    self._stats["yields"] += 1
+                self._gpu_wakeup.wait(min(poll, max(0.1, float(exc.retry_after_seconds))))
+                self._gpu_wakeup.clear()
+                continue
             except TimeoutError as exc:
                 services_module.logger.warning("GPU preprocessing project selection timed out (%s)", type(exc).__name__)
                 self._gpu_wakeup.wait(poll)
                 self._gpu_wakeup.clear()
                 continue
             except Exception as exc:
+                if self._is_selection_io_error(exc):
+                    services_module.logger.warning("GPU preprocessing selection deferred after SQLite I/O error")
+                    self._stop.wait(min(30.0, max(1.0, poll * 5)))
+                    continue
                 if not self._is_locked_error(exc):
                     raise
                 self._gpu_wakeup.wait(min(0.5, poll))
@@ -531,21 +807,29 @@ class PreprocessSchedulerMixin:
                     self._gpu_wakeup.wait(min(0.1, poll))
                     self._gpu_wakeup.clear()
                     continue
-                self._mark_step_recovered(root)
                 if progressed:
                     with self._stats_lock:
                         self._stats["gpu_card_steps"] = self._stats.get("gpu_card_steps", 0) + 1
                     self._gpu_wakeup.set()
                 else:
                     self._stop.wait(min(0.5, poll))
-            except Exception:
-                with self._stats_lock:
-                    self._stats["errors"] += 1
-                self._stop.wait(1.0)
+            except services_module._RetryablePreprocessingError as exc:
+                self._defer_project_step(root, exc, poll)
+            except Exception as exc:
+                self._record_project_step_failure(root, exc, poll)
 
     def _yield(self) -> bool:
         if self._stop.is_set() or self._paused.is_set() or not self._background_work_allowed():
             return True
+        owner = getattr(getattr(self, "_cpu_index_step", None), "owner", None)
+        if owner:
+            # Recheck shared CPU and RAM plus local foreground intent. External
+            # GPU ownership remains untouched throughout this CPU-only step.
+            admission = self.scheduler.acquire_background_cpu(
+                owner, self.CPU_INDEX_MEMORY_BYTES, cpu_threads=1,
+                allow_during_foreground=self._cpu_index_allow_foreground(),
+            )
+            return admission.get("state") != "accepted"
         if self.cpu_runs_during_foreground:
             return False
         return bool(self.scheduler.foreground_busy())
@@ -582,12 +866,16 @@ class PreprocessSchedulerMixin:
         return False
 
     def _gpu_yield(self) -> bool:
-        return (
-            self._stop.is_set()
-            or self._paused.is_set()
-            or not self._background_work_allowed()
-            or self.scheduler.foreground_busy()
-        )
+        if self._stop.is_set() or self._paused.is_set() or not self._background_work_allowed():
+            return True
+        if not self.scheduler.foreground_busy():
+            return False
+        # The worker may admit a separately configured CPU fallback while
+        # foreground GPU work runs. Its readiness still checks mode and limits.
+        worker = self.background_gpu
+        return not (getattr(self, "cpu_runs_during_foreground", False) is True
+                    and bool(getattr(worker, "cpu_fallback_enabled", False))
+                    and worker.ready())
 
     def _fs_watcher_loop(self) -> None:
         """Keep one bounded watchdog observer synchronized with active projects.
@@ -628,6 +916,13 @@ class PreprocessSchedulerMixin:
                 if dst and dst != src:
                     self._preprocessor.notify_path_changed(dst, root_hint=self._root, watcher_event=event_kind)
 
+            def on_events_lost(self, event: Any) -> None:
+                # Watchdog 7.1.1 emits this after Windows directory-change buffer
+                # overflow. Event paths may name a subtree; reconcile whole root.
+                if not self._preprocessor.request_project_inventory(self._root):
+                    with self._preprocessor._stats_lock:
+                        self._preprocessor._stats["watcher_errors"] += 1
+
         observer = Observer()
         watches: dict[str, Any] = {}
         refresh = max(1.0, float(self.cfg.get("watcher_refresh_seconds", 3.0)))
@@ -645,36 +940,49 @@ class PreprocessSchedulerMixin:
                             with self._stats_lock:
                                 self._stats["watcher_errors"] += 1
                             raise
+                    self._watched_roots = frozenset()
                     self._watcher_active = False
                     self._stop.wait(refresh)
                     continue
-                self._watcher_active = True
                 try:
                     with self._db_lock, services_module.closing(self._connect()) as con:
-                        roots = {str(r[0]) for r in con.execute(
-                            "SELECT root FROM projects WHERE paused=0"
-                        ).fetchall() if services_module.Path(str(r[0])).is_dir()}
+                        rows = con.execute(
+                            "SELECT root FROM projects WHERE paused=0 ORDER BY last_requested_at DESC, root ASC"
+                        ).fetchall()
+                    limit = min(64, max(1, services_module._safe_int(self.cfg.get("max_filesystem_watches"), 16)))
+                    roots = set()
+                    for row in rows:
+                        root = str(row[0])
+                        if services_module.Path(root).is_dir():
+                            roots.add(root)
+                            if len(roots) >= limit:
+                                break
+                    # Invalidate coverage before detaching an old watch.
+                    self._watched_roots = frozenset(set(watches) & roots)
 
                     # Drop watches for paused, unregistered or deleted roots.
                     for root in list(watches):
                         if root not in roots:
-                            try:
-                                observer.unschedule(watches.pop(root))
-                            except Exception:
-                                watches.pop(root, None)
+                            observer.unschedule(watches[root])
+                            del watches[root]
 
                     for root in sorted(roots):
                         if root not in watches:
                             handler = _Handler(self, root)
                             watches[root] = observer.schedule(handler, root, recursive=True)
+                    self._watcher_active = True
                 except Exception:
+                    self._watcher_active = False
                     with self._stats_lock:
                         self._stats["watcher_errors"] += 1
+                finally:
+                    self._watched_roots = frozenset(watches)
                 self._stop.wait(refresh)
         except Exception:
             with self._stats_lock:
                 self._stats["watcher_errors"] += 1
         finally:
+            self._watched_roots = frozenset()
             self._watcher_active = False
             for watch in list(watches.values()):
                 try:
@@ -689,6 +997,7 @@ class PreprocessSchedulerMixin:
                 services_module.logger.debug("Filesystem watcher stop failed (%s)", type(cleanup_exc).__name__)
 
     def _step(self, row: dict[str, Any]) -> bool:
+        from . import preprocess as services_module
         # An in-flight step finishes as its existing durable checkpoint boundary.
         # The next step observes mode again; active resumes from saved phase/cursor.
         phase = row.get("phase")
@@ -696,15 +1005,29 @@ class PreprocessSchedulerMixin:
             raise ValueError(f"unsupported preprocessing phase: {phase}")
         if not self._background_work_allowed():
             if str(row.get("status")) == "running":
-                self._set_project(str(row["root"]), status="paused")
+                self._set_project(str(row["root"]), status="queued")
             return False
         root = str(row["root"])
+        # Re-read request generations at the step boundary. A watcher overflow
+        # may arrive after the scheduler selected this row, including while its
+        # current phase was finishing; redirect the next phase to one full scan.
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            request = con.execute(
+                "SELECT paused,inventory_request_generation,inventory_completed_generation "
+                "FROM projects WHERE root=?", (root,),
+            ).fetchone()
+        if request is not None and not bool(request["paused"]):
+            request_generation = int(request["inventory_request_generation"] or 0)
+            completed_generation = int(request["inventory_completed_generation"] or 0)
+            if request_generation > completed_generation and phase != "inventory":
+                self._set_project(root, phase="inventory", status="queued", force_refresh=1, next_check_at=0)
+                return True
         if self._preprocessing_root_was_removed(root):
             self.unregister(root, purge_data=True)
             return True
         if self._yield():
             if str(row.get("status")) == "running":
-                self._set_project(str(row["root"]), status="paused")
+                self._set_project(str(row["root"]), status="queued")
             return False
         self._set_project(root, status="running")
         optional_phase = {

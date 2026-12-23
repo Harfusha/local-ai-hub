@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import closing
+from dataclasses import replace
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -36,17 +38,31 @@ from .sqlite_support import connect_sqlite, retry_busy
 TaskStore = None
 
 
-def _shared_project_task_store(repo_root: str) -> Any:
+def _shared_project_task_store(repo_root: str, *, read_only: bool = False) -> Any:
     from .repo_knowledge import RepoKnowledgeStore
 
     project_dir = Path(repo_root) / ".local-ai-hub"
     if not (project_dir / "project.json").is_file():
         raise ValueError("A stable project identity must be bootstrapped before project task operations")
-    store = RepoKnowledgeStore(repo_root)
+    store = RepoKnowledgeStore(repo_root, read_only=read_only)
     manifest, _ = store.manifest()
     if manifest["mode"] != "shared":
         raise ValueError("Project tasks require shared Git-backed Agent OS storage")
     return store
+
+
+_PROJECT_TASK_BOOTSTRAP_LOCK = threading.Lock()
+
+
+def _ensure_shared_project_task_store(repo_root: str) -> Any:
+    """Create the shared project identity on the first explicit task write."""
+    from .repo_plan.workspace import RepoPlanWorkspace
+
+    # Reuse the canonical initializer so journal ignore rules, safe project
+    # paths, stable Git identity, and concurrent bootstrap behavior stay aligned.
+    with _PROJECT_TASK_BOOTSTRAP_LOCK:
+        RepoPlanWorkspace(repo_root).init_workspace()
+        return _shared_project_task_store(repo_root, read_only=True)
 
 
 class TaskCoreMixin:
@@ -142,12 +158,6 @@ class TaskCoreMixin:
             or response_budget_tokens < 1
         ):
             raise ValueError("response_budget_tokens must be a positive integer")
-        from .verified_execution import EXECUTION_KEY, contract_evidence_types
-
-        evidence_types = contract_evidence_types(contract)
-        if (not contract.acceptance_criteria or EXECUTION_KEY not in contract.slo_profile
-                or set(evidence_types) != set(contract.acceptance_criteria)):
-            raise ValueError("new tasks require a nonempty verified_execution contract with explicit evidence types")
         repo_root = repo_root or root
         t_id = task_id or f"task_{uuid.uuid4().hex[:12]}"
         now = time.time()
@@ -167,6 +177,7 @@ class TaskCoreMixin:
                 ) from exc
             raise
         from .execution_inventory import check_repository_scope, repository_scope
+        from .verified_execution import EXECUTION_KEY
 
         execution_config = contract.slo_profile.get(EXECUTION_KEY)
         if repository_scope(execution_config):
@@ -181,7 +192,9 @@ class TaskCoreMixin:
                 raise ValueError("repository inventory does not match the current authorized scope")
 
         if canonical_root:
-            _shared_project_task_store(canonical_root)
+            manifest_path = Path(canonical_root) / ".local-ai-hub" / "project.json"
+            if manifest_path.exists() or manifest_path.is_symlink():
+                _shared_project_task_store(canonical_root, read_only=True)
         if _handoff_resume is not None:
             from .repo_task_handoff import validate_resume_creation
 
@@ -225,12 +238,23 @@ class TaskCoreMixin:
                 ) from exc
 
         if canonical_root:
+            try:
+                task_project_id = project_scope_id(canonical_root)
+            except ValueError:
+                from .project_identity import read_git_project_id
+
+                if read_git_project_id(canonical_root) is None:
+                    # Keep response preflight side-effect free. The first
+                    # explicit task write will publish a stable UUID below.
+                    task_project_id = "00000000-0000-0000-0000-000000000000"
+                else:
+                    raise
             initial_sd["_agent_task_scope"] = {
                 "version": 4,
-                "project_id": project_scope_id(canonical_root),
+                "project_id": task_project_id,
                 "worktree_id": worktree_scope_id(canonical_root),
                 "repo_root": canonical_root,
-                "snapshot_id": repository_snapshot_id(canonical_root),
+                "snapshot_id": repository_snapshot_id(canonical_root) if "verified_execution" in contract.slo_profile else None,
             }
 
         memory_context = self._task_memory_context(
@@ -256,6 +280,21 @@ class TaskCoreMixin:
         )
 
         self._preflight_response_budget(initial_state, response_budget_tokens)
+        if canonical_root:
+            project_manifest = Path(canonical_root) / ".local-ai-hub" / "project.json"
+            if not project_manifest.is_file():
+                store = _ensure_shared_project_task_store(canonical_root)
+                manifest, _ = store.manifest()
+                updated_data = dict(initial_state.checkpoint.state_data)
+                updated_scope = dict(updated_data["_agent_task_scope"])
+                updated_scope["project_id"] = manifest["project_id"]
+                if "verified_execution" in contract.slo_profile:
+                    updated_scope["snapshot_id"] = repository_snapshot_id(canonical_root)
+                updated_data["_agent_task_scope"] = updated_scope
+                initial_state = replace(
+                    initial_state,
+                    checkpoint=replace(initial_state.checkpoint, state_data=updated_data),
+                )
         if worktree_plan is not None:
             try:
                 from .git_worktrees import create_git_worktree
@@ -399,7 +438,7 @@ class TaskCoreMixin:
         if not row:
             return None
         task = self._row_to_state(row)
-        if canonical_root is not None and not _task_matches_scope(task, canonical_root, task_id):
+        if canonical_root is not None and not _task_matches_scope(task, canonical_root, task_id, require_current_snapshot=False):
             return None
         return task
     def _task_for_mutation(self, task_id: str) -> TaskState | None:
@@ -528,10 +567,10 @@ class TaskCoreMixin:
             (task_id, fields_json),
         )
         added_grams = [gram for gram in ordered_grams if gram not in existing_grams]
-        if added_grams:
-            con.executemany(
-                "INSERT INTO agent_task_search_grams(task_id, gram) VALUES (?, ?)",
-                ((task_id, gram) for gram in added_grams),
+        for start in range(0, len(added_grams), 512):
+            con.execute(
+                "INSERT INTO agent_task_search_grams(task_id, gram) SELECT ?, value FROM json_each(?)",
+                (task_id, json_dumps(added_grams[start:start + 512])),
             )
         con.execute(
             "INSERT OR REPLACE INTO agent_task_search_index_state "
@@ -546,7 +585,16 @@ class TaskCoreMixin:
         )
 
     @classmethod
-    def _backfill_task_search_index(cls, con: sqlite3.Connection) -> None:
+    def _backfill_task_search_index(
+        cls, con: sqlite3.Connection, *, task_ids: set[str] | None = None,
+    ) -> None:
+        # Startup and schema repair cover the entire store. During a checkout
+        # rebuild, validate only the rows that checkout can have changed.
+        if task_ids is not None and con.execute(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN "
+            "('agent_task_search_documents','agent_task_search_grams','agent_task_search_index_state')"
+        ).fetchone()[0] != 3:
+            task_ids = None
         con.execute(
             "CREATE TABLE IF NOT EXISTS agent_task_search_documents "
             "(task_id TEXT PRIMARY KEY, fields TEXT NOT NULL)"
@@ -564,8 +612,14 @@ class TaskCoreMixin:
             "CREATE INDEX IF NOT EXISTS idx_agent_task_search_grams_gram "
             "ON agent_task_search_grams(gram, task_id)"
         )
+        scope = ""
+        params = ()
+        if task_ids is not None:
+            scope = " WHERE task_id IN (SELECT value FROM json_each(?))"
+            params = (json_dumps(sorted(task_ids)),)
         rows = con.execute(
-            "SELECT task_id, owner, contract, context, checkpoint FROM agent_tasks_projection"
+            "SELECT task_id, owner, contract, context, checkpoint FROM agent_tasks_projection" + scope,
+            params,
         ).fetchall()
         for task_id, owner, contract_raw, context_raw, checkpoint_raw in rows:
             source_digest = cls._task_search_source_digest(
@@ -596,18 +650,11 @@ class TaskCoreMixin:
             checkpoint = json.loads(checkpoint_raw or "{}")
             fields = cls._searchable_task_fields(task_id, contract, checkpoint, context, owner)
             cls._write_task_search_index(con, task_id, fields, source_digest)
-        con.execute(
-            "DELETE FROM agent_task_search_documents WHERE task_id NOT IN "
-            "(SELECT task_id FROM agent_tasks_projection)"
-        )
-        con.execute(
-            "DELETE FROM agent_task_search_grams WHERE task_id NOT IN "
-            "(SELECT task_id FROM agent_tasks_projection)"
-        )
-        con.execute(
-            "DELETE FROM agent_task_search_index_state WHERE task_id NOT IN "
-            "(SELECT task_id FROM agent_tasks_projection)"
-        )
+        for table in ("agent_task_search_documents", "agent_task_search_grams", "agent_task_search_index_state"):
+            con.execute(
+                f"DELETE FROM {table}" + (scope + " AND " if scope else " WHERE ")
+                + "task_id NOT IN (SELECT task_id FROM agent_tasks_projection)", params,
+            )
 
     @classmethod
     def _refresh_task_search_index(cls, con: sqlite3.Connection, task_id: str) -> None:
@@ -636,7 +683,7 @@ class TaskCoreMixin:
         offset: int = 0,
         repo_root: str | None = None,
         include_counts: bool = False,
-        require_current_snapshot: bool = True,
+        require_current_snapshot: bool = False,
         refresh_projection: bool = True,
         observed_scope: TaskScopeSnapshot | None = None,
         bound_session_id: str | None = None,
@@ -826,13 +873,11 @@ class TaskCoreMixin:
         canonical_root: str | None = None
         canonical_project_id: str | None = None
         canonical_worktree_id: str | None = None
-        canonical_snapshot_id: str | None = None
         if repo_root is not None:
             try:
                 canonical_root = _canonical_repository_root(repo_root)
                 canonical_project_id = project_scope_id(canonical_root)
                 canonical_worktree_id = worktree_scope_id(canonical_root)
-                canonical_snapshot_id = repository_snapshot_id(canonical_root)
             except ValueError:
                 return 0
             project_dir = Path(canonical_root) / ".local-ai-hub"
@@ -856,10 +901,9 @@ class TaskCoreMixin:
                         "json_type(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 'integer' "
                         "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.version') = 4 "
                         "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.project_id') = ? "
-                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?) "
-                        "AND json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.snapshot_id') = ?"
+                        "AND (owner='canonical-git' OR json_extract(CASE WHEN json_valid(checkpoint) THEN checkpoint ELSE '{}' END, '$.state_data._agent_task_scope.worktree_id') = ?)"
                     )
-                    params.extend((canonical_project_id, canonical_worktree_id, canonical_snapshot_id))
+                    params.extend((canonical_project_id, canonical_worktree_id))
                 if not include_stale:
                     where_clauses.append(
                         "(status IN ('completed', 'cancelled', 'failed', 'abandoned') "
@@ -885,7 +929,7 @@ class TaskCoreMixin:
         def _matches(task: TaskState) -> bool:
             if task.is_stale or task.is_terminal():
                 return False
-            if target_root and not _task_matches_scope(task, target_root):
+            if target_root and not _task_matches_scope(task, target_root, require_current_snapshot=False):
                 return False
             return True
 

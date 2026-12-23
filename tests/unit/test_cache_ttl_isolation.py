@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event, current_thread
@@ -17,6 +18,22 @@ def _tiered_cache(tmp_path: Path, monkeypatch, name: str):
     return wall_clock, l2, cache_module.TieredCache(
         l2, l1_entries=16, l1_ttl_seconds=10,
     )
+
+
+def test_direct_writes_respect_shorter_sqlite_lifetime(tmp_path: Path, monkeypatch) -> None:
+    now = 100.0
+    monkeypatch.setattr(cache_module, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    for l1_ttl in (0, 60):
+        l2 = cache_module.SQLiteCache(tmp_path / "ttl.sqlite", f"direct-{l1_ttl}", ttl_seconds=10)
+        cache = cache_module.TieredCache(l2, l1_ttl_seconds=l1_ttl)
+        cache.set("single", 1)
+        cache.set_many({"batch": 2})
+        now += 9
+        assert cache.get("single") == 1
+        assert cache.get_many(["batch"]) == {"batch": 2}
+        now += 1
+        assert cache.get("single") is None
+        assert cache.get_many(["batch"]) == {}
 
 
 def test_l2_single_entry_promotion_preserves_remaining_ttl(tmp_path: Path, monkeypatch) -> None:

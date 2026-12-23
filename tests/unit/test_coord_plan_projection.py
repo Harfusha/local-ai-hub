@@ -20,6 +20,19 @@ def _assert_plan_rejection(result, *, plan_id, revision):
     assert result["next_action"]
 
 
+def _assert_plan_partial(result, *, plan_id, revision):
+    assert result["success"] is True, result
+    assert result["partial"] is True
+    assert result["complete"] is False
+    assert result["plan_id"] == plan_id
+    assert result["file_revision"] == revision
+    assert result["rel_path"] == f".local-ai-hub/plans/{plan_id}.plan.json"
+    assert result["plan_summary"]["id"] == plan_id
+    assert "plan" not in result
+    assert result["truncated"] is True
+    assert result["next_action"]
+
+
 def _assert_wire_bound(content, structured, max_tokens):
     envelope = {
         "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in content],
@@ -142,7 +155,7 @@ def test_large_plan_get_rejects_incomplete_plan_with_recovery_revision(monkeypat
         response_profile="compact",
     )
 
-    _assert_plan_rejection(result, plan_id="plan_large", revision="revision-after-read")
+    _assert_plan_partial(result, plan_id="plan_large", revision="revision-after-read")
 
 
 def test_plan_get_preserves_full_plan_when_final_mcp_envelope_fits(monkeypatch, tmp_path) -> None:
@@ -227,7 +240,7 @@ def test_plan_get_rejects_when_acceptance_criteria_exceed_budget(monkeypatch, tm
         response_profile="compact",
     )
 
-    _assert_plan_rejection(result, plan_id="plan_dense", revision="revision-dense-plan")
+    _assert_plan_partial(result, plan_id="plan_dense", revision="revision-dense-plan")
 
 
 def test_plan_task_edit_budget_rejection_keeps_mutation_ack_and_revision() -> None:
@@ -351,7 +364,7 @@ def test_large_plan_get_default_budget_rejects_incomplete_plan_on_mcp_wire(monke
     finally:
         mcp_server._CURRENT_RESPONSE_OPTIONS.reset(options_token)
 
-    _assert_plan_rejection(structured, plan_id="plan_default_wire", revision="revision-default-wire")
+    _assert_plan_partial(structured, plan_id="plan_default_wire", revision="revision-default-wire")
     requested, *_ = mcp_server._response_budget("coord", {"tool": "local_ai_coord"})
     _assert_wire_bound(_content, structured, requested)
 

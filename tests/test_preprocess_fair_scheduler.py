@@ -3,12 +3,146 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub.preprocess import ProjectPreprocessor, _RetryablePreprocessingError
+from local_ai_hub.preprocess import (
+    ProjectPreprocessor, _NonRetryablePreprocessingError, _RetryablePreprocessingError,
+)
 from local_ai_hub.preprocess_write_actor import PreprocessWriteActor
 from local_ai_hub.sqlite_support import initialize_wal
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("deferred", [True, False])
+@pytest.mark.parametrize("code", [sqlite3.SQLITE_FULL, sqlite3.SQLITE_BUSY])
+def test_failure_state_write_backs_off_on_full_storage(deferred, code, batched):
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker.cfg = {"max_error_backoff_seconds": 20}
+    waits = []
+    worker._stop = SimpleNamespace(wait=waits.append)
+    worker._stats_lock = threading.Lock()
+    worker._stats = {"yields": 0, "errors": 0}
+    worker._project_row = lambda root: None
+    worker._record_failure_telemetry = lambda *args: None
+
+    def failed_commit(*args, **kwargs):
+        error = sqlite3.OperationalError("commit failed")
+        error.sqlite_errorcode = code
+        if batched:
+            futures = [concurrent.futures.Future() for _ in range(2)]
+            PreprocessWriteActor._fail_batch([(lambda con: None, f) for f in futures], error)
+            assert all(f.done() for f in futures)
+            futures[1].result()
+        raise error
+
+    worker._set_project = failed_commit
+    if deferred:
+        worker._defer_project_step("fixture", _RetryablePreprocessingError("busy", retry_after_seconds=1), 0.2)
+    else:
+        worker._record_project_step_failure("fixture", RuntimeError("indexing failed"), 0.2)
+    assert waits == ([20] if code == sqlite3.SQLITE_FULL else [0.2])
+
+
+def test_gpu_worker_survives_transient_selection_writer_failure():
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker.cfg = {"startup_delay_seconds": 0, "poll_seconds": 0.2}
+    worker._stop = threading.Event()
+    worker._paused = threading.Event()
+    worker._gpu_wakeup = threading.Event()
+    worker._stats_lock = threading.Lock()
+    worker._stats = {"yields": 0}
+    worker.background_gpu = SimpleNamespace(ready=lambda: True)
+    worker._background_work_allowed = lambda: True
+    selections = []
+
+    def select():
+        selections.append(True)
+        if len(selections) == 1:
+            raise _RetryablePreprocessingError("writer busy", retry_after_seconds=1)
+        worker._stop.set()
+        return None
+
+    worker._next_gpu_project = select
+    worker._gpu_loop()
+    assert len(selections) == 2 and worker._stats["yields"] == 1
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+def test_gpu_worker_records_project_failure(retryable):
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker.cfg = {"startup_delay_seconds": 0, "poll_seconds": 0.2}
+    worker._stop = threading.Event()
+    worker._paused = threading.Event()
+    worker._gpu_wakeup = threading.Event()
+    worker._stats_lock = threading.Lock()
+    worker._stats = {"yields": 0, "errors": 0}
+    worker.background_gpu = SimpleNamespace(ready=lambda: True)
+    worker._background_work_allowed = lambda: True
+    worker._next_gpu_project = lambda: {"root": "synthetic"}
+    worker._project_row = lambda root: None
+    worker._record_failure_telemetry = lambda *args: None
+    recorded = []
+
+    def run(row):
+        if retryable:
+            raise _RetryablePreprocessingError("capacity busy", retry_after_seconds=2)
+        raise _NonRetryablePreprocessingError("invalid input")
+
+    def record(root, **fields):
+        recorded.append((root, fields))
+        worker._stop.set()
+
+    worker._run_project_step = run
+    worker._set_project = record
+    worker._gpu_loop()
+    assert recorded[0][0] == "synthetic"
+    assert recorded[0][1]["status"] == ("waiting" if retryable else "error")
+    if not retryable:
+        assert recorded[0][1]["paused"] is True
+
+
+@pytest.mark.parametrize("retryable", [True, False])
+def test_project_failure_is_recorded_before_releasing_step_owner(retryable):
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker.cfg = {"poll_seconds": 0.2}
+    worker._paused = threading.Event()
+    worker._background_work_allowed = lambda: True
+    worker._step_locks_guard = threading.Lock()
+    worker._step_locks = {}
+    worker._project_row = lambda root: {"root": root, "phase": "rag", "status": "queued"}
+    observed = []
+
+    def fail(row):
+        if retryable:
+            raise _RetryablePreprocessingError("busy", retry_after_seconds=2)
+        raise _NonRetryablePreprocessingError("invalid")
+
+    def record(root, exc, poll):
+        observed.append(worker._step_locks[root].locked())
+
+    worker._step = fail
+    worker._defer_project_step = record
+    worker._record_project_step_failure = record
+    assert worker._run_project_step({"root": "synthetic", "phase": "rag", "status": "queued"}) is None
+    assert observed == [True]
+    assert not worker._step_locks["synthetic"].locked()
+
+
+@pytest.mark.parametrize("progressed", [True, False])
+def test_recovery_is_recorded_only_for_progress_under_step_owner(progressed):
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker._paused = threading.Event()
+    worker._background_work_allowed = lambda: True
+    worker._step_locks_guard = threading.Lock()
+    worker._step_locks = {}
+    worker._project_row = lambda root: {"root": root, "phase": "rag", "status": "queued"}
+    worker._step = lambda row: progressed
+    observed = []
+    worker._mark_step_recovered = lambda root: observed.append(worker._step_locks[root].locked())
+    assert worker._run_project_step({"root": "synthetic", "phase": "rag", "status": "queued"}) is progressed
+    assert observed == ([True] if progressed else [])
 
 
 @pytest.fixture
@@ -25,16 +159,20 @@ def scheduler(tmp_path, monkeypatch):
             root TEXT PRIMARY KEY, status TEXT, phase TEXT, paused INTEGER DEFAULT 0,
             force_refresh INTEGER DEFAULT 0, last_requested_at REAL DEFAULT 0,
             updated_at REAL DEFAULT 0, retry_after REAL DEFAULT 0, next_check_at REAL DEFAULT 0,
-            last_error TEXT
+            last_error TEXT, inventory_request_generation INTEGER NOT NULL DEFAULT 0,
+            inventory_completed_generation INTEGER NOT NULL DEFAULT 0
         )""")
         con.execute("""CREATE TABLE file_refs (
             root TEXT, path TEXT, content_hash TEXT DEFAULT '', card_key TEXT, size INTEGER NOT NULL DEFAULT 0,
+            needs_hash INTEGER DEFAULT 0,
             updated_at REAL DEFAULT 0, PRIMARY KEY(root,path)
         )""")
+        con.execute("CREATE TABLE project_cards (root TEXT PRIMARY KEY, card_json TEXT)")
         con.commit()
 
     instance = ProjectPreprocessor.__new__(ProjectPreprocessor)
 
+    instance.cfg = {"disable_llm_card_synthesis": True}
     instance._sqlite_busy_seconds = 5.0
     instance.db_path = db
     instance._connect = connect
@@ -124,6 +262,18 @@ def test_cpu_selection_does_not_auto_unpause_rebuild_required_state(scheduler):
     assert tuple(row) == ("error", 1, "embedding_space_rebuild_required")
 
 
+def test_unwatched_complete_projects_still_get_periodic_inventory(scheduler):
+    instance, connect = scheduler
+    instance.rag = None
+    instance._watched_roots = frozenset({"watched"})
+    add(connect, "watched", "complete", updated_at=0, last_requested_at=0, status="complete")
+    assert instance._next_cpu_project(rebalance=False) is None
+    add(connect, "unwatched", "complete", updated_at=0, last_requested_at=0, status="complete")
+    assert instance._watcher_covers("watched")
+    assert not instance._watcher_covers("unwatched")
+    assert instance._next_cpu_project(rebalance=False)["root"] == "unwatched"
+
+
 def test_active_files_precede_optional_phases(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]
@@ -179,7 +329,6 @@ def test_new_projects_enter_lexical_directly_after_deterministic(scheduler):
 def test_deterministic_batch_timeout_splits_and_keeps_progress(scheduler):
     instance, connect = scheduler
     with closing(connect()) as con:
-        con.execute("ALTER TABLE file_refs ADD COLUMN needs_hash INTEGER DEFAULT 0")
         con.executemany(
             "INSERT INTO file_refs(root,path,content_hash,needs_hash) VALUES(?,?,?,0)",
             [("repo", f"file_{index}.py", f"hash_{index}") for index in range(4)],
@@ -231,7 +380,7 @@ def test_file_phase_enters_optional_serena_checkpoint(scheduler):
     instance.config = {"background_gpu": {}}
     instance.cfg = {"auto_recheck_seconds": 1800}
     instance._file_card_enrichment_enabled = lambda: False
-    instance._find_next_files = lambda _root, _limit: []
+    instance._find_next_files = lambda _root, _limit, **_kwargs: []
     instance._set_project = lambda root, **values: transitions.append((root, values))
 
     assert instance._step_file_card({"root": "repo", "phase": "files"}) is True
@@ -264,13 +413,54 @@ def test_invalid_checkpoint_phase_fails_closed(scheduler, tmp_path, phase):
         instance._step({"root": str(root), "phase": phase, "status": "queued"})
 
 
-def test_gpu_worker_waits_for_active_cpu_layer(scheduler):
+def test_gpu_worker_can_process_files_while_cpu_layer_is_pending(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]
     add(connect, "files-active", "files", updated_at=now - 5, last_requested_at=now - 5)
     add(connect, "inventory-active", "inventory", updated_at=now - 10, last_requested_at=now - 5)
 
-    assert instance._next_gpu_project() is None
+    assert instance._next_gpu_project()["root"] == "files-active"
+
+
+def test_gpu_can_reconcile_rag_while_cpu_owns_the_head(scheduler):
+    instance, connect = scheduler
+    now = instance._test_now[0]
+    add(connect, "cpu-index", "code_index", updated_at=now - 20, last_requested_at=now - 5)
+    add(connect, "rag-index", "rag", updated_at=now - 10, last_requested_at=now - 5)
+    lock = threading.Lock()
+    instance._step_locks_guard = threading.Lock()
+    instance._step_locks = {"cpu-index": lock}
+
+    with lock:
+        assert instance._next_gpu_project()["root"] == "rag-index"
+    assert instance._next_gpu_project()["root"] == "rag-index"
+
+
+def test_embedding_worker_does_not_require_generation_readiness(scheduler):
+    instance, connect = scheduler
+    now = instance._test_now[0]
+    add(connect, "cpu-index", "code_index", updated_at=now - 20, last_requested_at=now - 5)
+    add(connect, "file-cards", "files", updated_at=now - 15, last_requested_at=now - 5)
+    add(connect, "rag-index", "rag", updated_at=now - 10, last_requested_at=now - 5)
+
+    assert instance._next_gpu_project(rag_only=True)["root"] == "rag-index"
+
+
+def test_embedding_selection_filters_before_limit(scheduler):
+    instance, connect = scheduler
+    instance.max_preprocessing_projects = 1
+    # A previous slot allocation may still have several running projects.
+    instance._rebalance_processing_slots = lambda con: None
+    now = instance._test_now[0]
+    add(connect, "cpu-index", "code_index", updated_at=now - 20, last_requested_at=now - 5)
+    add(connect, "rag-index", "rag", updated_at=now - 10, last_requested_at=now - 5)
+    assert instance._next_gpu_project(rag_only=True)["root"] == "rag-index"
+
+
+def test_embedding_only_does_not_schedule_generation_enrichment(scheduler):
+    instance, _ = scheduler
+    instance._file_card_enrichment_enabled = lambda: pytest.fail("generation path inspected")
+    assert instance._next_gpu_project(rag_only=True) is None
 
 
 def test_gpu_skips_locked_head_within_preferred_phase(scheduler):
@@ -290,7 +480,7 @@ def test_gpu_skips_locked_head_within_preferred_phase(scheduler):
         lock.release()
 
 
-def test_gpu_does_not_skip_locked_preferred_phase(scheduler):
+def test_gpu_skips_locked_phase_when_another_project_can_run(scheduler):
     instance, connect = scheduler
     now = instance._test_now[0]
     add(connect, "locked-files", "files", updated_at=now - 20, last_requested_at=now - 5)
@@ -302,7 +492,7 @@ def test_gpu_does_not_skip_locked_preferred_phase(scheduler):
     instance._step_locks = {"locked-files": lock}
 
     try:
-        assert instance._next_gpu_project() is None
+        assert instance._next_gpu_project()["root"] == "available-modules"
     finally:
         lock.release()
 
@@ -503,7 +693,7 @@ def test_gpu_selector_respects_global_phase_order_and_files_precedes_modules(sch
     [
         ("_next_cpu_project", {"rebalance": True}, True),
         ("_next_cpu_project", {"rebalance": False}, False),
-        ("_next_gpu_project", {}, True),
+        ("_next_gpu_project", {}, False),
     ],
 )
 def test_scheduler_selector_serializes_rebalance_with_writer_actor(
@@ -514,7 +704,8 @@ def test_scheduler_selector_serializes_rebalance_with_writer_actor(
     with closing(connect()) as con:
         initialize_wal(con)
     for index in range(5):
-        add(connect, f"project-{index}", "inventory", updated_at=now - 10, last_requested_at=now - 5)
+        phase = "files" if selector == "_next_gpu_project" else "inventory"
+        add(connect, f"project-{index}", phase, updated_at=now - 10, last_requested_at=now - 5)
 
     actor = PreprocessWriteActor(instance.db_path, timeout_seconds=10)
     actor.start()
@@ -569,3 +760,35 @@ def test_scheduler_selector_serializes_rebalance_with_writer_actor(
         actor.stop()
         selector_pool.shutdown(wait=True)
         writer_pool.shutdown(wait=True)
+
+@pytest.mark.parametrize("reason", ["operational_pause", "foreground_yield"])
+def test_temporary_yield_returns_running_project_to_selectable_queue(scheduler, tmp_path, reason):
+    instance, connect = scheduler
+    now = instance._test_now[0]
+    root = tmp_path / "yielded"
+    root.mkdir()
+    root = instance._root(str(root))
+    add(connect, root, "rag", updated_at=now, last_requested_at=now)
+    instance._background_work_allowed = lambda: reason != "operational_pause"
+    instance._yield = lambda: reason == "foreground_yield"
+    instance._first_unowned_project = lambda rows: rows[0]
+
+    assert instance._step({"root": root, "phase": "rag", "status": "running"}) is False
+    selected = instance._next_cpu_project(rebalance=False)
+    assert selected is not None
+    assert selected["root"] == root
+    assert selected["status"] == "queued"
+    assert selected["paused"] == 0
+
+def test_rebalance_recovers_legacy_temporary_pause_but_respects_operator_pause(scheduler):
+    instance, connect = scheduler
+    now = instance._test_now[0]
+    for root in ("temporary", "operator"):
+        add(connect, root, "rag", updated_at=now, last_requested_at=now, status="paused")
+    with closing(connect()) as con:
+        con.execute("UPDATE projects SET paused=1 WHERE root='operator'")
+        instance._rebalance_processing_slots(con)
+        rows = {row["root"]: (row["status"], row["paused"]) for row in con.execute("SELECT * FROM projects")}
+        con.commit()
+    assert rows["temporary"] == ("queued", 0)
+    assert rows["operator"] == ("paused", 1)

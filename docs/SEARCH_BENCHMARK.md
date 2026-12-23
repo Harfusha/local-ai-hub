@@ -132,6 +132,57 @@ labelled files, invalid labels, and excess dataset size stop the export. This
 pool measures ranking within those files. Repository-wide recall, production
 chunking, and hybrid retrieval require separate measurements.
 
+## Separate calibration corpus and lexical reference
+
+`embedding_retrieval_calibration_v1.json` is a source-anchored mechanical
+fixture. It declares an 11-file `metadata.source_pool`, one literal source
+anchor for each positive case, and exact negative tokens absent from every
+pinned pool file. Those token probes do not establish semantic no-match or a
+transferable cutoff; they are protocol checks only.
+
+`embedding_retrieval_semantic_calibration_v1.json` contains candidate semantic
+no-match labels for the same pinned pool. Export requires an independent
+reviewer to confirm each query has no relevant answer in the exact 11 files,
+then record reviewer identity, rationale, and the matching `reviewed_pool_sha256`
+on each case and in `metadata.semantic_label_review`. The exporter recomputes
+`reviewed_fixture_sha256` from the canonical JSON payload after removing only
+those global and per-case review records (UTF-8, sorted keys, two-space indent,
+final newline); this binds review to the labels and provenance being exported.
+The review record also binds source revision, pool fingerprint, case count, and
+scenario count. The current 20 queries form 10 translated topic pairs, not 20
+independent scenarios; they do not establish a statistical no-match cutoff.
+The exporter checks the source revision, every declared Git blob OID and
+raw-byte SHA-256, each positive anchor, and the exact pool fingerprint. The
+reviewer ID is a recorded claim, not a cryptographic identity receipt. Literal
+term absence does not replace semantic review.
+
+Export it without model inference. This writes `held_out: false` and
+`dataset_role: calibration`; it cannot produce qualification or activation
+evidence.
+
+```powershell
+python tools/qualify_embedding_retrieval.py --prepare-calibration-from $repoRoot --source-revision $sourceCommit --operator-id $operatorId --label-fixture tests/fixtures/embedding_retrieval_semantic_calibration_v1.json --output $calibrationDataset
+```
+
+After the scoring path and use of calibration data are independently reviewed,
+the CLI can emit a lexical reference report over the same pinned file pool:
+
+```powershell
+python tools/qualify_embedding_retrieval.py --dataset $calibrationDataset --lexical-reference --source-root $repoRoot --output $lexicalReference
+```
+
+This calls `RepositoryTools.search` with the explicit fingerprinted file pool
+and records raw ranked file paths. Its bounded `candidate_paths` mode marks
+repository-wide coverage incomplete; the reference is interpreted only within
+the complete declared pool. It does not compute quality metrics, choose a
+threshold, qualify a candidate, or enable activation. Do not use the 48-case
+holdout to set any score cutoff. Calibration reports must distinguish file-level
+labels from their source text chunks: chunks are retrieval documents, not
+independently judged relevant units. A raw chunk ranking is not a file ranking;
+ranking metrics require an explicit file-pooling rule and a frozen independent
+policy. Any no-match cutoff requires its own approved, independently reviewed
+calibration procedure and separate evidence of semantic negative labels.
+
 | Report evidence | Unit and interpretation |
 | --- | --- |
 | `ranked_document_ids` | Raw cosine ranking of indexed texts, which are chunks for this holdout. The fixture supplies no chunk relevance labels. |

@@ -43,6 +43,93 @@ def _save(store, record, expected="", key="create"):
                       idempotency_key=key, authorize_write=lambda: True)
 
 
+def test_published_business_rule_survives_real_git_clone(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir()
+    (root / "order.py").write_bytes(b"paid = True\n")
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    (root / ".gitattributes").write_text("order.py text eol=crlf\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    store = RepoKnowledgeStore(root)
+    first = store.bootstrap(PROJECT, mode="shared", owner="operator",
+                            idempotency_key="bootstrap", authorize_write=lambda: True)
+    assert first["success"]
+    assert store.bootstrap(PROJECT, mode="shared", owner="operator",
+                           idempotency_key="bootstrap", authorize_write=lambda: True) == first
+    store = RepoKnowledgeStore(root)
+    assert _save(store, _rule(root))["success"]
+    expected = store.get("business_rule", "order-paid")
+    private = root / ".local-ai-hub/local/private.txt"
+    private.parent.mkdir(parents=True, exist_ok=True)
+    private.write_text("private", encoding="utf-8")
+    _git(root, "add", ".gitignore", ".gitattributes", "order.py",
+         ".local-ai-hub/project.json", ".local-ai-hub/.gitattributes", ".local-ai-hub/knowledge")
+    _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-m", "Publish business rule")
+    clone = tmp_path / "clone"
+    subprocess.run(["git", "-c", "core.autocrlf=true", "clone", "--quiet", "--no-local", str(root), str(clone)],
+                   check=True, timeout=30)
+    assert not (clone / ".local-ai-hub/local").exists()
+    assert (clone / "order.py").read_bytes() == b"paid = True\r\n"
+    clone_store = RepoKnowledgeStore(clone)
+    assert clone_store.get("business_rule", "order-paid") == expected
+    (clone / "order.py").write_bytes(b"paid = False\n")
+    assert clone_store.get("business_rule", "order-paid")["freshness"] == "stale"
+    assert store.get("business_rule", "order-paid")["freshness"] == "matching_sources"
+
+
+@pytest.mark.parametrize("portable", [False, True])
+def test_bootstrap_preserves_existing_project_attributes(tmp_path, portable):
+    root = tmp_path / "source"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    attributes = root / ".local-ai-hub/.gitattributes"
+    attributes.parent.mkdir()
+    content = (b"project.json text eol=lf\nknowledge/** text eol=lf\n"
+               b"agent-os/** text eol=lf\nplans/** text eol=lf\n" if portable else b"*.json -text\n")
+    attributes.write_bytes(content)
+    store = RepoKnowledgeStore(root)
+    if portable:
+        assert store.bootstrap(PROJECT, mode="shared", owner="operator",
+                               idempotency_key="bootstrap", authorize_write=lambda: True)["success"]
+    else:
+        with pytest.raises(RepoPlanValidationError, match="Git attributes"):
+            store.bootstrap(PROJECT, mode="shared", owner="operator",
+                            idempotency_key="bootstrap", authorize_write=lambda: True)
+        assert not (root / ".local-ai-hub/project.json").exists()
+    assert attributes.read_bytes() == content
+
+
+def test_bootstrap_recovers_interrupted_attributes_write(tmp_path, monkeypatch):
+    from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+    root = tmp_path / "source"
+    root.mkdir()
+    _git(root, "init", "-b", "main")
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    store = RepoKnowledgeStore(root)
+    original = RepoPlanStorage._atomic_write_bytes
+
+    def fail_attributes(self, path, data):
+        if path.name == ".gitattributes":
+            raise OSError("attributes write interrupted")
+        return original(self, path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RepoPlanStorage, "_atomic_write_bytes", fail_attributes)
+        with pytest.raises(OSError, match="interrupted"):
+            store.bootstrap(PROJECT, mode="shared", owner="operator",
+                            idempotency_key="bootstrap", authorize_write=lambda: True)
+    assert (root / ".local-ai-hub/project.json").is_file()
+    assert not (root / ".local-ai-hub/.gitattributes").exists()
+    outcomes = store.storage.recover_pending_intents(only_key="bootstrap", lease_check_fn=lambda: True)
+    assert any(row["status"] == "completed" for row in outcomes)
+    assert (root / ".local-ai-hub/.gitattributes").is_file()
+    assert store.bootstrap(PROJECT, mode="shared", owner="operator",
+                           idempotency_key="bootstrap", authorize_write=lambda: True)["success"]
+
+
 def test_committed_knowledge_checkout_pins_identity_with_two_metadata_probes(tmp_path, monkeypatch):
     _git(tmp_path, "init", "-b", "main")
     _git(tmp_path, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
@@ -118,6 +205,63 @@ def test_catalog_bounds_thousands_of_records_and_marks_inventory_incomplete(tmp_
     assert len(catalog["records"]) == 128
     assert read_count == 128
     assert any(issue["code"] == "inventory_limit" for issue in catalog["issues"])
+
+
+def test_catalog_shares_bounded_inventory_across_record_kinds(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    _setup(root)
+    knowledge = root / ".local-ai-hub/knowledge"
+    requirements = knowledge / "requirements"
+    processes = knowledge / "processes"
+    rules = knowledge / "rules"
+    requirements.mkdir(parents=True)
+    processes.mkdir()
+    rules.mkdir()
+    for index in range(128):
+        (requirements / f"requirement-{index:03d}.json").write_text("{}", encoding="utf-8")
+    (processes / "order-flow.json").write_text("{}", encoding="utf-8")
+    (rules / "order-paid.json").write_text("{}", encoding="utf-8")
+
+    store = RepoKnowledgeStore(root)
+    read_kinds: list[str] = []
+
+    def fake_get(kind, record_id, **_kwargs):
+        read_kinds.append(kind)
+        return {
+            "record": {
+                "schema_version": 1,
+                "project_id": PROJECT,
+                "kind": kind,
+                "id": record_id,
+                "payload": {"title": f"{kind} {record_id}", "statement": "Order business logic",
+                            "layer": "intended"},
+                "provenance": {"origin_kind": "manual"},
+                "evidence": [],
+                "relations": [],
+            },
+            "revision": "a" * 64,
+            "freshness": "matching_sources",
+        }
+
+    monkeypatch.setattr(store, "get", fake_get)
+    monkeypatch.setattr(
+        "local_ai_hub.repo_knowledge_graph.project_dependency_freshness",
+        lambda records, **_kwargs: (records, []),
+    )
+    catalog = store.catalog(verify_sources=False)
+
+    assert len(catalog["records"]) == 128
+    assert len(read_kinds) == 128
+    assert {"process", "business_rule"} <= set(read_kinds)
+    assert catalog["complete"] is False
+    assert any(issue["code"] == "inventory_limit" for issue in catalog["issues"])
+
+    overview = query_declared_knowledge(catalog, "business logic")
+    overview_identities = {(item["record"]["kind"], item["record"]["id"])
+                           for item in overview["records"]}
+    assert overview["query_mode"] == "business_logic_overview"
+    assert {("process", "order-flow"), ("business_rule", "order-paid")} <= overview_identities
+    assert overview["complete"] is False
 
 
 def test_revision_conflict_no_op_and_denied_write(tmp_path):
@@ -220,6 +364,130 @@ def test_declared_knowledge_query_preserves_freshness_and_authority(tmp_path):
     assert query_declared_knowledge(store.catalog(), "unrelated")["records"] == []
 
 
+def test_business_logic_overview_query_returns_project_domain_declarations_in_stable_groups():
+    records = [
+        {"record": {"kind": kind, "id": record_id,
+                    "payload": {"title": title, "statement": statement}, "relations": []}}
+        for kind, record_id, title, statement in [
+            ("integration", "i-1", "Payments", "External payment provider"),
+            ("feature", "f-1", "Renewal", "Subscription renewal"),
+            ("business_rule", "b-1", "Trial policy", "Trial cannot renew twice"),
+            ("process", "p-1", "Checkout", "Checkout workflow"),
+            ("entity", "e-1", "Subscription", "Subscription state"),
+            ("bug", "x-1", "Bug", "Unrelated diagnostic"),
+        ]
+    ]
+    catalog = {"project_id": PROJECT, "complete": False, "issues": ["catalog_truncated"],
+               "graph_issues": [], "records": records}
+
+    result = query_declared_knowledge(catalog, "show business logic", limit=8)
+
+    assert result["query_mode"] == "business_logic_overview"
+    assert result["answer_status"] == "declarations_only"
+    assert result["complete"] is False
+    assert result["issues"] == ["catalog_truncated"]
+    assert [item["record"]["kind"] for item in result["records"]] == [
+        "process", "business_rule", "entity", "feature", "integration"
+    ]
+    assert result["match_count"] == 5
+    assert result["truncated"] is False
+
+
+def test_business_logic_overview_query_keeps_catalog_truncation_visible():
+    records = [
+        {"record": {"kind": "business_rule", "id": f"r-{index}",
+                    "payload": {"title": "Rule", "statement": "Rule statement"}, "relations": []}}
+        for index in range(3)
+    ]
+    catalog = {"project_id": PROJECT, "complete": False, "issues": ["catalog_truncated"],
+               "graph_issues": [], "records": records}
+
+    result = query_declared_knowledge(catalog, "obchodní logika", limit=2)
+
+    assert result["query_mode"] == "business_logic_overview"
+    assert result["match_count"] == 3
+    assert result["truncated"] is True
+    assert len(result["records"]) == 2
+    assert result["complete"] is False
+
+
+def test_business_overview_balances_groups_and_prefers_reviewed_rules():
+    records = [{"record": {"kind": "process", "id": f"p-{index:02}",
+                           "payload": {"title": "Process", "statement": "Workflow", "layer": "interpretation"},
+                           "relations": []}} for index in range(12)]
+    for record_id, origin in (("a-generated", "model"), ("z-reviewed", "human_review")):
+        records.append({"record": {"kind": "business_rule", "id": record_id,
+                                   "payload": {"title": "Rule", "statement": "Rule", "layer": "interpretation"},
+                                   "provenance": {"origin_kind": origin}, "relations": []}})
+    catalog = {"project_id": PROJECT, "complete": True, "issues": [], "records": records}
+    result = query_declared_knowledge(catalog, "show business logic", limit=2)
+    assert [item["record"]["id"] for item in result["records"]] == ["p-00", "z-reviewed"]
+    assert result["match_count"] == 14
+    assert result["truncated"] is True
+
+
+def test_exact_record_history_reports_commits_and_working_changes(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge, _path_for
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    store = RepoKnowledgeStore(root)
+    record = _rule(root)
+    assert _save(store, record)["success"]
+    path = _path_for("business_rule", record["id"])
+    _git(root, "add", "--", path)
+    _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-m", "Record")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-paid"})
+    assert result["query_mode"] == "record_history"
+    assert result["record_history"]["status"] == "available"
+    assert len(result["record_history"]["commits"]) == 1
+    assert result["record_history"]["working_tree_changed"] is False
+    file = root / path
+    file.write_bytes(file.read_bytes() + b"\n")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-paid"})
+    assert result["record_history"]["working_tree_changed"] is True
+
+
+def test_default_head_history_is_available_after_record_deletion(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge, _path_for
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    store = RepoKnowledgeStore(root)
+    record = _rule(root)
+    assert _save(store, record)["success"]
+    path = _path_for("business_rule", record["id"])
+    _git(root, "add", "--", path)
+    _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-m", "Add record")
+    _git(root, "rm", "--", path)
+    _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-m", "Delete record")
+
+    result = query_repository_knowledge({}, {
+        "root": str(root), "query": "history: business_rule/order-paid",
+    })
+
+    assert result["success"] is True
+    assert result["records"] == []
+    assert result["record_history"]["status"] == "available"
+    assert len(result["record_history"]["commits"]) == 2
+
+
+@pytest.mark.parametrize("query", [
+    "business process", "obchodní procesy", "procesní pravidla", "doménová logika", "domain model",
+])
+def test_business_logic_overview_intent_recognizes_project_synonyms(query):
+    from local_ai_hub.repo_knowledge import is_business_logic_overview_query
+
+    assert is_business_logic_overview_query(query)
+
+
 def test_business_context_is_bounded_and_untrusted(tmp_path):
     root = tmp_path / "repo"
     _setup(root)
@@ -234,7 +502,84 @@ def test_business_context_is_bounded_and_untrusted(tmp_path):
     assert not build_knowledge_context(str(root), "unrelated", token_budget=400)["text"]
     assert not build_knowledge_context(str(root), "paid order", token_budget=32)["text"]
     (root / "order.py").write_bytes(b"paid = False\n")
-    assert '"freshness":"stale"' in build_knowledge_context(str(root), "paid order", token_budget=400)["text"]
+    stale = build_knowledge_context(str(root), "paid order", token_budget=400)
+    assert stale["text"] == ""
+    assert stale["excluded_stale"] == 1
+    assert stale["needs_revalidation"] is True
+    assert stale["status"] == "partial"
+
+
+def test_business_context_keeps_fresh_records_when_another_is_stale(tmp_path):
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    _save(store, _rule(root))
+    (root / "other.py").write_bytes(b"paid = True\n")
+    fresh = _rule(root)
+    fresh["id"] = "other-paid"
+    fresh["evidence"][0]["path"] = "other.py"
+    _save(store, fresh, key="create-other")
+    (root / "order.py").write_bytes(b"paid = False\n")
+
+    result = build_knowledge_context(str(root), "paid order", token_budget=800)
+    assert result["records"] == 1
+    assert result["excluded_stale"] == 1
+    assert '"id":"other-paid"' in result["text"]
+    assert '"id":"order-paid"' not in result["text"]
+
+
+def test_stale_high_ranked_records_do_not_hide_fresh_business_context(tmp_path, monkeypatch):
+    from local_ai_hub.evidence import EvidenceStore
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    for index in range(5):
+        record = _rule(root)
+        record["id"] = f"a-stale-{index}"
+        _save(store, record, key=f"create-stale-{index}")
+    (root / "other.py").write_bytes(b"paid = True\n")
+    fresh = _rule(root)
+    fresh["id"] = "z-current"
+    fresh["evidence"][0]["path"] = "other.py"
+    _save(store, fresh, key="create-current")
+    (root / "order.py").write_bytes(b"paid = False\n")
+    original = EvidenceStore.portable_source_status
+    checks = []
+
+    def observe(ref, *, root):
+        checks.append(ref["path"])
+        return original(ref, root=root)
+
+    monkeypatch.setattr(EvidenceStore, "portable_source_status", observe)
+    result = build_knowledge_context(str(root), "paid order", token_budget=800)
+    assert result["records"] == 1
+    assert result["excluded_stale"] == 5
+    assert '"id":"z-current"' in result["text"]
+    assert sorted(checks) == ["order.py", "other.py"]
+
+
+def test_source_guard_is_published_and_readable_as_project_business_logic(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+    from local_ai_hub.repo_knowledge_discovery import publish_source_guard_candidates
+
+    root = tmp_path / "repo"
+    _setup(root)
+    source = root / "launch.py"
+    source.write_bytes(b"def authorize_launch(mass, limit):\n    if mass > limit:\n        return False\n    return True\n")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    config = {"security": {"allowed_roots": [str(root)]}}
+
+    assert publish_source_guard_candidates(config, str(root), "launch.py", digest) == "published"
+    assert publish_source_guard_candidates(config, str(root), "launch.py", digest) == "unchanged"
+    result = query_repository_knowledge(config, {"root": str(root), "query": "business logic"})
+    statements = result["grounded_answer"]["statements"]
+    assert any("authorize_launch" in item["statement"] and item["sources"][0]["path"] == "launch.py"
+               for item in statements)
+
+    source.write_bytes(b"def authorize_launch(mass, limit):\n    return True\n")
+    result = query_repository_knowledge(config, {"root": str(root), "query": "business logic"})
+    assert not result["grounded_answer"]["statements"]
 
 
 def test_business_context_marks_deleted_source_unknown_and_revalidation(tmp_path):
@@ -546,6 +891,194 @@ def test_hybrid_context_automatically_includes_bounded_project_knowledge(tmp_pat
     assert result["evidence"] == []
 
 
+def test_history_projects_validated_record_changes(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge, _path_for
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    store = RepoKnowledgeStore(root)
+    record = _rule(root)
+    assert _save(store, record)["success"]
+    path = _path_for("business_rule", record["id"])
+    commit = lambda message: _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+                                  "-c", "commit.gpgsign=false", "commit", "-m", message)
+    _git(root, "add", "--", path)
+    commit("Initial")
+    initial = _git(root, "rev-parse", "HEAD")
+    store = RepoKnowledgeStore(root)
+    revision = store.get("business_rule", record["id"])["revision"]
+    record["payload"]["statement"] = "Paid orders cannot be rescheduled"
+    (root / "payment.py").write_bytes(b"settled = True\n")
+    record["evidence"].append({"schema_version": 1, "path": "payment.py",
+                               "content_digest": hashlib.sha256((root / "payment.py").read_bytes()).hexdigest(),
+                               "start_line": 1, "end_line": 1})
+    assert _save(store, record, expected=revision, key="edit")["success"]
+    _git(root, "add", "--", path)
+    commit("Change")
+    latest = _git(root, "rev-parse", "HEAD")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-paid"})
+    changes = result["record_history"]["record_changes"]["changes"]
+    assert changes[0]["status"] == "compared"
+    assert changes[0]["values"]["statement"] == {
+        "before": "Paid order rescheduling", "after": "Paid orders cannot be rescheduled"}
+    assert changes[0]["deltas"]["evidence"]["added"][0]["path"] == "payment.py"
+    assert changes[0]["deltas"]["evidence"]["removed"] == []
+    assert changes[1]["status"] == "baseline_or_record_unavailable"
+    from local_ai_hub.knowledge_history import record_history_changes
+    reordered = record_history_changes(root, path, {
+        "status": "available", "commits": [{"commit": initial}, {"commit": latest}],
+    }, PROJECT)
+    assert reordered["changes"][1]["values"]["statement"]["before"] == "Paid order rescheduling"
+    saved = (root / path).read_bytes()
+    unsafe = json.loads(saved)
+    unsafe["payload"]["statement"] = "password=private-history-sentinel"
+    (root / path).write_text(json.dumps(unsafe), encoding="utf-8")
+    _git(root, "add", "--", path)
+    commit("Unsafe historical record")
+    (root / path).write_bytes(saved)
+    _git(root, "add", "--", path)
+    commit("Restore valid record")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-paid"})
+    assert "private-history-sentinel" not in json.dumps(result)
+    assert result["record_history"]["record_changes"]["changes"][0]["status"] == "baseline_or_record_unavailable"
+
+
+def test_history_compares_renamed_record_with_validated_parent(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge, _path_for
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    store = RepoKnowledgeStore(root)
+    record = _rule(root)
+    assert _save(store, record)["success"]
+    old_path = _path_for("business_rule", record["id"])
+    new_path = _path_for("business_rule", "order-settled")
+    commit_args = ("-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+                   "-c", "commit.gpgsign=false", "commit", "-m")
+    _git(root, "add", "--", old_path)
+    _git(root, *commit_args, "Initial")
+    _git(root, "mv", "--", old_path, new_path)
+    file = root / new_path
+    contents = file.read_text(encoding="utf-8").replace('"order-paid"', '"order-settled"')
+    file.write_text(contents, encoding="utf-8")
+    _git(root, "add", "--", new_path)
+    _git(root, *commit_args, "Rename")
+
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-settled"})
+    changes = result["record_history"]["record_changes"]["changes"]
+    assert changes[0]["status"] == "compared"
+    assert changes[0]["record_identity_changed"] is True
+    assert changes[1]["status"] == "baseline_or_record_unavailable"
+
+    final_path = _path_for("business_rule", "order-finalized")
+    _git(root, "mv", "--", new_path, final_path)
+    final_file = root / final_path
+    final_file.write_text(final_file.read_text(encoding="utf-8").replace(
+        '"order-settled"', '"order-finalized"'), encoding="utf-8")
+    _git(root, "add", "--", final_path)
+    _git(root, *commit_args, "Rename again")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-finalized"})
+    changes = result["record_history"]["record_changes"]["changes"]
+    assert [change["status"] for change in changes] == ["compared", "compared", "baseline_or_record_unavailable"]
+    assert all(change["record_identity_changed"] for change in changes[:2])
+
+
+def test_history_rejects_private_parent_across_rename(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge, _path_for
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    store = RepoKnowledgeStore(root)
+    record = _rule(root)
+    assert _save(store, record)["success"]
+    old_path = _path_for("business_rule", record["id"])
+    new_path = _path_for("business_rule", "order-settled")
+    original = (root / old_path).read_text(encoding="utf-8")
+    unsafe = json.loads(original)
+    unsafe["payload"]["statement"] = "password=private-renamed-sentinel"
+    (root / old_path).write_text(json.dumps(unsafe, indent=2), encoding="utf-8")
+    args = ("-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-m")
+    _git(root, "add", "--", old_path)
+    _git(root, *args, "Initial")
+    _git(root, "mv", "--", old_path, new_path)
+    (root / new_path).write_text(original.replace('"order-paid"', '"order-settled"'), encoding="utf-8")
+    _git(root, "add", "--", new_path)
+    _git(root, *args, "Rename")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-settled"})
+    assert "private-renamed-sentinel" not in json.dumps(result)
+    assert len(result["record_history"]["commits"]) == 2
+    assert result["record_history"]["record_changes"]["changes"][0]["status"] == "baseline_or_record_unavailable"
+
+
+def test_query_returns_only_fresh_source_backed_answer(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+
+    root = tmp_path / "repo"
+    _setup(root)
+    record = _rule(root)
+    assert _save(RepoKnowledgeStore(root), record)["success"]
+    query = {"root": str(root), "query": "business logic"}
+    result = query_repository_knowledge({}, query)
+    assert result["grounded_answer"]["statements"][0]["id"] == record["id"]
+    (root / "order.py").write_text("paid = False\n", encoding="utf-8")
+    result = query_repository_knowledge({}, query)
+    assert result["grounded_answer"]["statements"] == []
+
+
+def test_history_can_read_local_branch_without_a_checkout_record(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge, _path_for
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    _git(root, "init", "-b", "main")
+    _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Initial")
+    _git(root, "switch", "-c", "feature/rules")
+    assert _save(RepoKnowledgeStore(root), _rule(root))["success"]
+    _git(root, "add", "--", _path_for("business_rule", "order-paid"))
+    _git(root, "-c", "user.name=Hub Test", "-c", "user.email=hub@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-m", "Rule")
+    _git(root, "switch", "main")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-paid@feature/rules"})
+    assert result["success"] and result["records"] == []
+    assert result["record_history"]["branch"] == "feature/rules"
+    assert result["record_history"]["checkout_matches_ref"] is False
+    assert len(result["record_history"]["commits"]) == 1
+    invalid = query_repository_knowledge({}, {"root": str(root), "query": "history: business_rule/order-paid@../main"})
+    assert invalid["status_code"] == 400
+
+
+def test_native_graph_query_checks_sources_for_every_selected_record(tmp_path):
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    first = _rule(root)
+    second = {**_rule(root), "id": "order-refund"}
+    assert _save(store, second, key="second")["success"]
+    revision = store.get("business_rule", "order-refund")["revision"]
+    first["relations"] = [{"type": "depends_on", "target_kind": "business_rule",
+                            "target_id": "order-refund", "target_revision": revision}]
+    assert _save(store, first)["success"]
+    result = query_repository_knowledge({}, {"root": str(root), "query": "graph: business_rule/order-paid", "limit": 4})
+    assert result["success"]
+    assert result["graph"]["edges"][0]["target_status"] == "matching_revision"
+    assert [row["freshness"] for row in result["records"]] == ["matching_sources", "matching_sources"], result["records"]
+    (root / "order.py").write_bytes(b"paid = False\n")
+    result = query_repository_knowledge({}, {"root": str(root), "query": "graph: business_rule/order-paid", "limit": 4})
+    assert all(row["freshness"] == "stale" for row in result["records"])
+    assert query_repository_knowledge({}, {"root": str(root), "query": "graph: invalid"})["status_code"] == 400
+
+
 def test_native_query_reuses_authorized_root_and_preserves_declaration(tmp_path):
     from local_ai_hub.repo_knowledge import query_repository_knowledge
 
@@ -563,6 +1096,54 @@ def test_native_query_reuses_authorized_root_and_preserves_declaration(tmp_path)
     assert query_repository_knowledge({}, {**payload, "unexpected": 1})["status_code"] == 400
     (root / "order.py").write_bytes(b"paid = False\n")
     assert query_repository_knowledge({}, payload)["records"][0]["freshness"] == "stale"
+
+
+def test_query_links_rule_to_static_test_call_without_claiming_coverage(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / "order.py").write_text("def validate(paid):\n    return paid\n", encoding="utf-8")
+    (root / "test_order.py").write_text(
+        "from order import validate\ndef test_paid():\n    assert validate(True)\n", encoding="utf-8",
+    )
+    rule = _rule(root)
+    rule["evidence"][0].update(start_line=2, end_line=2)
+    _save(RepoKnowledgeStore(root), rule)
+    index = SimpleNamespace(impact=lambda *args, **kwargs: {
+        "success": True, "root": str(root), "suggested_tests": [{"path": "test_order.py"}],
+    })
+    payload = {"root": str(root), "query": "paid order"}
+    result = query_repository_knowledge({}, payload, code_index=index)["records"][0]
+    candidate = result["test_reference_candidates"][0]
+    assert (candidate["source_symbol"], candidate["test_symbol"], candidate["line"]) == ("validate", "test_paid", 3)
+    assert candidate["runtime_verified"] is False
+    assert result["test_reference_scope"] == "bounded_static_candidates_not_coverage"
+    (root / "order.py").write_text("def validate(paid):\n    return False\n", encoding="utf-8")
+    assert query_repository_knowledge({}, payload, code_index=index)["records"][0]["test_reference_candidates"] == []
+
+
+def test_query_links_class_rule_to_test_method(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.repo_knowledge import query_repository_knowledge
+
+    root = tmp_path / "repo"
+    _setup(root)
+    (root / "order.py").write_text("class Policy:\n    def allowed():\n        return True\n", encoding="utf-8")
+    (root / "test_order.py").write_text(
+        "from order import Policy\nclass TestPolicy:\n    def test_allowed(self):\n        assert Policy.allowed()\n",
+        encoding="utf-8",
+    )
+    rule = _rule(root)
+    rule["evidence"][0].update(start_line=3, end_line=3)
+    _save(RepoKnowledgeStore(root), rule)
+    index = SimpleNamespace(impact=lambda *args, **kwargs: {
+        "success": True, "root": str(root), "suggested_tests": [{"path": "test_order.py"}],
+    })
+    result = query_repository_knowledge({}, {"root": str(root), "query": "paid order"}, code_index=index)
+    candidate = result["records"][0]["test_reference_candidates"][0]
+    assert (candidate["source_symbol"], candidate["test_symbol"]) == ("Policy.allowed", "TestPolicy.test_allowed")
 
 
 def test_portable_task_handoff_uses_fresh_attempt_without_local_state(tmp_path):
@@ -789,6 +1370,71 @@ def test_knowledge_batch_rejects_stale_review_and_checks_all_targets_before_writ
         apply_knowledge_batch(store, batch, preview_digest=digest, operation_id="stale",
                               authorize_write=lambda: True)
     assert not (root / ".local-ai-hub/knowledge/rules/order-paid.json").exists()
+
+
+@pytest.mark.parametrize("crash_point", ["record", "acknowledgement"])
+def test_knowledge_batch_recovers_after_writer_process_exits(tmp_path, crash_point):
+    import os
+    import sys
+    from local_ai_hub.repo_knowledge_batch import preview_knowledge_batch
+
+    root = tmp_path / "repo"
+    _setup(root)
+    store = RepoKnowledgeStore(root)
+    batch = [{"record": _rule(root), "expected_revision": ""},
+             {"record": {**_rule(root), "id": "second-rule"}, "expected_revision": ""}]
+    digest = preview_knowledge_batch(store, batch)["preview_digest"]
+    worker = """
+import json, os, sys
+from pathlib import Path
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_knowledge_batch import apply_knowledge_batch
+from local_ai_hub.repo_plan.storage import RepoPlanStorage
+
+data = json.load(sys.stdin)
+if data["mode"] == "crash" and data["crash_point"] == "record":
+    original = RepoPlanStorage._atomic_write_bytes
+    def exit_after_write(self, path, content):
+        result = original(self, path, content)
+        if path.name == "order-paid.json":
+            os._exit(73)
+        return result
+    RepoPlanStorage._atomic_write_bytes = exit_after_write
+if data["mode"] == "crash" and data["crash_point"] == "acknowledgement":
+    original_complete = RepoPlanStorage._complete_intent
+    def exit_after_complete(self, intent):
+        original_complete(self, intent)
+        os._exit(74)
+    RepoPlanStorage._complete_intent = exit_after_complete
+result = apply_knowledge_batch(
+    RepoKnowledgeStore(Path(data["root"])), data["batch"],
+    preview_digest=data["digest"], operation_id="process-crash",
+    recover=data["mode"] == "recover", authorize_write=lambda: True,
+)
+print(json.dumps(result))
+"""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src") + os.pathsep + env.get("PYTHONPATH", "")
+
+    def run_worker(mode):
+        return subprocess.run(
+            [sys.executable, "-c", worker], input=json.dumps({
+                "mode": mode, "root": str(root), "batch": batch, "digest": digest, "crash_point": crash_point,
+            }), text=True, capture_output=True, env=env, timeout=60,
+        )
+
+    crashed = run_worker("crash")
+    assert crashed.returncode == (73 if crash_point == "record" else 74), crashed.stderr
+    assert (root / ".local-ai-hub/knowledge/rules/order-paid.json").is_file()
+    assert (root / ".local-ai-hub/knowledge/rules/second-rule.json").exists() == (crash_point == "acknowledgement")
+    with pytest.raises(RepoPlanConflictError):
+        RepoKnowledgeStore(root).catalog()
+    recovered = run_worker("recover" if crash_point == "record" else "replay")
+    assert recovered.returncode == 0, recovered.stderr
+    assert json.loads(recovered.stdout)["success"] is True
+    reopened = RepoKnowledgeStore(root)
+    assert reopened.get("business_rule", "order-paid")["record"] == batch[0]["record"]
+    assert reopened.get("business_rule", "second-rule")["record"] == batch[1]["record"]
 
 
 def test_knowledge_batch_recovers_interrupted_write_only_after_explicit_review(tmp_path, monkeypatch):

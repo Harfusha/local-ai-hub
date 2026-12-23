@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -26,6 +26,53 @@ class CountingEmbeddings:
             "embeddings": [[0.1] * 384 for _ in texts],
             **self.route_identity,
         }
+
+
+@pytest.mark.parametrize("after_commit", [False, True])
+def test_incremental_timeout_resumes_from_published_state(tmp_path, monkeypatch, after_commit):
+    from local_ai_hub import rag_maintenance
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "one.py").write_text("value = 42\n", encoding="utf-8")
+    services = CountingEmbeddings()
+    rag = RAGStore({"server": {"state_dir": str(tmp_path / "state")}}, services)
+    route = {"language": "en", "model": "fixture", "backend": "fixture",
+             "device": "cpu", "model_digest": "verified-fixture-v1"}
+    services.route_identity = {k: v for k, v in route.items() if k != "language"}
+    monkeypatch.setattr(rag, "_embedding_retrieval_route", lambda *_a, **_kw: route)
+    monkeypatch.setattr(rag, "_embedding_space_id", lambda *_a, **_kw: services.space_id)
+    transaction = rag_maintenance.write_transaction
+    injected = False
+
+    @contextmanager
+    def timeout_once(connection, **kwargs):
+        nonlocal injected
+        inject = not injected and kwargs.get("rollback_label") == "RAG batch index publish"
+        with transaction(connection, **kwargs) as active:
+            yield active
+            if inject and not after_commit:
+                injected = True
+                raise TimeoutError("before commit")
+        if inject:
+            injected = True
+            raise TimeoutError("after commit")
+
+    monkeypatch.setattr(rag_maintenance, "write_transaction", timeout_once)
+    scope = {"workspace": "fixture", "paths": ["one.py"]}
+
+    def step():
+        return rag.index_paths_step(str(root), **scope, document_languages={"one.py": "en"})
+
+    result = step()
+    assert injected and result["success"] is False
+    assert result["timed_out"] is True and result["retryable"] is True
+    assert rag.indexed_paths(**scope) == ({"one.py"} if after_commit else set())
+    assert services.calls == 1
+    assert step()["success"] is True
+    assert rag.indexed_paths(**scope) == {"one.py"}
+    if after_commit:
+        assert services.calls == 1
 
 
 @pytest.mark.parametrize("incremental", [False, True], ids=["full-index", "path-step"])

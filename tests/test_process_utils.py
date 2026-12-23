@@ -66,10 +66,15 @@ def test_find_listening_pid_verifies_zero_win32_owner_with_netstat(monkeypatch, 
     monkeypatch.setattr(process_utils.os, "name", "nt")
     monkeypatch.setattr(process_utils, "_find_listening_pid_win32", lambda _port: 0)
     monkeypatch.setattr(process_utils, "hidden_run_kwargs", lambda: {})
+
+    def fake_run(_argv, **kwargs):
+        kwargs["stdout_consumer"](netstat_stdout)
+        return subprocess.CompletedProcess([], 0, stdout=netstat_stdout[:kwargs["max_output_bytes"]], stderr="")
+
     monkeypatch.setattr(
-        process_utils.subprocess,
-        "run",
-        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0, stdout=netstat_stdout, stderr=""),
+        process_utils,
+        "run_hidden",
+        fake_run,
     )
 
     assert process_utils.find_listening_pid(11435) == expected
@@ -1019,6 +1024,49 @@ def test_windows_terminate_tree_uses_owned_handle_without_taskkill(monkeypatch):
     assert calls[0] == "handle.kill"
     assert calls[1][0] == "handle.wait"
     assert not any(isinstance(call, tuple) and call[0] in {"kill", "run"} for call in calls)
+
+
+def test_windows_managed_process_uses_ctrl_break_before_owned_job_fallback(monkeypatch):
+    calls = []
+
+    class OwnedProcess:
+        pid = 4321
+        returncode = None
+        _local_ai_job_handle = "job"
+        _local_ai_share_console = True
+
+        def poll(self):
+            return self.returncode
+
+        def send_signal(self, sig):
+            calls.append(("signal", sig))
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            calls.append(("wait", timeout))
+            return self.returncode
+
+    process = OwnedProcess()
+    monkeypatch.setattr(process_utils.os, "name", "nt")
+    monkeypatch.setattr(process_utils.signal, "CTRL_BREAK_EVENT", 1, raising=False)
+    monkeypatch.setattr(process_utils, "close_job_object", lambda job: calls.append(("close", job)) or True)
+
+    assert process_utils.terminate_tree(4321, process_handle=process, grace_seconds=0.25) is True
+    assert calls == [("signal", 1), ("wait", 0.25), ("close", "job")]
+    assert process._local_ai_job_handle is None
+
+
+def test_windows_console_sharing_is_opt_in(monkeypatch):
+    monkeypatch.setattr(process_utils.os, "name", "nt")
+    monkeypatch.setattr(process_utils.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+    monkeypatch.setattr(process_utils.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
+
+    hidden = process_utils.windows_creationflags(new_group=True)
+    shared = process_utils.windows_creationflags(new_group=True, share_console=True)
+
+    assert hidden & 0x08000000
+    assert shared & 0x00000200
+    assert not shared & 0x08000000
 
 
 def test_popen_managed_assigns_job_before_resuming_windows_process(monkeypatch):

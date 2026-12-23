@@ -121,6 +121,39 @@ def test_query_embedding_identity_mismatch_never_reaches_scoring(tmp_path, monke
     assert result["results"] == []
 
 
+
+def test_query_missing_pinned_identity_never_reaches_scoring(tmp_path, monkeypatch):
+    store, embedder = _store(tmp_path, monkeypatch)
+    with closing(store._connect()) as con:
+        con.execute(
+            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+            "VALUES('test','a.txt',0,'h','candidate','[1,0]','space')"
+        )
+        con.commit()
+    expected = {"language": "en", "model": "embedder-v1", "backend": "auto",
+                "device": "cpu", "model_digest": "a" * 64}
+    monkeypatch.setattr(
+        "local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _config, *, operation, language=None, **_kw: {
+            **expected, "purpose": "embedding_query", "language": language,
+        } if operation == "query" and language == "en" else None,
+    )
+    original_embed = embedder.embed
+
+    def missing_identity(texts, **kwargs):
+        result = original_embed(texts, **kwargs)
+        result["model_digest"] = None
+        return result
+
+    embedder.embed = missing_identity
+    result = store._search_uncached(
+        "query", "test", use_reranker=False, semantic_only=True, embedding_language="en"
+    )
+    assert result["results"] == []
+    assert result["degraded"] is True
+    assert result["reason"] == "query_embedding_identity_mismatch"
+
+
 def test_search_excludes_unqualified_path_vectors_from_mixed_workspace(tmp_path, monkeypatch):
     store, _embedder = _store(tmp_path, monkeypatch)
     digest = _digest("en")
@@ -247,7 +280,7 @@ def test_search_fails_closed_when_document_route_is_revoked(tmp_path, monkeypatc
     )
 
     assert result["degraded"] is True
-    assert result["fallback"] == "document_embedding_qualification_unavailable"
+    assert result["fallback"] == "document_embedding_identity_mismatch"
     assert result["reindex_required"] is True
     assert result["results"] == []
     assert centroid_calls == []
@@ -301,6 +334,36 @@ def test_search_cache_revalidates_document_route_evidence_without_index_generati
     assert second["search_cache"]["hit"] is False
     with closing(store._connect()) as con:
         assert store._workspace_index_generation(con, "cached") == generation_after_first
+
+
+@pytest.mark.parametrize("phase", ["initial", "revalidation"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_search_route_wait_reports_deadline_or_cancellation(tmp_path, monkeypatch, phase, cancelled):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    event = threading.Event()
+    route = {"model": "embedder-v1", "backend": "sentence-transformers", "device": "cpu"}
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_a, **_kw: route)
+    calls = []
+
+    def discover(*_args, **_kwargs):
+        calls.append(True)
+        if len(calls) == (1 if phase == "initial" else 2):
+            if cancelled:
+                event.set()
+            raise TimeoutError
+        return (), "none", False
+
+    monkeypatch.setattr(store, "_qualified_document_routes_for_query", discover)
+    monkeypatch.setattr(store, "_search_uncached", lambda *_a, **_kw: {
+        "success": True, "results": [{"text": "candidate"}],
+    })
+    result = store.search("needle", workspace="ws", semantic_only=True, cancel_event=event)
+    assert result["success"] is False
+    assert result["results"] == []
+    assert result["fallback"] == ("cancelled" if cancelled else "deadline_exceeded")
+    assert result["cancelled"] is cancelled
+    assert result["timed_out"] is not cancelled
+    assert result.get("reindex_required") is not True
 
 
 def test_search_revalidates_query_route_after_embedding_before_return(tmp_path, monkeypatch):
@@ -653,6 +716,9 @@ def test_full_index_rejects_concurrent_language_change_before_publish(tmp_path, 
     result = store.index(str(root), workspace="ws", document_languages={"a.txt": "fr"})
     assert result["success"] is False
     assert result["error_code"] == "language_provenance_changed_before_publish"
+    assert result["status_code"] == 409
+    assert result["retryable"] is False
+    assert result["terminal"] is True
     with closing(store._connect()) as con:
         assert con.execute("SELECT language FROM files WHERE workspace='ws' AND path='a.txt'").fetchone()[0] == "cs"
 
@@ -679,6 +745,9 @@ def test_incremental_publish_rejects_concurrent_language_provenance_change(tmp_p
     )
     assert result["success"] is False
     assert result["error_code"] == "language_provenance_changed_before_publish"
+    assert result["status_code"] == 409
+    assert result["retryable"] is False
+    assert result["terminal"] is True
     with closing(store._connect()) as con:
         assert con.execute("SELECT language FROM files WHERE workspace='ws' AND path='a.txt'").fetchone()[0] == "cs"
 
@@ -921,9 +990,9 @@ def test_search_fails_closed_when_document_route_pairs_exceed_supported_bound(tm
         language="en",
     )
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["degraded"] is True
-    assert result["fallback"] == "document_embedding_qualification_unavailable"
+    assert result["fallback"] == "document_embedding_identity_mismatch"
     assert result["results"] == []
 
 
@@ -1155,12 +1224,41 @@ def test_document_publish_rejects_concurrent_same_language_content_change(tmp_pa
     )
     assert result["success"] is False
     assert result["error_code"] == "language_provenance_changed_before_publish"
+    assert result["status_code"] == 409
+    assert result["retryable"] is False
+    assert result["terminal"] is True
     with closing(store._connect()) as con:
         assert con.execute("SELECT content_hash FROM rag_documents WHERE workspace='ws' AND path='doc:guide'").fetchone()[0] == "newer-concurrent-content"
 
 
+def test_document_publish_failure_is_sanitized_and_remains_terminal(tmp_path, monkeypatch):
+    from local_ai_hub.http_server import _api_result_http_response
+
+    store, _embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+
+    def fail(_operation, **_kwargs):
+        raise RuntimeError("C:\\private\\project\\secret.sqlite")
+
+    monkeypatch.setattr(workspaces_module, "retry_busy", fail)
+    result = store.ingest_document(
+        root=str(root), workspace="ws", title="guide", content="A document.", metadata={"language": "en"}
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "ingest_publish_failed"
+    assert result["status_code"] == 500
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert result["failure_kind"] == "RuntimeError"
+    assert "detail" not in result
+    assert "secret.sqlite" not in str(result)
+    assert _api_result_http_response(result)[0] == 500
+
+
 @pytest.mark.parametrize("failure", ["exception", "partial", "identity"])
-def test_qualified_document_inference_failure_preserves_previous_document(tmp_path, monkeypatch, failure):
+def test_document_embedding_failure_publishes_lexical_replacement_without_stale_vectors(tmp_path, monkeypatch, failure):
     store, _embedder = _store(tmp_path, monkeypatch)
     root = tmp_path / "repo"
     root.mkdir()
@@ -1193,17 +1291,31 @@ def test_qualified_document_inference_failure_preserves_previous_document(tmp_pa
     result = store.ingest_document(
         root=str(root), workspace="ws", title="guide", content="Replacement document.", metadata={"language": "en"}
     )
-    assert result["success"] is False
+    expected_fallback = {
+        "exception": "document_embedding_failed",
+        "partial": "embedding_count_mismatch",
+        "identity": "embedding_route_identity_changed",
+    }
+    assert result["success"] is True
+    assert result["degraded"] is True
+    assert result["embedded"] is False
+    assert result["retrieval_mode"] == "lexical_only"
+    assert result["fallback"] == expected_fallback[failure]
     with closing(store._connect()) as con:
-        assert con.execute(
+        new_rows = con.execute(
             "SELECT chunk_no,content_hash,text,embedding,embedding_space FROM chunks WHERE workspace='ws' AND path='doc:guide' ORDER BY chunk_no"
-        ).fetchall() == old_rows
-        assert con.execute(
+        ).fetchall()
+        new_hash = con.execute(
             "SELECT content_hash FROM rag_documents WHERE workspace='ws' AND path='doc:guide'"
-        ).fetchone()[0] == old_hash
+        ).fetchone()[0]
+    assert new_rows
+    assert all("Replacement document." in row[2] for row in new_rows)
+    assert all(row[3] in (None, "", b"") and row[4] in (None, "") for row in new_rows)
+    assert new_hash != old_hash
+    assert new_rows != old_rows
 
 
-def test_qualified_document_route_without_service_fails_without_publishing(tmp_path, monkeypatch):
+def test_document_route_without_service_publishes_lexically(tmp_path, monkeypatch):
     store, _embedder = _store(tmp_path, monkeypatch)
     store.services = None
     root = tmp_path / "repo"
@@ -1211,10 +1323,17 @@ def test_qualified_document_route_without_service_fails_without_publishing(tmp_p
     result = store.ingest_document(
         root=str(root), workspace="ws", title="guide", content="A document.", metadata={"language": "en"}
     )
-    assert result["success"] is False
-    assert result["error_code"] == "embedding_backend_unavailable"
+    assert result["success"] is True
+    assert result["degraded"] is True
+    assert result["embedded"] is False
+    assert result["fallback"] == "embedding_backend_unavailable"
     with closing(store._connect()) as con:
-        assert con.execute("SELECT COUNT(*) FROM chunks WHERE workspace='ws'").fetchone()[0] == 0
+        rows = con.execute(
+            "SELECT text,embedding,embedding_space FROM chunks WHERE workspace='ws'"
+        ).fetchall()
+    assert rows
+    assert all("A document." in row[0] for row in rows)
+    assert all(row[1] in (None, "", b"") and row[2] in (None, "") for row in rows)
 
 
 def test_legacy_files_schema_migrates_and_reopens(tmp_path, monkeypatch):
@@ -1248,3 +1367,103 @@ def test_legacy_files_schema_migrates_and_reopens(tmp_path, monkeypatch):
         ).fetchone()
         assert con.execute("SELECT source_hash,language,route_id FROM files WHERE path='a.txt'").fetchone() == ("rawhash", None, None)
         assert con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='rag_documents'").fetchone()
+
+
+def test_observed_query_keeps_revision_when_matching_indexed_routes(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    document_route = {"language": "en", "model": "embedder-v1",
+                      "backend": "sentence-transformers", "device": "cpu",
+                      "model_digest": None, "model_revision": "a" * 40}
+    route_id = store._document_route_id(document_route)
+    with closing(store._connect()) as con:
+        con.execute(
+            "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
+            "VALUES('ws','valid.txt',1,1,'cache','source','en',?,1)", (route_id,)
+        )
+        con.commit()
+    observed = store._observed_query_embedding_route({"success": True, **document_route})
+    pairs, _identity, has_rows = store._qualified_document_routes_for_query("ws", observed)
+    assert has_rows
+    assert pairs == (("en", route_id),)
+
+
+def test_cold_embedder_does_not_replace_existing_route_without_runtime_identity(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "guide.txt").write_text("A searchable guide.", encoding="utf-8")
+    assert store.index_paths_step(
+        str(root), workspace="ws", paths=["guide.txt"], document_languages={"guide.txt": "en"},
+    )["embedded_chunks"] == 1
+
+    def changed_route(config, **kwargs):
+        route = _route(config, **kwargs)
+        return {**route, "model_digest": "c" * 64} if route else None
+
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix.current_embedding_retrieval_route", changed_route)
+    assert store.paths_needing_reindex(str(root), workspace="ws") == []
+    monkeypatch.setattr(store, "_embedding_space_cache_identity_known", lambda: True)
+    assert store.paths_needing_reindex(str(root), workspace="ws") == ["guide.txt"]
+
+
+def test_lexical_fallback_survives_embedding_route_change(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    route = {"model": "embedder-v1", "backend": "sentence-transformers", "device": "cpu"}
+    state = {"route": route}
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_a, **_kw: state["route"])
+    monkeypatch.setattr(store, "_qualified_document_routes_for_query", lambda *_a, **_kw: ((), "none", False))
+
+    def search(*_args, **_kwargs):
+        state["route"] = None
+        return {"success": True, "results": [{"path": "a.txt", "text": "needle"}],
+                "retrieval_mode": "lexical_fallback", "degraded": True, "fallback": "embedding_backend"}
+
+    monkeypatch.setattr(store, "_search_uncached", search)
+    result = store.search("needle", workspace="ws", use_reranker=False)
+    assert result["results"][0]["text"] == "needle"
+    assert result["retrieval_mode"] == "lexical_fallback"
+    assert result.get("reindex_required") is not True
+
+
+def test_changed_embedding_route_does_not_schedule_stale_reindex(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    route = {"model": "embedder-v1", "backend": "sentence-transformers", "device": "cpu"}
+    state = {"route": route}
+    scheduled = []
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_a, **_kw: state["route"])
+    monkeypatch.setattr(store, "_qualified_document_routes_for_query", lambda *_a, **_kw: ((), "none", False))
+    monkeypatch.setattr(store, "_request_workspace_reindex", lambda *args: scheduled.append(args))
+
+    def search(*_args, **_kwargs):
+        state["route"] = {"model": "embedder-v2"}
+        return {"success": True, "results": [], "degraded": True, "fallback": "embedding_space_mismatch",
+                "reindex_required": True, "embedding_space_id": "old-space"}
+
+    monkeypatch.setattr(store, "_search_uncached", search)
+    result = store.search("needle", workspace="ws", use_reranker=False)
+    assert result["degraded"]
+    assert scheduled == []
+    assert result.get("reindex_scheduled") is not True
+    assert result.get("reindex_required") is not True
+
+
+def test_lexical_fallback_keeps_matches_without_scheduling_obsolete_target(tmp_path, monkeypatch):
+    store, _embedder = _store(tmp_path, monkeypatch)
+    state = {"route": {"model": "v1"}}
+    scheduled = []
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_a, **_kw: state["route"])
+    monkeypatch.setattr(store, "_qualified_document_routes_for_query", lambda *_a, **_kw: ((), "none", False))
+    monkeypatch.setattr(store, "_request_workspace_reindex", lambda *args: scheduled.append(args))
+
+    def search(*_args, **_kwargs):
+        state["route"] = {"model": "v2"}
+        return {"success": True, "results": [{"path": "a.txt", "text": "needle"}],
+                "retrieval_mode": "lexical_fallback", "degraded": True,
+                "fallback": "embedding_space_mismatch", "reindex_required": True,
+                "embedding_space_id": "old-space"}
+
+    monkeypatch.setattr(store, "_search_uncached", search)
+    result = store.search("needle", workspace="ws", use_reranker=False)
+    assert result["results"][0]["text"] == "needle"
+    assert scheduled == []
+    assert result.get("reindex_required") is not True

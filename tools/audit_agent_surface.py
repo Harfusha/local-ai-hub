@@ -35,6 +35,10 @@ def _response_facts(nodes: list[ast.AST], methods: dict | None = None, seen: fro
                     actions.update(item.value for item in ast.walk(comparator) if isinstance(item, ast.Constant) and isinstance(item.value, str))
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
                 name = node.func.attr
+                if name == "_invoke_cancellable_request":
+                    for argument in node.args:
+                        if isinstance(argument, ast.Lambda) and isinstance(argument.body, ast.Call):
+                            producers.add(ast.unparse(argument.body.func).removeprefix("services_module."))
                 if isinstance(node.func.value, ast.Name) and node.func.value.id == "self" and (name.startswith("_handle") or name == "_task_budget_increase"):
                     producers.add("self." + name)
                     if methods and name in methods and name not in seen:
@@ -42,6 +46,13 @@ def _response_facts(nodes: list[ast.AST], methods: dict | None = None, seen: fro
                         fields.update(nested["literal_response_fields"])
                         producers.update(nested["response_producers"])
                         actions.update(nested["action_literals"])
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id == "run_rag_search_with_fallback"
+                    and methods and node.func.id in methods and node.func.id not in seen):
+                nested = _response_facts([methods[node.func.id]], methods, seen | {node.func.id})
+                fields.update(nested["literal_response_fields"])
+                producers.update(nested["response_producers"])
+                actions.update(nested["action_literals"])
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_send" and len(node.args) > 1:
                 result = node.args[1]
                 if isinstance(result, ast.Call):
@@ -105,6 +116,7 @@ def collect_surface(root: Path) -> dict[str, dict]:
         root / "src/local_ai_hub/http_api_post.py",
         root / "src/local_ai_hub/http_routes_ui.py",
         root / "src/local_ai_hub/http_server.py",
+        root / "src/local_ai_hub/search_modes.py",
     ]
     methods = {}
     for hf in handler_files:

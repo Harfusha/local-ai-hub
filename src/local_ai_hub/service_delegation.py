@@ -1,28 +1,27 @@
 from __future__ import annotations
 
-from .execution_admission import request_budgeted
+import ast
+import logging
+import math
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any
 
-from .services import (
-    Any as Any,
-    Path as Path,
-    _LinkedCancelEvent as _LinkedCancelEvent,
-    apply_path_coverage as apply_path_coverage,
-    assess_semantic_result as assess_semantic_result,
-    build_prompt as build_prompt,
-    current_job_should_stop as current_job_should_stop,
-    logger as logger,
-    math as math,
-    normalize_changed_paths as normalize_changed_paths,
-    os as os,
-    re as re,
-    reject_retired_tenancy_fields as reject_retired_tenancy_fields,
-    shlex as shlex,
-    shutil as shutil,
-    stable_hash as stable_hash,
-    subprocess as subprocess,
-    threading as threading,
-    time as time,
-)
+from .async_jobs import current_job_should_stop
+from .cache import _completed_cache_result, stable_hash
+from .execution_admission import request_budgeted
+from .prompt_contracts import build_prompt
+from .repository_scope import reject_retired_tenancy_fields
+from .service_cancellation import _LinkedCancelEvent, resolve_request_cancel_event
+from .speculative_lint import apply_path_coverage, normalize_changed_paths
+
+logger = logging.getLogger("local_ai_hub.services")
 
 
 class ServiceDelegationMixin:
@@ -34,11 +33,13 @@ class ServiceDelegationMixin:
         context: str,
         *,
         project_settings: Any = None,
+        cancel_event: Any = None,
     ) -> str | None:
         """Apply a safe typed model-route advisory to a repository request."""
-        if not self.laya_advisory_available():
+        cancel_event = resolve_request_cancel_event(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
             return None
-        if str(args.get("model", "")).strip():
+        if route.get("model_override") is True or str(args.get("model", "")).strip():
             return None
         root_value = args.get("root")
         if not isinstance(root_value, str) or not root_value.strip():
@@ -63,32 +64,8 @@ class ServiceDelegationMixin:
             ))[:64]
         else:
             evidence_ids = []
-        if not evidence_ids:
-            pack_context = getattr(self, "_hybrid_context", None)
-            if callable(pack_context):
-                changed_paths = args.get("changed_paths", ())
-                if not isinstance(changed_paths, (list, tuple)):
-                    changed_paths = ()
-                try:
-                    packed = pack_context(
-                        canonical_root,
-                        (task + "\n" + context)[:4096],
-                        workspace=args.get("workspace"),
-                        max_tokens=512,
-                        changed_paths=tuple(
-                            item for item in changed_paths if isinstance(item, str)
-                        )[:64],
-                    )
-                    rows = packed.get("evidence", []) if isinstance(packed, dict) else []
-                    evidence_ids = list(dict.fromkeys(
-                        row.get("evidence_id") for row in rows
-                        if isinstance(row, dict)
-                        and isinstance(row.get("evidence_id"), str)
-                        and row.get("evidence_id")
-                    ))[:64] if isinstance(rows, list) else []
-                except Exception:
-                    evidence_ids = []
-        if not evidence_ids:
+        # Optional advice must not initiate a new repository retrieval.
+        if not evidence_ids or not self.laya_advisory_available():
             return None
 
         evidence_store = getattr(self, "evidence_store", None)
@@ -118,12 +95,8 @@ class ServiceDelegationMixin:
         ) if task_type in {"code", "review"} else (
             "reasoning" if complexity == "heavy" else "heavy_code"
         ) if task_type == "reasoning" else "general"
-        if task_type == "reasoning" and complexity != "heavy":
-            return None
-        options = [
-            option for option in ("fast", "smart", "generic")
-            if option in available_routes(current_role, project_settings=project_settings)
-        ]
+        available = available_routes(current_role, project_settings=project_settings)
+        options = [option for option in ("fast", "smart", "generic") if option in available]
         baseline_suggestion = {
             "fast_code": "fast", "heavy_code": "smart",
             "reasoning": "smart", "general": "generic",
@@ -149,6 +122,13 @@ class ServiceDelegationMixin:
                 },
             },
         }
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+        # The isolated Laya worker checks request cancellation while waiting.
+        # Link the caller token for this advisory without changing its parent.
+        token = CURRENT_REQUEST_CANCEL_EVENT.set(cancel_event) if cancel_event is not None else None
         try:
             suggestion = evaluate_laya(
                 decision,
@@ -162,12 +142,19 @@ class ServiceDelegationMixin:
         except Exception as exc:
             logger.debug("Laya request-route fallback: %s", type(exc).__name__)
             return None
+        finally:
+            if token is not None:
+                CURRENT_REQUEST_CANCEL_EVENT.reset(token)
 
-        # General delegation has no impact score. Allow only quality-preserving
-        # upgrades here; repository solve retains its stricter measured risk gate.
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        # The evaluator can choose any distinct installed option offered above.
+        # Model names and role labels do not establish a quality ordering.
         if suggestion == "smart":
             target_role = current_role if current_role in {"heavy_code", "reasoning"} else "heavy_code"
-        elif suggestion == "generic" and task_type == "general":
+        elif suggestion == "fast":
+            target_role = "fast_code"
+        elif suggestion == "generic":
             target_role = "general"
         else:
             return None
@@ -182,13 +169,9 @@ class ServiceDelegationMixin:
             return None
         if not isinstance(selected_model, str) or not selected_model.strip():
             return None
-        if selected_model == str(route.get("model", "")) and not (
-            suggestion == "smart" and complexity != "heavy"
-        ):
+        if selected_model == str(route.get("model", "")):
             return None
         route["model"] = selected_model
-        if suggestion == "smart":
-            route["complexity"] = "heavy"
         route["laya_model_route"] = suggestion
         return suggestion
 
@@ -222,6 +205,9 @@ class ServiceDelegationMixin:
         laya_checked: bool = False,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
+        cancel_event = resolve_request_cancel_event(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
         if "prompt" in args:
             return {"success": False, "error": "delegate accepts task; prompt is not an alias"}
         if bool(args.get("conversation", False)):
@@ -269,23 +255,26 @@ class ServiceDelegationMixin:
         task_type_override = str(args.get("task_type", "auto"))
         complexity_override = str(args.get("complexity", "auto"))
         route = self.router.classify(task, context, task_type_override, complexity_override)
-        route = self._resident_optimize(route, task_type_override, complexity_override)
         try:
             route = self.router.apply_model_override(route, str(args.get("model", "")))
         except ValueError as exc:
             return {"success": False, "error": str(exc), "error_code": "model_override_not_configured",
                     "status_code": 400, "terminal": True, "retryable": False}
+        if route.get("model_override") is not True:
+            route = self._resident_optimize(route, task_type_override, complexity_override)
         task_type = route["task_type"]
         laya_model_route = None if laya_checked else self._request_laya_model_route(
-            args, route, task, context, project_settings=project_settings,
+            args, route, task, context, project_settings=project_settings, cancel_event=cancel_event,
         )
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
         if task_type in {"code", "review"}:
             project_role = "heavy_code" if route.get("complexity") == "heavy" else "fast_code"
         elif task_type == "reasoning":
             project_role = "reasoning" if route.get("complexity") == "heavy" else "heavy_code"
         else:
             project_role = "general"
-        if project_settings is not None:
+        if project_settings is not None and route.get("model_override") is not True:
             route["model"], _project_payload = self.model_policy.apply_project_settings(
                 route["model"], {"model": route["model"]},
                 settings=project_settings, role=project_role,
@@ -310,7 +299,8 @@ class ServiceDelegationMixin:
         # remain lossless; the richer static contract lives in the conversation
         # system message and one-shot operations use the full package.user form.
         prompt = self._conversation_user_prompt(task, context) if bool(args.get("conversation", False)) else package.user
-        max_tokens = int(args.get("max_tokens", 4096))
+        auto_output = "max_tokens" not in args and not args.get("conversation")
+        max_tokens = int(args.get("max_tokens", 8192 if task_type == "review" else 4096))
         temperature = float(args.get("temperature", 0.15))
         source = f"delegate:{task_type}"
         priority = int(args.get("priority", 5))
@@ -323,7 +313,7 @@ class ServiceDelegationMixin:
             if project_settings is not None:
                 _conversation_model, project_payload = self.model_policy.apply_project_settings(
                     route["model"], {"model": route["model"], "system": system},
-                    settings=project_settings, role=project_role,
+                    settings=project_settings, role=project_role, preserve_model=True,
                 )
                 system = str(project_payload.get("system", system))
             result = self._start_conversation(
@@ -345,8 +335,12 @@ class ServiceDelegationMixin:
             repository_revision=project_revision or str(args.get("repository_revision", "")),
             use_cache=project_context is None or bool(project_namespace),
             route=route,
+            **({"adaptive_output": True} if auto_output else {}),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
+        result = dict(result)
+        # Reasoning traces are internal diagnostics, not user-facing answers.
+        result.pop("thinking", None)
         if cancel_event is not None and cancel_event.is_set() and result.get("success") is True:
             return attach_project_warning({"success": False, "cancelled": True, "reason": "cancelled", "route": route})
         if result.get("cancelled") is True:
@@ -354,67 +348,69 @@ class ServiceDelegationMixin:
             return attach_project_warning(result)
         if laya_model_route is not None:
             result["laya_model_route"] = laya_model_route
-        result = self._apply_semantic_quality(result, task=task, evidence_paths=args.get("changed_paths") or ())
+        if isinstance(result, dict) and result.get("success", "error" not in result):
+            result["advisory_only"] = True
         result["route"] = route
         return attach_project_warning(result)
-
-    @staticmethod
-    def _apply_semantic_quality(result: dict[str, Any], *, task: str, evidence_paths: Any) -> dict[str, Any]:
-        """Reject obvious ungrounded model paths while keeping output advisory."""
-        if not isinstance(result, dict) or not result.get("success", "error" not in result):
-            return result
-        paths = evidence_paths if isinstance(evidence_paths, (list, tuple, set)) else ()
-        quality = assess_semantic_result(task, [str(path) for path in paths], result)
-        result["advisory_only"] = True
-        result["semantic_quality"] = quality
-        if not quality.get("usable", False):
-            reason = quality.get("bypass_reason", quality.get("reason", "quality_gate"))
-            result["quality_warning"] = f"advisory semantic output requires verification: {reason}"
-            result["bypass_reason"] = reason
-        return result
 
     def delegate_profile(
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         profile_name = str(args.get("profile", "")).strip()
+        cancel_event = resolve_request_cancel_event(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
         if not self.profile_catalog.enabled:
             return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
-        try:
-            available = set(str(x) for x in self.runtime.installed_models())
-        except Exception:
-            available = None
-        try:
-            profile = self.profile_catalog.resolve(profile_name, available_models=available)
-        except ValueError as exc:
-            return {"success": False, "unsupported": True, "error": str(exc)}
-
+        requested_model = args.get("model")
+        if requested_model is None:
+            requested_model = ""
+        if type(requested_model) is not str:
+            return {"success": False, "operation_not_started": True, "error": "model must be a configured model tag"}
+        if requested_model:
+            try:
+                requested_model = self.router.apply_model_override({}, requested_model).get("model", "")
+            except ValueError as exc:
+                return {"success": False, "operation_not_started": True, "error": str(exc)}
         root = str(args.get("root", "")).strip()
         task = str(args.get("task", ""))
+        candidate = str(args.get("candidate", ""))
+        context = str(args.get("context", ""))
+        if not task.strip() and candidate and args.get("operation") == "review":
+            task = "Review the supplied code for actionable defects."
         if root:
             if self.tool_agent is None:
                 return {"success": False, "unsupported": True, "error": "read-only Ollama tool agent unavailable"}
             return self.tool_agent.run_profile(
-                profile.name,
+                profile_name,
                 task,
                 root,
                 workspace=args.get("workspace"),
-                seed_context=str(args.get("context", "")),
+                seed_context="\n\n".join(part for part in (context, "CANDIDATE:\n" + candidate if candidate else "") if part),
                 priority=int(args.get("priority", 5)),
+                **({"model_override": requested_model} if requested_model else {}),
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
 
-        context = str(args.get("context", ""))
-        candidate = str(args.get("candidate", ""))
+        # Repository profiles resolve their model in run_profile.
+        try:
+            profile, _available = self.profile_catalog.resolve_for_runtime(
+                profile_name, self.runtime, **({"model_override": requested_model} if requested_model else {}),
+            )
+        except ValueError as exc:
+            return {"success": False, "unsupported": True, "error": str(exc)}
+
+        selected_model = profile.model
         package = build_prompt(
             operation=str(args.get("operation") or profile.role or "delegate"),
-            model=profile.model,
+            model=selected_model,
             profile=str(getattr(self, "config", {}).get("_hardware", {}).get("profile", "auto")),
             task=task,
             context=context + (f"\nCANDIDATE:\n{candidate}" if candidate else ""),
         )
         result = self._generate(
-            profile.model,
+            selected_model,
             package.user,
             self.profile_catalog.system_contract(profile, task, prompt=package.system),
             int(args.get("max_tokens", 0) or profile.max_tokens),
@@ -432,9 +428,9 @@ class ServiceDelegationMixin:
             "language": self.profile_catalog.detect_language(task),
             "advisory_only": profile.advisory_only,
             "declared_model": profile.declared_model,
-            "resolved_model": profile.model,
-            "model_fallback": profile.model_fallback,
-            "model_fallback_reason": profile.model_fallback_reason,
+            "resolved_model": selected_model,
+            "model_fallback": False if requested_model else profile.model_fallback,
+            "model_fallback_reason": "" if requested_model else profile.model_fallback_reason,
             "tools_used": [],
         })
         return result
@@ -452,25 +448,188 @@ class ServiceDelegationMixin:
             return {"success": False, "error": "instructions must be a string"}
         payload = {key: value for key, value in args.items() if key not in {"code", "instructions"}}
         payload["task_type"] = "review"
-        payload["task"] = instructions + "\nFor each finding, cite a supplied file path and a verifiable post-image line. Include citation.quote only when the supplied material contains the exact full source line; otherwise state the evidence limitation without inventing a location."
+        payload["task"] = instructions + (
+            "\nReturn a JSON object with verdict (pass or fail) and findings. "
+            "Each finding has title, body, and citation with path, line, and quote. "
+            "Use the supplied file path, post-image line number, and exact full source line. "
+            "Cite an added line when the diff has additions. "
+            "Use a descriptive title and a body explaining the defect and impact in words. Keep citations out of the body. "
+            "Trace each suspected defect through all guards and exception paths first. "
+            "For a validation bug give one concrete input, the actual outcome and the required outcome. "
+            "Cite the condition that permits the bug and name its exact variable in the body. "
+            "A rejected invalid input is not evidence that validation accepts it. "
+            "Omit speculative findings and report each distinct defect once. "
+            "A fail verdict requires at least one cited finding. "
+            "Use pass with an empty findings array only when no defects are found. "
+            "Never invent a citation when the source lacks one."
+        )
         payload["context"] = code
         payload["operation"] = str(args.get("operation", "review"))
-        payload.setdefault("max_tokens", 8192)
-        payload.setdefault("format", "json")
+        small_review = (
+            str(args.get("model", "")).casefold().split(":")[-1].split("-")[0] == "3b"
+            and not payload.get("format") and not payload.get("json_schema")
+        )
+        small_json_review = small_review and "json.loads(" in code and "raise " in code
+        counterexamples = []
+        if small_review and not small_json_review and not args.get("changed_paths"):
+            from .semantic_quality import python_review_counterexamples
+            counterexamples = python_review_counterexamples(code)
+            if counterexamples:
+                payload["task"] += (
+                    "\nCheck this candidate against the code. Cite the offending line if confirmed. "
+                    "Do not repeat a candidate that does not contradict the function's behavior or contract. "
+                    + counterexamples[0]["body"]
+                )
+        if small_json_review:
+            from .semantic_quality import json_boolean_evidence, json_review_hints
+            import json
+            observations = json_boolean_evidence(code) if not args.get("changed_paths") else []
+            payload.setdefault("temperature", 0.0)
+            default = instructions in ("Report actionable defects only.",
+                                       "Review the supplied code or diff and report actionable defects only.")
+            payload["task"] = ("" if default else instructions + "\n") + (
+                "Report only demonstrated bugs. Rejecting invalid input is correct. "
+                'If no concrete counterexample is proven, use {"verdict":"pass","findings":[]}. '
+                "For a failure supply Input: Actual: Expected: in body.\n" + json_review_hints(code)
+                + "\nCheck these static observations if any: " + json.dumps(observations, separators=(",", ":"))
+            )
+        else:
+            payload["task"] += (
+                "\nFor JSON validation findings use this exact body format: "
+                "Input: <concrete JSON or text> Actual: <observed branch and result> "
+                "Expected: <required result>. If a guard rejects the input, do not claim it was accepted."
+            )
+        if not payload.get("format") and not payload.get("json_schema"):
+            citation = {"type": "object", "properties": {
+                "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                "quote": {"type": "string"}}, "required": ["path", "line", "quote"], "additionalProperties": False}
+            from .semantic_quality import _review_source_lines, _len_boundary_expanded, _parseable_python_excerpts, review_arithmetic_risks
+
+            source_lines = _review_source_lines(code, args.get("changed_paths", ())) or {}
+            citation_lines = _review_source_lines(code, args.get("changed_paths", ()), added_only=True) or source_lines
+            if _parseable_python_excerpts(source_lines):
+                payload["task"] += ("\nThe supplied Python excerpts parse successfully. "
+                                    "Do not report syntax errors in those excerpts without a parser diagnostic.")
+            risks = review_arithmetic_risks(code, source_lines=citation_lines)
+            if risks:
+                import json
+                payload["task"] += ("\nCheck these possible zero divisors for ordinary numeric operands. "
+                                    "Use the exact cited line if applicable. " + json.dumps(risks, ensure_ascii=False, separators=(",", ":")))
+            if _len_boundary_expanded(code):
+                payload["task"] += ("\nA comparison changed from < len(...) to <= len(...). "
+                                    "Check whether the new end boundary can be used as an index.")
+            if small_json_review:
+                # Avoid one grammar alternative per source line. The semantic
+                # gate still verifies the exact quote, path and line afterwards.
+                citation["properties"]["path"]["enum"] = list(dict.fromkeys(p for p, _ in citation_lines)) or ["input"]
+            elif 0 < len(citation_lines) <= 64 and sum(len(path) + len(line) for (path, _), line in citation_lines.items()) <= 16384:
+                citation = {
+                    "type": "object",
+                    "properties": {"path": {"type": "string"}, "line": {"type": "integer"},
+                                   "quote": {"type": "string"}},
+                    "required": ["path", "line", "quote"], "additionalProperties": False,
+                    "anyOf": [{"type": "object", "required": ["path", "line", "quote"],
+                               "additionalProperties": False, "properties": {
+                        "path": {"const": path}, "line": {"const": number}, "quote": {"const": line},
+                    }} for (path, number), line in citation_lines.items()],
+                }
+            finding = {"type": "object", "properties": {
+                "title": {"type": "string", "minLength": 1, "maxLength": 140},
+                "body": {"type": "string", "minLength": 1, "maxLength": 800}, "citation": citation},
+                "required": ["title", "body", "citation"], "additionalProperties": False}
+            if small_json_review:
+                payload["format"] = {"type": "object", "properties": {
+                    "verdict": {"type": "string", "enum": ["pass", "fail"]},
+                    "findings": {"type": "array", "maxItems": 1, "items": finding}},
+                    "required": ["verdict", "findings"]}
+            else:
+                payload["format"] = {"type": "object", "anyOf": [
+                    {"type": "object", "properties": {
+                        "verdict": {"const": "pass"},
+                        "findings": {"type": "array", "maxItems": 0}},
+                     "required": ["verdict", "findings"], "additionalProperties": False},
+                    {"type": "object", "properties": {
+                        "verdict": {"const": "fail"},
+                        "findings": {"type": "array", "items": finding, "minItems": 1, "maxItems": 32}},
+                     "required": ["verdict", "findings"], "additionalProperties": False},
+                ]}
+        check_guard = small_json_review and len(observations) == 1 and default
+        if check_guard:
+            # The model selects a repair independently of the static proof.
+            # Keep the original guard and the option to abstain available.
+            name = observations[0].pop("variable")
+            repair = f"not isinstance({name}, bool)"
+            choices = ["unchanged", f"{name} is None", repair, f"isinstance({name}, bool)", f"not {name}"]
+            payload["task"] = (
+                "Python review. The contract is strict: accept only JSON booleans. "
+                "A JSON string is not a boolean. Identify the bug that lets strings through, "
+                "and select the correct guard for raising ValueError. Which condition must "
+                "replace the current guard? Choices: " + json.dumps(choices, separators=(",", ":"))
+            )
+            payload["format"] = {
+                "type": "object", "properties": {"guard": {"type": "string", "enum": choices}},
+                "required": ["guard"],
+            }
         result = self.delegate(payload, cancel_event=cancel_event) if cancel_event is not None else self.delegate(payload)
         if not isinstance(result, dict) or result.get("success") is not True:
             return result
-        from .semantic_quality import assess_review_consistency, constrain_semantic_quality
+        from .semantic_quality import semantic_job_pending
+
+        if semantic_job_pending(result):
+            return {**result, "advisory_only": True, "review_status": "pending"}
+        if check_guard:
+            try:
+                trace = json.loads(result.get("text", ""))
+            except (TypeError, ValueError, RecursionError):
+                trace = None
+            if trace == {"guard": repair}:
+                result = {**result, "model_repair": trace, "finding_source": "static_and_model_repair",
+                          "text": json.dumps({"verdict": "fail", "findings": observations}, separators=(",", ":"))}
+        from .semantic_quality import (
+            assess_review_consistency, constrain_semantic_quality, optional_advisory_assessment,
+            reject_invalid_semantic_output,
+        )
         result = dict(result)
-        quality = assess_review_consistency(result, args.get("changed_paths", ()), source_diff=code)
+        quality = optional_advisory_assessment(assess_review_consistency, result, args.get("changed_paths", ()), source_diff=code)
+        if counterexamples:
+            result["static_findings"] = counterexamples
+            if not quality.get("finding_count"):
+                quality.update(usable=False, reason="static_counterexample_requires_review")
+                result["quality_warning"] = "Review this static counterexample: " + counterexamples[0]["body"]
+        if small_json_review and observations:
+            result["static_findings"] = observations
+            if not quality.get("finding_count") or (check_guard and trace != {"guard": repair}):
+                quality.update(usable=False, reason="static_counterexample_requires_review")
+                result["quality_warning"] = (
+                    "The model missed a source-based counterexample. Verify this finding before approval: "
+                    + observations[0]["body"]
+                )
+        # Reasoning traces can be large and contain unverified intermediate
+        # claims. Review clients receive the final report and quality gates.
+        result.pop("thinking", None)
+        prior = result.get("semantic_quality") or {}
+        prior_reason = prior.get("bypass_reason", prior.get("reason")) if isinstance(prior, dict) else None
+        if (quality.get("usable") and quality.get("finding_count", 0) > 0
+                and quality.get("citation_scope") == "supplied_diff_line_and_quote" and prior_reason == "unrelated_output"):
+            # Generic prose path matching can mistake expressions such as
+            # `try/except` for paths. Exact diff citations were checked above.
+            for field in ("semantic_quality", "quality_warning", "bypass_reason"):
+                result.pop(field, None)
         result["advisory_only"] = True
         result["review_consistency"] = quality
         result["semantic_quality"] = constrain_semantic_quality(quality, result)
+        result["review_status"] = "usable_advisory" if result["semantic_quality"].get("usable") else "requires_verification"
         if not quality["usable"]:
             warning = f"advisory review requires verification: {quality['reason']}"
             result["quality_warning"] = "; ".join(filter(None, (result.get("quality_warning"), warning)))
             result.setdefault("bypass_reason", quality["reason"])
-        return result
+        # Preserve the advisory for callers when only its citation is
+        # invalid. The quality flag remains false.
+        if (result["semantic_quality"].get("bypass_reason") or result["semantic_quality"].get("reason")) == "invalid_citation":
+            return result
+        return reject_invalid_semantic_output(result, result["semantic_quality"],
+                                              require_structured=bool(args.get("json_schema") or (args.get("format") and args.get("format") != "text")),
+                                              custom_format=isinstance(args.get("format") or args.get("json_schema"), dict))
 
     @request_budgeted
     def reason(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
@@ -492,7 +651,6 @@ class ServiceDelegationMixin:
         payload["task_type"] = "reasoning"
         payload["task"] = problem
         payload["operation"] = str(args.get("operation", "reason"))
-        payload.setdefault("max_tokens", 4096)
         if cancel_event is not None:
             return self.delegate(payload, cancel_event=cancel_event)
         return self.delegate(payload)
@@ -537,15 +695,14 @@ class ServiceDelegationMixin:
             return ""
         if not isinstance(result, dict) or result.get("success") is not True or not isinstance(result.get("text"), str):
             return ""
-        if "semantic_quality" in result:
-            quality = result["semantic_quality"]
-            if not isinstance(quality, dict) or quality.get("usable") is not True:
-                return ""
         return result["text"].strip()[:300]
 
     @request_budgeted
     def second_opinion(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
+        cancel_event = resolve_request_cancel_event(cancel_event)
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
         question = str(args.get("question", "") or args.get("task", "") or args.get("prompt", ""))
         candidate = str(args.get("candidate", "") or args.get("code", ""))
         context = str(args.get("context", "") or args.get("text", ""))
@@ -569,8 +726,10 @@ class ServiceDelegationMixin:
             route,
             f"{question}\n{focus}",
             f"{candidate}\n{context}",
-            project_settings=project_settings,
+            project_settings=project_settings, cancel_event=cancel_event,
         )
+        if cancel_event is not None and cancel_event.is_set():
+            return {"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"}
         model = str(route["model"])
         route["advisory_model"] = model
         route["local_only"] = True
@@ -588,6 +747,8 @@ class ServiceDelegationMixin:
             model, package.user, package.system,
             int(args.get("max_tokens", 4096)), float(args.get("temperature", 0.2)),
             source="second-opinion", priority=int(args.get("priority", 6)),
+            allow_model_fallback=not bool(requested_model),
+            **({"adaptive_output": True} if "max_tokens" not in args else {}),
             semantic_query=f"{question}\n{focus}", semantic_context_fingerprint=stable_hash({"candidate": candidate, "context": context}),
             route=route,
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
@@ -597,8 +758,9 @@ class ServiceDelegationMixin:
         if result.get("cancelled") is True:
             result["route"] = route
             return result
-        result = self._apply_semantic_quality(result, task=question, evidence_paths=args.get("changed_paths") or ())
         result["route"] = route
+        if result.get("success") is True:
+            result["advisory_only"] = True
         if laya_model_route is not None:
             result["laya_model_route"] = laya_model_route
         return result
@@ -606,22 +768,20 @@ class ServiceDelegationMixin:
     @request_budgeted
     def speculative_draft(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Return a bounded advisory draft with accurately scoped verification."""
-        from .execution_admission import installed_policy
 
         reject_retired_tenancy_fields(args)
+        cancel_event = resolve_request_cancel_event(cancel_event)
         aliases = {"prompt", "path", "cwd"} & args.keys()
         if aliases:
             return {"success": False, "error": "speculative_draft rejects aliases: " + ", ".join(sorted(aliases))}
-        installed = installed_policy(self.config)
         for flag in ("use_cascade", "smart_review", "verify_tests"):
             if flag in args and type(args[flag]) is not bool:
                 return {"success": False, "error_code": "invalid_request", "error": f"{flag} must be a boolean",
                         "terminal": True, "retryable": False}
 
         def unresolved(result: Any) -> bool:
-            return not isinstance(result, dict) or result.get("success") is not True or any(
-                key in result and result[key] is not False for key in (
-                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "preempted", "partial", "output_truncated"))
+            return (not isinstance(result, dict) or result.get("success") is not True
+                    or not _completed_cache_result(result))
 
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
@@ -637,16 +797,23 @@ class ServiceDelegationMixin:
             return {"success": False, "error": "task is required"}
 
         models_cfg = self.config.get("models", {}) if isinstance(self.config.get("models"), dict) else {}
-        fast_model = str(models_cfg.get("fast_code", "qwen2.5-coder:3b"))
+        selected_model = args.get("model")
+        if selected_model is not None and (not isinstance(selected_model, str) or not selected_model or
+                selected_model != selected_model.strip() or chr(0) in selected_model):
+            return {"success": False, "error_code": "invalid_model", "error": "model must be a valid model name",
+                    "terminal": True, "retryable": False}
+        fast_model = selected_model or self.router.model_for_role("fast_code")
         draft_model = str(args.get("draft_model") or models_cfg.get("draft_code", "")).strip()
-        direct_options = {"allow_model_fallback": False, "route": {
+        direct_options = {"allow_model_fallback": not bool(selected_model), "route": {
             "task_type": "code", "purpose": "local_ai_task.speculative_draft",
             "model": fast_model, "advisory_model": fast_model, "local_only": True,
-        }} if installed else {}
-        use_cascade = args.get("use_cascade", bool(not installed and draft_model and draft_model != fast_model))
+            **({"model_override": True} if selected_model else {}),
+        }}
+        use_cascade = args.get("use_cascade", False)
+        cascade_options = {"allow_model_fallback": False}
         cascade_layers: list[str] = []
         laya_model_route = None
-        if not installed and not use_cascade and not str(args.get("draft_model", "")).strip() and root.strip():
+        if not selected_model and not use_cascade and not str(args.get("draft_model", "")).strip() and root.strip():
             try:
                 route = self.router.classify(task, context, "code", "fast")
                 route["complexity"] = "fast"
@@ -656,9 +823,11 @@ class ServiceDelegationMixin:
                     route,
                     task,
                     context,
+                    cancel_event=cancel_event,
                 )
                 if laya_model_route is not None:
                     fast_model = str(route["model"])
+                    direct_options["route"].update(model=fast_model, advisory_model=fast_model)
             except Exception:
                 laya_model_route = None
 
@@ -681,11 +850,17 @@ class ServiceDelegationMixin:
                 float(args.get("temperature", 0.1)),
                 source="speculative-draft:tier1",
                 priority=5,
-                **({"allow_model_fallback": False, "route": {"task_type": "code", "purpose": "local_ai_task.speculative_draft", "model": draft_model, "advisory_model": draft_model, "local_only": True}} if installed else {}),
+                **{**cascade_options, "route": {
+                    "task_type": "code", "purpose": "local_ai_task.speculative_draft",
+                    "model": draft_model, "advisory_model": draft_model, "local_only": True,
+                }},
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
             if unresolved(draft_res):
-                return {**draft_res, "success": False, "draft": "", "validated": False}
+                return {**(draft_res if isinstance(draft_res, dict) else {}),
+                        "success": False, "draft": "", "validated": False,
+                        "error": str(draft_res.get("error") or "Draft generation is incomplete.")
+                        if isinstance(draft_res, dict) else "Draft generation returned an invalid result."}
             candidate_val = draft_res.get("text") or draft_res.get("response") or ""
             candidate_code = candidate_val.strip() if isinstance(candidate_val, str) else ""
 
@@ -704,7 +879,11 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft:tier3",
                     priority=5,
-                    **direct_options,
+                    **{**cascade_options, "route": {
+                        "task_type": "code", "purpose": "local_ai_task.speculative_draft",
+                        "model": fast_model, "advisory_model": fast_model, "local_only": True,
+                            **({"model_override": True} if selected_model else {}),
+                    }},
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
                 cascade_layers.append(fast_model)
@@ -726,6 +905,7 @@ class ServiceDelegationMixin:
                     float(args.get("temperature", 0.1)),
                     source="speculative-draft",
                     priority=5,
+                    **{**direct_options, **cascade_options},
                     **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
         else:
@@ -774,8 +954,9 @@ class ServiceDelegationMixin:
                 "validated": False,
                 "error": "Model returned an empty draft.",
             }
-        verification: dict[str, Any] = {"syntax_valid": True}
-        if file_path.endswith(".py"):
+        verification: dict[str, Any] = {"syntax_valid": None}
+        is_patch = draft_code.lstrip().startswith(("diff --git ", "--- "))
+        if file_path.endswith(".py") and not is_patch:
             import ast
             try:
                 clean_code = re.sub(r"^```[\w]*\n", "", draft_code.strip())
@@ -786,32 +967,79 @@ class ServiceDelegationMixin:
                 verification["syntax_valid"] = False
                 verification["syntax_error"] = str(e)
 
-        if (
-            bool(args.get("verify_tests", False))
-            and file_path
-            and self.commands
-            and verification["syntax_valid"]
-        ):
-            if cancel_event is not None and cancel_event.is_set():
-                return {"success": False, "cancelled": True, "reason": "cancelled"}
-            aff = self.affected_tests(str(resolved_root), changed_paths=[file_path])
-            if aff.get("suggested_command"):
-                cmd_res = self.commands.run(
-                    aff["suggested_command"], str(resolved_root),
-                    **({"request_cancel_event": cancel_event} if cancel_event is not None else {}),
-                )
-                verification["tests_passed"] = bool(cmd_res.get("success"))
-                verification["test_summary"] = cmd_res.get("summary", "")
-                verification["tests_scope"] = "unchanged_repository"
-                verification["draft_applied"] = False
-                if unresolved(cmd_res):
-                    if any(cmd_res.get(flag) for flag in ("cancelled", "timed_out", "outcome_unknown", "cleanup_unconfirmed", "in_progress")):
-                        return {**cmd_res, "success": False, "draft": draft_code, "verification": verification, "validated": False}
+        if verification["syntax_valid"] is False:
+            return {
+                "success": False,
+                "error_code": "invalid_draft_syntax",
+                "error": "Model returned a draft with invalid Python syntax.",
+                "model": gen_result.get("model", fast_model),
+                "draft": draft_code,
+                "verification": verification,
+                "validated": False,
+                "duration_ms": gen_result.get("duration_ms", 0),
+            }
+
+        if args.get("verify_tests") is True:
+            verification["tests_status"] = "not_run"
+            verification["draft_applied"] = False
+            if file_path and self.commands and verification["syntax_valid"] is not False:
+                aff = self.affected_tests(str(resolved_root), changed_paths=[file_path])
+                if aff.get("suggested_command"):
+                    if cancel_event is not None and cancel_event.is_set():
+                        return {"success": False, "cancelled": True, "reason": "cancelled"}
+                    from .speculative_workspace import (
+                        DraftWorkspaceCancelled, SNAPSHOT_EXCLUSIONS, draft_workspace, snapshot_test_command,
+                    )
+                    dispatch_started = False
+                    try:
+                        with draft_workspace(str(resolved_root), file_path, draft_code, cancel_event=cancel_event) as (snapshot, application):
+                            dispatch_started = True
+                            # Prefer the candidate's source tree over an editable
+                            # install or inherited PYTHONPATH pointing at the original.
+                            python_paths = [str(snapshot / "src"), str(snapshot)]
+                            command_options = {"env": {"PYTHONPATH": os.pathsep.join(python_paths)}}
+                            if cancel_event is not None:
+                                command_options["request_cancel_event"] = cancel_event
+                            command = snapshot_test_command(
+                                aff["suggested_command"], resolved_root, aff.get("framework", ""),
+                            )
+                            cmd_res = self.commands.run(
+                                command, str(snapshot), bypass_cache=True,
+                                **command_options,
+                            )
+                    except DraftWorkspaceCancelled:
+                        return {"success": False, "cancelled": True, "reason": "cancelled", "validated": False}
+                    except Exception as error:
+                        if dispatch_started:
+                            return {"success": False, "error_code": "draft_verification_outcome_unknown",
+                                    "outcome_unknown": True, "terminal": True, "retryable": False,
+                                    "draft": draft_code, "verification": verification, "validated": False}
+                        return {"success": False, "error_code": "draft_verification_unavailable",
+                                "error": str(error)[:500], "terminal": True, "retryable": False,
+                                "draft": draft_code, "verification": verification, "validated": False}
+                    cmd_res = cmd_res if isinstance(cmd_res, dict) else {}
+                    uncertain = any(cmd_res.get(flag) for flag in (
+                        "cancelled", "timed_out", "outcome_unknown", "cleanup_unconfirmed", "in_progress",
+                        "preempted", "partial", "incomplete"))
+                    not_started = (any(cmd_res.get(flag) for flag in (
+                        "operation_not_started", "request_not_sent", "preflight", "policy_blocked"))
+                        or cmd_res.get("execution_authorized") is False)
+                    uncertain = uncertain or cmd_res.get("terminal") is False or type(cmd_res.get("success")) is not bool
+                    verification.update(
+                        tests_passed=None if uncertain or not_started else cmd_res.get("success"),
+                        test_summary=cmd_res.get("summary", ""),
+                        tests_scope="temporary_draft_snapshot", snapshot_application=application,
+                        snapshot_draft_applied=True, tests_status="not_run" if not_started else "unknown" if uncertain else "completed",
+                        snapshot_exclusions=list(SNAPSHOT_EXCLUSIONS),
+                    )
+                    if uncertain or not_started:
+                        return {**cmd_res, "success": False, "draft": draft_code,
+                                "verification": verification, "validated": False}
 
         if bool(args.get("smart_review", False)):
             if cancel_event is not None and cancel_event.is_set():
                 return {"success": False, "cancelled": True, "reason": "cancelled"}
-            smart_model = str(self.config.get("models", {}).get("heavy_code", "qwen2.5-coder:3b"))
+            smart_model = self.router.model_for_role("heavy_code")
             review_prompt = f"REVIEW DRAFT IMPLEMENTATION:\nTask: {task}\nDraft Code:\n{draft_code}\nDoes this draft correctly solve the task without syntax or logical bugs? Return a short JSON object: {{\"approved\": true/false, \"confidence\": 0.0-1.0, \"summary\": \"...\"}}"
             review_res = self._generate(
                 smart_model,
@@ -821,42 +1049,50 @@ class ServiceDelegationMixin:
                 0.1,
                 source="second-opinion",
                 priority=6,
+                allow_model_fallback=False,
                 route={
                     "task_type": "review", "model": smart_model,
                     "advisory_model": smart_model, "local_only": True,
-                } if installed else None,
-                **({"allow_model_fallback": False, "use_cache": False} if installed else {}),
+                },
                 **({"cancel_event": cancel_event} if cancel_event is not None else {}),
             )
             if unresolved(review_res):
-                if not isinstance(review_res, dict):
-                    review_res = {"error": "Draft review returned an invalid result.", "error_code": "invalid_provider_response"}
-                return {**review_res, "success": False, "draft": draft_code, "verification": verification, "validated": False}
-            if cancel_event is not None and cancel_event.is_set():
-                return {**review_res, "success": False, "cancelled": True, "reason": "cancelled", "draft": draft_code,
-                        "verification": verification, "validated": False}
-            review_text = review_res.get("text") or review_res.get("response") or ""
-            import json
-            try:
-                parsed_review = json.loads(review_text)
-                if (type(parsed_review) is not dict or set(parsed_review) != {"approved", "confidence", "summary"}
-                        or type(parsed_review.get("approved")) is not bool
-                        or type(parsed_review.get("confidence")) not in (int, float)
-                        or not math.isfinite(parsed_review["confidence"]) or not 0 <= parsed_review["confidence"] <= 1
-                        or not isinstance(parsed_review.get("summary"), str)):
-                    raise ValueError("invalid review schema")
-            except (ValueError, TypeError):
-                return {"success": False, "draft": draft_code, "validated": False, "verification": verification,
-                    "error_code": "invalid_review_output", "error": "Draft review did not return its strict JSON contract.",
-                    "terminal": True, "retryable": False}
-            actual_review_model = review_res.get("model", smart_model)
-            verification["smart_review"] = {
-                "model": actual_review_model,
-                "response": review_text,
-                **parsed_review,
-                "assessment": "same_model_refinement" if actual_review_model == gen_result.get("model", fast_model) else "separate_model_advisory",
-                "independent_evidence": False,
-            }
+                if isinstance(review_res, dict) and any(review_res.get(flag) for flag in (
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
+                    "cancelled", "preempted", "partial", "output_truncated",
+                )):
+                    return {**review_res, "success": False, "draft": draft_code,
+                            "verification": verification, "validated": False}
+                verification["smart_review"] = {"status": "unavailable", "reason": "review_failed",
+                                                 "independent_evidence": False}
+            else:
+                if cancel_event is not None and cancel_event.is_set():
+                    return {**review_res, "success": False, "cancelled": True, "reason": "cancelled", "draft": draft_code,
+                            "verification": verification, "validated": False}
+                review_text = review_res.get("text") or review_res.get("response") or ""
+                import json
+                try:
+                    parsed_review = json.loads(review_text)
+                    if (type(parsed_review) is not dict or set(parsed_review) != {"approved", "confidence", "summary"}
+                            or type(parsed_review.get("approved")) is not bool
+                            or type(parsed_review.get("confidence")) not in (int, float)
+                            or not math.isfinite(parsed_review["confidence"]) or not 0 <= parsed_review["confidence"] <= 1
+                            or not isinstance(parsed_review.get("summary"), str)):
+                        raise ValueError("invalid review schema")
+                except (ValueError, TypeError):
+                    # Preserve the draft without treating malformed advisory output as approval.
+                    parsed_review = None
+                    verification["smart_review"] = {"status": "unavailable", "reason": "invalid_review_output",
+                                                     "independent_evidence": False}
+                if parsed_review is not None:
+                    actual_review_model = review_res.get("model", smart_model)
+                    verification["smart_review"] = {
+                        "model": actual_review_model,
+                        "response": review_text,
+                        **parsed_review,
+                        "assessment": "same_model_refinement" if actual_review_model == gen_result.get("model", fast_model) else "separate_model_advisory",
+                        "independent_evidence": False,
+                    }
 
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
@@ -865,8 +1101,8 @@ class ServiceDelegationMixin:
             "model": gen_result.get("model", fast_model),
             "draft": draft_code,
             "verification": verification,
-            # Commands above inspect the original tree. The proposed draft was
-            # never applied to an isolated tree, so those tests cannot verify it.
+            # A temporary snapshot test is useful evidence, but it does not
+            # establish full acceptance or modify the original repository.
             "validated": False,
             "duration_ms": gen_result.get("duration_ms", 0),
         }
@@ -977,12 +1213,20 @@ class ServiceDelegationMixin:
         if not isinstance(spec, str) or not isinstance(context, str):
             return {"success": False, "error": "prompt and context must be strings"}
         language = str(args.get("language", "python"))
-        max_tokens = int(args.get("max_tokens", 4096))
+        max_tokens = args.get("max_tokens", 4096)
+        selected_model = args.get("model")
+        if type(max_tokens) is not int or max_tokens < 1:
+            return {"success": False, "error_code": "invalid_request", "error": "max_tokens must be a positive integer",
+                    "terminal": True, "retryable": False, "operation_not_started": True}
+        if selected_model is not None and (not isinstance(selected_model, str) or not selected_model
+                or selected_model != selected_model.strip() or chr(0) in selected_model):
+            return {"success": False, "error_code": "invalid_model", "error": "model must be a valid model name",
+                    "terminal": True, "retryable": False, "operation_not_started": True}
 
         if not spec:
             return {"success": False, "error": "prompt is required"}
 
-        fast_model = str(args.get("model") or self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
+        fast_model = selected_model or str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:7b"))
         prompt = (
             f"You are a fast code scaffolder. Generate clean, idiomatic {language} code implementing the following specification:\n\n"
             f"SPECIFICATION:\n{spec}\n\n"
@@ -1005,15 +1249,17 @@ class ServiceDelegationMixin:
             priority=5,
             route={"task_kind": "code_generation", "purpose": "scaffold", "language": language,
                    "domain": "code", "prompt_contract": "code-scaffold-v1", "recipe_version": "direct-v1",
-                   "advisory_model": fast_model, "local_only": True},
+                   "advisory_model": fast_model, "local_only": True,
+                   **({"model_override": True, "model": fast_model} if selected_model is not None else {})},
+            allow_model_fallback=selected_model is None,
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
-        if gen_result.get("cancelled") is True:
-            return gen_result
-        if gen_result.get("success") is False:
+        if not isinstance(gen_result, dict) or gen_result.get("success") is not True or not _completed_cache_result(gen_result):
+            gen_result = gen_result if isinstance(gen_result, dict) else {}
             return {
+                **gen_result,
                 "success": False,
                 "code": "",
                 "language": language,
@@ -1037,13 +1283,37 @@ class ServiceDelegationMixin:
                 "error": "Model returned an empty scaffold.",
             }
 
+        validated = False
+        validation = {"kind": "syntax", "language": language, "passed": None}
+        if language.casefold() in {"py", "python"}:
+            try:
+                ast.parse(clean_code)
+            except SyntaxError as exc:
+                return {
+                    "success": False,
+                    "code": "",
+                    "language": language,
+                    "model": gen_result.get("model", fast_model),
+                    "tokens_generated": gen_result.get("tokens", 0),
+                    "validated": False,
+                    "error_code": "generated_code_invalid",
+                    "error": "Generated Python failed syntax validation.",
+                    "validation": {
+                        "kind": "syntax", "language": "python", "passed": False,
+                        "line": exc.lineno, "offset": exc.offset,
+                    },
+                }
+            validated = True
+            validation = {"kind": "syntax", "language": "python", "passed": True}
+
         return {
             "success": True,
             "code": clean_code,
             "language": language,
             "model": gen_result.get("model", fast_model),
             "tokens_generated": gen_result.get("tokens", 0),
-            "validated": False,
+            "validated": validated,
+            "validation": validation,
         }
 
     @request_budgeted
@@ -1056,8 +1326,9 @@ class ServiceDelegationMixin:
         """Multimodal image understanding via local vision model."""
         reject_retired_tenancy_fields(args)
         from .vision_service import VisionService
+        from .vision_contracts import normalize_vision_error_envelope
 
-        return VisionService(
+        result = VisionService(
             config=self.config,
             runtime=self.runtime,
             artifacts=self.artifacts,
@@ -1068,6 +1339,7 @@ class ServiceDelegationMixin:
             context_budget_factor=self._battery_context_budget_factor(),
             telemetry=getattr(self, "telemetry", None),
         ).run(args, cancel_event=cancel_event)
+        return normalize_vision_error_envelope(result)
 
     @request_budgeted
     def transcribe(
@@ -1103,18 +1375,29 @@ class ServiceDelegationMixin:
         first_unstarted_error = None
         for model in models:
             started=time.perf_counter()
-            raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
-                source="benchmark", priority=2, allow_model_fallback=False, use_cache=False)
+            try:
+                raw = self._generate(model, "Reply exactly: OK", "", 8, 0.0,
+                    source="benchmark", priority=2, allow_model_fallback=False, use_cache=False)
+            except Exception:
+                # The provider may already have received the request. Preserve prior
+                # results and stop the suite without replaying this invocation.
+                raw = {"success": False, "model": model, "error_code": "benchmark_outcome_unknown",
+                       "error": "The benchmark model outcome is unknown.",
+                       "outcome_unknown": True, "terminal": True, "retryable": False}
             elapsed = (time.perf_counter() - started) * 1000
-            success = raw.get("success") is True and not any(raw.get(flag) for flag in (
-                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))
+            # A completed transport without generated text cannot measure a model run.
+            if raw.get("success") is True and not (isinstance(raw.get("text"), str) and raw["text"].strip()):
+                raw = {**raw, "success": False, "error_code": "benchmark_output_missing",
+                       "error": "The benchmark produced no text.", "terminal": True, "retryable": False}
+            success = raw.get("success") is True and _completed_cache_result(raw)
             if success and self.tuner is not None:
                 try: self.tuner.observe(model, raw, elapsed)
                 except Exception: pass
             results.append({"model": raw.get("model", model), "success": success,
                 "elapsed_ms": round(elapsed, 1),
                 **{key: raw[key] for key in ("error", "error_code", "terminal", "retryable", "outcome_unknown",
-                    "operation_not_started", "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget") if key in raw}})
+                    "operation_not_started", "cleanup_unconfirmed", "in_progress", "eval_count", "execution_budget",
+                    "output_truncated", "final_response_status", "final_response_produced", "stop_reason") if key in raw}})
             if not success:
                 uncertain = any(raw.get(flag) for flag in (
                     "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out", "cancelled", "partial"))

@@ -25,6 +25,10 @@ def test_embedding_batch_computes_duplicate_content_once(tmp_path):
         }
     )
     embeddings._model = backend
+    embeddings.active_backend = "sentence-transformers"
+    embeddings.active_device = "cpu"
+    embeddings._loaded_model_name = "test-model"
+    embeddings._admit_embedding_batch = lambda *_args, **_kwargs: {}
 
     result = embeddings.encode(["same content", "same content", "different", "same content"])
 

@@ -61,7 +61,7 @@ def test_mcp_benchmark_reaches_configured_service_runner_without_loading_models(
 
     def generate(model, prompt, context, max_tokens, temperature, **kwargs):
         generated.append((model, prompt, context, max_tokens, temperature, kwargs))
-        return {"success": True, "model": model, "eval_count": max_tokens}
+        return {"success": True, "model": model, "text": "OK", "eval_count": max_tokens}
 
     service._generate = generate
 
@@ -104,6 +104,28 @@ def test_benchmark_over_mcp_protocol_preserves_explicit_arguments(mcp_diagnostic
         assert all(call.args[1] == {} for call in calls)
 
 
+def test_hardware_benchmark_mcp_dispatches_supported_controls(mcp_diagnostics_enabled):
+    arguments = {
+        "action": "hardware_benchmark",
+        "model": "fixture-model",
+        "prompt": "Reply exactly: OK",
+        "max_tokens": 3,
+        "context_tokens": 4096,
+    }
+    with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post:
+        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", arguments))
+
+    assert result[1]["success"] is True
+    calls = [call for call in post.call_args_list if call.args[0] == "/api/benchmark/run"]
+    assert len(calls) == 1
+    assert calls[0].args[1] == {
+        "model": "fixture-model",
+        "prompt": "Reply exactly: OK",
+        "num_tokens": 3,
+        "context_tokens": 4096,
+    }
+
+
 def test_benchmark_continues_only_after_confirmed_unstarted_model():
     class Service(hub_services.ServiceDelegationMixin):
         config = {"models": {"fast_code": "a", "heavy_code": "b"}}
@@ -118,7 +140,7 @@ def test_benchmark_continues_only_after_confirmed_unstarted_model():
 
         def generate(model, *_args, **_kwargs):
             calls.append(model)
-            return failure if model == "a" else {"success": True, "model": model}
+            return failure if model == "a" else {"success": True, "model": model, "text": "OK"}
 
         service._generate = generate
         result = service.benchmark()
@@ -146,3 +168,47 @@ def test_mcp_benchmark_preserves_partial_model_results(mcp_diagnostics_enabled):
     assert body["partial"] is True
     assert body["error_code"] == "benchmark_partial_failure"
     assert [(row["model"], row["success"]) for row in body["results"]] == [("a", False), ("b", True)]
+
+
+def test_benchmark_does_not_count_missing_output_as_a_model_result():
+    class Service(hub_services.ServiceDelegationMixin):
+        config = {"models": {"fast_code": "a"}}
+        tuner = None
+
+    service = Service()
+    service._generate = lambda *_args, **_kwargs: {"success": True, "model": "a", "text": "  "}
+    result = service.benchmark()
+    assert result["success"] is False
+    assert result["results"][0]["error_code"] == "benchmark_output_missing"
+
+
+def test_speculative_draft_options_reach_http_and_invalid_options_stop_before_dispatch(mcp_diagnostics_enabled):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    async def exercise():
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            good = await session.call_tool("local_ai_task", {
+                "action": "speculative_draft", "task": "adjust function", "root": ".",
+                "candidate": "sample.py", "use_cascade": True, "smart_review": True,
+                "verify_tests": True,
+            })
+            bad = await session.call_tool("local_ai_task", {
+                "action": "speculative_draft", "task": "adjust function", "verify_tests": "true",
+            })
+            wrong_action = await session.call_tool("local_ai_task", {"action": "reason", "problem": "why", "use_cascade": True})
+            return good.structuredContent, bad.structuredContent, wrong_action.structuredContent
+
+    def post(path, payload, **_kwargs):
+        assert path == "/api/task/speculative_draft"
+        return {"success": True, "verified": payload.get("verify_tests", False), "received": payload}
+
+    with patch("local_ai_hub.mcp_server.CLIENT.post", side_effect=post) as post_mock:
+        good, bad, wrong_action = asyncio.run(exercise())
+    assert good["success"] is True, good.get("error")
+    assert good["received"]["use_cascade"] is True
+    assert good["received"]["smart_review"] is True
+    assert good["received"]["verify_tests"] is True
+    assert good["received"]["root"] == "." and good["received"]["file"] == "sample.py"
+    assert bad["success"] is False
+    assert wrong_action["success"] is False
+    assert sum(call.args[0] == "/api/task/speculative_draft" for call in post_mock.call_args_list) == 1
+    assert not any(call.args[0] == "/api/reason" for call in post_mock.call_args_list)

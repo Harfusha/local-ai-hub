@@ -21,6 +21,10 @@ sys.path[:0] = [str(SOURCE), str(SOURCE / "src")]
 
 from local_ai_hub.client import HubClient  # noqa: E402
 from local_ai_hub.config import load_config  # noqa: E402
+from local_ai_hub.install_identity import (  # noqa: E402
+    InstallIdentityError, read_install_identity, read_state_owner_identity,
+    restore_state_owner, state_directory_lease, transfer_state_owner,
+)
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from local_ai_hub.state_lifecycle import read_state_version  # noqa: E402
 from local_ai_hub.startup_timing import startup_wait_seconds  # noqa: E402
@@ -87,14 +91,21 @@ def _release_crosses_embedding_reset_boundary(previous: str, candidate: str) -> 
 
 
 def prepare_dependencies(python: Path, requirements: Path, wheel: Path, wheelhouse: Path) -> None:
+    # Hash-locked bootstrap requirements must be resolved separately. A hash
+    # on any requirement enables pip's hash mode for the entire invocation.
     run([str(python), "-I", "-m", "pip", "--isolated", "download", "--only-binary=:all:",
          "--no-input", "--disable-pip-version-check", "--dest", str(wheelhouse),
-         "-r", str(requirements), str(wheel)], timeout=600)
+         "-r", str(requirements)], timeout=600)
+    run([str(python), "-I", "-m", "pip", "--isolated", "download", "--only-binary=:all:",
+         "--no-input", "--disable-pip-version-check", "--dest", str(wheelhouse),
+         str(wheel)], timeout=600)
 
 
 def install_runtime(python: Path, requirements: Path, wheel: Path, wheelhouse: Path, version: str) -> None:
     run([str(python), "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-input",
-         "--disable-pip-version-check", "--find-links", str(wheelhouse), "-r", str(requirements), str(wheel)], timeout=300)
+         "--disable-pip-version-check", "--find-links", str(wheelhouse), "-r", str(requirements)], timeout=300)
+    run([str(python), "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-input",
+         "--disable-pip-version-check", "--find-links", str(wheelhouse), str(wheel)], timeout=300)
     run([str(python), "-I", "-m", "pip", "check"], timeout=90)
     actual = run([str(python), "-I", "-B", "-m", "local_ai_hub", "--version"], capture=True, timeout=30).stdout.strip()
     if actual != f"Local AI Hub {version}":
@@ -118,8 +129,33 @@ def _wait_for_rebind(port: int, *, reuse_address: bool, timeout: float = 65.0) -
         time.sleep(min(0.5, remaining))
 
 
+def _restored_listener_owned(install: Path, config: dict) -> bool:
+    """Prove a restored older runtime's listener belongs to this state owner."""
+    from local_ai_hub.install_identity import _read_regular_json
+    from local_ai_hub.process_utils import find_listening_pid, process_owner_state
+
+    try:
+        state = Path(config["server"]["state_dir"])
+        if read_state_owner_identity(state) != read_install_identity(install):
+            return False
+        owner = _read_regular_json(state / "hub.owner.json")
+        if not isinstance(owner, dict) or type(owner.get("pid")) is not int:
+            return False
+        listener = find_listening_pid(int(config["server"]["port"]))
+        return (listener == owner["pid"]
+                and process_owner_state(owner, state, "hub") == "owned"
+                and find_listening_pid(int(config["server"]["port"])) == listener)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def start_service(install: Path, python: Path, version: str, *, restoring: bool = False) -> None:
     config = install / "config.toml"
+    expected_id = read_install_identity(install).install_id
+    expected_source = None
+    if not restoring:
+        from local_ai_hub.runtime_source_identity import package_source_fingerprint
+        expected_source = package_source_fingerprint(install / "src" / "local_ai_hub")
     # The restored runtime needs its original config bytes. The updater's newer
     # client can inspect a migrated copy without rewriting that previous schema.
     with _prepared_update_config(install) as probe_config:
@@ -132,8 +168,22 @@ def start_service(install: Path, python: Path, version: str, *, restoring: bool 
             env={**os.environ, "LOCAL_AI_CONFIG": str(config)})
         with closing(HubClient(config_path=str(probe_config), auto_start=False)) as client:
             ready = client.get("/ready", timeout=5, requires_heavy_work=False)
-        if ready.get("ready") is not True or ready.get("version") != version:
-            raise RuntimeError(f"service did not report readiness at version {version}: {ready}")
+        identity_matches = ready.get("install_id") == expected_id
+        if not restoring:
+            identity_matches = (identity_matches and ready.get("runtime_source_sha256") == expected_source
+                                and package_source_fingerprint(install / "src" / "local_ai_hub") == expected_source)
+        # Older rollback targets may predate the readiness identity field.
+        # Accept only an independently verified managed listener for that case.
+        if restoring and "install_id" not in ready and ready.get("ready") is True and ready.get("version") == version:
+            identity_matches = _restored_listener_owned(install, active_config)
+        elif restoring and not ready.get("runtime_source_sha256"):
+            identity_matches = identity_matches and _restored_listener_owned(install, active_config)
+        elif restoring:
+            from local_ai_hub.runtime_source_identity import package_source_fingerprint
+            identity_matches = (identity_matches and ready.get("runtime_source_sha256") ==
+                                package_source_fingerprint(install / "src" / "local_ai_hub"))
+        if ready.get("ready") is not True or ready.get("version") != version or not identity_matches:
+            raise RuntimeError(f"service did not report readiness for the selected installation at version {version}")
 
 
 def install_candidate(source: Path, install: Path, state: Path, wheel: Path, version: str, previous: str,
@@ -201,6 +251,7 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
 
     # Validate before creating a recovery transaction or doing runtime work.
     verify_generated_assets()
+    previous_identity = read_install_identity(install)
     backup_enabled = bool(load_config(config_source, probe_hardware=False).get("setup", {}).get("backup_existing_configs", True))
     venv = install / ".venv"
     previous_venv = recovery / ".venv"
@@ -216,6 +267,10 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
     migration: dict = {}
     migration_error: StateMigrationError | None = None
     projection_migration_attempted = False
+    state_owner_transfer = None
+    state_owner_snapshot = None
+    state_ownership_validated = False
+    state_ownership_rollback_confirmed = False
     embedding_reset_backup: str | None = None
     failed_state: Path | None = None
     recovery.mkdir()
@@ -250,7 +305,8 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
 
     def activate() -> tuple[bool, str]:
         nonlocal migration, migration_error, start_attempted, embedding_reset_backup, python
-        nonlocal projection_migration_attempted
+        nonlocal projection_migration_attempted, state_owner_transfer
+        nonlocal state_owner_snapshot, state_ownership_validated
         if configured_state(install) != state:
             raise ValueError("release defaults change the configured state path")
         os.replace(venv, previous_venv)
@@ -265,47 +321,79 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         git_marker = install / ".git"
         has_project = project_manifest.is_file() or git_marker.exists() or git_marker.is_symlink()
 
-        def migrate_project(staged_state: Path) -> None:
-            nonlocal project_migration
-            from tools.agent_state_migration import migrate_project_state_on_update
+        # Stop was verified by before_commit. Keep the supervisor's state lease
+        # across migrations and any one-time ownership cutover, then release it
+        # before start_service so the candidate can acquire the same guard.
+        with state_directory_lease(state) as lease:
+            if configured_state(install) != state:
+                raise ValueError("configured state target changed before migration")
+            new_identity = read_install_identity(install)
+            if new_identity != previous_identity:
+                raise InstallIdentityError("candidate changed the installation identity")
+            prior_owner = read_state_owner_identity(state)
+            if prior_owner is not None and prior_owner != previous_identity:
+                raise InstallIdentityError("state is owned by a different installation")
+            state_owner_snapshot = prior_owner
+            state_ownership_validated = True
 
-            project_migration = migrate_project_state_on_update(staged_state, install, allow_partial=True)
-        try:
-            migration = run_state_migrations(
-                state, create_backup=backup_enabled, backup_current=backup_enabled,
-                before_migrate=migrate_project if has_project else None,
-            )
-            if project_migration is not None:
-                migration["project_state_migration"] = project_migration
-            from tools.agent_state_migration import migrate_project_projection_ownership_on_update
+            def migrate_project(staged_state: Path) -> None:
+                nonlocal project_migration
+                from tools.agent_state_migration import migrate_project_state_on_update
 
-            # This cutover also applies when the numbered schema is current.
-            # Runtime no longer reads the retired ownership sidecar.
-            projection_migration_attempted = True
-            migration["project_projection_ownership_migration"] = (
-                migrate_project_projection_ownership_on_update(state)
-            )
-        except StateMigrationError as exc:
-            migration_error = exc
-            migration["backups"] = [str(exc.backup_path)]
-            raise
-        if _release_crosses_embedding_reset_boundary(previous, version):
+                project_migration = migrate_project_state_on_update(staged_state, install, allow_partial=True)
             try:
-                active_config = load_config(install / "config.toml", probe_hardware=False)
-                fingerprint = rag_index_fingerprint(active_config)
-                migration["embedding_reset"] = "unconfirmed"
-                reset = apply_embedding_reset(
-                    state, index_fingerprint=fingerprint,
-                    create_backup=backup_enabled,
+                migration = run_state_migrations(
+                    state, create_backup=True, backup_current=True,
+                    before_migrate=migrate_project if has_project else None,
+                    lease=lease,
                 )
-                embedding_reset_backup = reset.get("backup")
-                migration["embedding_reset"] = reset["status"]
-                migration["embedding_reset_backup"] = embedding_reset_backup
-            except EmbeddingResetMigrationError as exc:
-                embedding_reset_backup = str(exc.backup_path)
-                migration["embedding_reset"] = "failed"
-                migration["embedding_reset_backup"] = embedding_reset_backup
+                if project_migration is not None:
+                    migration["project_state_migration"] = project_migration
+                from tools.agent_state_migration import migrate_project_projection_ownership_on_update
+
+                # This cutover also applies when the numbered schema is current.
+                # Runtime no longer reads the retired ownership sidecar.
+                projection_migration_attempted = True
+                migration["project_projection_ownership_migration"] = (
+                    migrate_project_projection_ownership_on_update(state)
+                )
+            except StateMigrationError as exc:
+                migration_error = exc
+                migration["backups"] = [str(exc.backup_path)]
                 raise
+            if _release_crosses_embedding_reset_boundary(previous, version):
+                try:
+                    active_config = load_config(install / "config.toml", probe_hardware=False)
+                    fingerprint = rag_index_fingerprint(active_config)
+                    migration["embedding_reset"] = "unconfirmed"
+                    reset = apply_embedding_reset(
+                        state, index_fingerprint=fingerprint,
+                        create_backup=True,
+                    )
+                    embedding_reset_backup = reset.get("backup")
+                    migration["embedding_reset"] = reset["status"]
+                    migration["embedding_reset_backup"] = embedding_reset_backup
+                except EmbeddingResetMigrationError as exc:
+                    embedding_reset_backup = str(exc.backup_path)
+                    migration["embedding_reset"] = "failed"
+                    migration["embedding_reset_backup"] = embedding_reset_backup
+                    raise
+
+            if prior_owner is None:
+                # run_state_migrations has already created and verified the
+                # rollback image while the lease was held. Never transfer an
+                # unclaimed, populated state without that image.
+                backups = migration.get("backups")
+                if not isinstance(backups, list) or not backups:
+                    raise InstallIdentityError(
+                        "legacy state-owner migration did not produce a verified state backup"
+                    )
+                state_owner_transfer = transfer_state_owner(
+                    lease,
+                    expected_owner=None,
+                    new_owner=new_identity,
+                    legacy_adoption_owner=previous_identity,
+                )
         if resume_service:
             start_attempted = True
             start_service(install, python, version)
@@ -314,7 +402,8 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
         return True, "runtime and state verified"
 
     def restore() -> tuple[bool, str]:
-        nonlocal rollback_blocked, failed_state
+        nonlocal rollback_blocked, failed_state, state_owner_transfer
+        nonlocal state_ownership_rollback_confirmed
         rollback_blocked = True
         if start_attempted:
             stopped, detail = stop()
@@ -325,19 +414,40 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
                 "previous state restoration was not confirmed; keep the payload/runtime recovery copies "
                 f"and verified state backup at {migration_error.backup_path}"
             )
-        if embedding_reset_backup and (
-            start_attempted or migration.get("embedding_reset") in {"migrated", "failed"}
-        ):
-            restore_embedding_reset_backup(state, Path(embedding_reset_backup))
+        restore_embedding = bool(
+            embedding_reset_backup
+            and (start_attempted or migration.get("embedding_reset") in {"migrated", "failed"})
+        )
         backups = migration.get("backups", [])
         if (
             not backups and not embedding_reset_backup
             and migration.get("embedding_reset") in {"unconfirmed", "migrated"}
         ):
             return False, "previous vector state cannot be verified after an embedding reset without a rollback backup"
-        if backups and (start_attempted or projection_migration_attempted or migration.get("status") == "migrated"):
-            failed_state = restore_state_backup(state, Path(backups[0]))
-        if read_state_version(state) != previous_state_version:
+        restore_state = bool(
+            backups and (start_attempted or projection_migration_attempted or migration.get("status") == "migrated")
+        )
+        if (
+            state_owner_transfer is not None or restore_embedding or restore_state
+            or state_ownership_validated
+        ):
+            with state_directory_lease(state) as lease:
+                # The verified state backup predates the one-time owner marker;
+                # restore marker bytes first so the backup stays byte-exact.
+                if state_owner_transfer is not None:
+                    restore_state_owner(lease, state_owner_transfer)
+                    state_owner_transfer = None
+                if restore_embedding:
+                    restore_embedding_reset_backup(state, Path(embedding_reset_backup))
+                if restore_state:
+                    failed_state = restore_state_backup(state, Path(backups[0]), lease=lease)
+                if state_ownership_validated:
+                    if read_state_owner_identity(state) != state_owner_snapshot:
+                        return False, "previous state owner could not be verified after rollback"
+                    state_ownership_rollback_confirmed = True
+                if read_state_version(state) != previous_state_version:
+                    return False, "previous state version could not be verified"
+        elif read_state_version(state) != previous_state_version:
             return False, "previous state version could not be verified"
         if previous_venv.exists():
             if venv.exists():
@@ -378,6 +488,12 @@ def _activate_prepared(source: Path, install: Path, state: Path, wheel: Path, wh
                 raise RuntimeError("payload rollback could not be confirmed")
             if read_state_version(state) != previous_state_version:
                 raise RuntimeError("prior state version could not be confirmed")
+            if (resume_service or not was_disabled) and not (
+                state_ownership_validated and state_ownership_rollback_confirmed
+            ):
+                raise RuntimeError(
+                    "previous service remains disabled until state ownership and rollback are verified"
+                )
             if resume_service:
                 start_service(install, python, previous, restoring=True)
                 result["message"] += ". Previous service is ready."

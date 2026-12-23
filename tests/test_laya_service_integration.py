@@ -10,6 +10,28 @@ from local_ai_hub.app import LocalAIApp
 from local_ai_hub.services import LocalAIServices
 
 
+def test_disabled_laya_does_not_query_model_inventory():
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.laya_advisory_available = lambda: False
+    service.router = SimpleNamespace(model_for_role=lambda _: pytest.fail("unexpected routing"))
+    service.runtime = SimpleNamespace(model_digest=lambda _: pytest.fail("unexpected digest lookup"))
+    assert service._available_laya_model_route_options("reasoning") == frozenset()
+    service._hybrid_context = lambda *_a, **_kw: pytest.fail("unexpected context packing")
+    assert service._request_laya_model_route({"root": "."}, {}, "task", "context") is None
+
+
+def test_incomplete_laya_checkpoint_is_unavailable_without_loading():
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.config = {"laya": {"enabled": True, "runtime": {
+        "hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded", "hf_revision": "a" * 40,
+        "hf_sha256": {"model.safetensors": "b" * 64},
+    }}}
+    service.laya_decision_evaluator = lambda *_a, **_kw: pytest.fail("unexpected evaluation")
+    assert service.laya_advisory_available() is False
+    service.config["laya"]["runtime"]["hf_sha256"]["tokenizer/tokenizer.json"] = "c" * 64
+    assert service.laya_advisory_available() is True
+
+
 def test_app_context_exit_closes_laya_and_owned_background_resources(monkeypatch) -> None:
     app = LocalAIApp.__new__(LocalAIApp)
     app._shutdown = Event()
@@ -310,6 +332,7 @@ def test_laya_subagent_budget_baseline_defaults_to_single_agent_with_linked_evid
 
 def test_laya_model_route_availability_uses_request_role_and_requires_two_routes() -> None:
     service = LocalAIServices.__new__(LocalAIServices)
+    service.laya_advisory_available = lambda: True
     route_models = {
         "fast_code": "fast-model",
         "heavy_code": "smart-model",
@@ -319,7 +342,7 @@ def test_laya_model_route_availability_uses_request_role_and_requires_two_routes
     service.router = SimpleNamespace(model_for_role=lambda role: route_models[role])
     installed_models = {"fast-model", "reasoning-model"}
     service.runtime = SimpleNamespace(
-        model_digest=lambda model: "b" * 64 if model in installed_models else None
+        installed_models=lambda: list(installed_models)
     )
 
     assert service._available_laya_model_route_options("reasoning") == frozenset(
@@ -330,6 +353,7 @@ def test_laya_model_route_availability_uses_request_role_and_requires_two_routes
 
 def test_laya_model_route_availability_uses_project_resolved_models() -> None:
     service = LocalAIServices.__new__(LocalAIServices)
+    service.laya_advisory_available = lambda: True
     route_models = {
         "fast_code": "base-fast",
         "heavy_code": "base-heavy",
@@ -354,7 +378,7 @@ def test_laya_model_route_availability_uses_project_resolved_models() -> None:
     service.model_policy = _ModelPolicy()
     installed_models = {"project-fast", "project-reasoning"}
     service.runtime = SimpleNamespace(
-        model_digest=lambda model: "c" * 64 if model in installed_models else None
+        installed_models=lambda: list(installed_models)
     )
 
     assert service._available_laya_model_route_options(
@@ -370,6 +394,7 @@ def test_laya_model_route_availability_uses_project_resolved_models() -> None:
 
 def test_laya_model_route_availability_fails_closed_when_runtime_offline() -> None:
     service = LocalAIServices.__new__(LocalAIServices)
+    service.laya_advisory_available = lambda: True
     route_models = {
         "fast_code": "fast-model",
         "heavy_code": "heavy-model",
@@ -380,15 +405,16 @@ def test_laya_model_route_availability_fails_closed_when_runtime_offline() -> No
     digest_calls: list[str] = []
     service.runtime = SimpleNamespace(
         is_online=lambda: False,
-        model_digest=lambda model: digest_calls.append(model) or "d" * 64,
+        installed_models=lambda: digest_calls.append("inventory") or [],
     )
 
     assert service._available_laya_model_route_options("reasoning") == frozenset()
     assert digest_calls == []
 
 
-def test_laya_model_route_availability_caches_verified_digests() -> None:
+def test_laya_model_route_availability_uses_inventory_without_digest() -> None:
     service = LocalAIServices.__new__(LocalAIServices)
+    service.laya_advisory_available = lambda: True
     route_models = {
         "fast_code": "fast-model",
         "heavy_code": "heavy-model",
@@ -397,25 +423,20 @@ def test_laya_model_route_availability_caches_verified_digests() -> None:
     }
     service.router = SimpleNamespace(model_for_role=lambda role: route_models[role])
     digest_calls: list[str] = []
-    installed = {"fast-model": "a" * 64, "heavy-model": "b" * 64}
+    installed = ["fast-model", "heavy-model"]
 
-    def mock_digest(model: str) -> str | None:
-        digest_calls.append(model)
-        return installed.get(model)
+    def inventory() -> list[str]:
+        digest_calls.append("inventory")
+        return installed
 
-    service.runtime = SimpleNamespace(is_online=lambda: True, model_digest=mock_digest)
+    service.runtime = SimpleNamespace(is_online=lambda: True, installed_models=inventory)
 
     first = service._available_laya_model_route_options("reasoning")
     assert first == frozenset({"fast", "smart"})
-    assert digest_calls == ["fast-model", "heavy-model", "general-model"]
+    assert digest_calls == ["inventory"]
 
-    # Second call should reuse the cache without re-querying model_digest
+    # The runtime owns inventory caching.
     digest_calls.clear()
     second = service._available_laya_model_route_options("reasoning")
     assert second == frozenset({"fast", "smart"})
-    assert digest_calls == []
-
-    # use_cache=False bypasses the cache
-    third = service._available_laya_model_route_options("reasoning", use_cache=False)
-    assert third == frozenset({"fast", "smart"})
-    assert digest_calls == ["fast-model", "heavy-model", "general-model"]
+    assert digest_calls == ["inventory"]

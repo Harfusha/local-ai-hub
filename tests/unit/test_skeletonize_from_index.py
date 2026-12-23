@@ -30,6 +30,7 @@ def _index(tmp_path):
     index._lock = threading.RLock()
     index._connect = connect
     index._project_config_context = lambda root: (None, None)
+    index._evicted_root_request_callback = None
     return index, file
 
 
@@ -55,6 +56,24 @@ def test_stale_index_is_reported_without_hidden_source_fallback(tmp_path):
     result = index.indexed_skeleton(str(tmp_path), 'source.py')
     assert result['success'] is False
     assert result['stale'] is True
+
+
+def test_indexed_skeleton_preserves_unknown_eviction_coverage(tmp_path):
+    index, _ = _index(tmp_path)
+
+    def unavailable(_root):
+        raise OSError("temporary state lookup failure")
+
+    index.set_evicted_root_request_callback(unavailable)
+    result = index.indexed_skeleton(str(tmp_path), 'source.py')
+
+    assert result['success'] is True
+    assert result['coverage'] == {
+        "complete": False,
+        "scope": "persisted_index",
+        "reason": "eviction_status_unavailable",
+        "reindex_queued": False,
+    }
 
 
 def test_indexed_skeleton_rejects_path_outside_root(tmp_path):

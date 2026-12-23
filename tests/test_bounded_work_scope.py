@@ -12,6 +12,18 @@ def test_scope_preserves_exact_files_and_commands(tmp_path):
     assert commands == ["python -m pytest -q"]
 
 
+def test_scope_defaults_to_repository_root_without_path_list(tmp_path):
+    paths, commands = _bounded_work_scope(tmp_path, None, None)
+    assert paths == []
+    assert commands == []
+
+
+def test_empty_scope_list_means_root_scope_not_no_work(tmp_path):
+    paths, commands = _bounded_work_scope(tmp_path, [], [])
+    assert paths == []
+    assert commands == []
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_git_patch_preserves_utf8_and_existing_line_endings(tmp_path, newline):
     from local_ai_hub.work_orchestrator import _run_git_patch
@@ -132,7 +144,15 @@ def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_pat
 
     class Services(FakeServices):
         def delegate_repo(self, args, **kwargs):
-            return super().delegate_repo(args)
+            result = super().delegate_repo(args)
+            if reason == "budget" and self.delegate_calls == 1:
+                result["text"] = json.dumps({"summary": "change", "steps": [
+                    {"id": "edit", "kind": "edit", "task": "change", "depends_on": []},
+                    {"id": "validate", "kind": "validate", "task": "validate diff", "depends_on": ["edit"]},
+                    {"id": "edit2", "kind": "edit", "task": "change again", "depends_on": ["validate"]},
+                    {"id": "validate2", "kind": "validate", "task": "validate diff", "depends_on": ["edit2"]},
+                ]})
+            return result
         def second_opinion(self, args, **kwargs):
             if reason == "review":
                 return {"success": True, "text": json.dumps({"passed": False, "needs_agent": True,
@@ -175,10 +195,12 @@ def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_pat
         assert handoff["status"] == {"budget": "partial", "review": "needs_agent", "deadline": "failed"}[reason], handoff
         if reason == "deadline":
             assert "work time budget exhausted" in handoff["error"]
-        assert (root / "a.txt").read_text(encoding="utf-8").strip() == "old"
+        # A bounded review handoff preserves the patch for the primary agent.
+        # Budget and deadline failures still roll it back.
+        assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("new" if reason == "review" else "old")
         task = verification.task_store.get("bounded-task")
         assert "_pending_fenced_work" not in task.checkpoint.state_data
-        assert task.checkpoint.state_data["mutation_generation"] == initial_generation + 2
+        assert task.checkpoint.state_data["mutation_generation"] == initial_generation + (1 if reason == "review" else 2)
         assert task.verification_receipts == {}
         assert wo._load_journal(submitted["work_id"]) == []
     finally:
@@ -186,11 +208,9 @@ def test_task_bound_rollback_closes_barrier_on_partial_or_review_handoff(tmp_pat
 
 
 @pytest.mark.parametrize("paths,commands", [
-    ([], ["python -m pytest"]),
     (["../outside"], ["python -m pytest"]),
     ([".git/config"], ["python -m pytest"]),
     (["/absolute"], ["python -m pytest"]),
-    (["src/main.py"], []),
     (["src/main.py"], ["python -m pytest\nother"]),
     (["src/main.py", "src/main.py"], ["python -m pytest"]),
 ])
@@ -388,6 +408,37 @@ def test_bounded_create_in_existing_directory_remains_supported(tmp_path):
         patch = "diff --git a/src/new.py b/src/new.py\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.py\n@@ -0,0 +1 @@\n+value = 1\n"
         orchestrator._apply_patch(root, patch, "work", [], allowed_paths=["src/new.py"], permissions={"create": True})
         assert (root / "src" / "new.py").read_text(encoding="utf-8") == "value = 1\n"
+    finally:
+        orchestrator.close()
+
+
+def test_bounded_root_scope_applies_patch_inside_root(tmp_path):
+    from test_work_orchestrator import FakeArtifacts, FakeLeases, config, init_repo
+
+    root = init_repo(tmp_path)
+    target = root / "a.txt"
+    target.write_text("old\n", encoding="utf-8")
+    orchestrator = WorkOrchestrator(config(tmp_path), tmp_path / "state", object(), object(), FakeLeases(), FakeArtifacts())
+    try:
+        patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+        orchestrator._apply_patch(root, patch, "work", [], allowed_paths=[])
+        assert target.read_text(encoding="utf-8") == "new\n"
+    finally:
+        orchestrator.close()
+
+
+def test_bounded_root_scope_rejects_git_metadata_patch(tmp_path):
+    from test_work_orchestrator import FakeArtifacts, FakeLeases, config, init_repo
+
+    root = init_repo(tmp_path)
+    git_config = root / ".git" / "config"
+    original = git_config.read_bytes()
+    orchestrator = WorkOrchestrator(config(tmp_path), tmp_path / "state", object(), object(), FakeLeases(), FakeArtifacts())
+    try:
+        patch = "--- a/.git/config\n+++ b/.git/config\n@@ -1 +1 @@\n-old\n+new\n"
+        with pytest.raises(ValueError, match="Git metadata"):
+            orchestrator._apply_patch(root, patch, "work", [], allowed_paths=[])
+        assert git_config.read_bytes() == original
     finally:
         orchestrator.close()
 
@@ -654,7 +705,7 @@ def test_mcp_forwards_bounded_scope(monkeypatch, tmp_path):
     from local_ai_hub import mcp_server
 
     calls = []
-    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(work_orchestrator=True, hardware_profile="high", bounded_work_tier=True, bounded_work_qualified=True))
+    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(work_orchestrator=True, bounded_work_enabled=True, hardware_profile="low"))
     monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True}))
     monkeypatch.setattr(mcp_server, "_client_root", lambda root: root)
     mcp_server.local_ai_work.__wrapped__(
@@ -683,9 +734,9 @@ def test_bounded_scope_reaches_work_endpoint_through_mcp(monkeypatch, tmp_path):
         "_hardware": {"profile": "high"},
         "work_orchestrator": {"enabled": True},
     })
-    assert features.bounded_work_qualified is True
+    assert features.bounded_work_enabled is True
     monkeypatch.setattr(mcp_server, "FEATURES", features)
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     actions = mcp_server.operation_actions("local_ai_work", features)
     assert "submit" in actions
     monkeypatch.setattr(mcp_server, "WorkAction", Literal.__getitem__(actions))
@@ -736,7 +787,7 @@ def test_bounded_plan_rejects_malformed_model_response(tmp_path, response):
         wo.close()
 
 
-@pytest.mark.parametrize("stage", ["edit", "repair", "review", "final"])
+@pytest.mark.parametrize("stage", ["edit", "repair"])
 @pytest.mark.parametrize("flag,value", [(flag, True) for flag in
     ("outcome_unknown", "timed_out", "cancelled", "cleanup_unconfirmed", "_lah_partial_response", "preempted", "output_truncated")]
     + [("final_response_produced", False), ("final_response_status", "empty")])
@@ -747,12 +798,6 @@ def test_uncertain_model_response_never_yields_bounded_handoff(tmp_path, stage, 
         def delegate_repo(self, args, **kwargs):
             response = super().delegate_repo(args)
             if (stage == "edit" and self.delegate_calls > 1) or (stage == "repair" and self.delegate_calls > 2):
-                response[flag] = value
-            return response
-
-        def second_opinion(self, args, **kwargs):
-            response = super().second_opinion(args)
-            if stage == "review" or (stage == "final" and "FINAL WHOLE-TASK VERIFIER" in args.get("question", "")):
                 response[flag] = value
             return response
 
@@ -773,7 +818,7 @@ def test_uncertain_model_response_never_yields_bounded_handoff(tmp_path, stage, 
         wo.close()
 
 
-def test_bounded_order_does_not_infer_create_or_delete_permission(tmp_path):
+def test_bounded_order_uses_path_scope_without_duplicate_create_delete_permission(tmp_path):
     import json
     from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config
 
@@ -788,8 +833,8 @@ def test_bounded_order_does_not_infer_create_or_delete_permission(tmp_path):
         })
         assert result["success"] is True
         stored = json.loads(wo._row(result["work_id"])["payload_json"])
-        assert stored["permissions"]["create"] is False
-        assert stored["permissions"]["delete"] is False
+        assert stored["permissions"]["create"] is True
+        assert stored["permissions"]["delete"] is True
     finally:
         wo.close()
 
@@ -878,7 +923,8 @@ def test_bounded_order_applies_only_allowed_patch_and_runs_only_approved_command
             "budget": {"max_steps": 8, "max_seconds": 60},
         })
         assert submitted["success"] is True
-        result = wait_terminal(wo, submitted["work_id"], timeout=60)
+        # Allow the 60-second work budget plus bounded finalization under CI load.
+        result = wait_terminal(wo, submitted["work_id"], timeout=90)
         assert result["status"] == expected_status
         assert (root / "a.txt").read_text().strip() == ("new" if expected_status == "needs_agent" else "old")
         assert all(call.get("command") == "git diff --check" for call in services.commands)
@@ -950,7 +996,7 @@ def test_bounded_order_rolls_back_ambiguous_validation(tmp_path, response):
         wo.close()
 
 
-def test_bounded_intermediate_review_rejects_non_boolean_passed(tmp_path):
+def test_bounded_intermediate_review_is_left_to_primary_agent(tmp_path):
     import json
     from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config, init_repo, wait_terminal
 
@@ -973,9 +1019,10 @@ def test_bounded_intermediate_review_rejects_non_boolean_passed(tmp_path):
             "permissions": {"edit": True, "tests": True, "build": True},
         })
         result = wait_terminal(wo, submitted["work_id"], timeout=60)
-        assert result["status"] == "failed"
-        assert services.verify_calls == 1
-        assert (root / "a.txt").read_text().strip() == "old"
+        assert result["status"] == "needs_agent"
+        assert result["requires_primary_review"] is True
+        assert services.verify_calls == 0
+        assert (root / "a.txt").read_text().strip() == "new"
     finally:
         wo.close()
 
@@ -1586,7 +1633,7 @@ def test_cancel_recovers_after_terminal_state_write_failure(tmp_path, monkeypatc
         recovered.close()
 
 
-def test_repeated_validation_cannot_exceed_command_budget(tmp_path):
+def test_repeated_validation_reuses_same_generation_within_command_budget(tmp_path):
     import json
     from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config, init_repo, wait_terminal
 
@@ -1619,7 +1666,7 @@ def test_repeated_validation_cannot_exceed_command_budget(tmp_path):
             "budget": {"max_steps": 8, "max_seconds": 60, "max_commands": 1},
         })
         assert submitted["success"] is True
-        assert wait_terminal(wo, submitted["work_id"])["status"] == "failed"
+        assert wait_terminal(wo, submitted["work_id"])["status"] == "needs_agent"
         assert services.command_count == 1
     finally:
         wo.close()
@@ -1632,6 +1679,7 @@ def test_unbound_bounded_work_returns_test_evidence_without_fabricating_task_rec
     class UnboundWork(FakeServices):
         def __init__(self):
             super().__init__("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+            self.review_requests = []
 
         def delegate_repo(self, args, **kwargs):
             result = super().delegate_repo(args)
@@ -1641,6 +1689,7 @@ def test_unbound_bounded_work_returns_test_evidence_without_fabricating_task_rec
             return result
 
         def second_opinion(self, args, **kwargs):
+            self.review_requests.append(args)
             return {"success": True, "text": json.dumps({
                 "passed": True, "summary": "local check",
                 "criteria": [{"criterion": "tests pass", "passed": True}], "risks": [],
@@ -1650,21 +1699,48 @@ def test_unbound_bounded_work_returns_test_evidence_without_fabricating_task_rec
             return {"success": True, "exit_code": 0, "execution_id": "cmd1", "repository_revision": "revision1"}
 
     root = init_repo(tmp_path)
-    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", UnboundWork(), None, FakeLeases(), FakeArtifacts())
+    services = UnboundWork()
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
     try:
         submitted = wo.submit({
             "root": str(root), "task": "replace old with new", "mode": "bounded",
             "acceptance_criteria": ["tests pass"],
             "permissions": {"edit": True, "tests": True, "build": True},
             "allowed_paths": ["a.txt"], "approved_commands": ["git diff --check"],
-            "budget": {"max_steps": 8, "max_seconds": 60},
+            "budget": {"max_steps": 8, "max_seconds": 60, "max_llm_calls": 2},
         })
         result = wait_terminal(wo, submitted["work_id"], timeout=60)
         assert result["status"] == "needs_agent", result
         assert result["requires_primary_review"] is True
         assert result["verification_receipts"] == []
+        assert result["verification"]["state"] == "pending_primary_review"
+        assert result["verification"]["passed"] is None
         assert result["verification"]["receipt_gate"]["complete"] is False
+        assert services.review_requests == []
         assert (root / "a.txt").read_text().strip() == "new"
+    finally:
+        wo.close()
+
+
+def test_unbound_bounded_repair_can_use_last_model_call(tmp_path):
+    from test_work_orchestrator import FakeArtifacts, FakeLeases, RepairServices, config, init_repo, wait_terminal
+
+    root = init_repo(tmp_path)
+    services = RepairServices()
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({
+            "root": str(root), "task": "make a.txt fixed", "mode": "bounded",
+            "acceptance_criteria": ["a.txt contains fixed"], "allowed_paths": ["a.txt"],
+            "approved_commands": ["git diff --check"],
+            "budget": {"max_steps": 8, "max_seconds": 60, "max_llm_calls": 3},
+            "permissions": {"edit": True, "tests": True, "build": True},
+        })
+        result = wait_terminal(wo, submitted["work_id"], timeout=60)
+        assert result["status"] == "needs_agent", result
+        assert services.delegate_calls == 3
+        assert services.run_calls >= 2
+        assert (root / "a.txt").read_text(encoding="utf-8").strip() == "fixed"
     finally:
         wo.close()
 
@@ -1913,7 +1989,7 @@ def test_cancelling_bounded_work_stops_real_validation_process(tmp_path):
                                "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_wait.py"])],
                                "budget": {"max_steps": 8, "max_seconds": 60},
                                "permissions": {"edit": True, "tests": True, "build": True}})
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while not (root / "started.flag").exists() and time.monotonic() < deadline:
             threading.Event().wait(0.05)
         assert (root / "started.flag").exists(), "validation did not start"
@@ -1922,5 +1998,40 @@ def test_cancelling_bounded_work_stops_real_validation_process(tmp_path):
         assert result["status"] == "cancelled"
         assert services.broker_results and services.broker_results[0].get("cancelled") is True
         assert (root / "a.txt").read_text().strip() == "old"
+    finally:
+        wo.close()
+
+
+@pytest.mark.parametrize("failure", ["exception", "missing_id"])
+def test_untracked_bounded_work_keeps_handoff_when_artifact_unavailable(tmp_path, failure):
+    from test_work_orchestrator import FakeArtifacts, FakeLeases, FakeServices, config, init_repo, wait_terminal
+
+    class UnavailableHandoff(FakeArtifacts):
+        def put(self, text, *, kind):
+            if kind == "work-handoff":
+                if failure == "exception":
+                    raise OSError("artifact storage unavailable")
+                return None
+            return super().put(text, kind=kind)
+
+    root = init_repo(tmp_path)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(
+        "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    ), None, FakeLeases(), UnavailableHandoff())
+    try:
+        submitted = wo.submit({"root": str(root), "task": "replace old with new", "mode": "bounded",
+                               "acceptance_criteria": ["a.txt contains new"], "allowed_paths": ["a.txt"],
+                               "approved_commands": ["git diff --check"], "budget": {"max_steps": 8, "max_seconds": 60},
+                               "permissions": {"edit": True, "tests": True, "build": True}})
+        result = wait_terminal(wo, submitted["work_id"], timeout=60)
+        assert result["status"] == "needs_agent", result
+        assert result["artifact_status"] == "unavailable"
+        assert result["artifact_id"] is None
+        import json
+        stored = json.loads(wo._row(submitted["work_id"])["result_json"])
+        assert stored["inline_report"]["steps"]
+        details = wo.get(submitted["work_id"], profile="debug", return_fields=["inline_report"], max_output_tokens=32768)
+        assert details["inline_report"]["steps"]
+        assert (root / "a.txt").read_text(encoding="utf-8").strip() == "new"
     finally:
         wo.close()

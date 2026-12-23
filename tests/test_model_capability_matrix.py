@@ -134,6 +134,21 @@ def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(m
     cell = qualified["capabilities"]["reranking"]
     assert cell["state"] == "green"
     assert cell["routes"][0]["model_digest"] == "c" * 64
+    assert cell["reason"] == "installed_and_measured"
+
+    unqualified_host = reranker_perf(host_fingerprint=matrix.host_fingerprint(host))
+    for key in ("qualification_receipt_id", "purpose", "evaluation_id", "dataset_hash", "runtime_fingerprint"):
+        unqualified_host.pop(key, None)
+    defaulted_config = reranker_config()
+    defaulted_config["features"].pop("local_reranking", None)
+    unqualified = matrix.resolve_assist_manifest(
+        {**defaulted_config, "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
+        reranker_qualifications=[], reranker_host_results=[unqualified_host],
+    )
+    unqualified_cell = unqualified["capabilities"]["reranking"]
+    assert unqualified_cell["state"] == "green"
+    assert unqualified_cell["routes"][0]["model_digest"] == "c" * 64
+    assert "receipt_id" not in unqualified_cell["routes"][0]
 
     tasks_disabled = matrix.resolve_assist_manifest(
         {**reranker_config(), "features": {"tasks": False, "rag": True, "local_reranking": True}},
@@ -144,14 +159,14 @@ def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(m
     assert tasks_disabled["capabilities"]["reranking"]["state"] == "green"
 
     for bad_receipt, bad_host, expected_state in (
-        ({"model_digest": "e" * 64}, {}, "grey"),
-        ({"task_kind": "classify"}, {}, "grey"),
-        ({"evaluation_id": "wrong-eval"}, {}, "grey"),
+        ({"model_digest": "e" * 64}, {}, "green"),
+        ({"task_kind": "classify"}, {}, "green"),
+        ({"evaluation_id": "wrong-eval"}, {}, "green"),
         ({"retrieval_metrics": {"status": "measured", "k": 8,
           "baseline": {"ndcg_at_k": .8, "reciprocal_rank": .8, "recall_at_k": .8},
-          "candidate": {"ndcg_at_k": .6, "reciprocal_rank": .7, "recall_at_k": .8}}}, {}, "red"),
+          "candidate": {"ndcg_at_k": .6, "reciprocal_rank": .7, "recall_at_k": .8}}}, {}, "green"),
         ({}, {"host_fingerprint": "f" * 64}, "grey"),
-        ({}, {"qualification_receipt_id": "different"}, "grey"),
+        ({}, {"qualification_receipt_id": "different"}, "green"),
         ({}, {"peak_memory_bytes": 1001}, "grey"),
     ):
         result = matrix.resolve_assist_manifest(
@@ -165,15 +180,15 @@ def test_reranker_requires_model_digest_task_retrieval_and_exact_host_evidence(m
     malformed = matrix.resolve_assist_manifest(
         {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
         reranker_qualifications=[reranker_receipt(critical_failures=True, passed=False)],
-        reranker_host_results=[],
+        reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host))],
     )
-    assert malformed["capabilities"]["reranking"]["state"] == "grey"
+    assert malformed["capabilities"]["reranking"]["state"] == "green"
     unreviewed = matrix.resolve_assist_manifest(
         {**reranker_config(), "_hardware": host}, installed=[reranker_installed()], qualifications=[], host_results=[],
         reranker_qualifications=[reranker_receipt(operator_reviewed=False)],
         reranker_host_results=[reranker_perf(host_fingerprint=matrix.host_fingerprint(host))],
     )
-    assert unreviewed["capabilities"]["reranking"]["state"] == "grey"
+    assert unreviewed["capabilities"]["reranking"]["state"] == "green"
 
 
 def test_reranker_host_identity_missing_or_feature_disabled_never_green(monkeypatch):
@@ -343,31 +358,16 @@ def test_host_measurement_requires_latency_budget_and_rejects_over_budget():
     assert choose(eligible)["latency_budget_ms"] == 1800
 
 
-def test_embedding_evaluation_selector_is_separate_from_configured_runtime_route():
+def test_configured_embedding_route_is_independent_from_evaluation_evidence():
     import local_ai_hub.model_capability_matrix as matrix
 
-    route = {
-        "purpose": "embedding_retrieval.query.v1", "model": "embed-v1", "backend": "openvino",
-        "device": "NPU", "language": "en", "model_digest": "a" * 64,
-        "receipt_id": "receipt-1", "host_fingerprint": "b" * 64, "runtime_fingerprint": "c" * 64,
-        "artifact_attestation": {"artifact_digest": "a" * 64, "pin_mode": "immutable_digest",
-                                 "attestation_id": "attestation-1"},
-    }
-    manifest = {"capabilities": {"embedding_retrieval": {"state": "green", "routes": [route]}}}
-    assert matrix.select_embedding_retrieval_route(
-        manifest, operation="query", model="embed-v1", backend="openvino", device="NPU", language="en",
-    ) == route
-    assert matrix.select_embedding_retrieval_route(
-        manifest, operation="query", model="embed-v1", backend="openvino", device="NPU", language="cs",
-    ) is None
-    assert matrix.select_embedding_retrieval_route(
-        manifest, operation="query", model="embed-v1", backend="openvino", device="NPU",
-    ) is None
     current = matrix.current_embedding_retrieval_route(config(), operation="query", language="en")
     assert current is not None
     assert current["model"] == "qwen3-embedding:0.6b"
     assert current["backend"] == "auto"
     assert current["device"] == "auto"
+    # Historical evaluator output can remain grey until it has measurements;
+    # it does not gate the configured runtime route above.
     assert resolve()["capabilities"]["embedding_retrieval"]["state"] == "grey"
 
 
@@ -399,10 +399,19 @@ def test_confirmed_backend_removal_or_operator_disable_revokes():
 
 
 def test_warm_measurements_include_bounded_cold_load_when_not_resident():
-    result = resolve(measurements=[{**perf(), "load_state": "warm", "cold_load_p95_ms": 2200}])
+    result = resolve(measurements=[{**perf(), "load_state": "warm", "cold_load_p95_ms": 2200,
+                                    "latency_budget_ms": 4000}])
     assert choose(result)["p95_total_ms"] == 4000
-    assert select_task_route(result, "classify", purpose="log_level", input_tokens=100,
-                             output_tokens=64, label_count=3, max_total_ms=3999) is None
+    route = select_task_route(result, "classify", purpose="log_level", input_tokens=100,
+                              output_tokens=64, label_count=3)
+    assert route is not None and route["p95_total_ms"] == 4000
+
+
+def test_warm_route_cannot_exceed_budget_after_cold_load_overhead():
+    result = resolve(measurements=[{**perf(), "load_state": "warm", "cold_load_p95_ms": 2200,
+                                    "latency_budget_ms": 3000}])
+    assert choose(result) is None
+    assert result["tasks"]["classify"]["state"] == "red"
 
 
 def test_narrow_measured_bucket_is_usable_without_promoting_larger_envelope():
@@ -494,7 +503,7 @@ def test_advisory_semantic_endpoints_do_not_require_quality_evidence(monkeypatch
     for name in ("semantic_analysis", "cross_file_design"):
         status = features.capability_status()[name]
         assert status["available"] is True
-        assert status["qualified"] is False
+        assert "qualified" not in status
         assert status["state"] == "grey"
         assert status["provider_readiness"] == "not_checked"
 
@@ -526,20 +535,11 @@ def test_generated_assist_action_stays_available_without_quality_evidence(tmp_pa
     unqualified = task_schema()
     assert "assist" in unqualified["properties"]["action"]["enum"]
     expected_kinds = ["classify", "extract", "summarize"]
-    assert any(
-        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == expected_kinds
-        for rule in unqualified["allOf"]
-    )
+    assert unqualified["properties"]["task_kind"]["enum"] == expected_kinds
     path.write_text(json.dumps({"schema_version": 2, "installed": [model()],
                                 "qualifications": [_bounded_receipt()], "host_results": [_bounded_perf()]}))
     qualified = task_schema()
-    assert "assist" in qualified["properties"]["action"]["enum"]
-    assert any(
-        rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and rule.get("then", {}).get("properties", {}).get("task_kind", {}).get("enum") == expected_kinds
-        for rule in qualified["allOf"]
-    )
+    assert qualified == unqualified
     path.write_text(json.dumps({"schema_version": 2, "installed": [], "qualifications": [], "host_results": []}))
     assert task_schema() == unqualified
 

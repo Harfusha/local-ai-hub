@@ -15,6 +15,7 @@ from local_ai_hub.agent_memory import MemoryStore
 from local_ai_hub import rag as rag_module
 from local_ai_hub import rag_index
 from local_ai_hub import rag_maintenance
+from local_ai_hub import rag_storage
 from local_ai_hub.rag import RAGStore, _fragment_hash
 
 
@@ -168,7 +169,8 @@ def test_public_lexical_only_search_skips_embedding_backend(tmp_path):
 
     assert store.services.calls == []
     assert result["success"] is True
-    assert result["retrieval_mode"] == "lexical_fallback"
+    assert result["retrieval_mode"] == "lexical"
+    assert result["degraded"] is False
     assert result["lexical_backend"] == "fts5"
     assert "auth.py" in result["results"][0]["path"]
 
@@ -502,7 +504,7 @@ def test_semantic_backend_failure_preserves_chunker_stale_status(tmp_path, monke
         use_reranker=False, semantic_only=True,
     )
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["reindex_required"] is True
     assert result["degraded"] is True
     assert result["index_state"] == "stale"
@@ -513,6 +515,7 @@ def test_incremental_index_reports_full_rebuild_after_chunker_change(tmp_path, m
     root = tmp_path / "incremental-stale-chunker"
     root.mkdir()
     (root / "module.py").write_text("def indexed_value(): return 'stable source'\n", encoding="utf-8")
+    (root / "other.py").write_text("def other_value(): return 'other source'\n", encoding="utf-8")
     workspace = "incremental-stale-chunker"
     monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v1")
     monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v1")
@@ -520,11 +523,36 @@ def test_incremental_index_reports_full_rebuild_after_chunker_change(tmp_path, m
 
     monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v2")
     monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v2")
+    monkeypatch.setattr(rag_storage, "RAG_CHUNKER_VERSION", "v2")
     result = store.index_paths_step(str(root), workspace=workspace, paths=["module.py"])
 
     assert result["success"] is True
     assert result["reindex_required"] is True
     assert result["processed_paths"] == ["module.py"]
+    assert store.paths_needing_reindex(str(root), workspace=workspace) == ["other.py"]
+    completed = store.index_paths_step(str(root), workspace=workspace, paths=["other.py"])
+    assert completed["success"] is True
+    assert completed["reindex_required"] is False
+    assert store.paths_needing_reindex(str(root), workspace=workspace) == []
+
+
+def test_chunker_migration_finishes_when_last_stale_path_is_removed(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "removed-stale-path"
+    root.mkdir()
+    for name in ("first.py", "second.py"):
+        (root / name).write_text("def example(): return 1\n", encoding="utf-8")
+    workspace = "removed-stale-path"
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v1")
+    monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v1")
+    assert store.index(str(root), workspace=workspace)["success"]
+    monkeypatch.setattr(rag_index, "RAG_CHUNKER_VERSION", "v2")
+    monkeypatch.setattr(rag_maintenance, "RAG_CHUNKER_VERSION", "v2")
+    monkeypatch.setattr(rag_storage, "RAG_CHUNKER_VERSION", "v2")
+    assert store.index_paths_step(str(root), workspace=workspace, paths=["first.py"])["reindex_required"]
+    assert store.remove_paths(workspace=workspace, paths=["second.py"]) == 1
+    with closing(store._connect()) as con:
+        assert store._workspace_chunker_index_is_current(con, workspace)
 
 
 def test_index_paths_step_sets_embedding_space_before_nonempty_records(tmp_path):
@@ -577,8 +605,12 @@ def test_search_marks_heuristic_rerank_as_degraded_not_model_reranked(tmp_path):
     assert result["fallback"] == "heuristic_rerank"
 
 
-def test_search_uses_configured_cpu_reranker(tmp_path):
+@pytest.mark.parametrize("backend,configured_fallback,expected_fallback", [
+    ("torch", False, False), ("openvino", True, True), ("torch", True, False),
+])
+def test_search_uses_configured_cpu_reranker(tmp_path, backend, configured_fallback, expected_fallback):
     store = _store(tmp_path)
+    store.config["openvino"] = {"cpu_fallback": configured_fallback}
     root = tmp_path / "project"
     root.mkdir()
     (root / "installation.py").write_text(
@@ -603,6 +635,7 @@ def test_search_uses_configured_cpu_reranker(tmp_path):
             }
 
     store.reranker = _CpuReranker()
+    store.reranker.backend = backend
     result = store.search(
         "install Local AI Hub", use_reranker=True,
         workspace=store.workspace_id(str(root)),
@@ -610,7 +643,7 @@ def test_search_uses_configured_cpu_reranker(tmp_path):
     )
 
     assert calls
-    assert calls[0][2]["allow_cpu_fallback"] is False
+    assert calls[0][2]["allow_cpu_fallback"] is expected_fallback
     assert result["reranked"] is True
     assert result["degraded"] is False
     assert result.get("fallback") != "heuristic_rerank"
@@ -1027,7 +1060,7 @@ def test_public_search_fallback_never_writes_a_cache_entry(tmp_path, monkeypatch
 
     for _ in range(2):
         response = store.search("needle", workspace=workspace, use_reranker=False, semantic_only=semantic_only)
-        assert response["success"] is True and response["degraded"] is True
+        assert response["success"] is (not semantic_only) and response["degraded"] is True
         assert response["search_cache"]["hit"] is False
         if semantic_only:
             assert response["fallback"] == "embedding_backend" and response["results"] == []
@@ -1140,13 +1173,15 @@ def test_unpaired_generation_uses_legacy_manifest_revision(tmp_path, monkeypatch
     assert any("SELECT path,content_hash,mtime_ns,size FROM files" in sql for sql in statements)
 
 
-def test_search_retry_reports_the_revision_after_concurrent_publication(tmp_path, monkeypatch):
+@pytest.mark.parametrize("second", ["stable", "republish", "cancel", "uncertain", "first_rejected"])
+def test_search_retry_reports_the_revision_after_concurrent_publication(tmp_path, monkeypatch, second):
     root = tmp_path / "repo"
     root.mkdir()
     path = root / "needle.py"
     path.write_text("needle = 1\n", encoding="utf-8")
     store = _store(tmp_path)
     workspace = "concurrent-publication"
+    cancel = threading.Event()
     assert store.index(str(root), workspace=workspace)["success"]
     first = store.revision(workspace=workspace)
     writer = RAGStore(store.config, services=store.services)
@@ -1155,15 +1190,42 @@ def test_search_retry_reports_the_revision_after_concurrent_publication(tmp_path
     def search(*_args, **_kwargs):
         nonlocal calls
         calls += 1
-        if calls == 1:
-            path.write_text("needle = 200\n", encoding="utf-8")
+        if calls == 1 or second == "republish":
+            path.write_text(f"needle = {200 ** calls}\n", encoding="utf-8")
             assert writer.index_paths_step(str(root), workspace=workspace, paths=["needle.py"])["success"]
+            if second == "first_rejected":
+                return {"success": False, "terminal": True, "retryable": False,
+                        "results": [{"path": "stale.py"}], "fully_indexed": True,
+                        "status_code": 403, "error": "access denied"}
+        elif second == "cancel":
+            cancel.set()
+        elif second == "uncertain":
+            return {"success": False, "outcome_unknown": True, "results": [{"path": "partial.py"}],
+                    "fully_indexed": True, "error": "lost reply"}
         return {"success": True, "results": [{"path": f"call-{calls}.py"}]}
 
     monkeypatch.setattr(store, "_search_uncached", search)
-    response = store.search("needle", workspace=workspace, use_reranker=False)
+    response = store.search("needle", workspace=workspace, use_reranker=False, cancel_event=cancel)
 
+    if second == "first_rejected":
+        assert calls == 1
+        assert response["success"] is False and response["status_code"] == 403
+        assert response["results"] == [] and response.get("fully_indexed") is not True
+        assert response["error"] == "access denied" and response["retryable"] is False
+        return
     assert calls == 2
+    if second != "stable":
+        assert response["success"] is False and response["results"] == []
+        assert response.get("fully_indexed") is not True
+        if second == "republish":
+            assert response["error_code"] == "index_changed_during_search"
+            assert response["retryable"] is True and response["status_code"] == 409
+            assert response["index_revision"] == writer.revision(workspace=workspace)
+        elif second == "cancel":
+            assert response["cancelled"] is True
+        else:
+            assert response["outcome_unknown"] is True and response["error"] == "lost reply"
+        return
     assert response["results"] == [{"path": "call-2.py"}]
     assert response["index_revision"] == response["search_cache"]["revision"] != first
     assert response["index_revision"] == writer.revision(workspace=workspace)
@@ -1964,3 +2026,81 @@ def test_rag_index_paths_step_retries_publish_lock_without_reembedding(tmp_path,
     assert result["success"] is True
     assert state["begins"] == 2
     assert len(store.services.calls) == 1
+
+
+@pytest.mark.parametrize("flag,value", [("partial", True), ("complete", False), ("output_truncated", True)])
+def test_query_embedding_incomplete_uses_lexical_results_only(tmp_path, monkeypatch, flag, value):
+    store = _store(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "auth.py").write_text("def authenticate_jwt_token(): return True\n", encoding="utf-8")
+    workspace = store.workspace_id(str(root))
+    indexed = store.index_paths_step(str(root), workspace=workspace, paths=["auth.py"],
+                                     document_languages={"auth.py": "en"})
+    assert indexed["success"] is True
+    original = store.services.embed
+    calls = []
+
+    def incomplete(texts, **kwargs):
+        calls.append(True)
+        return {**original(texts, **kwargs), flag: value}
+
+    monkeypatch.setattr(store.services, "embed", incomplete)
+    result = store.search("authenticate_jwt_token", workspace=workspace, language="en", semantic_only=True)
+    assert result["degraded"] is True
+    assert result["results"] == []
+    assert result["reason"] == "document_embedding_incomplete"
+    result = store.search("authenticate_jwt_token", workspace=workspace, language="en")
+    assert result["degraded"] is True
+    assert result["results"]
+    assert len(calls) == 2
+
+
+def test_ingested_document_does_not_publish_incomplete_vectors(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    original = store.services.embed
+    calls = []
+
+    def incomplete(texts, **kwargs):
+        calls.append(True)
+        return {**original(texts, **kwargs), "partial": True}
+
+    monkeypatch.setattr(store.services, "embed", incomplete)
+    workspace = store.workspace_id(str(root))
+    result = store.ingest_document(root=str(root), workspace=workspace,
+                                   content="A unique reference about forest growth.",
+                                   title="Forest", metadata={"language": "en"})
+    assert calls == [True]
+    assert result["embedded"] is False
+    assert result["embedded_chunks"] == 0
+    assert result["degraded"] is True
+    assert result["embedding_failure_kind"] is not None
+
+
+def test_semantic_search_does_not_claim_complete_index_with_uncertain_path(tmp_path):
+    store = _store(tmp_path)
+    root = tmp_path / "uncertain-source-search"
+    root.mkdir()
+    (root / "module.py").write_text("def indexed_value(): return 'stable source'\n", encoding="utf-8")
+    indexed = store.index(str(root))
+    assert indexed["success"] is True
+    workspace = indexed["workspace"]
+
+    with closing(store._connect()) as con:
+        store._update_workspace_read_uncertainty(
+            con, workspace, uncertain_paths={"unreadable.py"}, bump_generation=False,
+        )
+        con.commit()
+
+    result = store.search(
+        "stable source", workspace=workspace, top_k=2,
+        use_reranker=False, semantic_only=True,
+    )
+
+    assert result["success"] is True
+    assert result["results"]
+    assert result["degraded"] is True
+    assert result["fallback"] == "source_read_uncertain"
+    assert result["fully_indexed"] is False

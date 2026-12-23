@@ -93,7 +93,10 @@ class TaskQuestionMixin:
                                     f"json_type({document}, '{path}.project_id') != 'text'",
                                     f"json_type({document}, '{path}.worktree_id') != 'text'",
                                     f"json_type({document}, '{path}.repo_root') != 'text'",
-                                    f"json_type({document}, '{path}.snapshot_id') != 'text'",
+                                    f"COALESCE(json_type({document}, '{path}.snapshot_id'), '') NOT IN ('text', 'null')",
+                                    "(json_type(CASE WHEN json_valid(contract) THEN contract ELSE '{}' END, '$.slo_profile.verified_execution') IS NOT NULL AND "
+                                    f"(COALESCE(json_type({document}, '{path}.snapshot_id'), '') != 'text' "
+                                    f"OR COALESCE(json_extract({document}, '{path}.snapshot_id'), '') = ''))",
                                     f"(SELECT COUNT(*) FROM json_each({document}, '{path}')) != 5",
                                 ])
                             if path.endswith("memory_context"):

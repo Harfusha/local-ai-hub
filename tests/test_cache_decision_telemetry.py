@@ -117,6 +117,7 @@ def test_generation_reports_cache_reads_separately_from_shared_compute(
         assert store.flush()
         assert store.summary(scope="process")["cache_domains"]["generation"] == {
             "events": 1, "hits": int(expected_hit), "coalesced": int(coalesced),
+            "observed_events": 1,
             "hit_rate": float(expected_hit),
         }
     finally:

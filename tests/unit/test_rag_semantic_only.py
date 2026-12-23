@@ -14,9 +14,11 @@ class _Embeddings:
     def __init__(self):
         self.available = True
         self.inputs = []
+        self.options = []
 
     def embed(self, texts, **kwargs):
         self.inputs.append(list(texts))
+        self.options.append(dict(kwargs))
         if not self.available:
             return {"success": False, "error": "offline"}
         return {
@@ -77,6 +79,62 @@ def test_semantic_only_does_not_query_lexical_backend(tmp_path, monkeypatch):
     assert result["hybrid"] is False
 
 
+def test_semantic_query_uses_observed_vector_identity_without_quality_receipt(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
+
+    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+
+    assert result["success"] is True
+    assert result["results"]
+    assert result["results"][0]["path"] == "doc.txt"
+    assert embeddings.inputs == [["example"]]
+    assert "_embedding_operation" not in embeddings.options[-1]
+    assert result.get("fallback") is None
+
+
+def test_hybrid_query_uses_observed_vector_identity_without_quality_receipt(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
+
+    result = store.search("example", workspace="test", use_reranker=False)
+
+    assert result["success"] is True
+    assert result["results"]
+    assert result["results"][0]["path"] == "doc.txt"
+    assert embeddings.inputs == [["example"]]
+    assert result.get("fallback") is None
+
+
+def test_semantic_query_with_different_observed_digest_never_reads_old_vectors(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
+    embeddings.model_digest = "b" * 64
+    reindex_requests = []
+    monkeypatch.setattr(store, "_request_workspace_reindex", lambda *args: reindex_requests.append(args))
+
+    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+
+    assert result["success"] is False
+    assert result["results"] == []
+    assert result["fallback"] == "document_embedding_identity_mismatch"
+    assert result["reindex_required"] is True
+    assert reindex_requests == []
+
+
+def test_semantic_query_without_matching_vector_identity_fails_closed(tmp_path, monkeypatch):
+    store, embeddings = _store(tmp_path, monkeypatch)
+    monkeypatch.setattr(store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
+    embeddings.model_digest = None
+
+    result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
+
+    assert result["success"] is False
+    assert result["results"] == []
+    assert result["fallback"] == "document_embedding_identity_mismatch"
+    assert result["reindex_required"] is True
+
+
 def test_semantic_only_does_not_mislabel_lexical_fallback(tmp_path, monkeypatch):
     store, embeddings = _store(tmp_path, monkeypatch)
     embeddings.available = False
@@ -84,7 +142,7 @@ def test_semantic_only_does_not_mislabel_lexical_fallback(tmp_path, monkeypatch)
         raise AssertionError("semantic-only fallback consulted FTS")
     monkeypatch.setattr(store, "_search_fts_candidates", unexpected)
     result = store.search("example", workspace="test", use_reranker=False, semantic_only=True)
-    assert result["success"] and result["results"] == []
+    assert result["success"] is False and result["results"] == []
     assert result["degraded"] and result["fallback"] == "embedding_backend"
 
 

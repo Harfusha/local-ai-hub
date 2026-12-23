@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
+from sqlite3 import Error as SqliteError
 from typing import Any
 
 from .agent_task_models import _task_matches_scope
+from .change_python_bindings import annotate_python_import_evidence
 
 _MAX_TASKS = 8
 _MAX_ASSOCIATION_CANDIDATES = 16
@@ -614,12 +616,122 @@ def attach_task_context(
     }
 
 
+def _removed_symbol_references(index: Any, result: dict[str, Any], root: str, paths: list[str]) -> dict[str, Any]:
+    """Find name-only consumer hints for declarations absent from the current index."""
+    output: dict[str, Any] = {
+        "status": "unavailable", "complete": False, "certainty": "uncertain_candidate",
+        "freshness": "not_checked", "ordering_applied": False, "candidates": [],
+        "omitted": 0, "scan_truncated": False,
+    }
+    lookup = getattr(index, "find_referencing_symbols", None)
+    if not callable(lookup):
+        return output
+    declaration_kinds = {
+        "php_class", "php_trait", "php_interface", "php_enum", "php_function",
+        "ts_class", "ts_interface", "ts_type", "ts_function", "ts_enum", "ts_const",
+        "react_component", "react_hook", "async_function",
+    }
+    declarations: set[tuple[str, str]] = set()
+    scanned = 0
+    for group in result.get("clusters", []):
+        if not isinstance(group, dict):
+            continue
+        for change in group.get("changes", []):
+            if not isinstance(change, dict) or change.get("path") not in paths:
+                continue
+            for atom in change.get("atoms", []):
+                if not isinstance(atom, dict) or not isinstance(atom.get("semantic"), dict):
+                    continue
+                semantic = atom["semantic"]
+                output["scan_truncated"] |= semantic.get("symbols_truncated") is True
+                symbols = semantic.get("symbols", [])
+                for symbol in symbols if isinstance(symbols, list) else []:
+                    scanned += 1
+                    if scanned > _MAX_CONFIGURATION_FACTS:
+                        output["scan_truncated"] = True
+                        break
+                    if not isinstance(symbol, dict):
+                        continue
+                    # Python's AST summary contains definitions with source ranges,
+                    # rather than the fact_kind used by other language summaries.
+                    before_range = symbol.get("before_range")
+                    python_definition = (
+                        semantic.get("method") == "python_ast_v3"
+                        and isinstance(before_range, list) and len(before_range) == 2
+                        and all(type(line) is int and line > 0 for line in before_range)
+                        and before_range[0] <= before_range[1]
+                    )
+                    if not python_definition and symbol.get("fact_kind") not in declaration_kinds:
+                        continue
+                    types = symbol.get("types", [])
+                    name = symbol.get("symbol")
+                    if (python_definition and isinstance(types, list)
+                            and ("renamed" in types or "moved" in types)
+                            and isinstance(symbol.get("previous_symbol"), str)):
+                        name = symbol["previous_symbol"]
+                        removed = True
+                    else:
+                        removed = isinstance(types, list) and "removed" in types
+                    if (removed and isinstance(name, str)
+                            and len(name) <= 80 and all(part.isidentifier() for part in name.split("."))):
+                        declarations.add((change["path"], name))
+                if scanned > _MAX_CONFIGURATION_FACTS:
+                    break
+            if scanned > _MAX_CONFIGURATION_FACTS:
+                break
+        if scanned > _MAX_CONFIGURATION_FACTS:
+            break
+    output["status"] = "observed_name_candidates"
+    names = sorted({name.rsplit(".", 1)[-1] for _, name in declarations})
+    output["scan_truncated"] |= len(names) > 8
+    candidates: set[tuple[str, str, str, int, str]] = set()
+    failed = False
+    for name in names[:8]:
+        try:
+            response = lookup(root, name)
+        except (OSError, ValueError, RuntimeError, SqliteError):
+            failed = True
+            continue
+        if not isinstance(response, dict) or response.get("success") is not True:
+            failed = True
+            continue
+        references = response.get("references")
+        if not isinstance(references, list):
+            failed = True
+            continue
+        output["scan_truncated"] |= len(references) >= 100
+        for ref in references[:100]:
+            if not isinstance(ref, dict) or ref.get("symbol") != name:
+                continue
+            path, line, kind = ref.get("path"), ref.get("line"), ref.get("kind")
+            if (not isinstance(path, str) or not 0 < len(path) <= 512 or path in paths
+                    or "\\" in path or ":" in path or any(ord(c) < 32 for c in path)
+                    or any(part in {"", ".", ".."} for part in path.split("/"))
+                    or type(line) is not int or line < 1 or not isinstance(kind, str)):
+                continue
+            for source, declared in declarations:
+                if declared.rsplit(".", 1)[-1] == name:
+                    candidates.add((source, declared, path, line, kind[:80]))
+    ordered = sorted(candidates)
+    output["candidates"] = [
+        {"source_path": source, "symbol": name, "consumer_path": path, "line": line,
+         "kind": kind, "reason": "reference_name_match"}
+        for source, name, path, line, kind in ordered[:_MAX_ASSOCIATION_CANDIDATES]
+    ]
+    annotate_python_import_evidence(root, output["candidates"])
+    output["omitted"] = max(0, len(ordered) - _MAX_ASSOCIATION_CANDIDATES)
+    if failed:
+        output["status"] = "partial_lookup_failure"
+    return output
+
+
 def attach_index_impact(services: Any, result: dict[str, Any], root: str) -> None:
     """Offer bounded indexed consumer/test hints, not fresh dependency proof."""
     if result.get("success") is not True:
         return
     dependency_plan = result.get("dependency_plan")
     if isinstance(dependency_plan, dict):
+        dependency_plan["removed_symbol_reference_candidates"] = _removed_symbol_references(None, result, root, [])
         dependency_plan["unchanged_consumer_candidates"] = {
             "status": "unavailable", "complete": False, "candidates": [], "omitted": 0,
             "certainty": "uncertain_candidate",
@@ -714,6 +826,11 @@ def attach_index_impact(services: Any, result: dict[str, Any], root: str) -> Non
     if len(paths) > 64:
         output.update(status="path_budget_exceeded", omitted_changed_paths=len(paths) - 64)
         return
+    if isinstance(dependency_plan, dict):
+        removed = _removed_symbol_references(index, result, root, paths)
+        dependency_plan["removed_symbol_reference_candidates"] = removed
+        if removed["candidates"]:
+            _record_candidate_edge_class(dependency_plan, "unchanged_consumers")
     try:
         impact = index.impact(root, paths, max_symbols=48, max_dependents=24, verify_freshness=True)
     except (OSError, ValueError, RuntimeError):
@@ -888,6 +1005,7 @@ def attach_index_impact(services: Any, result: dict[str, Any], root: str) -> Non
             _record_candidate_edge_class(dependency_plan, "symbol_and_call_graph")
 
         test_relations: dict[tuple[str, str], dict[str, set[str]]] = {}
+        static_test_refs: dict[tuple[str, str], list[dict[str, Any]]] = {}
         test_rows = impact.get("suggested_tests", [])
         test_rows = test_rows[:8] if isinstance(test_rows, list) else []
         symbol_rows = impact.get("changed_symbols", [])
@@ -918,6 +1036,16 @@ def attach_index_impact(services: Any, result: dict[str, Any], root: str) -> Non
                     evidence = matches.setdefault(group_key, {"changed_paths": set(), "symbols": set()})
                     evidence["changed_paths"].add(changed_path)
                     evidence["symbols"].add(name)
+            from .source_test_references import find_test_source_references
+
+            for ref in find_test_source_references(root, test_path, symbol_rows):
+                changed_path = ref["source_path"]
+                group_key = changed_group_by_path.get(changed_path)
+                if isinstance(group_key, str):
+                    evidence = matches.setdefault(group_key, {"changed_paths": set(), "symbols": set()})
+                    evidence["changed_paths"].add(changed_path)
+                    evidence["symbols"].add(ref["source_symbol"])
+                    static_test_refs.setdefault((group_key, test_path), []).append(ref)
             for group_key, evidence in matches.items():
                 test_relations[(group_key, test_path)] = evidence
 
@@ -934,6 +1062,8 @@ def attach_index_impact(services: Any, result: dict[str, Any], root: str) -> Non
             "evidence": {
                 "matched_changed_paths": sorted(evidence["changed_paths"])[:8],
                 "matched_symbols": sorted(evidence["symbols"])[:8],
+                **({"static_calls": static_test_refs[(group_key, test_path)]}
+                   if (group_key, test_path) in static_test_refs else {}),
             },
         } for (group_key, test_path), evidence in sorted(test_relations.items())[:_MAX_ASSOCIATION_CANDIDATES]]
         dependency_plan["test_mapping_candidates"] = {

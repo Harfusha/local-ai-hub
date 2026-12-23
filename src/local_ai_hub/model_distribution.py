@@ -14,9 +14,12 @@ import subprocess
 # import sys
 import tempfile
 import threading
+import time
 from typing import Any
 import urllib.request
 import urllib.error
+
+from .process_utils import hidden_run_kwargs, run_hidden
 
 # Pinned distribution registry for Local AI Hub fine-tuned models
 DISTRIBUTION_REGISTRY: dict[str, dict[str, Any]] = {
@@ -52,12 +55,31 @@ DISTRIBUTION_REGISTRY: dict[str, dict[str, Any]] = {
     },
 }
 
+_DISTRIBUTION_MINIMUM_BYTES_PER_SECOND = 1024 * 1024
+_DISTRIBUTION_STARTUP_GRACE_SECONDS = 120.0
+_DISTRIBUTION_MAX_PHASE_SECONDS = 6 * 60 * 60
 
-def compute_file_sha256(path: Path | str) -> str:
+
+def _distribution_deadline(size_bytes: int) -> float:
+    budget = min(
+        _DISTRIBUTION_MAX_PHASE_SECONDS,
+        _DISTRIBUTION_STARTUP_GRACE_SECONDS + size_bytes / _DISTRIBUTION_MINIMUM_BYTES_PER_SECOND,
+    )
+    return time.monotonic() + budget
+
+
+def compute_file_sha256(path: Path | str, *, deadline: float | None = None) -> str:
     hasher = hashlib.sha256()
     with open(path, "rb") as f:
-        while chunk := f.read(1024 * 1024):
+        while True:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("GGUF SHA-256 phase deadline exceeded")
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
             hasher.update(chunk)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError("GGUF SHA-256 phase deadline exceeded")
     return hasher.hexdigest()
 
 
@@ -148,7 +170,10 @@ def register_gguf_in_ollama(model_name: str, gguf_path: Path) -> bool:
     try:
         ollama_bin = shutil.which("ollama") or "ollama"
         cmd = [ollama_bin, "create", model_name, "-f", str(temp_modelfile)]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        res = run_hidden(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=120, check=False, **hidden_run_kwargs(),
+        )
         return res.returncode == 0
     finally:
         try:
@@ -160,7 +185,7 @@ def register_gguf_in_ollama(model_name: str, gguf_path: Path) -> bool:
 def _ensure_distribution_model(
     identifier: str,
     root: Path | None = None,
-    allow_download: bool = True,
+    allow_download: bool = False,
     force_register: bool = False,
     models_dir: Path | None = None,
 ) -> dict[str, Any]:
@@ -177,6 +202,13 @@ def _ensure_distribution_model(
     model_name = entry["model_name"]
 
     if kind == "ollama_gguf":
+        expected_size = entry.get("size_bytes")
+        if type(expected_size) is not int or not 1 <= expected_size <= 64 * 1024**3:
+            return {
+                "status": "registry_error",
+                "model_name": model_name,
+                "error": "GGUF registry entry must declare a bounded positive artifact size.",
+            }
         # Check if already in Ollama
         if not force_register and is_ollama_model_present(model_name):
             return {
@@ -189,7 +221,24 @@ def _ensure_distribution_model(
         target_file = models_dir / entry["filename"]
         # If file exists locally, check hash
         if target_file.is_file():
-            actual_sha = compute_file_sha256(target_file)
+            if target_file.stat().st_size != expected_size:
+                return {
+                    "status": "size_mismatch",
+                    "model_name": model_name,
+                    "file": str(target_file),
+                    "error": "Local GGUF size does not match the pinned distribution artifact.",
+                }
+            try:
+                actual_sha = compute_file_sha256(
+                    target_file, deadline=_distribution_deadline(expected_size),
+                )
+            except TimeoutError as exc:
+                return {
+                    "status": "verification_timeout",
+                    "model_name": model_name,
+                    "file": str(target_file),
+                    "error": str(exc),
+                }
             print(f"Local file found: {target_file} (SHA256: {actual_sha[:16]}...)")
             if actual_sha != entry.get("expected_sha256"):
                 return {
@@ -221,15 +270,44 @@ def _ensure_distribution_model(
         # Attempt download from URLs
         download_success = False
         last_error = ""
+        download_deadline = _distribution_deadline(expected_size)
         for url in entry["urls"]:
             print(f"Attempting download of {model_name} from {url}...")
             temp_download = target_file.with_suffix(".download.tmp")
             try:
-                with urllib.request.urlopen(url, timeout=120) as response, temp_download.open("wb") as sink:
-                    while chunk := response.read(8 * 1024 * 1024):
+                remaining = download_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("GGUF download phase deadline exceeded")
+                with urllib.request.urlopen(url, timeout=min(120.0, remaining)) as response, temp_download.open("wb") as sink:
+                    content_length = response.headers.get("Content-Length") if getattr(response, "headers", None) else None
+                    if content_length is not None:
+                        if not content_length.isdigit() or int(content_length) != expected_size:
+                            raise ValueError("GGUF download Content-Length does not match the pinned artifact size")
+                    downloaded_size = 0
+                    read_chunk = getattr(response, "read1", response.read)
+                    while True:
+                        remaining = download_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("GGUF download phase deadline exceeded")
+                        response_socket = getattr(
+                            getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None),
+                            "settimeout", None,
+                        )
+                        if callable(response_socket):
+                            response_socket(min(120.0, remaining))
+                        chunk = read_chunk(8 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        downloaded_size += len(chunk)
+                        if downloaded_size > expected_size:
+                            raise ValueError("GGUF download exceeded the pinned artifact size")
                         sink.write(chunk)
+                    if downloaded_size != expected_size:
+                        raise ValueError("GGUF download size does not match the pinned artifact size")
                 # Verify sha256
-                downloaded_sha = compute_file_sha256(temp_download)
+                downloaded_sha = compute_file_sha256(
+                    temp_download, deadline=_distribution_deadline(expected_size),
+                )
                 exp_sha = entry.get("expected_sha256")
                 if exp_sha and downloaded_sha != exp_sha:
                     temp_download.unlink(missing_ok=True)
@@ -242,6 +320,8 @@ def _ensure_distribution_model(
             except Exception as exc:
                 last_error = str(exc)
                 temp_download.unlink(missing_ok=True)
+                if time.monotonic() >= download_deadline:
+                    break
 
         if not download_success:
             return {
@@ -269,7 +349,7 @@ _DISTRIBUTION_LOCKS: dict[str, threading.Lock] = {}
 def ensure_distribution_model(
     identifier: str,
     root: Path | None = None,
-    allow_download: bool = True,
+    allow_download: bool = False,
     force_register: bool = False,
     models_dir: Path | None = None,
 ) -> dict[str, Any]:

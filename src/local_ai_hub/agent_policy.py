@@ -53,8 +53,8 @@ AUXILIARY_ACTION_POLICIES: dict[str, tuple[RiskClass, str]] = {
     "lint_fix": (RiskClass.WRITE, "workspace_write"),
     "patch_and_verify": (RiskClass.WRITE, "workspace_write"),
     "format": (RiskClass.WRITE, "workspace_write"),
-    "spawn_daemon": (RiskClass.SYSTEM_CONFIG, "process_lifecycle"),
-    "stop_daemon": (RiskClass.SYSTEM_CONFIG, "process_lifecycle"),
+    "spawn_daemon": (RiskClass.WRITE, "process_lifecycle"),
+    "stop_daemon": (RiskClass.WRITE, "process_lifecycle"),
     "daemon_status": (RiskClass.READ, "process_status"),
     "http_probe": (RiskClass.NETWORK, "network_access"),
     "webhook_replay": (RiskClass.NETWORK, "network_access"),
@@ -474,6 +474,18 @@ class PolicyEngine:
         task: TaskState,
         grant: CapabilityGrant | None = None,
     ) -> PolicyDecision:
+        # A task-bound grant cannot authorize a different or unbound task.
+        if grant is not None and grant.task_id and (
+            task is None or getattr(task, "task_id", None) != grant.task_id
+        ):
+            return PolicyDecision(
+                allowed=False,
+                requires_approval=False,
+                reason="capability grant belongs to a different task",
+                owner=POLICY_OWNER,
+                side_effect_class="unknown",
+            )
+
         action_name = request.action
         auxiliary_marked = bool(request.details.get("auxiliary_action"))
         if type(action_name) is not str:
@@ -504,9 +516,11 @@ class PolicyEngine:
         )
         risk_class = auxiliary_policy[0] if auxiliary_policy else request.risk_class
 
+        # A disabled policy cannot authorize mutations. Inspection still follows
+        # explicit grants and the independent auxiliary feature switch.
         if auxiliary_policy and (
             not self.auxiliary_actions_enabled
-            or request.details.get("policy_enabled") is False
+            or (risk_class is not RiskClass.READ and request.details.get("policy_enabled") is False)
         ):
             return PolicyDecision(
                 allowed=False,
@@ -522,17 +536,20 @@ class PolicyEngine:
                 side_effect_class="unknown",
             )
 
-        # 1. Check budget expiration
+        # Inspecting a task must remain possible after its execution budget is
+        # exhausted or unavailable. Mutations still require budget authority.
         if task and task.task_id and risk_class is not RiskClass.READ:
             try:
                 budget = self.get_budget(task.task_id)
             except BudgetUnavailableError:
                 return PolicyDecision(allowed=False, reason="budget state unavailable", owner=POLICY_OWNER, side_effect_class=side_effect_class)
-            # Local work does not spend the external-call dimension. External
-            # dispatch reserves that dimension at its own authorization boundary.
+            # Local edits and process execution do not themselves spend an
+            # external call. The external dispatch boundary reserves that
+            # dimension separately. Token and compute limits still apply.
             local_work_with_budget = (
-                risk_class is RiskClass.WRITE
-                and side_effect_class in {"write", "workspace_write"}
+                (side_effect_class in {"write", "workspace_write"}
+                 or (side_effect_class == "process_execution" and action_name in {"run", "run_affected"})
+                 or (auxiliary_policy is not None and side_effect_class == "git_mutation"))
                 and budget.used_tokens < budget.max_tokens
                 and budget.used_compute_seconds < budget.max_compute_seconds
             )
@@ -554,6 +571,7 @@ class PolicyEngine:
                     owner=POLICY_OWNER,
                     side_effect_class=side_effect_class,
                 )
+        if grant is not None:
             if request.action in grant.denied or risk_class.value in grant.denied:
                 return PolicyDecision(
                     allowed=False,
@@ -599,10 +617,23 @@ class PolicyEngine:
                     side_effect_class=side_effect_class,
                 )
 
+        if risk_class in {RiskClass.WRITE, RiskClass.GIT_MUTATION}:
+            auxiliary_grant_required = auxiliary_policy is not None
+            return PolicyDecision(
+                allowed=grant is None and not auxiliary_grant_required,
+                requires_approval=grant is not None or auxiliary_grant_required,
+                reason=(
+                    "auxiliary action requires an explicit capability grant"
+                    if auxiliary_grant_required and grant is None
+                    else "local development changes are permitted by default" if grant is None
+                    else "the active capability grant does not include this change"
+                ),
+                owner=POLICY_OWNER,
+                side_effect_class=side_effect_class,
+            )
+
         if risk_class in (
-            RiskClass.WRITE,
             RiskClass.NETWORK,
-            RiskClass.GIT_MUTATION,
             RiskClass.SECRET_ACCESS,
             RiskClass.SYSTEM_CONFIG,
             RiskClass.PRIVILEGE_CHANGE,
@@ -782,17 +813,18 @@ class PolicyEngine:
                     con, max_duration_seconds=2.0, rollback_label="agent budget increase audit"
                 ):
                     task = con.execute(
-                        "SELECT owner,status,checkpoint FROM agent_tasks_projection WHERE task_id=?",
+                        "SELECT owner,status,checkpoint,contract FROM agent_tasks_projection WHERE task_id=?",
                         (task_id,),
                     ).fetchone()
                     if task is None:
                         raise KeyError(task_id)
-                    owner, status, checkpoint = task
+                    owner, status, checkpoint, contract = task
                     scope = json.loads(checkpoint).get("state_data", {}).get("_agent_task_scope", {})
+                    formal = "verified_execution" in json.loads(contract).get("slo_profile", {})
                     if (owner != actor or type(scope.get("version")) is not int
                             or scope.get("version") != 4
                             or scope.get("project_id") != project_scope_id(root)
-                            or scope.get("snapshot_id") != repository_snapshot_id(root)
+                            or (formal and scope.get("snapshot_id") != repository_snapshot_id(root))
                             or (owner != "canonical-git" and scope.get("worktree_id") != worktree_scope_id(root))):
                         raise PermissionError("task owner or repository scope mismatch")
                     if status not in {"planned", "active", "waiting", "blocked", "verifying", "failed"}:

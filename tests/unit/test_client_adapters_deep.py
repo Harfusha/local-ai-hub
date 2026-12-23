@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from local_ai_hub.client_adapters.registry import (
     get_adapter,
     detect_client,
@@ -104,13 +103,13 @@ def test_gemini_cli_capabilities():
 def test_adapter_capability_reports():
     expected_hook_events = {
         "generic_mcp": [],
-        "antigravity": ["SessionStart", "PreToolUse", "PostToolUse"],
-        "codex": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse"],
-        "claude": ["SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse"],
+        "antigravity": ["SessionStart"],
+        "codex": ["SessionStart", "SubagentStart"],
+        "claude": ["SessionStart", "SubagentStart"],
         "opencode": ["context", "execute.after", "permission.evaluate"],
-        "cursor": ["sessionStart", "beforeShellExecution", "afterFileEdit"],
-        "windsurf": ["pre_run_command", "pre_read_code", "pre_mcp_tool_use"],
-        "devin": ["SessionStart", "PreToolUse", "PostToolUse"],
+        "cursor": ["sessionStart"],
+        "windsurf": [],
+        "devin": [],
         "vscode": ["sessionStart", "preToolUse", "postToolUse"],
         "gemini_cli": ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool"],
     }

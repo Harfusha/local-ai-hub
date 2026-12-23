@@ -25,10 +25,10 @@ tag does not enable or start it.
 
 ## Downloads, cache and integrity
 
-`models.allow_hf_downloads` defaults to `true`; set it to `false` for cache-only
-Hugging Face use. Missing enabled weights can require network access. An existing
-cache can satisfy first use on a particular Hub installation, so first use does
-not always imply a download.
+`models.allow_hf_downloads` defaults to `false`; missing Hugging Face weights
+stay cache-only until an operator explicitly enables provisioning. Enabling the
+setting permits network access for missing configured artifacts. An existing
+cache can satisfy first use without a download.
 
 `models.allow_laya_downloads` controls the pinned Laya checkpoint separately
 when set. Managed setup verifies cached or downloaded weights and tests the CPU

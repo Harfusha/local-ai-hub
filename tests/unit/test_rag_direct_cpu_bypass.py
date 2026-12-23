@@ -138,6 +138,8 @@ def _stub_openvino_reranker(tmp_path, monkeypatch, *, fail_gpu_load, fail_gpu_pr
         return True
 
     monkeypatch.setattr(reranker, "_load_candidate", load_candidate)
+    # This unit test exercises device fallback with a synthetic predictor.
+    monkeypatch.setattr(reranker, "_admit_pairs", lambda pairs: {})
     return reranker, attempts, cpu_predictions
 
 
@@ -167,6 +169,20 @@ def test_direct_rag_route_uses_cpu_candidate_after_gpu_prediction_failure(tmp_pa
     assert attempts == [("openvino", "GPU"), ("torch", "cpu")]
     assert cpu_predictions == [2, 2]
     assert result["reranked"] is True
+
+
+def test_openvino_gpu_route_runs_without_qualification_when_cpu_fallback_disabled(tmp_path, monkeypatch):
+    reranker, attempts, cpu_predictions = _stub_openvino_reranker(
+        tmp_path / "reranker", monkeypatch, fail_gpu_load=False, fail_gpu_predict=False
+    )
+    reranker.config["openvino"]["cpu_fallback"] = False
+
+    result = reranker.rerank("candidate", ["first", "second"], top_k=2)
+
+    assert result["success"] is True
+    assert reranker.active_device == "GPU"
+    assert attempts == [("openvino", "GPU")]
+    assert cpu_predictions == []
 
 
 def test_non_rag_reranker_call_keeps_cpu_fallback_by_default(tmp_path, monkeypatch):
@@ -256,8 +272,8 @@ def test_direct_rag_route_preserves_candidates_when_gpu_reservation_is_denied(tm
 
     assert result["success"] is True
     assert {item["path"] for item in result["results"]} == {item["path"] for item in baseline["results"]}
-    assert attempts == []
-    assert cpu_predictions == []
+    assert attempts == [("torch", "cpu")]
+    assert cpu_predictions == [2]
 
 
 def test_rag_embedding_gpu_reservation_denial_uses_lexical_candidates(tmp_path, monkeypatch):
@@ -271,6 +287,8 @@ def test_rag_embedding_gpu_reservation_denial_uses_lexical_candidates(tmp_path, 
             "error_code": "gpu_reserved",
             "error": "GPU admission is unavailable",
             "retryable": True,
+                "operation_not_started": True,
+                "request_not_sent": True,
         }
 
     monkeypatch.setattr(store.services, "embed", deny_gpu_admission)
@@ -283,5 +301,5 @@ def test_rag_embedding_gpu_reservation_denial_uses_lexical_candidates(tmp_path, 
     assert result["success"] is True
     assert result["fallback"] == "bm25_fts"
     assert result["retrieval_mode"] == "lexical_fallback"
-    assert result["reason"] == "GPU admission is unavailable"
+    assert result["reason"] == "gpu_reserved"
     assert {item["path"] for item in result["results"]} == {item["path"] for item in baseline["results"]}

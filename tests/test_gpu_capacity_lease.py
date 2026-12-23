@@ -11,6 +11,50 @@ def _digest(seed: str) -> str:
     return hashlib.sha256(seed.encode("utf-8")).hexdigest()
 
 
+def test_capacity_snapshot_reports_bounded_failure_reasons(tmp_path):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    assert store.capacity_snapshot_with_reason() == ({"reservation": None, "leases": []}, None)
+    assert store.capacity_snapshot_with_reason(expected_internal_digest=_digest("missing")) == (
+        None, "internal_reservation_mismatch",
+    )
+    store.path.write_text(_digest("unowned"), encoding="ascii")
+    assert store.capacity_snapshot_with_reason() == (None, "unowned_or_unreadable_reservation")
+    assert store.capacity_snapshot() is None
+
+
+def test_scheduler_preserves_capacity_failure_reason(tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub.scheduler import AffinityScheduler, admission_rejection_message
+
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    store.path.write_text(_digest("unowned"), encoding="ascii")
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler.runtime = SimpleNamespace(resource_status=lambda: {
+        "available": True, "vram_total_mb": 8192, "vram_available_mb": 6144,
+        "sample_age_seconds": 0.1, "telemetry_stale": False,
+    })
+    scheduler._external_gpu_store = store
+    scheduler._external_gpu_path = None
+    scheduler._internal_gpu_digest = None
+    assert scheduler.acquire_gpu_capacity_lease("test-owner", 1024) == {
+        "state": "rejected", "reason": "gpu_capacity_unknown",
+        "detail": "unowned_or_unreadable_reservation",
+    }
+    admission = scheduler._admission(background=False, wait_for_sample=False, resource={
+        "available": True, "vram_total_mb": 8192, "vram_available_mb": 6144,
+        "sample_age_seconds": 0.1, "telemetry_stale": False,
+    })
+    assert admission["reason"] == "gpu_capacity_unknown"
+    assert admission["detail"] == "unowned_or_unreadable_reservation"
+    assert admission_rejection_message(admission["reason"], background=False, detail=admission["detail"]) == (
+        "model admission rejected: gpu_capacity_unknown (unowned_or_unreadable_reservation)"
+    )
+    assert admission_rejection_message("gpu_capacity_unknown", background=False, detail="untrusted") == (
+        "model admission rejected: gpu_capacity_unknown"
+    )
+
+
 def _write_legacy_reservation(store: ExternalGpuReservationStore, token_digest: str) -> None:
     now = time.time()
     store.path.write_text(token_digest, encoding="ascii")
@@ -526,10 +570,64 @@ def test_internal_digest_capacity_admission_fails_closed_for_foreign_or_malforme
         expected_internal_digest=_digest("scheduler-internal"),
     ) is None
     assert store.capacity_snapshot(expected_internal_digest=_digest("scheduler-internal")) is None
-
     store.path.write_text("malformed", encoding="ascii")
     assert store.acquire_capacity_lease(
         owner="laya:resident", requested_bytes=4 * 1024**3,
         total_bytes=16 * 1024**3, available_bytes=8 * 1024**3,
         expected_internal_digest=_digest("scheduler-internal"),
     ) is None
+
+
+def test_gpu_reservation_status_does_not_reap_expired_external_reservation(tmp_path):
+    import threading
+
+    from local_ai_hub.scheduler import AffinityScheduler
+
+    now = [time.time() - 10]
+    store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=1, clock=lambda: now[0])
+    reservation = store.reserve(
+        _digest("expired-status-reservation"), owner="external-session",
+        owner_vram_budget_bytes=1024,
+    )
+    assert reservation is not None
+    now[0] = time.time()
+
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._external_gpu_store = store
+    scheduler._cond = threading.Condition()
+    scheduler._internal_gpu_digest = None
+    scheduler._internal_gpu_uncertain = False
+
+    result = scheduler.gpu_reservation_operation(action="status")
+
+    assert result["success"] and result["expired"]
+    assert result["reaped"] is False
+    assert store.status_snapshot()[0]["generation"] == reservation["generation"]
+
+
+def test_gpu_reservation_status_explains_expired_internal_fence_without_releasing_it(tmp_path):
+    import threading
+
+    from local_ai_hub.scheduler import AffinityScheduler
+
+    now = [time.time() - 10]
+    store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=1, clock=lambda: now[0])
+    digest = _digest("expired-internal-status")
+    assert store.claim_internal(digest)
+    record = store.read()
+    assert record is not None
+    now[0] = time.time()
+
+    scheduler = object.__new__(AffinityScheduler)
+    scheduler._external_gpu_store = store
+    scheduler._cond = threading.Condition()
+    scheduler._internal_gpu_digest = digest
+    scheduler._internal_gpu_uncertain = False
+
+    result = scheduler.gpu_reservation_operation(action="status")
+
+    assert result["success"] and result["expired"]
+    assert result["manual_intervention_required"] is True
+    assert result["reason_code"] == "expired_internal_fence_requires_operator_resolution"
+    assert result["reaped"] is False
+    assert store.status_snapshot()[0]["generation"] == record["generation"]

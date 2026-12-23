@@ -1,17 +1,23 @@
 from __future__ import annotations
 
-from .services import (
-    Any as Any,
-    Path as Path,
-    pagination_bounds_error as pagination_bounds_error,
-    re as re,
-    time as time,
+import re
+import time
+from .search_pagination import (
+    pagination_bounds_error,
+)
+from pathlib import (
+    Path,
+)
+from typing import (
+    Any,
 )
 
 
 class ServiceCoordinationMixin:
-    def generate_tests_for_diff(self, root: str, diff: str | None = None, path: str | None = None) -> dict[str, Any]:
-        return self.deterministic_operation("generate-tests-for-diff", root, {"diff": bool(diff), "path": path}, lambda: self.deterministic.generate_tests_for_diff(root, diff=diff, path=path))
+    def generate_tests_for_diff(self, root: str, diff: str | None = None, path: str | None = None,
+                                *, cancel_event: Any = None) -> dict[str, Any]:
+        from .service_code_assist import generate_tests_for_diff
+        return generate_tests_for_diff(self, root, diff=diff, path=path, cancel_event=cancel_event)
 
     def cross_repo_contract(self, backend_root: str, frontend_root: str) -> dict[str, Any]:
         return self.deterministic_operation("cross-repo-contract", backend_root, {"frontend_root": frontend_root}, lambda: self.deterministic.cross_repo_contract(backend_root, frontend_root))
@@ -284,18 +290,28 @@ class ServiceCoordinationMixin:
     def code_inspect_symbol(self, root: str, symbol: str) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        return self._repo_cached("ci:inspect_symbol", root, {"symbol": symbol}, lambda: self.code_index.inspect_symbol(root, symbol))
+        params = {"symbol": symbol, "index_generation": self._code_index_generation()}
+        return self._repo_cached("ci:inspect_symbol", root, params, lambda: self.code_index.inspect_symbol(root, symbol))
+
+    def _code_index_generation(self) -> int:
+        generation = getattr(self.code_index, "_cache_generation", None)
+        if not callable(generation):
+            return 0
+        try:
+            return int(generation())
+        except Exception:
+            return 0
 
     def code_find_symbol(self, root: str, pattern: str, depth: int = 0, include_body: bool = False, include_info: bool = True, relative_path: str | None = None, limit: int = 30) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        params = {"pattern": pattern, "depth": depth, "include_body": include_body, "include_info": include_info, "path": relative_path, "limit": limit}
+        params = {"pattern": pattern, "depth": depth, "include_body": include_body, "include_info": include_info, "path": relative_path, "limit": limit, "index_generation": self._code_index_generation()}
         return self._repo_cached("ci:find_symbol", root, params, lambda: self.code_index.find_symbol(root, pattern, depth=depth, include_body=include_body, include_info=include_info, relative_path=relative_path, limit=limit))
 
     def code_find_declaration(self, root: str, symbol: str, path: str | None = None) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        return self._repo_cached("ci:find_declaration", root, {"symbol": symbol, "path": path}, lambda: self.code_index.find_declaration(root, symbol, path=path))
+        return self._repo_cached("ci:find_declaration", root, {"symbol": symbol, "path": path, "index_generation": self._code_index_generation()}, lambda: self.code_index.find_declaration(root, symbol, path=path))
 
     def code_find_implementations(self, root: str, symbol: str, path: str | None = None, limit: int = 50, offset: int = 0) -> dict[str, Any]:
         if self.code_index is None:
@@ -305,19 +321,19 @@ class ServiceCoordinationMixin:
             return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": bounds_error}
         return self._repo_cached(
             "ci:find_implementations", root,
-            {"symbol": symbol, "path": path, "limit": limit, "offset": offset},
+            {"symbol": symbol, "path": path, "limit": limit, "offset": offset, "index_generation": self._code_index_generation()},
             lambda: self.code_index.find_implementations(root, symbol, path=path, limit=limit, offset=offset),
         )
 
     def code_find_referencing_symbols(self, root: str, symbol: str, path: str | None = None) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        return self._repo_cached("ci:find_referencing_symbols", root, {"symbol": symbol, "path": path}, lambda: self.code_index.find_referencing_symbols(root, symbol, path=path))
+        return self._repo_cached("ci:find_referencing_symbols", root, {"symbol": symbol, "path": path, "index_generation": self._code_index_generation()}, lambda: self.code_index.find_referencing_symbols(root, symbol, path=path))
 
     def code_symbols_overview(self, root: str, path: str, depth: int = 1) -> dict[str, Any]:
         if self.code_index is None:
             return {"success": False, "error": "code index disabled"}
-        return self._repo_cached("ci:symbols_overview", root, {"path": path, "depth": depth}, lambda: self.code_index.get_symbols_overview(root, path, depth=depth))
+        return self._repo_cached("ci:symbols_overview", root, {"path": path, "depth": depth, "index_generation": self._code_index_generation()}, lambda: self.code_index.get_symbols_overview(root, path, depth=depth))
 
     def code_diagnostics(self, root: str, path: str) -> dict[str, Any]:
         if self.code_index is None:

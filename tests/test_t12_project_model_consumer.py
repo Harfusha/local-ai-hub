@@ -138,13 +138,14 @@ class _FakeTaskRuntime:
     def request(self, endpoint, payload=None, **_kwargs):
         assert endpoint == "/api/generate"
         self.payloads.append(payload)
-        return {"response": "answer", "done": True}
+        return {"response": '{"verdict":"pass","findings":[]}' if payload.get("format") else "answer", "done": True}
 
     def request_stream(self, endpoint, payload, on_chunk, **_kwargs):
         assert endpoint == "/api/generate"
         self.payloads.append(payload)
-        on_chunk("answer")
-        return {"response": "answer", "done": True}
+        response = '{"verdict":"pass","findings":[]}' if payload.get("format") else "answer"
+        on_chunk(response)
+        return {"response": response, "done": True}
 
 
 class _InlineScheduler:
@@ -308,6 +309,75 @@ def test_local_task_project_context_does_not_hide_unexpected_snapshot_errors(tmp
 
     with pytest.raises(RuntimeError, match="unexpected snapshot programming failure"):
         service._resolve_local_task_project(root)
+
+
+@pytest.mark.parametrize("conversation", [False, True])
+def test_explicit_default_model_survives_project_route_and_prompt(tmp_path: Path, conversation: bool) -> None:
+    service = _task_services(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / ".local-ai.toml").write_text(
+        'model_profile = "max"\nsystem_prompt_prefix = "Project only prefix."\n',
+        encoding="utf-8",
+    )
+    service.repo_tools.git_snapshot = lambda _root: SimpleNamespace(common_dir=str(root), repository_revision="rev-1")
+    selected = service.config["models"]["general"]
+    project_model = _profile_model("max", "general")
+    assert selected == _profile_model("balanced", "general") != project_model
+    args = {"root": str(root), "task": "Summarize the fixture.", "task_type": "general",
+            "conversation": conversation, "max_tokens": 128}
+
+    automatic = service.delegate(args)
+    explicit = service.delegate({**args, "model": selected})
+
+    assert automatic["success"] is True, automatic
+    assert explicit["success"] is True, explicit
+    assert automatic["route"]["model"] == project_model
+    assert explicit["route"]["model"] == selected
+    assert [payload["model"] for payload in service.runtime.payloads] == [project_model, selected]
+    assert all(payload["system"].count("Project only prefix.") == 1 for payload in service.runtime.payloads)
+
+
+def test_explicit_model_skips_residency_and_advisory_selection(tmp_path: Path, monkeypatch) -> None:
+    service = _task_services(tmp_path)
+    service.config["routing"]["prefer_resident_model"] = True
+    requested = service.config["models"]["fast_code"]
+    status = MagicMock(return_value={"active_model": service.config["models"]["heavy_code"]})
+    advisory = MagicMock(return_value=False)
+    monkeypatch.setattr(service.scheduler, "status", status)
+    monkeypatch.setattr(service, "laya_advisory_available", advisory)
+    monkeypatch.setattr(service, "_generate", lambda model, *_a, **_kw: {"success": True, "model": model})
+    result = service.delegate({"task": "Write a small function", "task_type": "code", "model": requested})
+    assert result["model"] == result["route"]["original_model"] == requested
+    assert "resident_optimization" not in result["route"]
+    status.assert_not_called()
+    advisory.assert_not_called()
+
+
+def test_project_profile_only_remaps_automatic_items_across_review_reason_and_batch(tmp_path: Path) -> None:
+    service = _task_services(tmp_path)
+    root = tmp_path / "overrides"
+    root.mkdir()
+    (root / ".local-ai.toml").write_text(
+        'model_profile = "max"\nsystem_prompt_prefix = "Use fixture conventions."\n',
+        encoding="utf-8",
+    )
+    service.repo_tools.git_snapshot = lambda _root: SimpleNamespace(common_dir=str(root), repository_revision="rev-2")
+    selected = service.config["models"]["heavy_code"]
+    assert selected == _profile_model("balanced", "heavy_code") != _profile_model("max", "heavy_code")
+    args = {"root": str(root), "model": selected, "max_tokens": 128}
+    review = service.review({**args, "complexity": "heavy", "code": "print(2)"})
+    reason = service.reason({**args, "complexity": "fast", "problem": "Explain this line."})
+    batch = service.batch_delegate({"root": str(root), "tasks": [
+        {"task": "Summarize A", "task_type": "general", "model": selected},
+        {"task": "Summarize B", "task_type": "general"},
+    ]})
+    assert batch["success"] is True, batch
+    expected = [selected, selected, selected, _profile_model("max", "general")]
+    results = [review, reason, *batch["results"]]
+    assert [item["route"]["model"] for item in results] == expected
+    assert [payload["model"] for payload in service.runtime.payloads] == expected
+    assert all(payload["system"].count("Use fixture conventions.") == 1 for payload in service.runtime.payloads)
 
 
 def test_reason_and_review_use_project_profile_through_delegate(tmp_path: Path) -> None:

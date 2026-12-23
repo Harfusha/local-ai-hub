@@ -30,11 +30,25 @@ def test_current_runtime_contract_matches_between_canonical_prompts(tmp_path: Pa
     generated = generate_skill_markdown(config)
     write_all_generated(config, tmp_path)
     written_skill = (tmp_path / "skills/local-ai-orchestrator/SKILL.md").read_text(encoding="utf-8")
+    written_workflows = (tmp_path / "skills/local-ai-orchestrator/references/workflows.md").read_text(encoding="utf-8")
     assert install.split("## Agent instructions", 1)[1] == update.split("## Agent instructions", 1)[1]
     assert T19_RUNTIME_PARITY_CONTRACT in generated
     assert T19_RUNTIME_PARITY_CONTRACT in written_skill
     assert T21_HANDOFF_CONTRACT in generated
+    assert "Routine solo work needs none." in generated
+    assert "Routine solo work needs none." in written_skill
     assert "`preprocessing`" in T19_RUNTIME_PARITY_CONTRACT
+    assert "routine solo work needs none" in T19_RUNTIME_PARITY_CONTRACT.lower()
+    assert "create and checkpoint an Agent OS task before edits" not in T19_RUNTIME_PARITY_CONTRACT
+    assert "Use Agent OS for requested tracking" in written_skill
+    assert "When a task contract is requested or already exists" in written_workflows
+    assert "For tracked work, start before edits" not in written_workflows
+    assert "Checkpoint an existing task only when an interruption or handoff needs durable context" in written_workflows
+    assert "Checkpoint tracked work when an interruption or handoff needs it" not in written_workflows
+    assert "- **Create a task contract before edits:**" not in written_skill
+    assert "- **Checkpoint progress before context truncation:**" not in written_skill
+    assert "When the user requests durable tracking, cross-owner coordination, or formal acceptance" in written_workflows
+    assert "For tracked work, create a task contract before edits" not in written_workflows
     for prompt in (install, update):
         assert "(MCP_AND_AGENTS.md)" in prompt
         assert "(VERIFIED_EXECUTION.md)" in prompt
@@ -66,7 +80,8 @@ def test_generated_policy_routes_match_each_supported_hardware_profile():
         }
 
         generated = generate_skill_markdown(config)
-        assert "Configured model roles, not task qualifications:" in generated, profile
+        assert "Configured model roles do not prove response quality or provider readiness:" in generated, profile
+        assert "not task qualifications" not in generated, profile
         for model in {models[role] for role in (
             "background_code", "fast_code", "general", "heavy_code", "reasoning", "vision"
         )}:

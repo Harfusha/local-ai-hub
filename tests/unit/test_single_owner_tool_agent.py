@@ -50,7 +50,7 @@ def test_tool_agent_marks_capability_timeout_fallback_in_result():
 
     run = functions["run"]
     source = ast.unparse(run)
-    assert "tool_fallback = bool(tools and tool_capability is not True)" in source
+    assert "tool_fallback = bool(tools and tool_capability is False)" in source
     assert "tools = []" in source[source.index("if tool_fallback") :]
     metadata = [
         node for node in ast.walk(run)

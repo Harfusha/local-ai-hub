@@ -146,7 +146,11 @@ def test_context_pack_after_task_resume_keeps_memory_scoped_fresh_and_bounded(tm
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request) as response:
+        try:
+            response = urllib.request.urlopen(request)
+        except urllib.error.HTTPError as exc:
+            pytest.fail(f"Context request failed: {exc.code} {exc.read().decode()}")
+        with response:
             result = json.loads(response.read().decode("utf-8"))
 
         assert result["success"] is True

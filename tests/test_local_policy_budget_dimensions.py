@@ -22,7 +22,7 @@ def test_external_call_limit_does_not_block_authorized_local_repair():
     task = SimpleNamespace(task_id="task")
     grant = CapabilityGrant(grant_id="local", allowed=frozenset({"repair", "run", "model_inference"}))
     assert engine.authorize(_request("repair"), task, grant).allowed
-    assert not engine.authorize(_request("run"), task, grant).allowed
+    assert engine.authorize(_request("run"), task, grant).allowed
     assert not engine.authorize(_request("model_inference"), task, grant).allowed
     assert not engine.authorize(_request("repair"), task, None).allowed
 

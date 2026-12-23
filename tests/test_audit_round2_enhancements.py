@@ -135,28 +135,54 @@ def test_task_completion_gate_checks_receipt_freshness(tmp_path: Path):
     db_path = tmp_path / "state.sqlite3"
     state_store = AgentStateStore(db_path=db_path)
     task_store = TaskStore(state_store=state_store)
-    verif_store = VerificationStore(state_store=state_store, task_store=task_store)
+    import subprocess
+    from tests.revision_support import GitHeadRevisionReader
+    from agent_fixture_support import bootstrap_project
+    from local_ai_hub.project_identity import persist_git_project_id
+    from local_ai_hub.artifacts import ArtifactStore
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for command in (
+        ["git", "init", "--quiet"],
+        ["git", "config", "user.name", "Test"],
+        ["git", "config", "user.email", "test@example.invalid"],
+        ["git", "commit", "--quiet", "--allow-empty", "-m", "seed"],
+    ):
+        subprocess.run(command, cwd=repo, check=True)
+    project_id = "00000000-0000-0000-0000-000000000022"
+    persist_git_project_id(repo, project_id)
+    bootstrap_project(repo, project_id)
+    task_store.repo_state = GitHeadRevisionReader()
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    verif_store = VerificationStore(state_store=state_store, task_store=task_store, artifact_store=artifacts)
 
     contract = GoalContract(
         goal="Pass tests",
         acceptance_criteria=("all_passed",),
         slo_profile={"verified_execution": {"version": 1, "units": {
-            "all_passed": {"evidence_type": "test"},
+            "all_passed": {"evidence_type": "source_review"},
         }}},
     )
     context = ScopeContext(task_id="test")
-    task = task_store.create(contract=contract, context=context)
+    task = task_store.create(contract=contract, context=context, repo_root=str(repo))
     task_store.transition(task.task_id, TaskStatus.ACTIVE, reason="start", actor="agent", idempotency_key="k1")
     task_store.transition(task.task_id, TaskStatus.VERIFYING, reason="verify", actor="agent", idempotency_key="k2")
 
     # Create an expired receipt (expires_at in past)
+    revision = task_store.repo_state.fingerprint(str(repo))["fingerprint"]
+    evidence = artifacts.put_json({
+        "kind": "work_source_review", "passed": True, "task_id": task.task_id,
+        "owner": "agent", "criteria": ["all_passed"],
+        "repository_revision": revision, "mutation_generation": 0,
+    }, kind="source_review")
     expired_rcpt = VerificationReceipt.create(
         task_id=task.task_id,
         criterion="all_passed",
         passed=True,
-        evidence_id="ev_expired",
-        command_id="cmd-expired",
-        evidence_type="test",
+        evidence_id=evidence,
+        owner="agent",
+        repository_revision=revision,
+        evidence_type="source_review",
         expires_at=time.time() - 100.0,
     )
     verif_store.record(expired_rcpt)

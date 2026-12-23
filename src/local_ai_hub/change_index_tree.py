@@ -3,11 +3,19 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Any
+from typing import Any, Callable
 
 _MODES = {b"100644", b"100755", b"120000", b"160000"}
 _MAX_ENTRIES = 100000
 _MAX_DEPTH = 128
+
+
+def index_has_intent_to_add(git: Callable[..., bytes]) -> bool:
+    """Detect entries omitted by write-tree but present in ls-files --stage."""
+    args = ("diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff")
+    visible = git(*args, "--ita-visible-in-index")
+    invisible = git(*args, "--ita-invisible-in-index")
+    return visible != invisible
 
 
 def index_tree_oid(raw: bytes, head: str) -> str | None:

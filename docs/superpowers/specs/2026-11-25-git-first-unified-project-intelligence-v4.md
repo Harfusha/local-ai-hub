@@ -2248,3 +2248,12 @@ Scoped `MemoryStore.get()` nesmí po nenalezení canonical Git záznamu vrátit 
 | `pyflakes` dotčeného `agent_memory.py` a regression testu; unstaged/staged `git diff --check` | PASS | Širší pyflakes výběr ostatních již změněných testů hlásí nevyužité importy/proměnné v `test_agent_ergonomics.py`, `test_agent_os_auto_integration.py`, `test_agent_state_operations.py` a `test_agent_t08_completion_validation.py`; tyto soubory tato oprava neměnila. |
 
 Full test suite zůstává odložená do dokončení implementace podle uživatelova pokynu. Zbývající storage/cutover, privacy/crash/churn, provider/Laya a úplná E01–E18/UPS matice zůstávají otevřené.
+
+### Markdown requirement observations
+
+Project preprocessing includes bounded, source-checked Markdown statements
+with explicit English or Czech obligation wording. The project overview and
+authorized knowledge publication retain the source location and distinguish
+documented requirements from verified runtime behavior. Fenced examples,
+headings, blockquotes and comments are excluded. Sampling and source limits
+can leave requirements undiscovered.

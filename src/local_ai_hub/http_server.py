@@ -11,6 +11,7 @@ import ipaddress
 import inspect as inspect
 import io  # noqa: F401
 import json
+import logging
 import math
 import os
 import sys
@@ -94,6 +95,10 @@ def _api_result_http_response(result: Any) -> tuple[int, Any]:
         "review_diff_segment_limit_exceeded",
     }:
         status = 422
+    elif body.get("timed_out") is True or body.get("error_code") in {
+        "deadline_exceeded", "request_deadline_exceeded", "embedding_wait_timeout",
+    }:
+        status = 504
     else:
         status = 503 if retryable else (409 if body.get("operation_not_started") is True else 500)
     body.setdefault("status_code", status)
@@ -137,9 +142,23 @@ def _recovery_claim_failure_response(
     if getattr(recovery, "_journal_unavailable", False) is True:
         error_code = "request_journal_unavailable"
         detail = "request was not dispatched because recovery journal is unavailable"
+        reason_code = getattr(recovery, "_journal_unavailable_code", None)
+        if reason_code in {
+            "database_missing", "corruption_backup_present", "unavailable_marker_present",
+            "schema_incompatible", "initialization_marker_failed", "storage_unavailable",
+            "database_corrupt", "completion_queue_full", "completion_budget_exceeded",
+            "completion_write_failed", "writer_unavailable", "schema_or_storage_unavailable",
+        }:
+            base["journal_reason_code"] = reason_code
     else:
         error_code = "request_journal_error"
         detail = "request was not dispatched because recovery journal failed"
+    if error is not None:
+        # Keep payloads, paths and exception messages out of the service log.
+        logging.getLogger(__name__).warning(
+            "Recovery journal claim failed: type=%s sqlite_code=%s",
+            type(error).__name__, getattr(error, "sqlite_errorname", "unknown"),
+        )
     return {
         **base,
         "error_code": error_code,
@@ -453,7 +472,7 @@ HTTP_MODE_OPERATOR_GET_PATHS = frozenset({
     "/api/adoption", "/api/audit/tail", "/api/capabilities", "/api/config",
     "/api/debug-traces", "/api/hardware/gpu", "/api/hardware/system",
     "/api/live/status", "/api/logs/sources", "/api/logs/tail", "/api/metrics", "/api/mode",
-    "/api/models/manage", "/api/models/resident", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
+    "/api/models/manage", "/api/models/resident", "/api/ps", "/api/tags", "/api/preprocess/projects", "/api/preprocess/status", "/api/status",
     "/api/telemetry/report", "/api/telemetry/timeline", "/api/repair-priorities",
     "/api/telemetry/endpoint-stats",
 })
@@ -463,7 +482,7 @@ HTTP_MODE_GAMING_READ_GET_PATHS = frozenset({
     "/api/agent-state/tasks", "/api/db/query", "/api/rag/workspaces",
     "/api/repo/files", "/api/repo/topology",
 })
-HTTP_MODE_OPERATOR_POST_PATHS = frozenset({"/api/admin/mode"})
+HTTP_MODE_OPERATOR_POST_PATHS = frozenset({"/api/admin/mode", "/api/show"})
 HTTP_MODE_ACTION_POST_PATHS = frozenset({
     "/api/async-jobs",
     "/api/work-orders",
@@ -494,6 +513,8 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/metrics": "telemetry.read",
             "/api/models/manage": "model.manage",
             "/api/models/resident": "status.read",
+            "/api/ps": "status.read",
+            "/api/tags": "status.read",
             "/api/mode": "status.read",
             "/api/status": "status.read",
             "/api/managed-updates": "status.read",
@@ -516,6 +537,7 @@ def _http_admin_action(method: str, path: str) -> str | None:
             "/api/updates": "maintenance",
             "/api/db/query": "db.query",
             "/api/models/manage": "model.manage",
+            "/api/show": "status.read",
         }.get(path)
     return None
 
@@ -570,7 +592,9 @@ def _apply_live_debug_trace_toggle(app: Any, settings: dict[str, Any]) -> bool:
                     snapshot["debug_traces"] = {**trace_status, "enabled": enabled}
                 telemetry_status = snapshot.get("telemetry")
                 if isinstance(telemetry_status, dict):
-                    snapshot["telemetry"] = {**telemetry_status, "mode": "full" if enabled else "minimal"}
+                    mode = getattr(getattr(app, "telemetry", None), "mode", None)
+                    if mode in {"off", "minimal", "full", "unavailable"}:
+                        snapshot["telemetry"] = {**telemetry_status, "mode": mode}
         finally:
             if locked:
                 release()
@@ -632,8 +656,11 @@ def _http_mode_action(path: str, payload: Mapping[str, Any] | None = None) -> st
         action = str((payload or {}).get("action", "submit")).strip().lower()
         return "speculative_lint" if action == "submit" else f"speculative_lint_{action}"
     if path in {"/api/async-jobs", "/api/work-orders", "/api/recovery-journal"}:
-        action_key = "action" if path == "/api/work-orders" else ("job_action" if "job_action" in (payload or {}) else "action")
-        return str((payload or {}).get(action_key, "submit")).strip().lower()
+        body = payload or {}
+        action = str(body.get("action", "submit")).strip().lower()
+        if path == "/api/async-jobs" and action == "submit":
+            return str(body.get("job_action", "reason")).strip().lower()
+        return action
     if path == "/api/delegate":
         return "delegate"
     return path.removeprefix("/api/").replace("/", "_").replace("-", "_") or "http_request"
@@ -656,7 +683,7 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
         action = str((payload or {}).get("action", "")).strip().lower()
     if path == "/api/evaluation" and action == "report":
         return "gaming_read"
-    if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "retry", "evaluation_report"}:
+    if path == "/api/async-jobs" and action in {"status", "wait", "result", "cancel", "inventory", "evaluation_report"}:
         return "existing_job"
     if path in {"/api/work-orders", "/api/recovery-journal"} and action in {"status", "wait", "get", "cancel", "inventory"}:
         return "existing_job"
@@ -682,7 +709,7 @@ def _http_mode_policy(method: str, path: str, payload: Mapping[str, Any] | None 
 def _http_hardware_capability_error(
     path: str, payload: Mapping[str, Any] | None, config: Mapping[str, Any] | None,
 ) -> dict[str, Any] | None:
-    """Apply the shared hardware ceiling to direct HTTP semantic/write routes."""
+    """Apply explicit feature settings to direct HTTP semantic/write routes."""
     action_by_path = {
         "/api/solve/repo": ("local_ai_repo", "solve"),
         "/api/review/diff": ("local_ai_repo", "review_diff"),
@@ -695,7 +722,11 @@ def _http_hardware_capability_error(
         "/api/conversations/continue": ("local_ai_task", "continue"),
         "/api/delegate/batch": ("local_ai_task", "batch"),
         "/api/task/vision": ("local_ai_task", "vision"),
+        "/api/task/transcribe": ("local_ai_task", "transcribe"),
         "/api/complete": ("local_ai_task", "complete_code"),
+        "/api/generate_tests": ("local_ai_repo", "generate_tests"),
+        "/api/repo/generate_tests_for_diff": ("local_ai_repo", "generate_tests_for_diff"),
+        "/api/generate_tests_for_diff": ("local_ai_repo", "generate_tests_for_diff"),
         "/api/task/scaffold": ("local_ai_task", "scaffold"),
         "/api/task/speculative_draft": ("local_ai_task", "speculative_draft"),
         "/api/task/automation": ("local_ai_task", "automation"),
@@ -704,7 +735,7 @@ def _http_hardware_capability_error(
     if path == "/api/async-jobs" and isinstance(payload, Mapping):
         action = payload.get("action", "submit")
         if action == "submit":
-            job_action = payload.get("job_action", "")
+            job_action = payload.get("job_action", "reason")
             if job_action == "review_diff":
                 capability = ("local_ai_repo", "review_diff")
             else:
@@ -723,46 +754,47 @@ def _http_hardware_capability_error(
             capability = ("local_ai_work", work_action)
     if capability is None:
         return None
-    effective = (config or {}).get("_hardware", {})
-    hardware = effective if isinstance(effective, Mapping) and "profile" in effective else (config or {}).get("hardware", {})
-    profile = hardware.get("profile", "low") if isinstance(hardware, Mapping) else "low"
-    minimum = capability_minimum_profile(*capability)
-    requirement = f"the {minimum} profile or higher"
-    if minimum == "high":
-        requirement = "the high or max hardware profile"
-    if not capability_profile_available(profile, minimum):
-        return {
-            "success": False,
-            "unsupported": True,
-            "status_code": 403,
-            "error_code": "hardware_profile_too_low",
-            "error": f"{capability[0]} action '{capability[1]}' requires {requirement}",
-            "hardware_profile": profile if isinstance(profile, str) else "low",
-            "minimum_profile": minimum,
-            "terminal": True,
-            "retryable": False,
-        }
+    if capability[0] == "local_ai_work" and capability[1] in {"submit", "continue"}:
+        from .features import FeatureSet
+
+        feature_set = FeatureSet(dict(config or {}))
+        if not feature_set.operation_enabled(*capability):
+            operation = "submission" if capability[1] == "submit" else "continuation"
+            return {
+                "success": False, "unsupported": True, "status_code": 403,
+                "error_code": "bounded_work_disabled",
+                "error": f"bounded local work {operation} is disabled in configuration",
+                "terminal": True, "retryable": False,
+            }
+        return None
+    # Use the same configured capabilities as MCP. Runtime capacity is
+    # checked by the scheduler for the selected model and request.
+    from .features import FeatureSet
+    from .operation_contracts import operation_actions, operation_enabled
+
+    feature_set = FeatureSet(dict(config or {}))
     required_feature = capability_feature_gate(*capability)
-    features = (config or {}).get("features", {})
-    if required_feature and (not isinstance(features, Mapping) or features.get(required_feature) is not True):
+    if (capability == ("local_ai_repo", "generate_tests") and isinstance(payload, Mapping)
+            and (payload.get("template_only") is True or payload.get("deterministic") is True)):
+        enabled = feature_set.repo
+    elif capability == ("local_ai_task", "speculative_lint"):
+        enabled = feature_set.operation_enabled(*capability)
+    elif capability == ("local_ai_task", "rag_index"):
+        enabled = feature_set.rag
+    else:
+        tool, action = capability
+        enabled = operation_enabled(feature_set, tool) and action in operation_actions(tool, feature_set)
+    if not enabled:
         return {
             "success": False,
             "unsupported": True,
             "status_code": 403,
             "error_code": "capability_feature_disabled",
-            "error": f"{capability[0]} action '{capability[1]}' requires features.{required_feature}=true",
+            "error": f"{capability[0]} action '{capability[1]}' is disabled in configuration",
             "required_feature": required_feature,
             "terminal": True,
             "retryable": False,
         }
-    if capability in {("local_ai_work", "submit"), ("local_ai_work", "continue")}:
-        if not FeatureSet(dict(config or {})).bounded_work_enabled:
-            return {
-                "success": False, "unsupported": True, "status_code": 403,
-                "error_code": "bounded_work_disabled",
-                "error": "bounded local work is disabled in configuration",
-                "terminal": True, "retryable": False,
-            }
     return None
 
 
@@ -1220,6 +1252,12 @@ def _root_is_allowed(root: Path, allowed_roots: Any) -> bool:
 def _telemetry_http_outcome(status: int, data: Any, path: str = "") -> tuple[bool, str, bool]:
     """Return reliability success, safe outcome category, and error-record flag."""
     payload = data if isinstance(data, dict) else {}
+    if payload.get("response_kind") == "binary_export" and "server_write_status" in payload:
+        write_status = payload["server_write_status"]
+        if write_status in ("interrupted", "partial", "failed", "not_attempted"):
+            return False, "response_write_" + write_status, False
+        if write_status != "completed":
+            return False, "response_write_unknown", False
     if payload.get("outcome_unknown") is True:
         return False, "outcome_unknown", True
     success = status < 400 and payload.get("success") is not False
@@ -1384,7 +1422,7 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
     def configure_rate_limit(self, requests: int, window_seconds: float) -> None:
         """Apply config-driven rate limit values after server creation."""
         with self._rate_lock:
-            self._rate_limit_requests = max(1, int(requests))
+            self._rate_limit_requests = max(0, int(requests))
             self._rate_limit_window = max(1.0, float(window_seconds))
 
     def check_rate_limit(self) -> bool:
@@ -1409,14 +1447,9 @@ class LocalAIHTTPServer(ThreadingHTTPServer):
             with self._handler_stats_lock:
                 self._rejected_handlers += 1
             body = self._overload_body
-            try:
-                if APP is not None:
-                    APP.telemetry.record_http(
-                        action="admission", duration_ms=0.0, success=False, status_code=503,
-                        error_type="overload", retry_count=0,
-                    )
-            except Exception:
-                pass
+            # Admission runs on the acceptor. The rejected counter already
+            # records overload; telemetry must not delay the rejection or
+            # subsequent connections while its locks or writer are busy.
             try:
                 # Rejection runs on the acceptor, before Handler.setup can set
                 # socket deadlines. A stalled peer must not freeze all clients.
@@ -1497,6 +1530,12 @@ def _async_job_http_status(response: Any) -> int:
         return 409
     if state == "expired" or response.get("error") == "async job result expired":
         return 410
+    if (response.get("idempotent_replay") is True and response.get("success") is False
+            and state in ("failed", "cancelled", "outcome_unknown")):
+        # Preserve a specific operation error. An existing terminal job by
+        # itself conflicts with resubmission and is not a new server failure.
+        status, _ = _api_result_http_response(response)
+        return 409 if status == 500 else status
     if response.get("error") == "async job not found":
         return 404
     if state == "rejected" and response.get("retryable") is True:
@@ -1522,7 +1561,7 @@ def validate_network_security(config: dict[str, Any]) -> None:
         raise RuntimeError("Refusing Local AI Hub network exposure: server.bind must be 127.0.0.1")
 
 
-def _require_owned_supervisor_parent(state_dir: Path) -> None:
+def _require_owned_supervisor_parent(state_dir: Path) -> dict[str, Any]:
     owner_path = state_dir / "supervisor.owner.json"
     deadline = time.monotonic() + 1.0
     while True:
@@ -1567,6 +1606,51 @@ def _require_owned_supervisor_parent(state_dir: Path) -> None:
             f"(parent_match={parent_matches}, owner_state={owner_state}, "
             f"owner_pid={owner_pid}, parent_pid={parent_pid})"
         )
+    return owner
+
+
+def _supervisor_gone(supervisor: dict[str, Any], state_dir: Path) -> bool:
+    import psutil
+
+    try:
+        if process_owner_state(supervisor, state_dir, "supervisor") != "stale":
+            return False
+        # A failed Windows process-handle probe can also mean access denied.
+        # Require absence or positive evidence of PID reuse.
+        pid = int(supervisor["pid"])
+        if not psutil.pid_exists(pid):
+            return True
+        identity = process_identity(pid)
+        return bool(
+            identity
+            and identity.get("creation_identity_type") == supervisor.get("creation_identity_type")
+            and identity.get("creation_identity") is not None
+            and str(identity["creation_identity"]) != str(supervisor.get("creation_identity"))
+        )
+    except (OSError, psutil.Error, MemoryError):
+        return False
+
+
+def _watch_service_disabled(
+    server: LocalAIHTTPServer, state_dir: Path, stop: threading.Event,
+    supervisor: dict[str, Any] | None = None, respect_marker: bool = True,
+) -> None:
+    """Drain the managed child on request or confirmed supervisor loss."""
+    marker = state_dir / "service.disabled"
+    stale = False
+    while not stop.wait(0.5):
+        if respect_marker and marker.is_file():
+            server.shutdown()
+            return
+        if supervisor is None:
+            continue
+        # Use the identity verified at startup, even if a replacement has
+        # already published a different owner file.
+        gone = _supervisor_gone(supervisor, state_dir)
+        if gone and stale and not stop.is_set():
+            server.shutdown()
+            return
+        stale = gone
 
 
 def serve(config_path: str | None = None) -> None:
@@ -1574,11 +1658,11 @@ def serve(config_path: str | None = None) -> None:
     # Bind the public port before constructing LocalAIApp. A duplicate/stale service
     # process therefore fails before it starts preprocessing threads or opens the
     # shared SQLite stores, eliminating a major source of lock storms during restart.
-    startup_config = load_config(config_path)
+    startup_config = load_config(config_path, include_capability_evidence=False)
     validate_network_security(startup_config)
     startup_state_dir = Path(startup_config["server"]["state_dir"]).expanduser().resolve()
     # The supervisor owns the PID record, which can identify a Windows venv launcher.
-    _require_owned_supervisor_parent(startup_state_dir)
+    supervisor = _require_owned_supervisor_parent(startup_state_dir)
     cfg = startup_config["server"]
     server = LocalAIHTTPServer(
         (cfg.get("bind", "127.0.0.1"), int(cfg.get("port", 11435))),
@@ -1588,6 +1672,7 @@ def serve(config_path: str | None = None) -> None:
     )
     app: LocalAIApp | None = None
     telemetry_start_attempted = False
+    stop_watcher = threading.Event()
     try:
         app = LocalAIApp(config_path)
         APP = app
@@ -1611,8 +1696,13 @@ def serve(config_path: str | None = None) -> None:
         telemetry_start_attempted = True
         APP.telemetry.session_start(os.getpid(), __version__)
         APP.telemetry.record_system("hub_start", success=True)
+        respect_marker = bool(APP.config.get("headless", {}).get("respect_disabled_marker", True))
+        threading.Thread(target=_watch_service_disabled,
+                         args=(server, state_dir, stop_watcher, supervisor, respect_marker),
+                         name="local-ai-service-stop", daemon=True).start()
         server.serve_forever()
     finally:
+        stop_watcher.set()
         try:
             server.server_close()
         finally:

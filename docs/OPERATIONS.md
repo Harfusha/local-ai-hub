@@ -89,6 +89,32 @@ Ollama is disabled by default. Enabling it selects the Ollama provider; installe
 
 The hardware profile and explicit overrides choose model roles; installed/loaded inventories and a real bounded inference check establish readiness. Embeddings, reranking, preprocessing, foreground generation and Laya have separate settings. See [Configuration](CONFIGURATION.md) and [Model capabilities](MODEL_CAPABILITIES.md).
 
+On Windows, background inference checks both available physical RAM and the
+process's remaining [memory commitment capacity](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex).
+If either falls below the larger of 256 MiB and 10% of physical RAM, new work
+is deferred with `system_memory_pressure`. Running calls continue. A failed
+memory reading produces `system_memory_telemetry_unavailable`.
+
+### Generation cache
+
+Only a fresh, completed answer from the requested model can populate the
+exact, semantic and stale-on-error caches. Reusing an answer does not extend
+its stale-on-error lifetime. A semantic match or a stale answer stays labeled
+with its origin. After updating from a version that could store reused answers
+as fresh ones, the first request can miss the old generation cache. No manual
+cache purge or repository reindex is needed.
+
+The semantic cache checks the committed SQLite entry before reusing a
+decoded answer in memory. Other workers see replacements, evictions and
+deletions on their next lookup. Reuse preserves the original expiry.
+Clearing one scope removes its entries in the current embedding space.
+Approximate matches never become exact matches for another query.
+
+If another writer holds the database, optional hit updates and cache writes
+wait up to 50 ms for the SQLite lock without a second attempt. A skipped
+write leaves the previous committed entry intact. The request keeps the
+model's answer or its original failure.
+
 ## Logs, traces and support archives
 
 The desktop's service-log catalog covers Hub-managed logs and the configured agent recorder destination. Separate MCP processes can have different recorder destinations; the desktop does not scan unrelated directories. OS event logs and external-provider dashboards are outside this catalog. Retention, disabled recording and uncaptured fields remain visible limits.
@@ -100,6 +126,45 @@ Laya training candidate text is excluded from the regular export. Its explicit s
 With `telemetry.mode="off"`, operator actions remain available without telemetry audit receipts. With the sink enabled, a rejected authorization audit stops the action. A rejected result audit reports an unknown outcome because the action may already have completed. Re-enabling telemetry cannot reconstruct events during the opt-out.
 
 ## Latency, overload and derived-state failures
+
+Automatic delivery uses latency samples from completed synchronous work.
+Replaying a stored HTTP response does not contribute a new sample. If history
+is unavailable, automatic delivery uses the endpoint's cold-start policy.
+The default review queue limit applies only to review operations. An explicit
+request queue limit takes precedence over cold-start selection.
+
+If indexing publishes a new revision during a RAG search, the search can
+read again once within the original deadline. A second publication returns
+`index_changed_during_search` (409) with no matches. A later search can use
+the current revision. Cancellation, an uncertain outcome or a definitive
+rejection stops the search without another attempt.
+
+When semantic retrieval is unavailable, `/api/rag/search` can use the
+remaining time for lexical search. A completed lexical search can return
+zero matches. Check `semantic_fallback_used` and `degraded` before treating
+that result as evidence of semantic coverage. If lexical search fails, the
+response reports that failure. An empty lexical page preserves matches
+from a completed semantic search. A failed or interrupted search discards
+unverified matches. A permission denial or revision conflict stops both
+RAG and hybrid repository search.
+
+For asynchronous submissions, save the returned `job_id` and use it to inspect
+the current status or result. Reusing the same HTTP request ID can return the
+original submission acknowledgement from the recovery journal. A queued
+acknowledgement alone does not establish that the job succeeded.
+
+When the job manager matches the same payload and job request ID, only a
+queued or running job counts as `coalesced`. A terminal match returns
+`idempotent_replay=true`, `admission_state=replayed` and the existing job ID.
+Failed, cancelled and uncertain jobs retain their specific error status or
+return HTTP 409. Expired results return 410. If the stored result or its
+artifact is unavailable, inspect the original operation before deciding
+whether to retry. The replay itself starts no work.
+
+With detailed diagnostics enabled, job status reports elapsed time since
+creation in `job_age_ms`. Only a job
+still waiting for its first attempt has a measurable `queue_age_ms`. The
+original creation time cannot tell how long a retry has been waiting.
 
 Inspect service and queue timings before changing deadlines. `server.max_concurrent_requests` bounds HTTP admission; overloaded calls report retryable unavailability. Model wait/preparation deadlines, repository Git budgets and SQLite busy/retry limits are separate. Back off after retryable failures rather than duplicating active requests.
 
@@ -141,4 +206,14 @@ python tools/rollback_snapshot.py restore --snapshot "D:\HubBackups\pre-upgrade-
 
 Restore verifies the snapshot before changing targets, stages each root before replacing it, and preserves the pre-rollback files beside their original paths with a `.pre-rollback-<id>` suffix. Keep those copies until recovery checks pass.
 
+The snapshot tool rejects Windows junctions in source roots and restore payload trees before hashing or copying their targets. A junction inside a payload must not redirect restore outside the snapshot directory.
+
 The installer does not create a Hub code/configuration/state rollback snapshot. Confirm the dated backup exists before upgrade. If no matching state backup exists, preserve the current database files and logs; do not delete them or start an older release against them.
+
+### Telemetry storage availability
+
+If telemetry storage temporarily cannot be opened, the Hub can start with telemetry marked unavailable. Reports distinguish unavailable data from zero events. The process makes at most three delayed recovery attempts for transient storage errors. Unsupported schemas and corruption are not automatically repaired. Recovery preserves the original process session start when it is still active.
+
+A transient failure while registering the process session also uses this recovery path. The existing writer is reused.
+
+Light status reads use only an immediately available cached historical summary. When no summary is available, data_available is false. A cached summary can be stale. Light reads never start or wait for a historical telemetry scan.

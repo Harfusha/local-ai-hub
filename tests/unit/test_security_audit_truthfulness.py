@@ -3,6 +3,7 @@ import re
 from types import SimpleNamespace
 
 import local_ai_hub.deterministic as deterministic
+import local_ai_hub.security_audit as security_audit
 from local_ai_hub.deterministic import DeterministicEngine, _pattern_match_lines
 
 
@@ -12,6 +13,47 @@ def _scan(root, paths, limit=50):
         repo_tools=SimpleNamespace(security_inventory=lambda value, **kwargs: (list(paths), {"complete": True, "reasons": [], "_identity": {str(path): () for path in paths}}), max_file_bytes=2_000_000),
     )
     return DeterministicEngine.security_audit(engine, str(root), limit=limit)
+
+
+def test_aggregate_byte_budget_stops_before_partial_file_read(tmp_path, monkeypatch):
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    first.write_bytes(b"first123")
+    second.write_bytes(b"second12")
+    monkeypatch.setattr(security_audit, "_SECURITY_AUDIT_TOTAL_BYTES", 10)
+
+    result = _scan(tmp_path, [first, second])
+
+    assert result["scan_complete"] is False
+    assert result["stop_reason"] == "byte_budget"
+    assert result["scanned_files"] == 1
+    assert result["scanned_bytes"] == len(b"first123")
+    assert result["scan_errors"] == []
+
+
+def test_php_source_is_scanned_and_secret_is_redacted(tmp_path):
+    source = tmp_path / "example.php"
+    source.write_text("<?php\n$pass" + "word = 'invented_php_secret_f72Xa91';\n", encoding="utf-8")
+    result = _scan(tmp_path, [source])
+    assert result["scanned_files"] == 1
+    assert result["scan_complete"] is True
+    assert result["is_clean"] is False
+    assert result["findings"][0]["type"] == "secret_leak"
+    assert "invented_php_secret" not in result["findings"][0]["snippet"]
+
+
+def test_skipped_unsupported_formats_cannot_produce_clean_verdict(tmp_path):
+    source = tmp_path / "existing.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    unsupported = tmp_path / "unhandled.java"
+    unsupported.write_text("class Example {}\n", encoding="utf-8")
+    result = _scan(tmp_path, [source, unsupported])
+    assert result["scanned_files"] == 1
+    assert result["unsupported_files"] == 1
+    assert result["unsupported_file_types"] == {".java": 1}
+    assert result["scan_complete"] is False
+    assert result["is_clean"] is False
+    assert result["stop_reason"] == "unsupported_file_types"
 
 
 def test_credential_like_test_value_is_not_automatically_safe(tmp_path):

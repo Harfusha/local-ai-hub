@@ -457,28 +457,53 @@ def test_config_allows_service_without_a_checkpoint():
     }}}))
 
 
+def test_checkpoint_hash_overrides_replace_inherited_manifest(tmp_path):
+    from local_ai_hub.config import load_config
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n[laya.runtime]\n'
+        'hf_sha256={"model.safetensors"="' + "a" * 64 + '",'
+        '"tokenizer/tokenizer.json"="' + "b" * 64 + '"}\n', encoding="utf-8",
+    )
+    hashes = load_config(config, probe_hardware=False)["laya"]["runtime"]["hf_sha256"]
+    assert hashes == {"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "b" * 64}
+
+
 def test_local_revision_must_match_directory_before_loading(tmp_path):
     runtime = {"checkpoint_path": str(tmp_path / "revision-1"), "revision": "revision-2"}
     config = _canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}})
-    with pytest.raises(ConfigError, match="revision"):
+    with pytest.raises(ConfigError, match="invalid checkpoint configuration: revision"):
         validate_config(config)
     runtime["revision"] = "revision-1"
-    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}}))
+    validate_config(config)
 
 
-def test_local_checkpoint_does_not_require_manual_pins(tmp_path):
-    runtime = {"checkpoint_path": str(tmp_path / "local-model"),
-               "revision": "", "expected_sha256": {}}
-    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}}))
-    runtime["expected_sha256"] = {"model.safetensors": "invalid"}
-    with pytest.raises(ConfigError, match="expected_sha256"):
-        validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": runtime}}))
+def test_local_laya_checkpoint_accepts_optional_pins_without_legacy_enabled_gate(tmp_path):
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": 600, "runtime": {
+        "enabled": False,
+        "checkpoint_path": str(tmp_path / "selected-checkpoint"),
+    }}}))
 
 
-@pytest.mark.parametrize("value", [0, 1.5, 599, 601, 86400])
-def test_config_rejects_non_ten_minute_laya_timeouts(value):
+@pytest.mark.parametrize("value", [-1, 86401])
+def test_config_rejects_out_of_range_laya_timeouts(value):
     with pytest.raises(ConfigError, match="laya.idle_unload_seconds"):
         validate_config(_canonical_config({"laya": {"idle_unload_seconds": value}}))
+
+
+@pytest.mark.parametrize("value", [0, 1.5, 60, 599, 600, 86400])
+def test_config_accepts_bounded_laya_idle_timeouts(value):
+    validate_config(_canonical_config({"laya": {"idle_unload_seconds": value}}))
+
+
+def test_default_laya_idle_unload_is_ten_minutes():
+    from local_ai_hub.laya_lifecycle import DEFAULT_IDLE_UNLOAD_SECONDS
+
+    root = Path(__file__).resolve().parents[1]
+    defaults = tomllib.loads((root / "defaults.toml").read_text(encoding="utf-8"))
+    assert DEFAULT_IDLE_UNLOAD_SECONDS == 600
+    assert defaults["laya"]["idle_unload_seconds"] == 600
 
 
 @pytest.mark.parametrize("value", [-1, 86401, 10**400, float("nan"), float("inf"), float("-inf"), True, "600"])
@@ -487,3 +512,23 @@ def test_idle_unload_setting_rejects_invalid_values(value):
         validate_idle_unload_seconds(value)
     with pytest.raises(ConfigError, match="laya.idle_unload_seconds"):
         validate_config(_canonical_config({"laya": {"idle_unload_seconds": value}}))
+
+
+def test_idle_maintenance_probes_gpu_only_for_a_resident_session():
+    from types import SimpleNamespace
+    from local_ai_hub.app_runtime import AppRuntimeMixin
+
+    closed = []
+    lifecycle = LayaSessionLifecycle(idle_unload_seconds=0, close_session=lambda session: closed.append(session) or True)
+    calls = []
+    adapter = SimpleNamespace(gpu_session_should_yield=lambda: calls.append("probe") or True)
+    runtime = SimpleNamespace(_laya_runtime_adapter=adapter, laya_lifecycle=lifecycle)
+    assert AppRuntimeMixin._poll_laya_idle_unload(runtime) == "disabled"
+    assert calls == []
+    session = object()
+    with lifecycle.inference_session(lambda: session):
+        pass
+    assert AppRuntimeMixin._poll_laya_idle_unload(runtime) == "unloaded"
+    assert calls == ["probe"] and closed == [session]
+    assert AppRuntimeMixin._poll_laya_idle_unload(runtime) == "disabled"
+    assert calls == ["probe"]

@@ -7,6 +7,9 @@ mod translations;
 mod global;
 
 #[cfg(test)]
+pub(crate) use global::select_usage_panel_for_visual_review;
+
+#[cfg(test)]
 fn metric(
     snapshot: Option<&Value>,
     component: &str,
@@ -135,8 +138,10 @@ fn home_workspace_button(
     let pad_x = 9.0;
     let icon_size = 14.0;
     let gap = 7.0;
-    let available_width = ui.available_width().max(1.0);
-    let width = (pad_x * 2.0 + icon_size + gap + galley.size().x).min(available_width);
+    // Measure against a full line so the last shortcut wraps as a unit.
+    let available_width = ui.max_rect().width().max(1.0);
+    let natural_width = pad_x * 2.0 + icon_size + gap + galley.size().x;
+    let width = natural_width.min(available_width);
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(width, 30.0),
         egui::Sense::click(),
@@ -160,7 +165,7 @@ fn home_workspace_button(
         egui::pos2(rect.left() + pad_x + icon_size * 0.5, rect.center().y),
         egui::vec2(icon_size, icon_size),
     );
-    theme::icon(ui.painter(), icon_rect, icon, theme::accent(ui));
+    theme::icon(ui.painter(), icon_rect, icon, theme::section_color(ui, icon));
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(icon_rect.right() + gap, rect.top()),
         egui::pos2((rect.right() - pad_x).max(icon_rect.right() + gap), rect.bottom()),
@@ -175,6 +180,7 @@ fn home_workspace_button(
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label)
     });
+    let response = if width < natural_width { response.on_hover_text(label) } else { response };
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1047,7 +1053,11 @@ impl Desktop {
             let navigated = if compact_header_has_content {
                 ui.horizontal_wrapped(|ui| {
                     if show_title {
-                        ui.label(theme::title(&title, 23.0)).on_hover_text(subtitle);
+                        if ui.available_width() >= 900.0 {
+                            theme::page_title(ui, &title, 0);
+                        } else {
+                            ui.label(theme::title(&title, 23.0)).on_hover_text(subtitle);
+                        }
                     }
                     if show_title {
                         ui.add_space(12.0);
@@ -1064,6 +1074,12 @@ impl Desktop {
             };
             if navigated {
                 return;
+            }
+            if show_title && ui.available_width() >= 680.0 && !subtitle.is_empty() {
+                ui.add(egui::Label::new(
+                    egui::RichText::new(subtitle).color(theme::muted(ui)).size(14.0),
+                ).wrap());
+                ui.add_space(4.0);
             }
         } else if wide && show_header_action {
             ui.horizontal_top(|ui| {
@@ -1164,7 +1180,7 @@ impl Desktop {
 
     fn home_monitoring_shortcuts(&mut self, ui: &mut egui::Ui) -> Option<&'static str> {
         let mut target = None;
-        theme::card(ui).inner_margin(14).show(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
             theme::section_heading(
                 ui,
                 translations::text(self.locale, "Monitor & troubleshoot"),
@@ -1229,40 +1245,60 @@ impl Desktop {
                 ui.add_space(4.0);
             }
             ui.add_space(8.0);
-            for (heading, show_jobs) in
-                [("Jobs and queues", true), ("Usage and diagnostics", false)]
-            {
-                ui.label(theme::title(translations::text(self.locale, heading), 14.0));
-                ui.horizontal_wrapped(|ui| {
-                    for &(label, destination) in OVERVIEW_DRILLDOWNS {
-                        let is_job = matches!(
-                            destination,
-                            "Scheduler queue" | "Scheduler running" | "Async jobs" | "Work orders"
-                        );
-                        if is_job != show_jobs || destination == "Active requests" {
-                            continue;
-                        }
-                        if theme::quiet_button(ui, translations::text(self.locale, label)).clicked()
-                        {
-                            target = Some(destination);
-                        }
-                    }
-                    if !show_jobs {
-                        if theme::quiet_button(ui, translations::text(self.locale, "Recent errors"))
-                            .clicked()
-                        {
-                            target = Some("Recent errors");
-                        }
-                        if theme::quiet_button(
-                            ui,
-                            translations::text(self.locale, "Failed request history"),
-                        )
-                        .clicked()
-                        {
-                            self.open_failed_request_history(ui.ctx());
-                        }
+            let groups = [("Jobs and queues", true), ("Usage and diagnostics", false)];
+            let group_columns = if ui.available_width() >= 760.0 { 2 } else { 1 };
+            for row in groups.chunks(group_columns) {
+                ui.columns(row.len(), |columns| {
+                    for (column, &(heading, show_jobs)) in columns.iter_mut().zip(row) {
+                        theme::card(column).show(column, |column| {
+                            theme::section_heading(
+                                column,
+                                translations::text(self.locale, heading),
+                                "",
+                            );
+                            column.horizontal_wrapped(|ui| {
+                                for &(label, destination) in OVERVIEW_DRILLDOWNS {
+                                    let is_job = matches!(
+                                        destination,
+                                        "Scheduler queue"
+                                            | "Scheduler running"
+                                            | "Async jobs"
+                                            | "Work orders"
+                                    );
+                                    if is_job != show_jobs || destination == "Active requests" {
+                                        continue;
+                                    }
+                                    if theme::quiet_button(ui, translations::text(self.locale, label))
+                                        .clicked()
+                                    {
+                                        target = Some(destination);
+                                    }
+                                }
+                                if !show_jobs {
+                                    if theme::quiet_button(
+                                        ui,
+                                        translations::text(self.locale, "Recent errors"),
+                                    )
+                                    .clicked()
+                                    {
+                                        target = Some("Recent errors");
+                                    }
+                                    if theme::quiet_button(
+                                        ui,
+                                        translations::text(self.locale, "Failed request history"),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.open_failed_request_history(ui.ctx());
+                                    }
+                                }
+                            });
+                        });
                     }
                 });
+                if group_columns == 1 {
+                    ui.add_space(6.0);
+                }
             }
         });
         target
@@ -1329,10 +1365,13 @@ impl Desktop {
         let measured = global::measured_summary(observability);
         theme::card(ui).inner_margin(16).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
-            if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
-                ui.small(format!("{}: {profile}", translations::text(self.locale, "Hardware profile")));
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(theme::title(translations::text(self.locale, "At a glance"), 17.0));
+                if let Some(profile) = snapshot.and_then(|value| value["hardware_profile"].as_str()) {
+                    theme::badge(ui, &format!("{}: {profile}", translations::text(self.locale, "Hardware profile")),
+                        theme::section_color(ui, 4));
+                }
+            });
             if let Some(snapshot) = snapshot {
                 let (health, notes) = summary::health(snapshot, self.locale);
                 if health == translations::text(self.locale, "Attention") {
@@ -1476,7 +1515,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::Czech;
         app.snapshot_view = "Overview".into();
@@ -1606,7 +1645,7 @@ mod tests {
         theme::install(&ctx);
         ctx.enable_accesskit();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(720.0, 160.0));
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.locale = settings::Locale::English;
         let mut destination = None;
         let mut render = |app: &mut Desktop, events| {
@@ -1640,7 +1679,7 @@ mod tests {
         let keyboard_context = egui::Context::default();
         theme::install(&keyboard_context);
         keyboard_context.enable_accesskit();
-        let mut keyboard_app = Desktop::new();
+        let mut keyboard_app = Desktop::ready_for_test();
         keyboard_app.locale = settings::Locale::English;
         let mut keyboard_destination = None;
         for key in [egui::Key::Tab, egui::Key::Enter] {
@@ -1674,7 +1713,7 @@ mod tests {
                 let context = egui::Context::default();
                 theme::install(&context);
                 context.enable_accesskit();
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.locale = locale;
                 let output = crate::run_ui_frame(
                     &context,
@@ -1831,7 +1870,7 @@ mod tests {
 
     #[test]
     fn global_home_describes_projects_and_reports_missing_inventory_honestly() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.service = Some(true);
         let context = egui::Context::default();
@@ -2295,7 +2334,7 @@ mod tests {
 
     #[test]
     fn home_health_section_returns_to_the_same_project_and_unsaved_work() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/fixture-repository".into();
         app.service = Some(true);
@@ -2351,7 +2390,7 @@ mod tests {
 
     #[test]
     fn wide_home_keeps_project_tools_and_live_chart_on_the_first_screen() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/fixture-repository".into();
         app.service = Some(true);
@@ -2440,7 +2479,7 @@ mod tests {
     #[test]
     fn home_resumes_a_real_cached_plan_draft_at_both_window_sizes() {
         for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "/fixture-repository".into();
             let (page, view) = view_destination("Plans").unwrap();
@@ -2508,7 +2547,7 @@ mod tests {
 
     #[test]
     fn online_resume_header_keeps_project_and_draft_without_duplicate_action() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/fixture-repository".into();
         app.service = Some(true);
@@ -2549,7 +2588,7 @@ mod tests {
 
     #[test]
     fn global_home_header_groups_history_and_project_browse_actions() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let context = egui::Context::default();
         context.enable_accesskit();
@@ -2568,7 +2607,7 @@ mod tests {
 
     #[test]
     fn continue_working_shows_three_real_drafts_and_opens_the_full_inventory() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/fixture-repository".into();
         for index in 1..=4 {
@@ -2623,7 +2662,7 @@ mod tests {
 
     #[test]
     fn clean_plan_data_does_not_create_continue_working_activity() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         let mut draft = edited_plan("plan_desktop", "Already saved title");
         draft.edited = draft.original.clone();
         app.parked_plan_drafts.push_back(draft);
@@ -2646,7 +2685,7 @@ mod tests {
     #[test]
     fn home_cards_keep_long_project_names_and_large_observed_metrics_inside_the_window() {
         for (width, height) in [(800.0, 500.0), (1200.0, 760.0)] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             let project_name = "a-very-long-project-name-".repeat(10);
             app.repo = format!("/fixture/{project_name}");
@@ -2713,7 +2752,7 @@ mod tests {
 
     #[test]
     fn home_prefers_fresh_service_status_and_exposes_metrics_period_for_cached_data() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/fixture-repository".into();
         app.service = Some(false);
@@ -2758,7 +2797,7 @@ mod tests {
 
     #[test]
     fn failed_service_check_does_not_reuse_a_cached_online_label() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::Czech;
         app.probe_failed = true;
@@ -2784,7 +2823,7 @@ mod tests {
     fn shell_heading_hides_only_duplicate_global_home_title() {
         let context = egui::Context::default();
         context.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.service = Some(false);
         app.snapshot_view = "Overview".into();
@@ -2821,7 +2860,7 @@ mod tests {
             assert!(nodes.iter().any(|(_, node)| node.label() == Some(action)));
         }
 
-        let mut scoped = Desktop::new();
+        let mut scoped = Desktop::ready_for_test();
         scoped.auto_probe = false;
         scoped.service = Some(true);
         scoped.repo = "C:/projects/atlas".into();
@@ -2851,7 +2890,7 @@ mod tests {
     #[test]
     fn empty_project_overview_exposes_one_browse_route_in_both_locales() {
         for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.service = Some(true);
@@ -2958,7 +2997,7 @@ mod tests {
                 "Registrované kořenové složky: 3 · Pracovní stromy: 1",
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.snapshot_view = "Projects".into();

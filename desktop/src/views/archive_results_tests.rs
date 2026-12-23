@@ -2,7 +2,7 @@ use super::*;
 use super::import_indexing_message;
 
 fn app(label: &str, receipt: Value) -> Desktop {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = "/nonexistent-archive-receipt-test-installation".into();
     (app.page, app.view) = view_destination("Project and diagnostics archives").unwrap();
@@ -382,6 +382,7 @@ fn diagnostics_password_is_revealed_once_per_saved_receipt_including_raw_mode() 
         let ctx = context();
         let output = frame(&mut app, &ctx, 620.0, vec![]);
         let text = labels(&output);
+        assert!(text.contains(&"This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients."));
         assert!(text.contains(&"Reveal archive password"));
         assert!(!text.contains(&"fixture-secret-password"));
         assert!(!text.contains(&"Copy archive password"));
@@ -422,6 +423,44 @@ fn diagnostics_password_is_revealed_once_per_saved_receipt_including_raw_mode() 
         assert!(!labels(&output).contains(&"fixture-secret-password"));
         assert!(app.operations.is_empty());
     }
+}
+
+#[test]
+fn diagnostics_sensitivity_warning_is_accessible_in_czech() {
+    let mut app = app(
+        "Export encrypted diagnostics",
+        json!({"success":true,"file":"/support.zip","bytes":128}),
+    );
+    app.locale = crate::settings::Locale::Czech;
+
+    let ctx = context();
+    let output = frame(&mut app, &ctx, 620.0, vec![]);
+    let text = labels(&output);
+
+    assert!(text.contains(&"Tento šifrovaný archiv může obsahovat citlivé stopy, cesty, úkoly a vzpomínky. Uchovávejte ho v soukromí a sdílejte jen s důvěryhodnými příjemci."));
+}
+
+#[test]
+fn diagnostics_password_is_removed_before_background_result_retention() {
+    let mut app = Desktop::ready_for_test();
+    let completed = Completed {
+        request_id: 71,
+        scope_id: app.scope_id,
+        view_id: app.view_id,
+        label: "Export encrypted diagnostics".into(),
+        result: Ok(json!({"success":true,"archive_password":"private-fixture-password"})),
+        probe: false,
+        live: false,
+    };
+
+    app.retain_background_result(completed);
+
+    let saved = app
+        .background_results
+        .get(&71)
+        .and_then(|result| result.result.as_ref().ok())
+        .expect("background receipt should be retained");
+    assert!(saved.get("archive_password").is_none());
 }
 
 #[test]

@@ -12,23 +12,19 @@ def test_coord_schema_documents_laya_scope_and_evidence_requirements():
     assert "per-example consent receipts are not required" in description
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_hint_matches_active_feature_schema(enabled):
+def test_search_summary_hint_is_always_available_when_repo_tool_is_exposed():
     features = FeatureSet({"hardware": {"profile": "high"}})
-    features.search_summaries = enabled
     schema = operation_parameters_schema("local_ai_repo", features)
     hint = operation_argument_hint("local_ai_repo", "search", features)
-    assert ("summarize_results" in schema["properties"]) is enabled
-    assert ("summarize_results" in hint["allowed_arguments"]) is enabled
+    assert "summarize_results" in schema["properties"]
+    assert "summarize_results" in hint["allowed_arguments"]
 
 
-@pytest.mark.parametrize("enabled", [False, True])
-def test_action_guide_matches_active_feature_schema(enabled):
+def test_search_summary_action_guide_is_always_available_when_repo_tool_is_exposed():
     features = FeatureSet({"hardware": {"profile": "high"}})
-    features.search_summaries = enabled
     guide = operation_action_guide("local_ai_repo", "search", features)
     assert guide["success"] is True
-    assert ("summarize_results" in guide["input_schema"]["properties"]) is enabled
+    assert "summarize_results" in guide["input_schema"]["properties"]
 
 
 @pytest.mark.parametrize("enabled", [False, True])

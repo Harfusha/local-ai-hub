@@ -12,7 +12,7 @@ from typing import Any, Iterable, Mapping
 from .cache import SingleFlightCache, SQLiteCache, TieredCache, stable_hash
 from .process_utils import canonical_workspace_id
 from .rag_chunking import _regex_ast_chunks
-from .rag_constants import RAG_INDEX_COMPAT_VERSION
+from .rag_constants import RAG_CHUNKER_VERSION, RAG_INDEX_COMPAT_VERSION
 from .sqlite_support import (
     connect_sqlite,
     initialize_index_database,
@@ -57,7 +57,7 @@ class RAGStorageMixin:
         self._workspace_repository_ids: dict[str, str] = {}
         self._index_lock = threading.RLock()
         self._index_flights_lock = threading.Lock()
-        self._index_flights: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self._index_flights: dict[tuple[Any, ...], dict[str, Any]] = {}
         self._index_wait_timeout_seconds = float(
             config.get("resilience", {}).get("singleflight_wait_timeout_seconds", 240)
         )
@@ -301,6 +301,15 @@ class RAGStorageMixin:
                 "CREATE INDEX IF NOT EXISTS idx_project_file_owners_path "
                 "ON project_file_owners(workspace, path)"
             )
+            con.execute(
+                """CREATE TABLE IF NOT EXISTS rag_file_chunker_versions (
+                    workspace TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    source_hash TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    PRIMARY KEY (workspace, path)
+                )"""
+            )
             try:
                 con.execute(
                     """CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
@@ -529,6 +538,24 @@ class RAGStorageMixin:
                         found.add(path)
         return found
 
+    def chunker_migration_paths(self, root: str, *, workspace: str, limit: int = 128) -> list[str]:
+        """Return owned files whose published chunks still need the current chunker."""
+        if not isinstance(workspace, str) or not workspace or type(limit) is not int or limit < 1:
+            raise ValueError("valid workspace and positive limit required")
+        with closing(self._connect()) as con:
+            if self._workspace_chunker_index_is_current(con, workspace):
+                return []
+            return [str(row[0]) for row in con.execute(
+                """SELECT o.path FROM project_file_owners o
+                   JOIN files f ON f.workspace=o.workspace AND f.path=o.path
+                   LEFT JOIN rag_file_chunker_versions v
+                     ON v.workspace=f.workspace AND v.path=f.path
+                   WHERE o.workspace=? AND o.root=?
+                     AND (v.version IS NOT ? OR v.source_hash IS NOT f.source_hash)
+                   ORDER BY o.path LIMIT ?""",
+                (workspace, str(Path(root).resolve()), RAG_CHUNKER_VERSION, limit),
+            )]
+
     def paths_needing_reindex(
         self, root: str, *, workspace: str, limit: int = 128,
     ) -> list[str]:
@@ -545,6 +572,10 @@ class RAGStorageMixin:
             if not embedding_space and self._embedding_space_is_resolved():
                 embedding_space = self._embedding_space_id()
             paths = set()
+            if not self._workspace_chunker_index_is_current(con, workspace):
+                paths.update(self.chunker_migration_paths(project_root, workspace=workspace, limit=limit))
+                if len(paths) >= limit:
+                    return sorted(paths)[:limit]
             if embedding_space and self._workspace_has_stale_vectors(con, workspace, embedding_space):
                 paths.update(str(row[0]) for row in con.execute(
                     """SELECT o.path FROM project_file_owners o WHERE o.workspace=? AND o.root=? AND EXISTS (
@@ -578,13 +609,19 @@ class RAGStorageMixin:
                     f"SELECT DISTINCT f.language {owned_files} AND f.language IS NOT NULL ORDER BY f.language",
                     (workspace, project_root),
                 ).fetchall()
+                identity_known = self._embedding_space_cache_identity_known()
                 for (language,) in languages:
                     route = self._embedding_retrieval_route("document", language=language)
                     if route is None:
                         continue
+                    # A lexical-only file can acquire its first route even
+                    # while the embedder is cold. Existing route identities
+                    # need a loaded identity before scheduling a replacement.
+                    route_filter = "f.route_id IS NOT ?" if identity_known else "f.route_id IS NULL"
+                    route_args = (self._document_route_id(route),) if identity_known else ()
                     paths.update(str(row[0]) for row in con.execute(
-                        f"SELECT o.path {owned_files} AND f.language=? AND f.route_id IS NOT ? ORDER BY o.path LIMIT ?",
-                        (workspace, project_root, language, self._document_route_id(route), limit),
+                        f"SELECT o.path {owned_files} AND f.language=? AND {route_filter} ORDER BY o.path LIMIT ?",
+                        (workspace, project_root, language, *route_args, limit),
                     ))
                     if len(paths) >= limit:
                         break

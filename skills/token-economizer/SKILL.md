@@ -51,7 +51,7 @@ constraint to manage, not a task outcome to optimize.
 Use only actions exposed by the live schema.
 - Locate paths first, then request exact source with provenance.
 - Check freshness before using semantic results.
-- For tracked work, record checkpoints and verification receipts; do not write
+- For tracked work, checkpoint when useful. Record verification receipts for formal acceptance; do not write
   canonical Git task/receipt records or disposable database projections directly.
 
 Do not claim that a task or test passed based on cached narrative alone.

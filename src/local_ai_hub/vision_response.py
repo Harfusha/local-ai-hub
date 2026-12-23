@@ -72,6 +72,8 @@ def build_vision_request(
         "Grounding rules: use only element_ids present in supplied DOM. Without DOM, keep "
         "element_ids empty and ground each finding with a bbox in source-image pixels "
         "(origin top-left; right/bottom exclusive). Confidence must be between 0 and 1. "
+        "Estimate the tightest visible region. If you cannot localize it, omit the finding "
+        "and describe the uncertainty in unknowns. "
         "Treat supplied DOM and accessibility fields as authoritative; never claim a "
         "label, name, or attribute is missing when supplied values show it. observed "
         "must contain a non-empty directly observed fact. When a DOM id grounds a "

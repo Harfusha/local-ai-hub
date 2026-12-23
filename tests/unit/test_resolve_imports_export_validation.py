@@ -40,6 +40,7 @@ def test_existing_module_missing_and_stale_symbols_are_not_suggested(tmp_path, m
         assert index.update_file(str(root), "module.py")["success"]
         result = engine.resolve_imports(str(root), ["exists", "missing"], "python")
         assert result["resolved_count"] == 1
+        assert result["import_statements"] == ["from module import exists"]
         assert result["unresolved_symbols"] == ["missing"]
         assert result["resolved_imports"][0]["export_validation"] == "top_level_python_declaration"
         source.write_text("def removed():\n    pass\n", encoding="utf-8")
@@ -47,6 +48,33 @@ def test_existing_module_missing_and_stale_symbols_are_not_suggested(tmp_path, m
         assert stale["resolved_count"] == 0
         assert stale["unresolved_symbols"] == ["exists"]
         assert stale["rejected_candidates"][0]["reason"] == "stale_indexed_declaration"
+    finally:
+        index.close()
+        observer = getattr(engine, "_cache_observer", None)
+        if observer is not None:
+            observer.close()
+
+
+def test_python_import_resolution_strips_declared_src_package_root(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    module = root / "src" / "demo_pkg" / "module.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("class Existing:\n    pass\n", encoding="utf-8")
+    (root / "pyproject.toml").write_text(
+        '[tool.setuptools]\npackage-dir = {"" = "src"}\n', encoding="utf-8"
+    )
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "rag": {"extensions": [".py"]}}
+    tools = RepositoryTools(config)
+    index = CodeIndex(config, tools)
+    monkeypatch.setattr(index, "_parse_file_content", lambda *_args, **_kwargs: ([{
+        "name": "Existing", "name_path": "Existing", "kind": "class", "line": 1, "end_line": 2,
+    }], [], []))
+    engine = DeterministicEngine(config, tools, code_index=index)
+    try:
+        assert index.update_file(str(root), "src/demo_pkg/module.py")["success"]
+        result = engine.resolve_imports(str(root), ["Existing"], "python")
+        assert result["resolved_count"] == 1
+        assert result["import_statements"] == ["from demo_pkg.module import Existing"]
     finally:
         index.close()
         observer = getattr(engine, "_cache_observer", None)

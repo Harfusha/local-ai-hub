@@ -464,8 +464,9 @@ impl Desktop {
         identify_tag: bool,
     ) -> egui::Response {
         let enabled = self.can_navigate() && model_identifier_valid(name, 160);
-        let button = egui::Button::new(translations::text(self.locale, "Benchmark…"))
-            .frame(false)
+        let button = egui::Button::new(egui::RichText::new(translations::text(self.locale, "Benchmark…"))
+            .color(theme::section_color(ui, 4)))
+            .frame(true)
             .wrap();
         let response = if ui.available_width() < 300.0 && !identify_tag {
             let available = ui.available_rect_before_wrap();
@@ -491,7 +492,7 @@ impl Desktop {
         response
             .on_hover_text(translations::text(
                 self.locale,
-                "Open a benchmark with this model selected. Inference starts only after review.",
+                "Run a benchmark with this model selected to measure speed. Inference starts only after review.",
             ))
             .on_disabled_hover_text(translations::text(
                 self.locale,
@@ -706,6 +707,13 @@ impl Desktop {
         for item in variants {
             let name = item[name_key].as_str().unwrap_or_default();
             ui.push_id(("model_library_row", name), |ui| {
+                let margin = if page_names.len() <= 3 {
+                    egui::Margin::symmetric(12, 8)
+                } else {
+                    egui::Margin::symmetric(9, 3)
+                };
+                let surface = theme::card(ui).inner_margin(margin).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 let available = ui.available_rect_before_wrap();
                 let available_width = available.width().min(
                     (ui.clip_rect().right() - available.left() - 4.0).max(0.0),
@@ -786,6 +794,39 @@ impl Desktop {
                         },
                     );
                 }
+                if !resident {
+                    let has_inventory_facts = !item["size_bytes"].is_null()
+                        || item["context_length"].as_u64().is_some()
+                        || item["backend"]
+                            .as_str()
+                            .is_some_and(|value| !value.trim().is_empty());
+                    if has_inventory_facts {
+                        ui.horizontal_wrapped(|ui| {
+                            if !item["size_bytes"].is_null() {
+                                model_fact(
+                                    ui,
+                                    self.locale,
+                                    "On disk",
+                                    model_size_label(self.locale, &item["size_bytes"]),
+                                );
+                            }
+                            if let Some(tokens) = item["context_length"].as_u64() {
+                                model_fact(
+                                    ui,
+                                    self.locale,
+                                    "Context",
+                                    format!(
+                                        "{tokens} {}",
+                                        translations::text(self.locale, "tokens")
+                                    ),
+                                );
+                            }
+                            if let Some(backend) = item["backend"].as_str() {
+                                model_fact(ui, self.locale, "Runtime", backend.to_owned());
+                            }
+                        });
+                    }
+                }
                 if resident {
                     ui.weak(translations::text(self.locale, "In memory"));
                     self.model_residency_summary(ui, item);
@@ -801,7 +842,16 @@ impl Desktop {
                         });
                     }
                 }
-                ui.separator();
+                });
+                if resident {
+                    let rect = surface.response.rect;
+                    ui.painter().line_segment(
+                        [egui::pos2(rect.left() + 2.0, rect.top() + 10.0),
+                         egui::pos2(rect.left() + 2.0, rect.bottom() - 10.0)],
+                        egui::Stroke::new(3.0, theme::accent(ui)),
+                    );
+                }
+                ui.add_space(1.0);
             });
         }
         if variants.len() > 1 {
@@ -842,15 +892,11 @@ impl Desktop {
             }
         });
         if let Some(share) = model_memory_share(item) {
-            ui.add(
-                egui::ProgressBar::new(share)
-                    .desired_width(ui.available_width())
-                    .text(format!(
+            theme::meter(ui, share, Some(&format!(
                         "{:.0} {}",
                         share * 100.0,
                         translations::text(self.locale, "% of model memory on GPU")
-                    )),
-            )
+                    )), 280.0, theme::accent(ui))
             .on_hover_text(translations::text(
                 self.locale,
                 "Reported model memory placement, not GPU utilization.",
@@ -866,7 +912,7 @@ impl Desktop {
         if !item["size_bytes"].is_null() {
             facts.push(format!(
                 "{} {}",
-                translations::text(self.locale, "Memory"),
+                translations::text(self.locale, "Resident size"),
                 model_size_label(self.locale, &item["size_bytes"])
             ));
         }
@@ -875,6 +921,12 @@ impl Desktop {
                 "{} {}",
                 translations::text(self.locale, "GPU memory"),
                 model_size_label(self.locale, &item["vram_bytes"])
+            ));
+        } else {
+            facts.push(format!(
+                "{} {}",
+                translations::text(self.locale, "GPU memory"),
+                translations::text(self.locale, "Not reported")
             ));
         }
         if let Some(context) = context {

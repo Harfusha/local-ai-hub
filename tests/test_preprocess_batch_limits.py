@@ -59,8 +59,15 @@ def test_file_phase_respects_configured_file_batch_size(tmp_path):
             con.commit()
 
         prep._step_file_card({"root": str(root), "phase": "files"})
-        assert len(submitted_batches) == 1
-        assert len(submitted_batches[0]) == config["background_gpu"]["file_batch_size"]
+        # The file phase produces deterministic cards. Model enrichment runs
+        # separately after the index is complete.
+        assert submitted_batches == []
+        with closing(prep._connect()) as con:
+            completed = con.execute(
+                "SELECT COUNT(*) FROM file_refs WHERE root=? AND card_key IS NOT NULL",
+                (str(root),),
+            ).fetchone()[0]
+        assert completed == config["background_gpu"]["file_batch_size"]
     finally:
         prep.close()
 

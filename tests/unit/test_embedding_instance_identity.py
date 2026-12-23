@@ -1,6 +1,25 @@
 from types import SimpleNamespace
 
+import pytest
+
 from local_ai_hub.embeddings import EmbeddingModel
+
+
+def test_embedding_admission_requires_observed_model_identity(tmp_path, monkeypatch):
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError, auxiliary_identity
+
+    def fixture_identity(**kwargs):
+        return auxiliary_identity(**kwargs, runtime_version="fixture-1")
+
+    monkeypatch.setattr("local_ai_hub.embeddings.auxiliary_identity", fixture_identity)
+    model = model_for(tmp_path, 1.0)
+    model.config["models"]["embedding_digest"] = "a" * 64
+    with pytest.raises(AuxiliaryAdmissionError) as rejected:
+        EmbeddingModel._admit_embedding_batch(model, ["text"], query=False, input_tokens=1)
+    assert rejected.value.result()["error_code"] == "auxiliary_identity_unavailable"
+
+    model._record_model_provenance("sentence-transformers:cpu:unit-model", model=model._model, digest="a" * 64)
+    assert EmbeddingModel._admit_embedding_batch(model, ["text"], query=False, input_tokens=1)["success"] is True
 
 
 class FakeModel:
@@ -22,6 +41,8 @@ def model_for(root, value, revision=None):
     model.active_backend, model.active_device = 'sentence-transformers', 'cpu'
     model._loaded_model_name = 'unit-model'
     model._record_model_provenance('sentence-transformers:cpu:unit-model', model=model._model)
+    # These tests exercise cache identity and reload races with an in-memory encoder.
+    model._admit_embedding_batch = lambda *_args, **_kwargs: {}
     return model
 
 

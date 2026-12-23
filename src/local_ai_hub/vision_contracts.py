@@ -181,6 +181,8 @@ class VisionFinding:
     likely_cause: str = ""
     fix_hint: str = ""
     needs_runtime_check: bool = True
+    # Bounds validation does not establish that the model localized the issue.
+    bbox_source: str | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +196,30 @@ class VisionParseResult:
     custom_schema_output: bool = False
     terminal: bool = False
     error: dict[str, str] = field(default_factory=dict)
+
+
+def normalize_vision_error_envelope(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep the shared HTTP/MCP error field string-only while retaining its code."""
+    error = result.get("error")
+    if error is None or isinstance(error, str):
+        return result
+    normalized = dict(result)
+    if result.get("success") is True:
+        # A success envelope cannot carry a machine-readable failure object.
+        # Drop only the malformed optional error field; never alter success.
+        normalized.pop("error", None)
+    else:
+        message = error.get("message") if isinstance(error, dict) else None
+        code = error.get("code") if isinstance(error, dict) else None
+        if isinstance(message, str) and message.strip():
+            normalized["error"] = message
+        elif isinstance(code, str) and code.strip():
+            normalized["error"] = code
+        else:
+            normalized["error"] = "Vision request failed."
+        if "error_code" not in normalized and isinstance(code, str) and code.strip():
+            normalized["error_code"] = code
+    return normalized
 
 
 @dataclass(frozen=True)
@@ -651,6 +677,7 @@ def parse_vision_result(
                     uncertainty=tuple(str(value) for value in item.get("uncertainty", [])),
                     element_ids=element_ids,
                     bbox=bbox,
+                    bbox_source="model_estimate" if bbox is not None else None,
                     evidence=evidence,
                     likely_cause=str(item.get("likely_cause", "")),
                     fix_hint=str(item.get("fix_hint", "")),

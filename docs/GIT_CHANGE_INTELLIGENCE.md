@@ -17,7 +17,7 @@ for this branch.
 | --- | --- | --- |
 | Observed snapshot | Git identity and bounded content/patch evidence for observed paths. | Whole-repository semantic completeness or authorship. |
 | Candidate groups | Paths/hunks grouped using available facts and explicit dependency evidence. | User intent, a verified review or permission to stage. |
-| Hard dependency | Supported complete source facts constrain candidate ordering or joint publication. | Complete dependency coverage across every language/consumer. |
+| Hard dependency | Supported source facts can guide suggested ordering or grouping. | Complete dependency coverage across every language/consumer. |
 | Soft/uncertain relation | A heuristic or index/model-backed lead with its freshness and coverage limits. | Verified ordering, permission to skip tests or proof of correctness. |
 | Stage preview | Exact selection and expected index-tree identity for review. | Applied staging. |
 | Sequence preview | Reviewed ordered commit plan and digest for its exact input. | Passing verification or a published commit. |
@@ -27,8 +27,8 @@ for this branch.
 The public dependency coverage remains explicit. Indexed consumers, tests,
 configuration keys, package/lockfiles, migration ordering, Markdown references
 and semantic similarity may be returned as candidates. Do not upgrade them to
-complete semantic dependencies because their source files are fresh. Only hard
-edges constrain the commit-order graph; soft/uncertain candidates remain advice.
+complete semantic dependencies because their source files are fresh. Hard edges can guide suggested ordering; all dependency candidates remain
+advisory. Exact staged content and explicit approval govern publication.
 
 ## Observe and inspect
 
@@ -65,9 +65,11 @@ offset zero. `current_observed_change_set_id` is a delta-only input.
 2. Preview staging for the exact paths or supported hunks; review the result.
 3. Apply that selection with its expected revision/tree. Reobserve after staging.
 4. Prepare and review the ordered commit sequence, including a one-step sequence.
-5. Verify every intermediate tree using the explicit command manifest and
-   environment capsule. Inspect actual receipt status.
-6. Apply the same sequence with the matching preview digest and current receipts.
+5. If the project configures git_commit checks or you request exact-tree
+   verification, verify each intermediate tree and inspect its receipts.
+6. Apply the same sequence with the matching preview digest. Configured or
+   explicitly requested checks require current receipts; ordinary local
+   commits need no verification manifest.
 7. Inspect journal and Git state after an uncertain result before retrying.
 
 CLI examples use real IDs, tree hashes and reviewed JSON files returned by your
@@ -78,8 +80,8 @@ python tools/hubctl.py changes summary --root <repo>
 python tools/hubctl.py changes stage-preview --root <repo> --expected-revision <id> --changed-path <path>
 python tools/hubctl.py changes stage-apply --root <repo> --expected-revision <id> --expected-tree <tree> --changed-path <path> --apply
 python tools/hubctl.py changes sequence-preview --root <repo> --expected-revision <id> --expected-tree <tree> --changed-path <path> --record-file <sequence.json>
-python tools/hubctl.py changes sequence-verify --root <repo> --expected-revision <id> --expected-tree <tree> --changed-path <path> --record-file <sequence.json> --verification-file <manifest.json>
-python tools/hubctl.py changes sequence-apply --root <repo> --expected-revision <id> --expected-tree <tree> --changed-path <path> --record-file <sequence.json> --verification-file <manifest.json> --preview-digest <digest> --apply
+python tools/hubctl.py changes sequence-verify --root <repo> --expected-revision <id> --expected-tree <tree> --changed-path <path> --record-file <sequence.json>
+python tools/hubctl.py changes sequence-apply --root <repo> --expected-revision <id> --expected-tree <tree> --changed-path <path> --record-file <sequence.json> --preview-digest <digest> --apply
 python tools/hubctl.py changes delta --root <repo> --expected-revision <prior-id> --current-observation-revision <summary-id>
 python tools/hubctl.py changes delta --root <repo> --expected-revision <prior-id> --current-observation-revision <summary-id> --change-offset 8 --continuation-revision <cursor>
 ```
@@ -92,8 +94,14 @@ is local only: it does not push a branch or merge a pull request.
 ## Verification and invalidation
 
 Tree receipts bind the selected sequence and verification environment, not just
-a textual command or task name. Changed dependencies, selected patches, tree
-identity or command/environment policy can invalidate a preview or receipt.
+a textual command or task name. Selected patches, tree identity or command and
+environment policy can invalidate a preview or receipt. Inferred dependency
+graph changes remain diagnostic and do not invalidate an identical tree.
+
+For a configured git_commit policy, sequence-verify uses its declared commands.
+The observed local environment is fingerprinted automatically. Supply
+--verification-file only for an explicitly selected manifest or external
+environment identity.
 Agent OS receipts provide task evidence but cannot substitute for a required
 exact intermediate-tree receipt. Incomplete snapshots and unsupported Git states
 remain blockers.
@@ -134,6 +142,22 @@ Git-managed project plans and knowledge remain separate canonical project data.
 Report its observed scope, omissions, Git calls, memory and timing for the exact
 revision/environment. Byte-based token estimates are not provider billing or
 measured agent savings; grouping candidates are not a verified semantic review.
+`tools/benchmark_git_change_evaluation.py` accepts paired results in schema 3.
+Each raw and compact run carries an `identity` containing the case ID, task
+digest, revision, provider model and provider settings digest. Both must match
+the case header. The evaluator checks the pinned corpus and reports signed
+token differences. Provider counters and adjudications still require independent
+evidence from the actual runs.
 Dated benchmark/test results are in the [historical snapshot](history/2026-12-01-git-change-intelligence.md).
 Current runtime, interruption, installation, desktop and cross-platform
 acceptance requires fresh candidate-bound evidence.
+### Paired billing comparison
+
+The offline paired evaluator accepts an optional `--billing` JSON file with
+schema 1 and a `charges` array. Supply one charge per case and arm. Each charge
+contains the exact run `identity`, `arm` (`raw` or `compact`), `currency` (three
+uppercase letters), integer `amount_microunits`, total `calls`, and
+`source: provider_reported`. Include retries and detail follow-ups in totals.
+Mixed currencies, mismatched identities and incomplete pairs are rejected.
+The signed difference may be negative. Supplied charges remain unauthenticated
+until checked against independent provider billing evidence.

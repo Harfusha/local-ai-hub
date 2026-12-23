@@ -3248,6 +3248,7 @@ def run_benchmark(
                     "limit": 10,
                     "offset": 0,
                     "include_code": False,
+                    "index_generation": app.services._code_index_generation(),
                 }
                 state = app.services._repo_cache_state(str(repo_root))
                 state_fingerprint = state.get("fingerprint") if isinstance(state, dict) else None
@@ -3867,6 +3868,11 @@ def run_benchmark(
                 cache_identity_known = app.rag._embedding_space_cache_identity_known()
                 embedding_space = app.rag._embedding_space_id()
                 embedding_dimension = app.rag._embedding_dimension_cache_identity()
+                reranker = getattr(app.rag, "reranker", None)
+                backend = getattr(reranker, "active_backend", None) or getattr(reranker, "backend", None)
+                openvino = app.rag.config.get("openvino", {})
+                allow_cpu_fallback = (backend == "openvino" and isinstance(openvino, dict)
+                                      and openvino.get("cpu_fallback") is True)
                 cache_key = cache_stable_hash({
                     "workspace": workspace,
                     "revision": revision,
@@ -3874,8 +3880,7 @@ def run_benchmark(
                     "query": clean_query,
                     "top_k": 10,
                     "reranker": False,
-                    "reranker_receipt": None,
-                    "reranker_digest": None,
+                    "allow_cpu_fallback": allow_cpu_fallback,
                     "semantic_only": False,
                     "lexical_only": False,
                     "language": "en",

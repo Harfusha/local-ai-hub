@@ -39,6 +39,14 @@ async (page) => {
           }
           return;
         }
+        if ([301, 302, 303, 307, 308].includes(event.responseStatusCode)) {
+          const location = (event.responseHeaders || []).find(h => h.name.toLowerCase() === 'location');
+          if (location && !allowed(new URL(location.value, event.request.url).href)) {
+            rejectDownload('target_denied');
+            await client.send('Fetch.failRequest', {requestId: event.requestId, errorReason: 'BlockedByClient'});
+            return;
+          }
+        }
         if (!target._localHubExpectDownload || event.responseErrorReason ||
             [301, 302, 303, 307, 308].includes(event.responseStatusCode)) {
           await client.send('Fetch.continueResponse', {requestId: event.requestId});
@@ -121,7 +129,25 @@ async (page) => {
           await installGuard(target);
         }
       }
-      if (scoped && req.isNavigationRequest() && !allowed(req.url())) return route.abort('blockedbyclient');
+      if (scoped && req.isNavigationRequest()) {
+        if (!allowed(req.url())) return route.abort('blockedbyclient');
+        // Playwright routes only the first URL in a redirect chain. Inspect
+        // navigation responses before Chrome can follow an unvalidated hop.
+        if (!target._localHubExpectDownload) {
+          try {
+            const response = await route.fetch({maxRedirects: 0, timeout: request.timeout});
+            if (response.status() >= 300 && response.status() < 400) {
+              await response.dispose();
+              return route.abort('blockedbyclient');
+            }
+            await route.fulfill({response});
+            await response.dispose();
+            return;
+          } catch {
+            return route.abort('failed');
+          }
+        }
+      }
       return route.continue();
     });
     page._localHubSequence = 0;
@@ -190,6 +216,7 @@ async (page) => {
         p._localHubExpectDownload = false;
         p._localHubDownloadRejected = null;
         p.removeListener('download', downloadListener);
+        try { await p._localHubGuard.send('Fetch.disable'); } catch {}
       }
       break;
     }
@@ -205,13 +232,13 @@ async (page) => {
       target._localHubTab = 'tab-' + (++page._localHubSequence);
       await installGuard(target);
       await target.goto(a.url, {timeout: request.timeout, waitUntil: 'domcontentloaded'});
-      if (!allowed(target.url())) return fail('target_changed', true);
-      result = {tab_id: target._localHubTab}; break;
+      if (!allowed(p.url())) return fail('target_changed', true);
+      p = target; break;
     }
     case 'switch_tab': {
       const target = context.pages().find(q => own(q) && q._localHubTab === a.destination && allowed(q.url()));
       if (!target) return fail('target_denied');
-      result = {tab_id: target._localHubTab}; break;
+      p = target; break;
     }
     case 'close_tab':
       if (p._localHubTab === 'main') return fail('use_session_close');
@@ -219,5 +246,5 @@ async (page) => {
     default: return fail('unsupported_command');
   }
   if (!allowed(p.url())) return fail('target_changed', true);
-  return JSON.stringify({...result, url: p.url(), tab_id: result.tab_id || p._localHubTab});
+  return JSON.stringify({...result, url: p.url(), tab_id: p._localHubTab});
 }

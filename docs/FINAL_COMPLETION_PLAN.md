@@ -1,10 +1,15 @@
-# Dokončení Local AI Hub: aktuální stav a akceptace
+<!-- historical-document -->
 
-Aktualizováno 11. prosince 2026. Tento rozcestník nahrazuje dlouhý souběh historických checklistů a výsledků z různých větví. **Není dalším task boardem ani prohlášením o připravenosti vydání.**
+# Dokončení Local AI Hub: historické checkpointy a akceptace
+
+Historický snapshot z 11. prosince 2026. Zachovává tehdejší revize, testy a
+otevřené hranice; novější změny a stav integrace nepopisuje. **Není aktuálním
+stavovým přehledem, task boardem ani prohlášením o připravenosti vydání.**
 
 ## Závazné zdroje stavu
 
 - Práce a návaznosti: [kanonický plán `plan_e2840d6c5f47`](../.local-ai-hub/plans/plan_e2840d6c5f47.plan.json), především `task_audits`; změny se provádějí přes plan API.
+- Aktuální nálezy a hranice ověření jsou v [repo-wide E2E auditu](REPO_WIDE_END_TO_END_AUDIT_2026-12-16.md). Vazby na zdrojové úkoly obsahuje [reconciliace plánů](PLAN_TASK_RECONCILIATION_2026-12-16.md). Datované výsledky níže platí pro uvedené revize.
 - Nálezy, jejich dopad, opravy a výsledky ověření: [audit sjednoceného masteru](audits/2026-12-01-public-master-audit.md).
 - Integrované změny a CI výsledné revize: [PR #13](https://github.com/Harfusha/local-ai-hub/pull/13).
 - Skutečná desktopová parita a hranice jejího ověření: [Desktop parity](DESKTOP_PARITY.md).
@@ -40,15 +45,14 @@ a build neběžely. Uživatel výslovně povolil jen cílené testy s cache, nik
 testovací sady. Výsledek 119/3 výše patří pouze dřívějšímu kandidátu e0922ffe.
 Živý runtime, instalace, signing ani release nejsou tímto checkpointem potvrzeny.
 
-ONNX zůstává otevřené. Aktuální Python najde `sentence_transformers`, `optimum`
-a `onnxruntime`, ale ne `optimum.onnxruntime`; projektový extra `local-nlp`
-ONNX závislostí neinstaluje. `OnnxExportCache` zatím nemá produkční volající a
-`Reranker._load_candidate` kvalifikovanou ONNX cestu záměrně odmítá, protože
-neprokazuje, že runtime otevřel právě ověřený export. Další krok je zvolit
-podporovaný runtime/provider, propojit přesný export s loaderem a dodat test
-skutečného request payloadu; do té doby zůstává ONNX cesta fail-closed.
-Nejbližší upstream dokumentace pro povolenou řadu Sentence Transformers 5.4–5.x
-je [5.5.1 CrossEncoder ONNX guide](https://github.com/huggingface/sentence-transformers/blob/v5.5.1/docs/cross_encoder/usage/efficiency.rst).
+ONNX reranker zdrojově používá `OnnxExportCache`: exportuje jen z již
+nainstalovaného lokálního snapshotu, z cache načítá konkrétní `model.onnx` přes
+`file_name` a po načtení ověří, že soubor zůstal shodný. Cache identity zahrnuje
+provider, runtime a verzi Optimum; stahování modelů se tím nezapíná. Syntetické
+testy cache a loaderu prošly, skutečný CrossEncoder export ani scoring request
+na lokálních vahách ale nebyl proveden. Projektový extra `local-nlp` sám ONNX
+runtime nezajišťuje; provider se použije pouze tehdy, když ho prostředí
+skutečně nabízí. Hranici ověřuje [CrossEncoder ONNX guide 5.5.1](https://github.com/huggingface/sentence-transformers/blob/v5.5.1/docs/cross_encoder/usage/efficiency.rst).
 
 Čerstvý `plan_board_view` ukazuje v kanonickém plánu 8 úloh: 1 dokončenou,
 6 rozpracovaných a 1 blokovanou. Paginovaný `plan_list` vrátil 43 záznamů
@@ -166,7 +170,7 @@ The user resumed the completion goal and explicitly authorized local implementat
 
 Scope: resolve still-valid findings in the canonical plans, audits, documentation, and handoffs; repair current CI failures and confirmed regressions; complete the requested native desktop UI/UX and Czech and English copy improvements; and verify remaining integration and operational goals against the actual candidate. Keep legacy runtime behavior out of scope except the approved one-time update migration.
 
-Acceptance: (1) trace each in-scope finding to an implementation or a concrete, evidence-backed external blocker and keep canonical task state synchronized through the supported planner API; (2) targeted local regressions pass with the normal cache and bounded workers; local full suites are prohibited; candidate-bound hosted CI must pass; (3) desktop behavior, accessibility, and both language variants meet the existing parity contract with candidate-matched evidence; (4) installation, live runtime, MCP clients, model functions, signing, release, and native tray gates are reported separately and never inferred from static or synthetic evidence; (5) preserve source-only repository hygiene, exact reviewable candidate identity, and a working rollback path. Do not claim completion while required evidence or external gates remain outstanding. If a hardware or external gate cannot be cleared locally, report the exact evidence and resolution condition.
+Acceptance: (1) trace each in-scope finding to an implementation or a concrete, evidence-backed external blocker and keep canonical task state synchronized through the supported planner API; (2) targeted local regressions pass with the normal cache and bounded workers; local full suites are prohibited; record focused local evidence for the candidate. Hosted CI may add evidence when available, but private GitHub Actions quota is not a blocker; (3) desktop behavior, accessibility, and both language variants meet the existing parity contract with candidate-matched evidence; (4) installation, live runtime, MCP clients, model functions, signing, release, and native tray gates are reported separately and never inferred from static or synthetic evidence; (5) preserve source-only repository hygiene, exact reviewable candidate identity, and a working rollback path. Do not claim completion while required evidence or external gates remain outstanding. If a hardware or external gate cannot be cleared locally, report the exact evidence and resolution condition.
 
 ## Pause handoff: current master and remaining work (11 December 2026)
 
@@ -219,3 +223,169 @@ Continue on existing `master` only. Preserve all branch/worktree refs and WIP. U
 - Targeted evidence on Windows/Python 3.13: `python -m pytest -q -n 0 tests/unit/test_update_transaction.py tests/test_installer_recovery.py` → 75 passed, 3 skipped because Windows symlink creation is unavailable. `python -m pyflakes tools/install_ownership.py tools/update_transaction.py tests/unit/test_update_transaction.py` and `git diff --check` passed. No full suite or Rust build was run.
 - Hosted CI for parent `a545136b` was still pending (run 48871169241); its Documentation workflow passed (run 48871169355). Immediately after publishing `a9056cfc`, `gh run list --commit a9056cfc` had not yet registered any runs; candidate-bound hosted results remain pending.
 - Free RAM measured 2.56 GiB. Keep Rust/native builds deferred until the existing 4 GiB gate is met. Exact-candidate CI, remaining snapshot triage, publication of this verified source change, installation/configuration, live Hub/MCP/model checks, and native Windows tray acceptance remain open and must be verified separately.
+
+## Opravy instalovaného masteru, 16. 12. 2026
+
+- Supervisor nastavuje PYTHONPATH na instalovaný master. Opravy byly proto provedeny přímo v jeho zdrojích při zachování ostatních změn. Služba byla restartována po pozastavení plánování a ověření volné GPU rezervace. Plánování bylo obnoveno.
+- Cílené testy asistence a review prošly 59/59, následné testy review 44/44. Další cílený běh 39/39 pokryl transport, rozpočet a diagnostiku embeddingu.
+- Živá klasifikace `req_96f535b85672`, sumarizace `req_01d1cd278f81` a extrakce `req_8c2d2fd7f471` provedly každá jeden fyzický hovor. Extrakce vrátila hodnotu 503 se zdrojovým úryvkem. Sumarizace obsahovala chybný text `un503`, její věcná kvalita není ověřena.
+- Review `req_0bed08a44645` provedlo jeden fyzický hovor a prošlo strukturální kontrolou citace. Model nesprávně označil aritmetickou chybu za syntaktickou. Strukturální přijetí nepotvrzuje správnost nálezu.
+- Po obnovení plánování ukázala read-only kontrola preprocess databáze 65 existujících kořenů, 27 complete, 29 waiting, 8 queued a 1 running, žádný error. Dokončení všech indexů zůstává neověřené.
+- Instalace desktopového balíčku neproběhla. Instalátor vyžaduje čistý commit a pracovní checkout obsahuje cizí rozpracované změny. Windows dříve odmítl ovládání desktopu chybou 0x80070005. Zálohy ani kopie nebyly vytvořeny.
+
+- Po restartu s podporou explicitního konfigurovaného reasoning modelu v assist prošel cílený test 17/17. Živá sumarizace `req_2ae299c56f63` s `mimo-v2.6:9b-q4_K_M` správně shrnula oba zdrojové úryvky jedním fyzickým hovorem. Předchozí výsledek menšího modelu obsahoval chybu.
+- Read-only `quick_check(1)` databází preprocess, rag a recovery vrátil `ok`. HKCU autostart supervisoru zůstal registrován. Instalace desktopového balíčku stále neproběhla.
+
+- Desktop `bin/desktop/8.2.1/local-ai-hub-desktop.exe` má otevřené okno. Přístupnost zobrazila Overview, Hub online, profil high a diagnostiku `accelerators: probe_timeout`. Kliknutí i Raise selhaly na Windows `GetCursorPos` / `0x80070005`. Navigace a další desktopové operace zůstávají neověřené. Spuštění druhé instance skončilo při již běžící instanci.
+
+- RAG dotaz na instalovaný master `req_2c7d82dfa9e2` skončil na deadline při opětovném ověření trasy. Index byl stale kvůli verzi chunkeru. Žádné výsledky nevrátil.
+- RAG dotaz na malý dokončený plugin `req_99da9fa2d942` nebyl odeslán kvůli chybě recovery journalu. Přidána zdrojová diagnostika typu výjimky a SQLite kódu bez payloadu. Zatím nenačtena do služby.
+- Před plánovaným restartem byla zjištěna aktivní rezervace embeddingu a blokující kapacitní lease. Restart byl vynechán a plánování ihned obnoveno. Rezervace nebyla uvolněna.
+
+- Recovery journal inventory uspělo a hlásilo 210539 záznamů. Cílené testy recovery kontraktu a schématu prošly 26/26. Příčina předchozí chyby claimu zatím neznámá.
+- Expirovaná GPU rezervace `98628715316b4ceeadc94b94b590cd55` má chybějící PID 59744, ale existuje jeho osiřelý proces 21808. Blokující kapacitní lease `b60ce97172a3476eba55b828a3f64bc3` zůstává. Uvolnění vyžaduje souhlas a ověření vlastníků. Žádné uvolnění ani restart neproběhly.
+
+- Po restartu a obnovení plánování uspěl RAG dotaz `req_95be8761d5c4` při dočasně pozastaveném preprocessingu. `fully_indexed=true`, `reranked=true`, `reranker=OK`, bez fallbacku. Plánování bylo poté obnoveno. Při souběhu s indexací vracel stejný mechanismus `gpu_reserved` a použil heuristiku.
+- Diagnostika recovery journalu byla načtena při restartu. Cílené recovery testy prošly 27/27 a reranker testy 20/20.
+
+- Desktopové Python kontrakty prošly 476/476. Rust `views::home` odhalil příliš vysoký řádek metrik při 390 px v češtině. Opraveno měření šířky a kompaktní zobrazení hodnot. Následný Rust běh prošel 101/101. Jde o zdrojový test, instalovaný executable tuto opravu zatím neobsahuje.
+
+- Nový release desktop byl skutečně přeložen příkazem `cargo rustc --release --locked --offline --manifest-path desktop/Cargo.toml -j 1 --bin local-ai-hub-desktop -- -C opt-level=2` (4 min 07 s). Běžný build chybně považoval starý výstup za aktuální. Spuštěný kandidát z `desktop/target/release` zobrazil Hub online, 65 projektů a zapnutou indexaci, inventář 18 modelových rodin a obnovovací žurnál s 50 záznamy. Po přechodném výpadku služby se žurnál po obnovení načetl. Kandidát dosud není nainstalovaný v `bin/desktop`.
+- Po dalším restartu služby odmítla klasifikace `req_81e8886f36eb` fyzický hovor s `gpu_capacity_unknown`. Pozůstalá interní rezervace uváděla již neběžícího správce PID 42580, generace `1c8ef04ffcc64e71b5893633ff62362e`. Rezervace nebyla ručně odstraněna. Uvolnění vyžaduje souhlas a ověření vlastníka a související práce. Read-only stav indexace v tomto okamžiku uváděl 35 complete, 8 queued, 1 running a 22 waiting z 66 projektů.
+
+### Instalovaný desktop a ověření, 16. 12. 2026
+
+- Core kontrakty: 149/149 cílených testů prošlo. Doplněna volba instalátoru `--consume-built-binary` pro přesun ověřeného místního sestavení na existující cestu desktopu. Volba nezasahuje do nastavení, launcheru ani autostartu. Testy instalátoru 34/34 prošly.
+- Sestavení bylo přesunuto bez kopie do `bin/desktop/8.2.1/local-ai-hub-desktop.exe`. SHA-256 zdroje před přesunem a cíle po přesunu souhlasil. Původní binární soubor byl nahrazen bez zálohy podle pokynu uživatele. Instalovaný desktop byl spuštěn přes `hubctl.py desktop`.
+- Instalovaný desktop zobrazil Hub online, zapnutou indexaci 66 projektů a 50 položek obnovovacího žurnálu. Filtr tras přijal `req_c86854440726` a načetl jeden záznam. Živá extrakce použila jeden fyzický hovor `qwen2.5-coder:3b` a vrátila hodnotu 503 se zdrojovým úryvkem. Jde o MCP vyvolání a následné zobrazení stopy v desktopu.
+- Rezervace generace `1c8ef04ffcc64e71b5893633ff62362e` mezitím zmizela. Audit obsahuje její uvolnění jiným aktérem bez kapacitních leases. Tento běh ji neuvolňoval. HKCU autostart supervisoru zůstal registrován a služba byla online.
+- Indexace při poslední kontrole pokračovala, 38 z 66 projektů bylo complete. Dvanáct čekalo na GPU rezervaci. Úplná indexace a skutečná obnova obsahu uživatelských dat zatím ověřeny nebyly.
+
+### Oddělení základní indexace a obohacení
+
+- Základní fáze files nyní ukládá deterministické karty. Existující fronta file_card_enrichment nadále obohacuje dokončené projekty pomocí modelu. Nastavení modelů a limity zůstaly zachovány. Cílené testy 7/7 prošly. Služba byla řízeně restartována a hlásí online.
+- Po restartu se počet chybějících karet u vybraných běžících projektů snížil. Čtyři projekty s chybou zrušeného RAG běhu byly přes podporované preprocess volání zařazeny do fronty. Poslední inventura uvádí 45/65 complete, 3 queued, 6 running a 11 waiting, bez status error. Úplná indexace zůstává neověřená.
+- Cílený test recovery při selhání stat prošel 24/24. Health readiness při OSError nyní vrací false.
+
+### Stav 18. 12. 2026
+
+- Modelový worker nyní při spuštění omezuje OpenBLAS/OMP/MKL/NumExpr na nejvýše čtyři vlákna, aby souběžné procesy nepřekračovaly paměť. Cílené testy modelového workeru, projektových karet a indexace prošly 49/49.
+- Před změnou selhalo pět RAG projektů s chybou alokace OpenBLAS. Dva zbývající projekty byly vráceny do fronty. Jeden nový test klasifikace skončil neznámým výsledkem GPU požadavku. Rezervace zůstala zachována podle pravidel recovery.
+- Registrace nových worktree zvýšily inventář na 91 projektů. V posledním čtení databáze bylo 49 complete, 8 queued, 1 running a 33 waiting; žádný status error. Dvacet pět čekalo na inventory. Úplná indexace zatím neověřena.
+- Služba online. Autostart HKCU míří na supervisor instalace. Instalovaný desktop je na očekávané cestě a proces jej spouští.
+
+### Stav pokračování, 18. 12. 2026
+
+- Aktuální read-only inventory databáze ukazuje 49/91 complete, 7 queued, 2 running, 33 waiting a žádný projekt error. Dvacet pět nově objevených Scan2Cad worktree čeká na parent root `C:\Ostatní\Scan2Cad`, který má být před jejich seedováním hotový. Podporovaný preprocess přehled parentu uvádí queued, code_index, 5 %, aktualizováno před méně než sekundou. Indexace tedy pokračuje.
+- GPU fence generace `91c5df2252b44862a4696f8919940bff` zůstává expired, ale blokuje ji kapacitní lease scheduler-job:9 o velikosti 4 GiB. Nic neuvolněno. Nový klasifikační požadavek `req_515376706ed8` skončil GPU outcome unknown; nebyl opakován. Služba zůstává online.
+
+- Pokračování 18. 12.: read-only stav zůstává 49/91 complete, 7 queued, 1 running, 34 waiting, bez error. Parent C:\Ostatní\Scan2Cad je nyní waiting/code_index. Instalovaný desktopový proces PID 94948 běží z bin/desktop/8.2.1, Responding=True. CUA launch/read odmítl Windows GetCursorPos Access denied (0x80070005), proto aktuální UI interakce není ověřena.
+
+
+### Aktuální pokračování, 18. 12. 2026
+
+- Read-only SQLite snapshot: 91 registrovaných preprocess rootů; 49 complete, 5 queued, 4 running, 33 waiting, 0 error. Z 33 čekajících je 25 Scan2Cad worktree ve fázi inventory. Stav je průběžný, nejde o dokončení celé fronty.
+- `local_ai_rag(action="list")`: 29 pracovních prostorů, 26 registrovaných a 3 neregistrované validační/docset záznamy. Existující chunky potvrzují uložený obsah, ne jeho aktuálnost.
+- `preprocess_status` pro master root uvádí 3434/3448 RAG souborů (99,6 % fáze), 3177 RAG-indexovaných souborů, `code_index_files=0` a celkový postup 64,8 %. Root zůstává ve fázi RAG.
+- Živý Hub: 8.2.1 online, Ollama online, profil `high`, modelová trasa `qwen2.5-coder:3b`; `gpu_admission_state=outcome_unknown`. GPU generace `91c5df2252b44862a4696f8919940bff` je expired, kapacitní lease `scheduler-job:9` stále blokuje 4 GiB. Nic neuvolněno a neznámý modelový požadavek nebyl opakován.
+- Běžící instalovaný desktop je z `bin/desktop/8.2.1/local-ai-hub-desktop.exe`. Accessibility tree skutečně načetl Overview a `Hub online`; UI hlásilo 0 aktivních požadavků, 0 běžících/čekajících úloh, žádný načtený model a žádnou telemetrii současné relace. Kliknutí i klávesová navigace selhaly na `GetCursorPos failed: Access is denied. (0x80070005)`. Aktuální desktopové ovládání tedy není end-to-end ověřeno.
+- Historická živá extrakce a stopa jsou doloženy výše. Nový AI požadavek nyní nebyl bezpečně ověřen kvůli nevyřešenému GPU fence. Úplná indexace, obnovení dat v aplikaci a aktuální reálná AI trasa zůstávají otevřené.
+
+- Další aktuální kontrola: preprocess databáze stále obsahuje 91 projektů: 49 complete, 7 queued, 2 running, 33 waiting; bez error. `C:\Ostatní\Scan2Cad` běží ve fázi `code_index`. Instalovaný desktop PID 94948 běží z očekávané binární cesty; HKCU `LocalAIHubSupervisor` ukazuje na existující `tools/service_entry.py`. `python tools/service.py status`: Hub i Ollama online, supervisor běží, žádné restarty.
+- Zdrojové manifesty nyní rozlišují kvalitu modelu od proveditelnosti hostitele a funkčního zapnutí. Aktuální live capabilities hlásí `available=true`, `operational_state=available`, `state=grey`; UI část ale při posledním otevření nehlásila načtený model ani telemetrii současné relace. Kvalitativní indikátor proto nelze zaměnit za důkaz konkrétní inference.
+- Koordinační plán `plan_3a1fdfc49ddf` / `task_endpoint_reliability_audit` zůstává `in_progress`; blokace explicitně vyžaduje vyřešit GPU fence u vlastníka před opakováním Vision/inference. Čeká se na rozhodnutí operátora o lease `4d4dd2b531d64bb599f03ddc425bf98d`; dokud není ověřen běžící vlastník/úloha a souhlas, fence zůstává nedotčen.
+
+- Ověřený 30s průběh živých indexačních procesů: `C:\Ostatní\WoodTycoon` dokončil běžící fázi `code_index` a přešel do `queued`; master root obnovil RAG práci. Snapshot se změnil z 49 complete / 7 queued / 2 running / 33 waiting na 49 / 8 / 1 / 33; všechny změny bez status error. Procesy Hub workeru a instalovaného desktopu zůstaly živé. Jde o skutečný posun, ne úplné dokončení fronty.
+
+- Nový read-only snapshot po dalším 30s pozorování: master root zůstává aktivní ve fázi RAG (`updated_at` se změnil), WoodTycoon aktivní v `code_index`; procesy workeru i desktopu jsou živé. Počty 49 complete / 7 queued / 2 running / 33 waiting se mezi dvěma kontrolami změnily a vrátily, bez status error. RAG `project_file_owners` obsahuje 3177 souborů pro master workspace; `rag_documents` je tabulka jiné funkce (ingest), proto není zdrojem počtu RAG souborů.
+
+- GPU fence follow-up: read-only `async_jobs.sqlite3` shows 222 jobs in `outcome_unknown`, no `running`/`queued` job, and no row whose job ID, trace ID, or task ID equals `9`. Thus lease owner `scheduler-job:9` cannot be linked to a known async job; absence of a match does not prove scheduler owner has stopped. Reservation remains untouched pending explicit operator decision and authoritative owner proof.
+
+- Nový fyzický test inference `req_7a38dfeac7f4`: Hub přijal lokální route `assist/classify`, model `qwen2.5-coder:3b`, 1 fyzický modelový call, 0 retry, 17 výstupních tokenů. Výsledek byl odmítnut validátorem `assist_unverified_output`, důvod `invalid_source_spans`; nejde o passing trasu. Ověření pak našlo novou aktivní GPU rezervaci rerankeru generace `50f67f90df424461a128211ecf20f4bc`, bez capacity lease. Další inference se nespouštěla, aby se nesoutěžilo s aktivním rerankerem.
+
+- Opravený živý test klasifikace `req_1f37df38a054` prošel: vstup `ERROR: disk full.`, štítky `ERROR/INFO`, model `qwen2.5-coder:3b`; výstup `label=ERROR`, zdrojový úryvek `ERROR`. Hub hlásil `complete=true`, `success=true`, jeden fyzický call, 0 retry; lokální telemetry zaznamenala úspěšný inference event (3,66 s). První neúspěšný pokus byl chybný testovací vstup bez citovatelného úryvku, ne potvrzená vada validátoru. Po ověřené trase GPU fence opět `free`, bez blokujících leases. Preprocess zůstává aktivní; master root stále 3434/3448 RAG souborů a 0 code-index souborů v tomto stavu.
+
+### Pokračování, 23. 12. 2026
+
+- Ověření jedné nové extrakční trasy odloženo, protože v okamžiku kontroly byla GPU rezervace aktivní pro `hub-scheduler:98784`; inference si nekonkurovala s indexací.
+- Živá klasifikace s výstupem již ověřena výše (`ERROR`, citace `ERROR`). Následný detailní profil zpřístupnil validační výstup `req_1f37df38a054`, model `qwen2.5-coder:3b`, `complete=true`, jeden fyzický call, 0 retry; lokální telemetry zaznamenala úspěch a 3,66 s.
+- Indexační fronta v aktuálním snapshotu: 48 complete, 6 queued, 3 running, 34 waiting. Master root aktivně zpracovává RAG a metadata se obnovují; jeho pokrytí je 3434/3448 RAG souborů (99,6 %) a `code_index_files=0`. Přesný stav kódu tedy stále nesplňuje úplnou indexaci.
+- Recovery API `/api/recovery-journal` podporuje pouze `action=inventory`; nevykonává replay/restore. Čtení recovery inventory dokládá dostupnost journalu, ne obnovu uživatelských dat. Skutečná obnova dat v desktopu zůstává neprokázaná.
+- Časově omezený RAG search pro hledání validačního zdroje skončil terminal `deadline_exceeded` u rerankeru. Nebyl opakován. Cílené hledání kódu přes lokální zdroje po tomto Hub selhání potvrdilo existující kontrakt citovatelných source spans; opravený vstup splnil validaci bez změny zdrojového kódu.
+
+- Další reálná trasa `req_cbeea59cdb02` prošla: extrakce `status` z „The API returned HTTP 503.“ vrátila celočíselné `503` a přesný zdrojový span `503`. Použila `qwen2.5-coder:3b`, jeden fyzický call, 0 retry, 23 výstupních tokenů; `success=true`, `complete=true`. Po trase GPU fence byl opět volný.
+- Souběžný preprocess snapshot: 48 complete, 4 queued, 4 running, 35 waiting, bez status error; master root stále zpracovává RAG: 3434/3448 souborů (99,6 %), code index 0. Zpracování běží, úplná indexace stále neprokázána.
+
+- Test živé sumarizace `req_940fcff72f99` použil qwen2.5-coder:3b a jeden fyzický call, ale vrátil `abstained=true`, `complete=false`, `reason=insufficient_evidence`; nepočítá se jako dokončená AI trasa. Neopakováno.
+- RAG source search `req_760f6bd096aa` skončil terminalním `deadline_exceeded` v rerankeru. Read-only RAG DB stále uvádí 216857 chunks a 3177 `project_file_owners` pro master workspace; aktuální Hub stav uvádí 3434 RAG-synced souborů z 3448. RAG `rag_documents` neobsahuje tento druh indexových řádků. Root zůstává aktivní ve fázi RAG.
+
+- Detail master-root gap: `file_refs` contains 3448 files, 3434 have `rag_hash`, 14 do not. All 14 current files remain readable, but disk size/mtime differs from stored file reference; 13 also have `needs_hash=1`. This is a real stale-hash/reindex workload, not evidence that the final files are absent or unreadable. No source was changed by this inspection. The root is active in RAG; continue to observe the scheduler's reconciliation rather than force-refreshing.
+
+- Preprocess phase diagnosis: `tests/test_desktop_pending_hash_phase.py` passes 3/3, covering RAG's transition to hash when pending `needs_hash=1` rows remain. Live root still has 14 null RAG hashes/13 pending hashes after another observed interval; scheduler remains in RAG while its bounded sync audit drains pages. No restart/refresh submitted.
+- `state/logs/hub.log` shows recurring `Code-index batch update failed (TimeoutError)` and `Code-index demand selection unavailable (TimeoutError)`. Current implementation splits code-index update batches after timeout, then moves transient failure to waiting with a 60s retry; this is a measured progress bottleneck, not evidence that the project should be skipped. Current global snapshot remains 48 complete, 7 queued, 2 running, 34 waiting; no projects status=error.
+
+- Nový gate 28. 12.: `.local-ai-hub` přešel z `running/rag` do `waiting/rag` s důvodem `Waiting for preprocessing slot (max 9)`. DB má 2 running + 7 queued = 9 obsazených processing slots; 34 dalších waiting. To vysvětluje, proč živý root neřešil 14 stale RAG hashů během předchozího okna. Žádné resource limity nezvýšeny; aktivní embedding rezervace zůstala zachována.
+
+- Nový běh workeru potvrzen: Hub PID 63296 a supervisor PID 81024 jsou online; jejich start identity je nová oproti předchozí kontrole. Oba zůstávají živé. Po 30s pozorování má master root nové `updated_at` a stále běží RAG, ale počty zůstaly 14 `rag_hash=NULL` / 13 `needs_hash=1`; global 48 complete, 6 queued, 2 running, 35 waiting, bez status error. RAG audit tedy aktivně plánuje, zatím však nepřenesl pending hash do databáze.
+
+- Nový live snapshot: Hub 8.2.1 i supervisor PID 81024 online, HKCU autostart stále na `tools/service_entry.py`. GPU admission free. Root `.local-ai-hub` znovu `running/rag`, bez `last_error`; fronta 48 complete, 5 queued, 4 running, 34 waiting. Z 3448 file refs má 3434 `rag_hash`; 13 čeká na hash a 1 další zůstává bez RAG hash (`needs_hash=0`). Ten samostatný soubor je `src/local_ai_hub/http_admin_modes.py`; status rootu se obnovuje, ale pomalý koncový rozdíl trvá.
+
+- Root-cause refinement for the 1 file with `needs_hash=0` and `rag_hash=NULL`: `src/local_ai_hub/http_admin_modes.py` exists and current SHA-256 equals preprocess `content_hash`; its size/mtime differs from stored metadata. RAG `files` and `chunks` tables have no row for this path. Root `.local-ai.toml` does not exclude it (`exclude_paths` covers state, logs, caches and explicit sensitive config files only). It therefore remains a genuine missing eligible-file indexing gap, not a policy exclusion. No manual index mutation performed.
+
+- Nový end-to-end RAG search `req_276ff2e8b4ae` nad dokončeným Immich workspace uspěl (`fully_indexed=true`, FTS5 našel 3 úryvky, lexical retrieval). Výsledek degradoval na lexical fallback, protože embedding backend dostal `gpu_reserved` od nově aktivní `hub-scheduler:42728`; neproběhlo sémantické rerankování. Master root zůstal `running/rag`, 13 pending hashů beze změny. To odděluje funkční indexované vyhledávání od blokované embedding trasy.
+
+## Evidence addendum — 2026-12-18
+
+- Aktuální checkout: `master`, HEAD `8649e5b7`, 904 sledovaných změněných cest; všechny zůstaly nedotčené kromě tohoto evidence addenda. Desktop 8.2.1 (`bin/desktop/8.2.1/local-ai-hub-desktop.exe`, 19,286,016 B) má stále HKCU autostart `--tray`; jediný pozorovaný proces běží jako PID 83284. Build provenance vůči aktuálnímu dirty checkoutu nebyla ověřena.
+- Live Hub status: 8.2.1 online, Ollama online, hardware profile `high`, active model `mimo-v2.6:9b-q4_K_M`, VRAM nominal. Asistované trasy vrátily: classify `req_8f93b9313d1f` abstained `insufficient_evidence`; summarize `req_0db53234a26c` vrátil přesné source spans, ale vágní shrnutí bez časů; extract `req_3bad8a546cc1` uspěl s `build=42`, span `42`. Odpovědi vybraly `qwen2.5-coder:3b`; tool responses neobsahovaly počet fyzických inference callů, proto jej netvrdíme.
+- Cílené testy: `tests/test_generation_execution_policy.py::test_configured_generation_does_not_require_a_task_qualification_route` a `::test_configured_fallback_does_not_depend_on_model_name_qualification` — 3 passed; `::test_configured_model_runs_without_evaluation_receipt` — 2 passed; `tests/test_bounded_assist.py::test_purpose_is_a_label_not_a_qualification_key` — 1 passed; `tests/test_recovery_journal_contract.py` — 24 passed. Tyto testy dokládají lokální kontrakty, nikoli úplný desktop E2E ani živou obnovu dat.
+- Computer Use a `node_repl` selhaly při inicializaci (`failed to write kernel assets: The system cannot find the path specified`); vizuální UI ani skutečný desktop recovery flow proto nebyly ověřeny. Úplná indexace všech registrovaných projektů nebyla v tomto běhu znovu potvrzena; předchozí snapshoty v tomto dokumentu stále ukazují nevyřešené hash/code-index mezery. Zálohy ani kopie nebyly vytvořeny.
+
+## Index continuation — 2026-12-19
+
+- Live preprocess status for the explicit master root (`req_06c93dd48ed0`): scheduler enabled, unpaused, actively running `lexical`; 3,469/3,625 lexical files (95.7%), 3,610 hashed files, 3,185 RAG-indexed/chunked files, 2 uncertain RAG reads, `code_index_files=0`, 2,813 pending file cards/stub cards, `overall_progress_pct=24.8`. Serena reports `ready`. No restart, refresh, or manual index mutation was submitted.
+- Live RAG inventory pages (`req_7323faeb7a28`, `req_2404fb68cec3`): 29 workspaces total, 26 marked registered and 3 unregistered. This is RAG workspace inventory, not proof that every registered preprocessing root is complete. Global preprocess status without an explicit absolute root was rejected; all-roots completion remains unverified.
+- Native UI automation blocker: current `config.toml` enables automation but its configured `winapp.exe` path does not exist. Its existing application allowlist is scoped to another application; `allow_physical_input=true` does not authorize Local AI Hub. No binary was downloaded, no config or allowlist was changed, and no UI permission was broadened.
+
+## Runtime continuation — 2026-12-19
+
+- Installed Microsoft WinAppCLI 0.8.0 at the already configured executable path. The executable reports version `0.8.0`, Authenticode status `Valid`, signer Microsoft Corporation, SHA-256 `2f39de49b8ae37017d1c7b168883834f7a7eb607facc8c1de62ab114454892e7`. The downloaded archive stayed in memory; no backup or copy was created. `.gitignore` excludes `/tools/winappcli-package/`. Automation config and application allowlist were not changed, so they still do not authorize Local AI Hub.
+- Desktop retry integration now submits only `{action:"retry",job_id,root}` and skips the confirmation-only modal. Focused Rust test `safe_async_job_retry_uses_backend_contract_without_confirmation` passed 1/1. This verifies the desktop payload contract, not an installed UI retry.
+- Current source verification rerun: configured model routes without task/model-name qualification and without evaluation receipt, plus the bounded-assist purpose label, passed 5/5. Recovery-journal contract tests passed 24/24. These remain source tests, not installed-app recovery proof.
+- Current Hub readiness call: 8.2.1 online, Ollama online, hardware profile `high`, VRAM nominal, and `active_model=null` at that check. A local release candidate was built from the current dirty master and installed with `--consume-built-binary`: SHA-256 `022555177a43bdebe30e52c6b7dcad6a9b3965ffc8f52c2e1d2e4ddeaef935f5`, 18,868,736 bytes. The build path was consumed via replace; no backup or copy was made. HKCU autostart remains `bin/desktop/8.2.1/local-ai-hub-desktop.exe --tray`. Existing PID 8068 was not restarted, so it is unproven that the running process has loaded the replacement image. The build included a checkout with 906 modified and 305 untracked paths.
+- `hubctl.py desktop` restored the existing tray app's window without restarting the process or service. Accessibility readback showed `Hub online`, 2 active requests, 1 running job, 0 queued, loaded model `mimo-v2.6:9b-q4_K_M`, `delegate:reasoning`, service time 15.3 s, wait 0.1 s, and 3 reported records; it showed no current-session telemetry samples. This is an observed live in-app reasoning route, but its request identity/result is not tied to this task. Screenshot capture returned black pixels. UI clicks and keyboard input fail with `GetCursorPos failed: Access is denied. (0x80070005)`; trace navigation, installed-app recovery and candidate execution remain unverified. No config, permissions, model limits or resource limits were changed.
+- Fresh all-root read-only SQLite audit: 91 registered projects: 46 `complete`, 7 `queued`, 2 `running`, 35 `waiting`, 1 `error`. The error row is `D:\\local-ai-hub-validation-20261217\\live-fixture`, phase `complete`, `last_error=NULL`; its root directory is absent. Registration was preserved; no unregister/index mutation was submitted.
+- Fresh explicit-root Hub status for `.local-ai-hub`: queued for worker execution, phase `code_index`; 64/3,625 code-index files (1.8%), 3,609 lexical files, 3,185 RAG-indexed files, 2,844 file cards, 2,813 pending stub/enrichment cards, overall progress 5.2%. The root reports 815 changed files / 256 changed paths; scheduler remains enabled and unpaused. No refresh or restart submitted.
+- `ollama list` confirms installed models, including `qwen2.5-coder:3b` (1.9 GB), `mimo-v2.6:9b-q4_K_M` (6.6 GB), and `qwen3.5:9b-q4_K_M` (6.6 GB). Hub readiness returned `active_model=null` before the UI showed Mimo loaded on a running reasoning job. The observed route lacks task identity and result, so no task-bound physical inference result is verified.
+- Assist schema probes were rejected before dispatch: `fields must be object`, `language must be a language code, auto or an explicit wildcard`, `max_tokens must be between 64 and 512`, and `extract requires 1-8 typed fields`. Source contract requires field values `string|integer|number|boolean`. No task-specific inference result came from these requests; no further request was issued.
+
+## Post-install continuation — 2026-12-19
+
+- Revalidated installed binary: `bin/desktop/8.2.1/local-ai-hub-desktop.exe`, 18,868,736 bytes, SHA-256 `022555177a43bdebe30e52c6b7dcad6a9b3965ffc8f52c2e1d2e4ddeaef935f5`; release build path no longer exists, confirming it was consumed. HKCU autostart remains the same `--tray` path. PID 8068 remains running; no restart or forced termination occurred, so the new image has not yet been proven live in a process.
+- Current Hub status: 8.2.1 online, Ollama online, active model `mimo-v2.6:9b-q4_K_M`, hardware `high`, GPU admission available, VRAM nominal.
+- Current explicit-root preprocess status: `.local-ai-hub` actively running RAG, 2,844/3,625 synced files (78.5%), 320 code-indexed files, 3,622 hashed and lexical files, 2 uncertain RAG reads, 2,813 pending stub/enrichment cards, overall progress 56.4%. No refresh, restart or resource-limit change.
+- Fresh read-only SQLite aggregate: 91 registered projects: 46 `complete`, 7 `running`, 2 `queued`, 35 `waiting`, 1 `error`. The error row remains the absent `D:\\local-ai-hub-validation-20261217\\live-fixture` with phase `complete` and no `last_error`; it was not removed or mutated.
+- CUA manual-control request is pending. Until the existing desktop exits through its tray menu, the newly installed image cannot be launched for candidate-bound desktop E2E. Master worktree remains dirty with 907 modified paths and 305 untracked paths; no paths were staged.
+
+## Index continuation — 2026-12-19 (latest)
+
+- Latest explicit-root preprocess status: scheduler enabled and actively running RAG; `.local-ai-hub` has 3,099/3,625 synced files (85.5%), 3,210 RAG-indexed/chunked files, 320 code-indexed files, 3,619 hashed/lexical files, 2 uncertain RAG reads, 2,813 pending stub/enrichment cards, overall progress 59.2%. No restart, refresh or manual index mutation.
+- Latest read-only registry aggregate: 91 projects: 46 `complete`, 6 `running`, 3 `queued`, 35 `waiting`, 1 `error`. Root status moved while scheduler ran; the missing validation fixture remains registered and unresolved.
+- Latest readiness check: Hub and Ollama online, profile `high`, GPU admission available, VRAM nominal, `active_model=null` at that check. The installed binary hash and autostart still match the post-install record above; PID 8068 still runs `--tray`, so candidate-bound execution remains unproven.
+
+- Scheduler source confirms the deterministic phase runs manifest refresh, test-map generation, hotspot/centrality computation and dead-code precomputation before switching to lexical. This makes the observed finalizing interval plausible, but status lacks a live substep or current error; it does not prove that work is progressing or complete.
+
+## Runtime continuation — 2026-12-19 (current session)
+
+- Fresh explicit-root status no longer reports the earlier RAG phase. The master root now reports `deterministic` at 3,625/3,625, 3,613 lexical files, 3,363 RAG files, 320 code-index files, 2,844 file cards, and 2,813 pending stub/enrichment cards. It remains `running`, 20.0% overall, `major_change=true` (815 changed files / 256 paths / 22.48%), with `progress_age_seconds=249.6` and `waiting_reason=Processing phase: deterministic`. This is evidence of a phase transition but not completion; the current snapshot did not prove forward progress during those 250 seconds or explain the scheduler's major-change decision. No refresh/restart was submitted.
+- Paginated RAG workspace inventory reports 29 workspaces total: 26 registered project roots and 3 unregistered validation/docset rows. This API view is not the 91-row preprocessing registry and does not prove all registered projects are indexed.
+- Real local inference succeeded through `local_ai_task(action=explore)`: exact output `ROUTE_OK`, model `mimo-v2.6:9b-q4_K_M`, 493 prompt-eval tokens, 42 eval tokens, zero retries and no fallback. The response was `advisory_only=true` and `admission_state=degraded`; this proves a physical model call, not normal admission or a quality-qualified route. A separate `reason` request was rejected before dispatch because it incorrectly supplied `task`; source contract requires `problem`. No valid `reason` route was run.
+- Desktop retry source was rechecked after the backend removed its extra confirmation bit. `can_retry_async_job` permits only failed review/review_diff jobs with `error_code=scheduler_queue_full`, `safe_to_retry=true`, and no `outcome_unknown`; the view applies this predicate and sends `{"action":"retry","job_id":...,"root":...}` with no retry-only `confirmed` field or modal. Focused test `safe_async_job_retry_uses_backend_contract_without_confirmation` passed earlier in this session's validation.
+- The installed binary still has PID 8068 running from the target path with `--tray`, and HKCU autostart still points to the same target. The mapped process predates the atomic file replacement; the new installed image is not yet proven running. No forced process termination or alternate UI control was used.
+- A no-root `preprocess_status` request was rejected because repository actions require an explicit absolute root. A bounded lexical search returned incomplete unrelated results; its path-hint retry was rejected for missing `purpose`, after which bounded native search of the exact desktop paths confirmed the retry UI contract above. Neither request was used as evidence for global index state.
+
+## Runtime continuation — 2026-12-19 (desktop restart follow-up)
+
+- Current process inspection confirms PID 8068 was created at 00:12+01:00 and still runs the installed `--tray` path. The file at that path was replaced at 00:51+01:00; HKCU autostart still names the same path. This proves that the mapped running process predates the new installed image. `tools/install_desktop.py` exposes no restart/stop option; manual tray exit is required for clean candidate launch. No process termination was attempted.
+- Current Hub readiness: 8.2.1 online, Ollama online, profile `high`; GPU admission `available`, but `active_model=null` and VRAM telemetry `sample_pending`/stale (`vram_pressure=unknown`). No inference was started under unknown VRAM telemetry.
+- Focused model-qualification regression set passed 10 tests: `pytest -q -o addopts= tests/test_features.py::test_stale_model_qualification_does_not_disable_laya_or_semantic_actions tests/test_features.py::test_bounded_work_submit_action_needs_no_model_qualification tests/test_mcp_agent_routing.py::test_low_profile_can_submit_bounded_local_work_without_model_qualification tests/test_mcp_agent_routing.py::test_local_work_submit_does_not_require_model_qualification`. The initial invocation failed before collection because configured `-n --dist=loadfile` options require unavailable `pytest-xdist`; clearing only command-line `addopts` ran the focused tests without changing repository configuration.

@@ -71,6 +71,16 @@ def test_hybrid_lexical_fallback_does_not_compute_or_claim_exact_counts(monkeypa
 
 @pytest.mark.parametrize("search_mode", ["rag", "hybrid"])
 @pytest.mark.parametrize("outcome", [
+    {"status_code": True, "terminal": True},
+    {"status_code": "bad", "terminal": True},
+    {"status_code": 302, "terminal": True},
+    {"status_code": 600, "terminal": True},
+    {"status_code": 403, "terminal": True, "retryable": False},
+    {"status_code": 409, "error_code": "index_changed_during_search", "retryable": True},
+    {"waiting": True},
+    {"state": "running"},
+    {"cleanup_unconfirmed": True},
+    {"terminal": True, "retryable": False},
     {"in_progress": True, "retryable": True, "retry_after_seconds": 1},
     {"outcome_unknown": True, "retryable": False, "terminal": False, "cleanup_unconfirmed": True},
     {"cancelled": True, "retryable": False, "terminal": True},
@@ -94,11 +104,15 @@ def test_repository_search_preserves_stopped_rag_outcome(tmp_path, monkeypatch, 
 
     result = service.repo_search(str(tmp_path), "installation guide", search_mode=search_mode, limit=5)
 
+    expected_status = status.pop("status_code", None)
+    if expected_status in (403, 409):
+        assert result["status_code"] == expected_status
+    else:
+        assert "status_code" not in result
     assert {key: result.get(key) for key in status} == status
     assert result["search_mode"] == search_mode and result["results"] == []
     assert result["cache_hit"] is False and result["coalesced"] is True
     assert result["coverage_complete"] is False and "_lah_internal" not in result
-    assert result.get("status_code", 200) == 200
 
 
 def test_hybrid_bounded_fallback_finds_matches_after_unrelated_path_prefix(tmp_path, monkeypatch):
@@ -249,7 +263,7 @@ def test_hybrid_candidate_budget_scales_with_requested_page(tmp_path, monkeypatc
     budgets = []
     monkeypatch.setattr(
         tools, "_ripgrep_candidates",
-        lambda _base, _terms, max_matches, *, candidate_paths=None: (
+        lambda _base, _terms, max_matches, *, candidate_paths=None, **_kwargs: (
             budgets.append(max_matches) or [], False,
         ),
     )

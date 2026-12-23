@@ -1,26 +1,24 @@
-# Verified execution
+# Optional verified execution
 
-Verified execution is the evidence graph used by Agent OS tasks. **New tasks
-require it**: a nonempty acceptance-criteria list and an explicit evidence type
-for every obligation. It is not a separate task store and is no longer an
-optional task-creation mode. Independent critic review, knowledge consistency
-checks and host continuation remain optional additions.
+Verified execution is an optional evidence graph for tasks that need formal
+tracking. Ordinary personal development does not need Agent OS tasks,
+acceptance criteria, test runs, or receipts. Tasks can omit this graph.
+Independent critic review, knowledge consistency checks, and host continuation
+remain opt-in.
 
 Source contracts: [task creation](../src/local_ai_hub/agent_task_core.py),
 [graph validation](../src/local_ai_hub/verified_execution.py),
 [completion lifecycle](../src/local_ai_hub/agent_task_lifecycle.py),
 [plan aggregation](../src/local_ai_hub/plan_execution.py).
-This guide describes those contracts, not current-branch runtime acceptance.
-Earlier implementation/test receipts are preserved in the
+This guide describes those optional contracts, not current-branch runtime
+acceptance. Earlier implementation records are preserved in the
 [historical snapshot](history/2026-12-01-verified-execution.md).
 
 ## Create a task with typed obligations
 
-Use an authorized absolute repository root and an initialized project identity.
-Reuse an existing plan/task when it already represents the work. Task creation
-must not be used to fabricate project initialization, ownership or verification.
-Call the advertised `local_ai_coord(action="task_create", root=..., contract=...)`
-with a contract such as:
+When formal tracking helps, call the advertised
+`local_ai_coord(action="task_create", root=..., contract=...)` with a contract
+such as:
 
 ```json
 {

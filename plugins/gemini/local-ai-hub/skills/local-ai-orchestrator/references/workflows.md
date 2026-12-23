@@ -6,7 +6,7 @@ Use `local_ai_work(action="submit", mode="bounded")` when bounded execution is u
 
 `continue` is for an existing bounded work item that needs clarification or continuation. If the result is incomplete or uncertain, inspect the returned diff and actual command outcome before deciding whether to continue; do not repeat an unchanged submission. Cancellation and rollback fences apply only while the worker still owns the attempt.
 Candidate model prompt scopes are advisory only; they do not establish model quality, image or tool support, or permission to edit.
-Quantized and unmatched heavy or vision prompt profiles exclude security decisions, direct edits and final verification; scoped authorization remains authoritative.
+Model output is advisory for security decisions and verification. Scoped authorization governs edits regardless of model size or quantization.
 If rollback fails and receipt freshness cannot be established, `receipt_status="unknown"` and `uncertain_verification_receipts` require reconciliation, not acceptance.
 
 `task_barrier_error=finalization_event_lookup_timeout` with `task_barrier_status=pending_finalization` means recovery awaits its scheduled retry; it is not completion and must not be duplicated or forced.
@@ -16,12 +16,12 @@ For an opted-in validation failure with `local_handoff`, inspect the referenced 
 
 ## Bounded repository change
 
-1. Establish the absolute root and reuse fresh evidence; preprocess only if the root is unindexed or evidence is stale.
-2. Retrieve deterministic facts, then code-index/search evidence.
-3. Use applicable Hub endpoints directly; native subagent ownership does not replace these calls: call available `local_ai_repo` context/search directly from the main agent; use `local_ai_artifact` for exact source slices; use `local_ai_coord` for relevant task lifecycle, memory, or shared state; use `local_ai_rag` only after indexed evidence is insufficient.
-4. Retrieve deterministic/indexed evidence; Local text actions are optional and advisory: first obtain the smallest sufficient deterministic/indexed evidence, then call an exposed `local_ai_task` action when its output is useful. These actions need no quality receipt or balanced hardware profile; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. This profile advertises `local_ai_task(action="delegate"|"explore"|"reason"|"review"|"second_opinion"|"assist"|"compress")`. Skip when exact evidence already satisfies the requested output or the cost outweighs expected benefit. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes. For a bounded implementation or test suggestion (not execution), call `local_ai_task(action="delegate", task="...")`. For bounded semantic exploration, call `local_ai_task(action="explore", task="...")`. For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`. When an independent review could reveal a concrete defect, consider `local_ai_task(action="review", code="...", task="Report actionable defects only.")`. For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence. For bounded supplied-text work, use `local_ai_task(action="assist")` with task kind, purpose, language and input; include labels or fields when needed. For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`. Actions unavailable under this profile are omitted. Use `context` for compact evidence. Consider `solve` on a configured local route only when exact evidence leaves a reasoning gap.
+1. Establish the absolute root and reuse fresh evidence. Register or refresh an index only when the requested work needs it.
+2. Use sufficient native or indexed evidence directly; expand retrieval only for missing facts.
+3. Optional Hub routes when useful: call available `local_ai_repo` context/search directly from the main agent; use `local_ai_artifact` for exact source slices; use `local_ai_coord` for relevant task lifecycle, memory, or shared state; use `local_ai_rag` only after indexed evidence is insufficient.
+4. Retrieve deterministic/indexed evidence; Local text actions are optional and advisory: first obtain the smallest sufficient deterministic/indexed evidence, then call an exposed `local_ai_task` action when its output is useful. These actions need no quality receipt or balanced hardware profile; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. This profile advertises `local_ai_task(action="delegate"|"explore"|"reason"|"review"|"second_opinion"|"assist"|"compress")`. Skip when exact evidence already satisfies the requested output or the cost outweighs expected benefit. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes. For a bounded implementation or test suggestion (not execution), call `local_ai_task(action="delegate", task="...")`. For bounded semantic exploration, call `local_ai_task(action="explore", task="...")`. For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`. When an independent review could reveal a concrete defect, consider `local_ai_task(action="review", code="...", task="Report actionable defects only.")`. For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence. For bounded supplied-text work, use `local_ai_task(action="assist")` with task kind, purpose, language and input; include labels or fields when needed. For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`. Actions unavailable under this profile are omitted. Use `context` only when exact evidence is insufficient. Consider `solve` on a configured local route only when exact evidence leaves a reasoning gap.
 5. Edit in the main agent; claim `local_ai_coord` leases for overlapping paths; use `impact` before risky dependent changes.
-6. Validate with the host-native command tool. Review with `review_diff` or `security_audit` when relevant.
+6. Run a focused host-native check when requested or useful. Review with `review_diff` or `security_audit` when relevant.
 
 ## Bounded delegation
 
@@ -32,7 +32,7 @@ For an opted-in validation failure with `local_handoff`, inspect the referenced 
 
 ## Local semantic work
 
-This profile exposes `local_ai_task` actions: `delegate`|`explore`|`reason`|`continue`|`review`|`second_opinion`|`assist`|`compress`|`route`|`batch`|`benchmark`|`hardware_benchmark`|`evaluation_record`|`evaluation_report`|`submit`|`status`|`wait`|`result`|`cancel`|`candidate_create`|`candidate_advance`|`candidate_promote`|`speculative_draft`|`vision`|`browser`|`eval_suite`|`prompt_eval`|`eval_drift`|`complete_code`|`scaffold`. Use only exposed actions; local inference stays bounded and advisory. Keep bounded tests on the host-native command tool.
+This profile exposes `local_ai_task` actions: `delegate`|`explore`|`reason`|`continue`|`review`|`second_opinion`|`assist`|`compress`|`route`|`batch`|`benchmark`|`hardware_benchmark`|`evaluation_record`|`evaluation_report`|`submit`|`status`|`wait`|`result`|`cancel`|`retry`|`candidate_create`|`candidate_advance`|`candidate_promote`|`speculative_draft`|`vision`|`transcribe`|`browser`|`eval_suite`|`prompt_eval`|`eval_drift`|`complete_code`|`scaffold`. Use only exposed actions; local inference stays bounded and advisory. Keep bounded tests on the host-native command tool.
 
 Local text actions are optional and advisory: first obtain the smallest sufficient deterministic/indexed evidence, then call an exposed `local_ai_task` action when its output is useful. These actions need no quality receipt or balanced hardware profile; the configured local model, request budget, context limit and cancellation still apply. Choose a suitable direct route instead of mandatory small-model scouting; do not repeat unchanged input or add a critic merely because the profile is high. This profile advertises `local_ai_task(action="delegate"|"explore"|"reason"|"review"|"second_opinion"|"assist"|"compress")`. Skip when exact evidence already satisfies the requested output or the cost outweighs expected benefit. State the concrete runtime reason when a call is unavailable. Semantic output is advisory and never replaces deterministic facts, permissions, or model capability limits. Tests and independent review are optional for ordinary local changes. For a bounded implementation or test suggestion (not execution), call `local_ai_task(action="delegate", task="...")`. For bounded semantic exploration, call `local_ai_task(action="explore", task="...")`. For causal diagnosis or design reasoning after evidence, call `local_ai_task(action="reason", problem="...")` and pass concise evidence in `context`. When an independent review could reveal a concrete defect, consider `local_ai_task(action="review", code="...", task="Report actionable defects only.")`. For a distinct independent critique, call `local_ai_task(action="second_opinion", question="...")` with the candidate and evidence. For bounded supplied-text work, use `local_ai_task(action="assist")` with task kind, purpose, language and input; include labels or fields when needed. For large evidence after deterministic compression is insufficient, call `local_ai_task(action="compress", text="...")` with optional instructions in `task`. Actions unavailable under this profile are omitted.
 
@@ -43,23 +43,23 @@ Reuse cache/coalesced results and do not duplicate in-progress work. Use `local_
 
 ## Agent Operating System & Durable Execution
 
-Use Agent OS for requested tracking, coordination across owners or formal acceptance. Skip routine solo edits. For tracked work, start before edits and retain the returned `task_id`.
+Use Agent OS for requested tracking, coordination across owners or formal acceptance. Skip routine solo edits. When a task contract is requested or already exists, use its returned `task_id` and follow that task's lifecycle.
 
 The basic lifecycle examples below omit session credentials for sessionless tasks. Apply the session-bound protocol when the returned task context contains a session.
 
 ### 1. Goal Contracts & Resumption
-- **For tracked work, create a task contract before edits:**
-  `local_ai_coord(action="task_create", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", contract={"goal": "Implement feature", "acceptance_criteria": ["targeted regression passes"], "slo_profile": {"verified_execution": {"version": 1, "units": {"targeted regression passes": {"evidence_type": "test"}}}}})`
-  Use an explicitly bootstrapped project identity. Replace the example criterion with concrete obligations and declare one typed verified-execution unit per criterion; missing graph declarations are rejected. Task creation does not bootstrap a project or manufacture verification evidence.
-- Use the host's advertised native subagent tools and permissions. Apply the workspace/worktree, timeout, cancellation and sandbox controls that the host exposes; preserve the task's authorized scope and approval boundaries.
-- **For tracked work, checkpoint progress before context truncation:**
-  `local_ai_coord(action="task_checkpoint", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", checkpoint={"phase": "testing", "next_action": "run integration tests", "affected_paths": ["src/main.py"], "evidence_ids": [], "blockers": [], "state_data": {"memory_audit": {"not_used_reason": "No supplied memory was relevant."}}})`
-  Replace the root, task ID and example memory audit with the actual task values; never invent evidence or memory IDs.
+- **When the user requests durable tracking, cross-owner coordination, or formal acceptance, create a task contract before edits:**
+  `local_ai_coord(action="task_create", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", contract={"goal": "Implement feature"})`
+  Use an explicitly bootstrapped project identity. Add acceptance criteria and a versioned `verified_execution` graph only for formal acceptance. Each exact criterion needs a typed evidence unit.
+- When delegation is requested or useful, use the host's advertised native subagent tools and permissions. Apply the workspace/worktree, timeout, cancellation and sandbox controls that the host exposes; preserve the task's authorized scope and approval boundaries.
+- **Checkpoint an existing task only when an interruption or handoff needs durable context:**
+  `local_ai_coord(action="task_checkpoint", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", checkpoint={"phase": "testing", "next_action": "run targeted tests", "affected_paths": ["src/main.py"], "evidence_ids": [], "blockers": [], "state_data": {}})`
+  Replace placeholders with actual task values. Include a memory audit when formal acceptance requires it.
 - **Resume after session restart or interruption:**
   `local_ai_coord(action="task_resume", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`
 - **Persist a human question and retrieve its answer:**
   `local_ai_coord(action="ask", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", question="...")`; for a question outside a task, supply the actual `session_id` instead of `task_id`. Retain the returned `question_id` and the same task or session scope, then record the operator response with `action="answer"`, `question_id` and `answer`.
-- **Complete only after `verify_completion` passes every acceptance criterion; otherwise fail with a reason:**
+- **For formal acceptance, verify every criterion before completing:**
   `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`, then `local_ai_coord(action="task_complete", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")` or `local_ai_coord(action="task_fail", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", reason="reason")`
 - **Explicit operator waiver:** Only when the user explicitly requests unverified completion for the task, `task_complete` accepts `operator_waiver={"consent":true,"reason":"..."}`. It records a waiver and does not create verification receipts.
 
@@ -70,6 +70,8 @@ For an existing session-bound task, generic MCP clients call `task_claim` with t
 - Claim the existing task with `local_ai_coord(action="task_claim", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", session_id="STORED_SESSION_ID", client_instance_id="CLIENT_INSTANCE_ID")`. Replace these placeholders with the actual task values. The stable client instance ID must match `[A-Za-z0-9_.-]{1,128}`. Omit the response budget or supply at least 512 tokens; a larger task or fence may require more. A rejected claim with `operation_not_started=true` has allocated no new attempt.
 - For a checkpoint, add `session_id=STORED_SESSION_ID`, `attempt_fence=LATEST_FENCE`, `expected_binding_revision=CURRENT_TASK["binding_revision"]`, `expected_revision=CURRENT_TASK["checkpoint_revision"]` and a unique `idempotency_key` to the canonical payload. Obtain `CURRENT_TASK` from the successful `task_get` response after claiming. The server validates the binding digest, session and fence before deriving the stored task binding.
 - The fence applies to checkpoint, fail, transition, complete, rollback, resume, heartbeat, zombie reap and worktree cleanup. Read actions do not accept `attempt_fence`. On a binding conflict or lost fence, reload the task and resolve ownership before another mutation; never bypass the fence or replay an unchanged rejected request.
+
+For ordinary tracked tasks, use `task_complete` when the work is done. No verification receipt is required.
 
 ### 2. Scoped Memory & Git Knowledge
 - **Record task/session-scoped findings:**
@@ -88,8 +90,8 @@ For an existing session-bound task, generic MCP clients call `task_claim` with t
   `local_ai_coord(action="context_compile", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1", max_tokens=4000)`
 
 ### 4. Verification Receipts & Completion Gates
-- Run bounded tests with the agent host native command tool; do not invent verification receipts.
-- **Check if all acceptance criteria are verified before completing:**
+- Tests are optional for ordinary work. For formal acceptance, run only relevant bounded checks with the agent host native command tool; use actual results and do not invent verification receipts.
+- **For formal acceptance, check that all criteria are verified before completing:**
   `local_ai_coord(action="verify_completion", root="ABSOLUTE_REPOSITORY_ROOT", task_id="task-1")`
 - **For formal acceptance requiring evidence, record a direct receipt when command auto-capture is not used:**
   Use `verify_receipt` with the explicit root and an authentic `receipt` object; never fabricate evidence or derive it from checkpoint state.

@@ -5,6 +5,7 @@ import tomllib
 import pytest
 
 from local_ai_hub import mcp_server
+from local_ai_hub.agent_task_models import TaskStatus
 from local_ai_hub.config import validate_config, ConfigError
 from local_ai_hub.operation_contracts import operation_actions, operation_input_schema, validate_operation_arguments
 from capability_evidence_support import execution_manifest_for_operations
@@ -25,7 +26,7 @@ def test_mcp_dispatches_without_local_model_execution(monkeypatch):
     monkeypatch.setattr(mcp_server, "_compact", lambda result, *args, **kwargs: result)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_automation_qualified", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "automation_enabled", True)
     monkeypatch.setattr(
         mcp_server.FEATURES,
         "execution_manifest",
@@ -60,8 +61,16 @@ def test_compact_projection_preserves_session_capability_and_result():
     assert result["automation"] == {"session_id": "s", "session_key": "k", "text": "fixture"}
 
 
-@pytest.mark.parametrize("authorized,active,expected", [(False, True, 403), (True, False, 409), (True, True, 200)])
-def test_http_handler_enforces_write_authorization_and_task_state(monkeypatch, tmp_path, authorized, active, expected):
+@pytest.mark.parametrize("authorized,task_status,expected", [
+    (False, TaskStatus.ACTIVE, 403),
+    (True, TaskStatus.COMPLETED, 409),
+    (True, TaskStatus.PLANNED, 200),
+    (True, TaskStatus.ACTIVE, 200),
+    (True, "running", 409),
+])
+def test_http_handler_enforces_write_authorization_and_canonical_task_state(
+    monkeypatch, tmp_path, authorized, task_status, expected
+):
     from local_ai_hub import http_server
     calls, responses = [], []
     broker = SimpleNamespace(execute=lambda **kwargs: calls.append(kwargs) or {"success": True, "automation": {"closed": True}})
@@ -69,12 +78,12 @@ def test_http_handler_enforces_write_authorization_and_task_state(monkeypatch, t
     handler = SimpleNamespace(
         _authorized=lambda **kwargs: authorized and kwargs == {"permission": "write"},
         _bind_task_payload=lambda payload: True,
-        _request_task=lambda task, root: SimpleNamespace(status="running" if active else "completed"),
+        _request_task=lambda task, root: SimpleNamespace(status=task_status),
         _send=lambda status, response: responses.append((status, response)),
     )
     http_server.Handler._handle_task_automation(handler, {"root": str(tmp_path), "task_id": "t", "automation": {"op": "open", "mode": "isolated", "url": "http://localhost/"}})
     assert responses[-1][0] == expected
-    assert bool(calls) is (authorized and active)
+    assert bool(calls) is (authorized and task_status in {TaskStatus.PLANNED, TaskStatus.ACTIVE})
 
 
 def test_http_foreign_task_and_root_never_reach_backend(monkeypatch, tmp_path):
@@ -123,7 +132,7 @@ def test_actual_http_task_root_binding_and_session_lifecycle(tmp_path):
     subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
                     "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "enroll"],
                    check=True, timeout=15)
-    config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir="{state.as_posix()}"\n[hardware]\nprofile="high"\n[features]\nlocal_automation=true\n[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n[code_intelligence]\nenabled=false\n', encoding="utf-8")
+    config.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir="{state.as_posix()}"\n[hardware]\nprofile="cpu"\n[automation]\nenabled=true\n[security]\nallowed_roots=["{tmp_path.as_posix()}"]\n[agent_state]\nenabled=true\n[code_intelligence]\nenabled=false\n', encoding="utf-8")
     app = LocalAIApp(str(config))
     calls = []
     class Backend:

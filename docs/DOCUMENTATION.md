@@ -35,12 +35,17 @@ and capability evidence, so CI smoke runs write to a temporary output directory
 instead of the checkout; this keeps host-specific generation separate from the
 versioned portable bundles.
 
+Every canonical skill starts with a short `Quick start` containing `Trigger`,
+`Skip`, `Example`, `Expected`, and `On failure`. Keep examples valid for the
+available action contract. `tools/check_skill_consistency.py` checks these
+fields in source skills and provider copies.
+
 From the repository root:
 
 ```bash
 python tools/sync_provider_docs.py --write
 python tools/sync_prompt_policies.py --write
-python tools/surface_inventory.py --write-doc
+python tools/surface_inventory.py --write-report
 ```
 
 The prompt synchronizer updates only its shared reference block and preserves
@@ -52,6 +57,11 @@ before committing it. They do not establish runtime correctness or mint
 verification receipts.
 
 Check without writing:
+
+`python tools/surface_inventory.py --check-source` checks source inventory drift
+without reading ignored local reports. `--check` also verifies any existing
+local coverage reports. Use `--write-report` to regenerate those reports when
+you intend to replace them.
 
 ```bash
 python tools/check_docs.py

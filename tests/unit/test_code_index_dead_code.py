@@ -1,9 +1,19 @@
 from contextlib import closing
+import hashlib
 from pathlib import Path
 
 import local_ai_hub.code_index as code_index_module
 from local_ai_hub.code_index import CodeIndex
+from local_ai_hub.code_index_compact_graph import CompactCodeGraph
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+def _insert_ref(connection, root, path, name, line, kind):
+    graph = CompactCodeGraph(connection)
+    refs, edges = graph.file_relations(root, path) or ([], [])
+    refs.append((name, line, kind))
+    digest = hashlib.sha256(repr(refs).encode()).hexdigest()
+    graph.put_file(root, path, digest, "fixture", "python", refs, edges)
 
 
 def test_find_dead_code_uses_indexed_archive_filter_without_sqlite_callback(
@@ -25,26 +35,16 @@ def test_find_dead_code_uses_indexed_archive_filter_without_sqlite_callback(
     resolved_root = str(root.resolve())
     other_root = str((tmp_path / "other-repo").resolve())
     with index._lock, closing(index._connect()) as con:
-        con.execute(
-            "INSERT INTO refs(root,path,name,line,kind) VALUES(?,?,?,?,?)",
-            (resolved_root, "handoff/legacy.py", "target", 1, "read"),
-        )
-        con.execute(
-            "INSERT INTO refs(root,path,name,line,kind) VALUES(?,?,?,?,?)",
-            (other_root, "src/foreign.py", "target", 1, "read"),
-        )
+        con.execute("BEGIN")
+        _insert_ref(con, resolved_root, "handoff/legacy.py", "target", 1, "read")
+        _insert_ref(con, other_root, "src/foreign.py", "target", 1, "read")
         con.execute(
             "INSERT INTO symbols(root,path,name,kind,line,end_line,container,name_path,signature,access,docstring) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (resolved_root, "handoff/legacy.py", "Archived", "function", 1, 1, "", "Archived", "def Archived()", "public", ""),
         )
-        con.executemany(
-            "INSERT INTO refs(root,path,name,line,kind) VALUES(?,?,?,?,?)",
-            (
-                (resolved_root, f"src/reference-{number}.py", f"unused_{number}", 1, "read")
-                for number in range(600)
-            ),
-        )
+        for number in range(600):
+            _insert_ref(con, resolved_root, f"src/reference-{number}.py", f"unused_{number}", 1, "read")
         con.commit()
 
     archive_registrations: list[str] = []
@@ -53,7 +53,7 @@ def test_find_dead_code_uses_indexed_archive_filter_without_sqlite_callback(
     path_scan_batch_rows: list[int] = []
     path_scan_cursor_closed: list[bool] = []
     connect_sqlite = code_index_module.connect_sqlite
-    path_scan_sql = "SELECT path FROM symbols WHERE root=? UNION SELECT path FROM refs WHERE root=?"
+    path_scan_sql = "SELECT path FROM symbols WHERE root=? UNION SELECT f.path FROM compact_graph_files"
 
     class ObservedConnection:
         def __init__(self, connection):
@@ -132,10 +132,7 @@ def test_dead_code_preserves_live_reference_in_archive_named_source(tmp_path: Pa
     index = CodeIndex(config, repo_tools=RepositoryTools(config))
     assert index.update_files_batch(str(root), ["src/target.py"])["success"]
     with closing(index._connect()) as connection:
-        connection.execute(
-            "INSERT INTO refs(root,path,name,line,kind) VALUES(?,?,?,?,?)",
-            (str(root.resolve()), "src/archive_notes.py", "used_function", 1, "call"),
-        )
+        _insert_ref(connection, str(root.resolve()), "src/archive_notes.py", "used_function", 1, "call")
         connection.commit()
     result = index.find_dead_code(str(root), limit=10)
     assert result["success"] is True, result

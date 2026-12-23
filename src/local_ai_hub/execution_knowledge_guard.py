@@ -30,7 +30,7 @@ def knowledge_consistency(root: str, revision: str) -> dict[str, Any]:
                 or before.get("stale") or before.get("truncated")
                 or before.get("fingerprint") != revision):
             return {**unavailable, "status": "revision_unavailable"}
-        store = RepoKnowledgeStore(root)
+        store = RepoKnowledgeStore(root, read_only=True)
         epoch = store.read_epoch()
         manifest_revision = store.manifest()[1]
         catalog = store.catalog()

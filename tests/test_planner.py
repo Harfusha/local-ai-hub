@@ -43,7 +43,8 @@ def test_heavy_semantic_request_does_not_get_downgraded_to_explorer():
         risk=2, graph={"confidence": 0.99}, evidence_count=20, mode="fast",
     )
     assert plan["worker"] is True
-    assert plan["explorer"] is False
+    assert plan["explorer"] is True and plan["preparation"] is True
+    assert plan["critic"] is False
     assert plan["reason"] == "heavy-or-high-risk"
 
 

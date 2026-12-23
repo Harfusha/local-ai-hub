@@ -130,7 +130,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Discard draft and use loaded revision", "Zahodit koncept a použít načtenou revizi"),
     ("The draft was replaced with the loaded revision. Review it before saving.", "Koncept byl nahrazen načtenou revizí. Před uložením ji zkontrolujte."),
     ("Latest saved revision", "Nejnovější uložená revize"),
-    ("Create a plan", "Vytvořit plán"),
+    ("Create a plan", "Nový plán"),
     ("Add a task to this plan", "Přidat úkol do tohoto plánu"),
     ("Close editor", "Zavřít editor"),
     ("Keep your draft and return to the plan.", "Zachovat koncept a vrátit se k plánu."),

@@ -5,7 +5,7 @@ fn inventory_labels(
     offset: usize,
     snapshot: Value,
 ) -> Vec<String> {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.locale = locale;
     (app.page, app.view) = view_destination("Search workspaces").unwrap();
@@ -43,6 +43,34 @@ fn workspace_pages_handle_empty_last_and_stale_offsets() {
 }
 
 #[test]
+fn workspace_results_are_not_reused_for_a_different_query() {
+    assert!(workspace_response_matches_query(&json!({"query": ""}), ""));
+    assert!(workspace_response_matches_query(&json!({"query": " Scan2Cad "}), "Scan2Cad"));
+    assert!(!workspace_response_matches_query(&json!({"query": "Scan2Cad"}), "Home"));
+    assert!(!workspace_response_matches_query(
+        &json!({"query": "old", "total": 0, "workspaces": []}),
+        "new",
+    ));
+}
+
+#[test]
+fn workspace_inventory_requests_bind_query_and_reset_cursor_when_searched() {
+    let mut app = Desktop::ready_for_test();
+    (app.page, app.view) = view_destination("Search workspaces").unwrap();
+    app.filter = "Scan2Cad".into();
+    app.workspace_page_offset = 100;
+
+    let request = app.inventory_request("Search workspaces", false).payload;
+    assert_eq!(request["args"]["query"], "Scan2Cad");
+    assert_eq!(request["args"]["offset"], 100);
+
+    app.workspace_page_offset = 0;
+    let new_search = app.current_read_request();
+    assert_eq!(new_search["args"]["query"], "Scan2Cad");
+    assert_eq!(new_search["args"]["offset"], 0);
+}
+
+#[test]
 fn index_inventory_has_one_empty_state_and_readable_page_ranges() {
     use crate::settings::Locale;
     let empty = inventory_labels(
@@ -53,12 +81,8 @@ fn index_inventory_has_one_empty_state_and_readable_page_ranges() {
     assert!(empty
         .iter()
         .any(|label| label == "No RAG workspaces are reported."));
-    for label in [
-        "Previous",
-        "Next",
-        "Filter indexes on this page",
-        "Review this page",
-    ] {
+    assert!(empty.iter().any(|label| label == "Search all indexes"));
+    for label in ["Previous", "Next", "Review this page"] {
         assert!(
             empty.iter().all(|item| item != label),
             "Unexpected empty control: {label}"
@@ -84,7 +108,7 @@ fn index_inventory_has_one_empty_state_and_readable_page_ranges() {
 
 #[test]
 fn index_inventory_opens_knowledge_without_losing_project_scope() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.repo = "C:\\Projects\\registered-alpha".into();
     (app.page, app.view) = view_destination("Search workspaces").unwrap();
@@ -144,7 +168,7 @@ fn index_inventory_opens_knowledge_without_losing_project_scope() {
 
 #[test]
 fn index_inventory_disables_knowledge_search_without_selected_project() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     (app.page, app.view) = view_destination("Search workspaces").unwrap();
     app.snapshot_view = "Search workspaces".into();

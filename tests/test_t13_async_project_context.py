@@ -228,8 +228,9 @@ class _FakeTaskRuntime:
     def request_stream(self, endpoint, payload, on_chunk, **_kwargs):
         assert endpoint == "/api/generate"
         self.payloads.append(payload)
-        on_chunk("generated")
-        return {"response": "generated", "done": True}
+        response = '{"verdict":"pass","findings":[]}' if payload.get("format") else "generated"
+        on_chunk(response)
+        return {"response": response, "done": True}
 
 
 class _InlineScheduler:

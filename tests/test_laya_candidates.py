@@ -201,6 +201,20 @@ def test_default_candidate_store_accepts_one_local_operator_label(candidate_env)
     assert candidate["label_provenance"]["method"] == "local_operator_confirmation"
 
 
+def test_changed_label_cannot_unblind_or_export():
+    target_hash = hashlib.sha256(b'{"model_route":"fast"}').hexdigest()
+    candidate = {
+        "category": "model_route", "targets": {"model_route": "smart"}, "label_status": "verified",
+        "label_provenance": {"method": "local_operator_confirmation", "rubric_version": "laya-source-label-v1",
+                             "target_sha256": target_hash},
+    }
+    assert not candidates_module._human_label_locked(candidate, "verified")
+    with pytest.raises(ValueError, match="no longer matches"):
+        candidates_module._export_label_provenance(candidate, candidate["targets"])
+    candidate["targets"]["model_route"] = "fast"
+    assert candidates_module._human_label_locked(candidate, "verified")
+
+
 def test_unverified_export_error_does_not_imply_reviewer_quorum():
     with pytest.raises(ValueError, match="requires a verified human label"):
         candidates_module._export_label_provenance({"label_status": "pending"}, {})
@@ -521,6 +535,13 @@ def test_runtime_outcome_records_deterministic_baseline_and_unobserved_downstrea
     assert history["has_more"] is True
     assert history["next_event_id"] == history["events"][0]["event_id"]
     assert len(history["events"]) == 1
+    assert history["events"][0]["metadata"] == {"redacted": True, "reason": "human_label_required"}
+    store.handle({"action": "label", "candidate_id": captured["candidate_id"], "target": "indexed"},
+                 root=str(repo), task_store=task_store)
+    history = store.handle(
+        {"action": "runtime_output_history", "candidate_id": captured["candidate_id"], "limit": 1},
+        root=str(repo), task_store=task_store,
+    )
     assert history["events"][0]["metadata"] == event
     next_page = store.handle(
         {
@@ -2163,6 +2184,13 @@ def test_model_review_history_requires_explicit_scoped_read(candidate_env):
         root=str(repo),
         task_store=task_store,
     )
+    assert history["blinded"] is True and history["model_reviews"] == []
+    store.handle({"action": "label", "candidate_id": captured["candidate_id"], "target": "fast"},
+                 root=str(repo), task_store=task_store)
+    history = reviewer_store.handle(
+        {"action": "model_review_history", "candidate_id": captured["candidate_id"]},
+        root=str(repo), task_store=task_store,
+    )
     assert history["success"] is True
     assert history["model_reviews"][0]["decision"] == "smart"
     assert history["model_reviews"][0]["reviewer_model"] == "test-reviewer"
@@ -2621,6 +2649,19 @@ def test_local_model_review_hides_laya_output_from_reviewer(candidate_env):
     assert "model_output" not in observed["candidate"]
 
 
+def test_runtime_evaluation_identity_requires_checkpoint_and_route():
+    identity = {
+        "model_id": "model", "revision": "rev", "model_digest": "a" * 64,
+        "tokenizer_digest": "b" * 64, "provider": "provider", "runtime_version": "1",
+        "device": "cuda:0", "device_class": "dgpu", "parameter_device": "cuda:0",
+        "execution_verification": "NOT_VERIFIED",
+    }
+    assert candidates_module._runtime_evaluation_identity(identity) == identity
+    assert candidates_module._runtime_evaluation_identity({**identity, "model_digest": "c" * 64}) != identity
+    assert candidates_module._runtime_evaluation_identity({**identity, "tokenizer_digest": None}) is None
+    assert candidates_module._runtime_evaluation_identity({**identity, "model_digest": "mutable-tag"}) is None
+
+
 def test_evaluate_snapshot_rejects_unknown_or_out_of_scope_snapshot(candidate_env):
     repo, _state, task_store, store = candidate_env
 
@@ -2645,7 +2686,7 @@ def test_evaluate_snapshot_rejects_unknown_or_out_of_scope_snapshot(candidate_en
     ],
 )
 def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifiers(
-    candidate_env, category, laya_suggestion, baseline_suggestion, target
+    candidate_env, monkeypatch, category, laya_suggestion, baseline_suggestion, target
 ):
     repo, _state, task_store, store = candidate_env
 
@@ -2672,63 +2713,33 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
     )
     assert labeled["status"] == "verified"
     scope = store._repo_scope(str(repo))
+    policy = {"min_test_groups": 1, "min_pair_coverage": 1.0, "min_accuracy_delta": -1.0,
+              "required_languages": ["en"], "required_categories": [category.value]}
+    stricter_id = store.handle({"action": "declare_evaluation_policy", "evaluation_policy": {**policy, "min_test_groups": 2}},
+                               root=str(repo), task_store=task_store)["evaluation_policy_id"]
+    declared = store.handle({"action": "declare_evaluation_policy", "evaluation_policy": policy},
+                            root=str(repo), task_store=task_store)["evaluation_policy_id"]
     with closing(store._connect(task_store)) as con:
-        row = con.execute(
-            "SELECT group_id,candidate_json FROM laya_candidates WHERE candidate_id=? AND repository_scope=?",
-            (candidate_id, scope),
+        store._event(con, candidate_id, scope, "task-1", "runtime_output", {
+            "success": True, "suggestion": laya_suggestion,
+            "baseline": {"status": "recorded", "method": candidates_module._RUNTIME_BASELINE_METHODS[category],
+                         "suggestion": baseline_suggestion, "evidence_id": "ev-1"},
+            "runtime": {"model_id": "fixture-model", "revision": "fixture-revision",
+                "model_digest": "a" * 64, "tokenizer_digest": "b" * 64,
+                "provider": "fixture-provider", "runtime_version": "fixture-runtime",
+                "device": "cuda:0", "parameter_device": "cuda:0", "execution_verification": "NOT_VERIFIED",
+                "latency_ms": 12, "adapter_queue_wait_ms": 3, "inference_latency_ms": 6,
+                "input_tokens": 5, "output_tokens": 2, "device_class": "gpu"},
+        }, 2.0)
+        event = con.execute(
+            "SELECT event_id,metadata_json FROM laya_candidate_events WHERE candidate_id=? AND action='runtime_output'",
+            (candidate_id,),
         ).fetchone()
-        encoded = row["candidate_json"]
-        content_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-        split_policy = "group_hash_80_10_10_near_duplicate_jaccard_0.80_v1"
-        snapshot_material = {
-            "schema_version": candidates_module._SCHEMA_VERSION,
-            "split_policy": split_policy,
-            "entries": sorted([(candidate_id, content_hash, row["group_id"], row["group_id"], "test")]),
-        }
-        snapshot_hash = hashlib.sha256(candidates_module._canonical_json(snapshot_material).encode("utf-8")).hexdigest()
-        snapshot_id = "laya_snapshot_" + snapshot_hash[:32]
-        con.execute(
-            "INSERT INTO laya_dataset_snapshots VALUES(?,?,?,?,?,?)",
-            (
-                snapshot_id,
-                scope,
-                snapshot_hash,
-                "prepared",
-                json.dumps({
-                    "candidate_count": 1,
-                    "split_counts": {"train": 0, "calibration": 0, "test": 1},
-                    "split_policy": split_policy,
-                    "snapshot_hash": snapshot_hash,
-                }),
-                1.0,
-            ),
-        )
-        con.execute(
-            "INSERT INTO laya_dataset_assignments(snapshot_id,candidate_id,group_id,split_name,content_hash) VALUES(?,?,?,?,?)",
-            (snapshot_id, candidate_id, row["group_id"], "test", content_hash),
-        )
-        store._event(
-            con, candidate_id, scope, "task-1", "runtime_output",
-            {
-                "success": True,
-                "suggestion": laya_suggestion,
-                "baseline": {
-                    "status": "recorded",
-                    "method": candidates_module._RUNTIME_BASELINE_METHODS[category],
-                    "suggestion": baseline_suggestion,
-                    "evidence_id": "ev-1",
-                },
-                "runtime": {
-                    "latency_ms": 12,
-                    "adapter_queue_wait_ms": 3,
-                    "inference_latency_ms": 6,
-                    "input_tokens": 5,
-                    "output_tokens": 2,
-                    "device_class": "gpu",
-                },
-            },
-            2.0,
-        )
+        binding = (candidate_id, event["event_id"], hashlib.sha256(event["metadata_json"].encode()).hexdigest())
+        con.commit()
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "test")
+    prepared = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    snapshot_id = prepared["snapshot_id"]
 
     report = store.handle(
         {"action": "evaluate_snapshot", "snapshot_id": snapshot_id},
@@ -2739,20 +2750,172 @@ def test_evaluate_snapshot_reports_paired_test_metrics_without_example_identifie
     assert report["promotion_status"] == "NOT_EVALUATED"
     assert report["threshold_status"] == "NOT_PREDECLARED"
     assert report["paired_rows"] == report["test_rows"] == 1
+    assert report["pair_coverage"] == 1.0
+    assert report["category_coverage"][category.value]["paired_rows"] == 1
+    assert report["excluded_reasons"] == {}
     metrics = report["categories"][category.value]
     assert metrics["laya_accuracy"] == 1.0
     assert metrics["deterministic_accuracy"] == 0.0
     assert metrics["accuracy_delta"] == 1.0
+    assert metrics["paired_correctness"] == {"both_correct": 0, "laya_only_correct": 1,
+                                             "baseline_only_correct": 0, "neither_correct": 0}
+    assert metrics["confusion"]["laya"] == {target: {laya_suggestion: 1}}
+    assert metrics["confusion"]["deterministic"] == {target: {baseline_suggestion: 1}}
+    language = report["language_coverage"][category.value]["en"]
+    assert language["paired_rows"] == 1 and language["test_groups"] == 1
+    assert language["paired_correctness"] == metrics["paired_correctness"]
+    assert metrics["measurement_counts"]["input_tokens"] == 1
     assert metrics["laya_latency_ms_p50"] == 12.0
     assert metrics["laya_adapter_queue_wait_ms_p50"] == 3.0
     assert metrics["laya_inference_latency_ms_p50"] == 6.0
     assert metrics["input_tokens_total"] == 5
     assert metrics["output_tokens_total"] == 2
+    identity = metrics["runtime_identity_coverage"]
+    assert identity["identified_rows"] == 1 and identity["unidentified_rows"] == 0
+    assert identity["groups"][0]["identity"]["model_digest"] == "a" * 64
+    assert identity["groups"][0]["latency_ms_p50"] == 12
+    assert identity["groups"][0]["paired_correctness"] == metrics["paired_correctness"]
     rendered = json.dumps(report)
     assert candidate_id not in rendered
     assert "task-1" not in rendered
     assert "ev-1" not in rendered
     assert "paired eval fixture" not in rendered
+
+    frozen = store.handle({"action": "prepare_splits", "evaluation_policy_id": declared},
+                          root=str(repo), task_store=task_store)
+    assert frozen["snapshot_id"] != snapshot_id
+    assessed = store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                            root=str(repo), task_store=task_store, evidence_store=evidence_store)
+    assert assessed["threshold_status"] == "THRESHOLDS_MET"
+    assert assessed["promotion_status"] == "NOT_EVALUATED"
+    assert assessed["threshold_assessment"]["category_scope"] == "declared_and_observed"
+    assert assessed["threshold_assessment"]["missing_required_categories"] == []
+    assert assessed["threshold_assessment"]["promotion_review"]["status"] == "NOT_READY"
+    assert "runtime_execution_not_verified" in assessed["threshold_assessment"]["promotion_review"]["reasons"]
+    with pytest.raises(ValueError, match="superseded"):
+        store.handle({"action": "prepare_splits", "evaluation_policy_id": stricter_id},
+                     root=str(repo), task_store=task_store)
+    late = store.handle({"action": "declare_evaluation_policy", "evaluation_policy": policy},
+                        root=str(repo), task_store=task_store)["evaluation_policy_id"]
+    with pytest.raises(ValueError, match="precede"):
+        store.handle({"action": "prepare_splits", "evaluation_policy_id": late},
+                     root=str(repo), task_store=task_store)
+    with pytest.raises(ValueError, match="fields invalid"):
+        store.handle({"action": "prepare_splits", "evaluation_policy": policy},
+                     root=str(repo), task_store=task_store)
+    with closing(store._connect(task_store)) as con:
+        manifest = json.loads(con.execute(
+            "SELECT manifest_json FROM laya_dataset_snapshots WHERE snapshot_id=?", (frozen["snapshot_id"],)
+        ).fetchone()["manifest_json"])
+        manifest["evaluation_policy"]["min_test_groups"] = 3
+        con.execute("UPDATE laya_dataset_snapshots SET manifest_json=? WHERE snapshot_id=?",
+                    (json.dumps(manifest), frozen["snapshot_id"]))
+        con.commit()
+    with pytest.raises(ValueError, match="declaration|fingerprint"):
+        store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                     root=str(repo), task_store=task_store, evidence_store=evidence_store)
+    with closing(store._connect(task_store)) as con:
+        manifest["evaluation_policy"] = policy
+        con.execute("UPDATE laya_dataset_snapshots SET manifest_json=? WHERE snapshot_id=?",
+                    (json.dumps(manifest), frozen["snapshot_id"]))
+        con.commit()
+
+    with closing(store._connect(task_store)) as con:
+        store._event(con, candidate_id, scope, "task-1", "runtime_output", {
+            "success": True, "suggestion": laya_suggestion,
+            "baseline": {"status": "recorded", "method": candidates_module._RUNTIME_BASELINE_METHODS[category],
+                         "suggestion": baseline_suggestion, "evidence_id": "ev-1"},
+            "runtime": {},
+        }, 3.0)
+        con.commit()
+    unchanged = store.handle(
+        {"action": "evaluate_snapshot", "snapshot_id": snapshot_id},
+        root=str(repo), task_store=task_store, evidence_store=evidence_store,
+    )
+    assert unchanged == report
+
+    with closing(store._connect(task_store)) as con:
+        store._event(con, candidate_id, scope, "task-1", "runtime_output", {
+            "success": True, "suggestion": laya_suggestion, "runtime": {},
+        }, 4.0)
+        con.commit()
+    unchanged = store.handle(
+        {"action": "evaluate_snapshot", "snapshot_id": snapshot_id},
+        root=str(repo), task_store=task_store, evidence_store=evidence_store,
+    )
+    assert unchanged == report
+    with closing(store._connect(task_store)) as con:
+        con.execute("UPDATE laya_candidate_events SET metadata_json='{}' WHERE event_id=?", (binding[1],))
+        con.commit()
+    with pytest.raises(ValueError, match="frozen runtime output is missing or changed"):
+        store.handle({"action": "evaluate_snapshot", "snapshot_id": snapshot_id},
+                     root=str(repo), task_store=task_store, evidence_store=evidence_store)
+    with closing(store._connect(task_store)) as con:
+        con.execute("DELETE FROM laya_evaluation_order WHERE kind='runtime_output' AND reference=?", (binding[1],))
+        con.commit()
+    with pytest.raises(ValueError, match="precede"):
+        store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                     root=str(repo), task_store=task_store, evidence_store=evidence_store)
+    with closing(store._connect(task_store)) as con:
+        con.execute("UPDATE laya_evaluation_policies SET policy_json=? WHERE policy_id=?",
+                    (json.dumps({**policy, "min_test_groups": 3}), declared))
+        con.commit()
+    with pytest.raises(ValueError, match="policy fingerprint"):
+        store.handle({"action": "evaluate_snapshot", "snapshot_id": frozen["snapshot_id"]},
+                     root=str(repo), task_store=task_store, evidence_store=evidence_store)
+
+
+def test_evaluate_snapshot_rejects_empty_persisted_assignments(candidate_env, monkeypatch):
+    repo, _state, task_store, store = candidate_env
+    _capture_and_verify(store, repo, task_store, "task-1", "session-1", "empty snapshot fixture", "empty")
+    monkeypatch.setattr(candidates_module, "_split_for_group", lambda _group: "test")
+    snapshot = store.handle({"action": "prepare_splits"}, root=str(repo), task_store=task_store)
+    with closing(store._connect(task_store)) as con:
+        manifest = json.loads(con.execute(
+            "SELECT manifest_json FROM laya_dataset_snapshots WHERE snapshot_id=?", (snapshot["snapshot_id"],)
+        ).fetchone()["manifest_json"])
+        manifest["candidate_count"] = 0
+        con.execute("DELETE FROM laya_dataset_assignments WHERE snapshot_id=?", (snapshot["snapshot_id"],))
+        con.execute("UPDATE laya_dataset_snapshots SET manifest_json=? WHERE snapshot_id=?",
+                    (json.dumps(manifest), snapshot["snapshot_id"]))
+        con.commit()
+    with pytest.raises(ValueError, match="assignments are missing"):
+        store.handle({"action": "evaluate_snapshot", "snapshot_id": snapshot["snapshot_id"]},
+                     root=str(repo), task_store=task_store)
+
+
+def test_evaluation_policy_rejects_insufficient_groups_and_mixed_runtime():
+    from local_ai_hub.laya_evaluation_policy import assess_evaluation_policy
+
+    policy = {"min_test_groups": 2, "min_pair_coverage": 1.0, "min_accuracy_delta": 0.1}
+    coverage = {"route": {"en": {"paired_rows": 2, "test_rows": 3,
+                                "laya_accuracy": 0.5, "deterministic_accuracy": 1.0}}}
+    rows = {"route": [{"language": "en", "group_id": "g1", "runtime_identity": {"model": "a"}},
+                      {"language": "en", "group_id": "g1", "runtime_identity": {"model": "b"}}]}
+    result = assess_evaluation_policy(policy, coverage, rows)
+    assert result["status"] == "THRESHOLDS_NOT_MET"
+    assert set(result["groups"]["route"]["en"]["reasons"]) == {
+        "insufficient_independent_groups", "runtime_identity_unresolved_or_mixed",
+        "pair_coverage_below_threshold", "accuracy_delta_below_threshold",
+    }
+
+
+def test_promotion_review_requires_one_runtime_across_languages():
+    from local_ai_hub.laya_evaluation_policy import assess_evaluation_policy
+
+    policy = {"min_test_groups": 1, "min_pair_coverage": 1, "min_accuracy_delta": 0,
+              "required_categories": ["route"], "required_languages": ["cs", "en"]}
+    metric = {"paired_rows": 1, "test_rows": 1, "laya_accuracy": 1, "deterministic_accuracy": 1}
+    coverage = {"route": {"cs": metric, "en": metric}}
+    rows = {"route": [
+        {"language": "cs", "group_id": "g1", "runtime_identity": {"model": "a", "execution_verification": "VERIFIED"}},
+        {"language": "en", "group_id": "g2", "runtime_identity": {"model": "b", "execution_verification": "VERIFIED"}},
+    ]}
+    mixed = assess_evaluation_policy(policy, coverage, rows)
+    assert mixed["status"] == "THRESHOLDS_MET"
+    assert mixed["promotion_review"] == {"status": "NOT_READY", "reasons": ["runtime_identity_mixed_across_scope"]}
+    rows["route"][1]["runtime_identity"] = rows["route"][0]["runtime_identity"].copy()
+    assert assess_evaluation_policy(policy, coverage, rows)["promotion_review"]["status"] == "REVIEW_REQUIRED"
 
 
 def test_train_payload_rejects_stale_general_evidence(candidate_env, monkeypatch):

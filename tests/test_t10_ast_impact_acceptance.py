@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 import re
 import os
 import hashlib
@@ -31,7 +33,7 @@ def test_refactor_impact_matches_qualified_call_graph_edges(tmp_path: Path) -> N
     config = {"server": {"state_dir": str(tmp_path / "state")}}
     index = CodeIndex(config, RepositoryTools(config))
     assert index.update_files_batch(str(root), ["pkg/paths.py", "consumer.py"])["success"] is True
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.execute(
             "UPDATE edges SET dst=? WHERE root=? AND path=? AND kind=? AND dst_name=?",
             ("pkg.paths::normalize_path", str(root.resolve()), "consumer.py", "calls", "normalize_path"),
@@ -167,7 +169,7 @@ def test_call_queries_exclude_non_call_graph_edges(tmp_path: Path) -> None:
     root.mkdir()
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     resolved = str(root.resolve())
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -300,7 +302,7 @@ def test_impact_chunks_large_changed_path_sets_and_caps_graph_queries(tmp_path: 
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     resolved = str(root.resolve())
     changed = [f"src/file_{number}.py" for number in range(1200)]
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO files(root,path,content_hash,language,updated_at) VALUES(?,?,?,?,?)",
             [(resolved, path, f"hash-{i}", "python", 0.0) for i, path in enumerate(changed[:12])],
@@ -347,9 +349,9 @@ def test_impact_chunks_large_changed_path_sets_and_caps_graph_queries(tmp_path: 
     symbol_queries = [sql for sql in statements if "SELECT path,name,kind,line,end_line,name_path FROM symbols" in sql]
     assert len(symbol_queries) == 1
     assert "LIMIT 12" in symbol_queries[0]
-    graph_queries = [sql for sql in statements if "SELECT path,src,dst,kind,line FROM edges" in sql]
+    graph_queries = [sql for sql in statements if "FROM compact_graph_edge_target_terms" in sql]
     assert len(graph_queries) == 1
-    assert "LIMIT 200" in graph_queries[0]
+    assert "LIMIT 201" in graph_queries[0]
 
 def test_code_index_maps_cpp_and_keeps_tsx_on_typescript() -> None:
     assert CodeIndex._lang("src/runner.cpp") == "cpp"

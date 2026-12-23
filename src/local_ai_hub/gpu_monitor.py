@@ -16,7 +16,7 @@ from pathlib import Path
 _LOGGER = logging.getLogger(__name__)
 from typing import Any
 
-from .hardware import _is_integrated_gpu, _memory_bytes, detect_hardware
+from .hardware import _is_integrated_gpu, _memory_bytes, _windows_commit_available_bytes, detect_hardware
 from .process_utils import hidden_run_kwargs
 
 _GPU_CACHE: dict[str, Any] = {}
@@ -407,7 +407,7 @@ def _windows_live() -> dict[str, Any] | None:
     return None
 
 
-def get_gpu_telemetry_for_hardware(hardware: dict[str, Any] | None) -> dict[str, Any]:
+def get_gpu_telemetry_for_hardware(hardware: dict[str, Any] | None, *, refresh: bool = False) -> dict[str, Any]:
     """Use configured and OpenVINO device inventories for Windows iGPU memory."""
     if os.name == "nt" and isinstance(hardware, dict):
         candidates: list[dict[str, Any]] = []
@@ -453,14 +453,14 @@ def get_gpu_telemetry_for_hardware(hardware: dict[str, Any] | None) -> dict[str,
                     "live_metrics": False,
                     "timestamp": time.time(),
                 }
-    return get_gpu_telemetry()
+    return get_gpu_telemetry(refresh=True) if refresh else get_gpu_telemetry()
 
 
-def get_gpu_telemetry() -> dict[str, Any]:
+def get_gpu_telemetry(*, refresh: bool = False) -> dict[str, Any]:
     """Return vendor-neutral GPU information and live metrics where available."""
     global _GPU_CACHE, _GPU_CACHE_TIME
     now = time.time()
-    if _GPU_CACHE and now - _GPU_CACHE_TIME < 1.5:
+    if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < 1.5:
         return dict(_GPU_CACHE)
     if not _GPU_LOCK.acquire(timeout=_GPU_LOCK_TIMEOUT_SECONDS):
         return {
@@ -472,7 +472,7 @@ def get_gpu_telemetry() -> dict[str, Any]:
         }
     try:
         now = time.time()
-        if _GPU_CACHE and now - _GPU_CACHE_TIME < 1.5:
+        if not refresh and _GPU_CACHE and now - _GPU_CACHE_TIME < 1.5:
             return dict(_GPU_CACHE)
         live = _nvidia_live()
         if live is None:
@@ -520,26 +520,6 @@ def get_gpu_telemetry() -> dict[str, Any]:
         return dict(result)
     finally:
         _GPU_LOCK.release()
-
-
-def get_dynamic_token_budget(base_tokens: int = 32768, min_tokens: int = 8192, max_tokens: int = 65536) -> int:
-    """Choose a conservative context ceiling from currently known graphics memory."""
-    telemetry = get_gpu_telemetry()
-    total_mb = float(telemetry.get("vram_total_mb", 0) or telemetry.get("unified_memory_mb", 0) or 0)
-    available_mb = _safe_float(telemetry.get("vram_available_mb"), default=float("nan"))
-    if not math.isfinite(available_mb) or not 0 <= available_mb <= total_mb:
-        used_mb = float(telemetry.get("vram_used_mb", 0) or 0)
-        available_mb = max(0.0, total_mb - used_mb) if total_mb else 0.0
-    if total_mb <= 0:
-        profile = detect_hardware().get("profile", "balanced")
-        return min(base_tokens, 12288) if profile == "integrated" else min(base_tokens, 16384) if profile in {"cpu", "low"} else base_tokens
-    if available_mb >= 14000:
-        return min(max_tokens, 65536)
-    if available_mb >= 7000:
-        return min(max_tokens, 49152)
-    if available_mb >= 3500:
-        return min(base_tokens, max_tokens)
-    return max(min_tokens, min(base_tokens, 16384))
 
 
 def get_system_telemetry() -> dict[str, Any]:
@@ -612,6 +592,18 @@ def get_host_resource_telemetry() -> dict[str, Any]:
             "host_ram_sample_timestamp": memory_timestamp,
         })
     if os.name == "nt":
+        try:
+            commit_available = _windows_commit_available_bytes()
+        except Exception:
+            commit_available = None
+        if isinstance(commit_available, int) and not isinstance(commit_available, bool) and commit_available >= 0:
+            result.update({
+                "host_commit_available_bytes": commit_available,
+                "host_commit_sample_timestamp": time.time(),
+                "host_commit_sample_state": "available",
+            })
+        else:
+            result["host_commit_sample_state"] = "unknown"
         sample = _windows_sample()
         cpu = _bounded_percent(sample.get("cpu_utilization_pct"))
         timestamp = sample.get("_sample_timestamp")

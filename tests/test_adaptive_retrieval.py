@@ -799,7 +799,8 @@ def test_missing_rag_revision_bypasses_context_cache(tmp_path: Path) -> None:
     assert captured["rag_revision_available"] is False
 
 
-def test_incomplete_evidence_receipt_fails_closed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("failure", ["incomplete", "exception"])
+def test_context_remains_available_when_evidence_persistence_fails(tmp_path: Path, failure: str) -> None:
     source = tmp_path / "src" / "routes.py"
     source.parent.mkdir()
     source.write_text("def route(): pass\n", encoding="utf-8")
@@ -817,6 +818,8 @@ def test_incomplete_evidence_receipt_fails_closed(tmp_path: Path) -> None:
         @staticmethod
         def put_many(_root: str, _evidence: list[dict], *, source_code: str) -> list[dict]:
             assert source_code == "indexed"
+            if failure == "exception":
+                raise OSError("storage unavailable")
             return [{"path": "src/routes.py"}]
 
     services = LocalAIServices.__new__(LocalAIServices)
@@ -834,9 +837,10 @@ def test_incomplete_evidence_receipt_fails_closed(tmp_path: Path) -> None:
         str(tmp_path), "route", workspace=None, max_tokens=400, quality_first=True
     )
 
-    assert result["success"] is False
-    assert result["terminal"] is True
-    assert result["stop_code"] == "context_evidence_receipt_incomplete"
+    assert result["success"] is True
+    assert result["context"] == "route evidence"
+    assert result["retrieval"]["evidence_persistence"] == "unavailable"
+    assert result["evidence"][0]["evidence_id"].startswith("local-")
 
 
 def test_evidence_store_persists_raw_context_pack_snippets(tmp_path: Path) -> None:
@@ -1226,7 +1230,7 @@ def test_ignored_directory_is_filtered_from_accelerated_search(monkeypatch, tmp_
     monkeypatch.setattr(
         tools,
         "_ripgrep_candidates",
-        lambda _base, _terms, _limit, *, scope_path=None: ([("node_modules/private.py", 1)], False),
+        lambda _base, _terms, _limit, *, scope_path=None, whole_word=False: ([("node_modules/private.py", 1)], False),
     )
 
     result = tools.search(str(tmp_path), "unique_secret_marker")
@@ -1245,7 +1249,7 @@ def test_accelerated_search_rejects_candidates_outside_repository(monkeypatch, t
     monkeypatch.setattr(
         tools,
         "_ripgrep_candidates",
-        lambda _base, _terms, _limit, *, scope_path=None: ([("../private.py", 1)], False),
+        lambda _base, _terms, _limit, *, scope_path=None, whole_word=False: ([("../private.py", 1)], False),
     )
 
     result = tools.search(str(root), "unique_secret_marker")

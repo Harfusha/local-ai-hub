@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 const REVIEW_MODES: &[(&str, &str)] = &[
+    ("quick", "Working tree overview"),
     ("summary", "Change groups"),
     ("details", "Files & hunks"),
     ("semantic", "Suggested commit messages"),
@@ -36,11 +37,19 @@ enum ChangePage {
 
 impl ChangePage {
     fn next(snapshot: &Value) -> Option<Self> {
+        if snapshot["success"] == false {
+            return None;
+        }
         if let Some(token) = snapshot["continuation_token"]
             .as_str()
             .filter(|token| !token.is_empty())
         {
             return Some(Self::Observation(token.to_owned()));
+        }
+        // A partial scan may carry a provisional revision and offset. The
+        // server only accepts projection requests for finalized observations.
+        if snapshot["git_visible_observation_complete"] == false {
+            return None;
         }
         Some(Self::Projection {
             offset: snapshot["next_offset"].as_i64()?,
@@ -92,6 +101,10 @@ pub(crate) struct State {
     change_page: ChangePage,
     change_next_page: Option<ChangePage>,
     change_mode: String,
+    quick_total: Option<usize>,
+    quick_filter: String,
+    quick_page: usize,
+    quick_kind: usize,
     change_base: String,
     change_head: String,
     selected_change_paths: BTreeSet<String>,
@@ -128,7 +141,11 @@ impl Default for State {
             narrow_diff: false,
             change_page: ChangePage::First,
             change_next_page: None,
-            change_mode: "details".into(),
+            change_mode: "quick".into(),
+            quick_total: None,
+            quick_filter: String::new(),
+            quick_page: 0,
+            quick_kind: 0,
             change_base: String::new(),
             change_head: "HEAD".into(),
             selected_change_paths: BTreeSet::new(),
@@ -162,8 +179,11 @@ impl Default for State {
 
 impl State {
     pub(crate) fn has_draft(&self) -> bool {
-        self.change_mode != "details"
-            || !self.change_base.is_empty()
+        !matches!(self.change_mode.as_str(), "details" | "quick") || self.has_review_inputs()
+    }
+
+    fn has_review_inputs(&self) -> bool {
+        !self.change_base.is_empty()
             || self.change_head != "HEAD"
             || self.change_mixed
             || !self.change_operation.is_empty()
@@ -187,6 +207,7 @@ impl State {
                 .as_ref()
                 .map_or(0, ChangePage::estimated_bytes)
             + self.change_mode.len()
+            + self.quick_filter.len()
             + self.change_operation.len()
             + self.change_revision.len()
             + self.change_tree.len()
@@ -249,6 +270,29 @@ impl State {
 
     pub(crate) fn observe(&mut self, label: &str, value: &Value) {
         if label == "Changes & commits" {
+            if value["quick_status"] == true {
+                self.change_list_fresh = false;
+                self.change_stage_preview_ready = false;
+                self.change_revision.clear();
+                self.change_catalog_revision.clear();
+                self.change_tree.clear();
+                self.change_preview_digest.clear();
+                self.change_next_page = None;
+                self.change_scan_incomplete = false;
+                self.change_list_failed = value["success"] != true;
+                self.quick_total = value["total_files"].as_u64().map(|n| n as usize);
+                self.change_path_catalog = change_file_catalog(value);
+                self.inspected_file = None;
+                self.inspected_diff = None;
+                self.narrow_diff = false;
+                self.change_staged_hunk_catalog.clear();
+                self.change_unstaged_hunk_catalog.clear();
+                return;
+            }
+            self.quick_total = None;
+            if self.change_mode == "quick" && value["observed_change_set_id"].is_string() {
+                self.change_mode = "details".into();
+            }
             self.change_list_failed = value["success"] == false;
             self.change_next_page = ChangePage::next(value);
             self.change_scan_incomplete = value["git_visible_observation_complete"] == false;
@@ -344,12 +388,17 @@ impl State {
     }
 
     pub(crate) fn request(&self, root: &str, path: &str) -> Value {
+        if self.change_mode == "quick" && self.change_base.is_empty() && path.is_empty()
+            && self.change_head == "HEAD" && matches!(self.change_page, ChangePage::First)
+        {
+            return request("change_plan", json!({"root": root, "mode":"quick"}));
+        }
         let (offset, revision) = match &self.change_page {
             ChangePage::Projection { offset, revision } => (*offset, revision.as_str()),
             _ => (0, ""),
         };
         let mut args = json!({
-            "root": root, "mode": self.change_mode, "base": self.change_base,
+            "root": root, "mode": if self.change_mode == "quick" { "details" } else { &self.change_mode }, "base": self.change_base,
             "head": self.change_head, "path": path, "offset": offset,
             "expected_revision": revision,
         });
@@ -672,6 +721,10 @@ impl Desktop {
     }
 
     fn reset_changes_query(&mut self) {
+        if self.changes.quick_total.take().is_some() {
+            self.changes.change_path_catalog.clear();
+            self.changes.inspected_file = None;
+        }
         self.changes.narrow_diff = false;
         self.changes.change_page = ChangePage::First;
         self.changes.change_next_page = None;
@@ -699,6 +752,11 @@ impl Desktop {
                 .show_ui(ui, |ui| {
                     let mut changed = false;
                     for &(mode, label) in REVIEW_MODES {
+                        if mode == "quick" && (self.changes.has_review_inputs() || !self.entity.is_empty()) {
+                            ui.add_enabled(false, egui::Button::new(translations::text(self.locale, label)))
+                                .on_disabled_hover_text(translations::text(self.locale, "Clear review inputs first."));
+                            continue;
+                        }
                         changed |= ui
                             .selectable_value(
                                 &mut self.changes.change_mode,
@@ -714,6 +772,9 @@ impl Desktop {
             {
                 self.reset_changes_query();
                 self.clear_response();
+            }
+            if self.changes.change_mode == "quick" {
+                return;
             }
             if labelled_input(
                 ui,
@@ -736,7 +797,7 @@ impl Desktop {
                 self.clear_response();
             }
         });
-        if labelled_input(
+        if self.changes.change_mode != "quick" && labelled_input(
             ui,
             translations::text(self.locale, "File path (optional, for Files & hunks)"),
             &mut self.entity,
@@ -804,10 +865,17 @@ impl Desktop {
                 ui.collapsing(translations::text(self.locale, "Review options"), |ui| {
                     self.change_review_options(ui, ctx);
                 });
+                if self.changes.change_mode == "quick" {
+                    self.quick_change_files(ui, ctx);
+                    return;
+                }
                 if self.change_file_review(ui, ctx) {
                     self.changes.change_sequence_steps.clear();
                     self.invalidate_stage_selection();
                 }
+            }
+            ChangeTab::Stage if self.changes.change_mode == "quick" => {
+                self.load_change_analysis(ui, ctx);
             }
             ChangeTab::Stage => self.change_staging(ui, ctx),
             ChangeTab::Commits => self.change_advanced(ui, ctx),
@@ -820,6 +888,158 @@ impl Desktop {
         self.changes.stage_outcome = StageOutcome::Idle;
         self.changes.change_tree.clear();
         self.invalidate_change_preview();
+    }
+
+    fn load_change_analysis(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let locale = self.locale;
+        let tr = |key| translations::text(locale, key);
+        ui.horizontal_wrapped(|ui| {
+            let enabled = self.can_edit_context() && !self.current_read_is_pending();
+            if ui.add_enabled_ui(enabled, |ui| {
+                theme::primary_button(ui, tr("Analyze for staging"))
+            }).inner.clicked() {
+                self.changes.change_mode = "details".into();
+                self.changes.tab = ChangeTab::Files;
+                self.reset_changes_query();
+                self.clear_response();
+                self.refresh(ctx);
+            }
+            ui.small(tr("Checks files and hunks before staging. Large projects may take longer."));
+        });
+    }
+
+    fn quick_change_files(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        const PAGE: usize = 40;
+        let locale = self.locale;
+        let tr = |key| translations::text(locale, key);
+        let Some(total) = self.changes.quick_total else {
+            if self.current_read_is_pending() {
+                ui.horizontal(|ui| { ui.spinner(); ui.label(tr("Reading Git status…")); });
+            } else if ui.button(tr("Load changes")).clicked() {
+                self.refresh(ctx);
+            }
+            return;
+        };
+        let count = self.changes.change_path_catalog.len();
+        if total == 0 {
+            theme::empty_state(ui, tr("No changed files in this view."), tr("Refresh after editing files."));
+            return;
+        }
+        let mut counts = [count, 0, 0, 0, 0];
+        let category = |file: &ChangedFile| match status_label(&file.status) {
+            "Staged" => 1,
+            "Unstaged" => 2,
+            "Untracked" => 3,
+            "Conflict" => 4,
+            _ => 0,
+        };
+        for file in self.changes.change_path_catalog.values() {
+            let kind = category(file);
+            if kind > 0 { counts[kind] += 1; }
+            if status_label(&file.status) == "Staged and unstaged" {
+                counts[1] += 1;
+                counts[2] += 1;
+            }
+        }
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                for (i, label) in ["All files", "Staged", "Unstaged", "Untracked", "Conflict"].iter().enumerate() {
+                    if i == 4 && counts[i] == 0 && self.changes.quick_kind != i { continue; }
+                    let caption = format!("{}  {}", tr(label), counts[i]);
+                    if ui.selectable_value(&mut self.changes.quick_kind, i, caption).changed() {
+                        self.changes.quick_page = 0;
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let label = ui.label(tr("Find file"));
+                let width = ui.available_width().clamp(100.0, 380.0);
+                let input = ui.add(egui::TextEdit::singleline(&mut self.changes.quick_filter)
+                    .desired_width(width).hint_text(tr("Name or folder…"))).labelled_by(label.id);
+                if input.changed() { self.changes.quick_page = 0; }
+                if (!self.changes.quick_filter.is_empty() || self.changes.quick_kind != 0)
+                    && ui.button(tr("Clear filter")).clicked() {
+                    self.changes.quick_filter.clear();
+                    self.changes.quick_kind = 0;
+                    self.changes.quick_page = 0;
+                }
+            });
+            if count < total {
+                ui.colored_label(ui.visuals().warn_fg_color, format!("{} {count} / {total}", tr("Limited preview")));
+            }
+        });
+        self.load_change_analysis(ui, ctx);
+        let query = self.changes.quick_filter.trim().replace('\\', "/").to_lowercase();
+        let kind = self.changes.quick_kind;
+        let rows: Vec<_> = self.changes.change_path_catalog.iter().filter(|(path, file)| {
+            (kind == 0 || kind == category(file) || (matches!(kind, 1 | 2)
+                && status_label(&file.status) == "Staged and unstaged"))
+                && (query.is_empty() || path.to_lowercase().contains(&query))
+        }).collect();
+        let pages = rows.len().div_ceil(PAGE).max(1);
+        self.changes.quick_page = self.changes.quick_page.min(pages - 1);
+        let page = &mut self.changes.quick_page;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(format!("{} · {}", tr("Changed files"), rows.len()), 17.0));
+            if pages > 1 {
+                if ui.add_enabled(*page > 0, egui::Button::new(tr("Previous"))).clicked() { *page -= 1; }
+                ui.label(format!("{} / {pages}", *page + 1));
+                if ui.add_enabled(*page + 1 < pages, egui::Button::new(tr("Next"))).clicked() { *page += 1; }
+            }
+        });
+        if rows.is_empty() {
+            theme::empty_state(ui, tr("No matching files."), tr("Try another path or clear the status and name filters."));
+            return;
+        }
+        let mut open = None;
+        let inspected = self.changes.inspected_file.clone();
+        let active_page = *page;
+        let visible: Vec<_> = rows.into_iter().skip(active_page * PAGE).take(PAGE)
+            .map(|(path, file)| (path.clone(), file.clone())).collect();
+        let mut list = |ui: &mut egui::Ui| {
+            for (path, file) in &visible {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let status = status_label(&file.status);
+                let color = match status {
+                    "Conflict" => ui.visuals().error_fg_color,
+                    "Untracked" => ui.visuals().warn_fg_color,
+                    "Staged" => theme::accent(ui),
+                    _ => theme::section_color(ui, 1),
+                };
+                let row = ui.add_sized([ui.available_width(), 32.0], egui::Button::new(name)
+                    .right_text(egui::RichText::new(tr(status)).small().color(color))
+                    .selected(inspected.as_deref() == Some(path.as_str())).truncate())
+                    .on_hover_text(format!("{path} · {}", file.status));
+                row.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{} · {path}", tr(status))));
+                if row.clicked() { open = Some(((*path).clone(), file_diff_layers(file))); }
+                if let Some((folder, _)) = path.rsplit_once('/') {
+                    ui.add(egui::Label::new(egui::RichText::new(folder).small().color(theme::muted(ui))).truncate())
+                        .on_hover_text(path.as_str());
+                }
+            }
+        };
+        let wide = ui.available_width() >= 880.0;
+        if wide {
+            ui.columns(2, |cols| {
+                egui::ScrollArea::vertical().id_salt(("quick_files", active_page, kind, &query))
+                    .max_height(440.0).show(&mut cols[0], &mut list);
+                theme::card(&cols[1]).show(&mut cols[1], |ui| {
+                    ui.set_min_width(ui.available_width());
+                    self.change_file_diff(ui, ctx);
+                });
+            });
+        } else {
+            list(ui);
+        }
+        if let Some((path, (staged, unstaged))) = open {
+            self.changes.inspected_file = Some(path.clone());
+            self.changes.inspected_diff = None;
+            self.changes.narrow_diff = true;
+            if staged || unstaged {
+                self.load_change_file_diff(ctx, &path, if unstaged { "unstaged" } else { "staged" });
+            }
+        }
     }
 
     fn change_file_review(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
@@ -863,6 +1083,19 @@ impl Desktop {
                     self.changes.change_page = page;
                     self.refresh(ctx);
                 }
+            } else if self.changes.change_scan_incomplete
+                && self.changes.change_mode == "details"
+                && self.entity.is_empty()
+                && self.changes.change_base.is_empty()
+                && matches!(self.changes.change_head.as_str(), "" | "HEAD")
+                && ui.add_enabled(self.can_edit_context(), egui::Button::new(
+                    translations::text(self.locale, "Scan change groups"),
+                )).clicked()
+            {
+                self.changes.change_mode = "summary".into();
+                self.reset_changes_query();
+                self.clear_response();
+                self.refresh(ctx);
             }
         });
         if self.changes.change_list_failed {
@@ -1041,11 +1274,12 @@ impl Desktop {
                 (staged, "staged", "Git index", file.staged),
             ] {
                 if available {
-                    let label = format!(
-                        "{} · {}",
-                        translations::text(self.locale, label),
-                        line_count_text(self.locale, counts),
-                    );
+                    let title = translations::text(self.locale, label);
+                    let label = if self.changes.quick_total.is_some() {
+                        title.to_owned()
+                    } else {
+                        format!("{} · {}", title, line_count_text(self.locale, counts))
+                    };
                     if ui.button(label).clicked() {
                         clicked_layer = Some(layer);
                     }
@@ -1086,8 +1320,24 @@ impl Desktop {
                 .id_salt(("change_diff", &path, diff.layer))
                 .max_height(240.0)
                 .show(ui, |ui| {
+                    let mut job = egui::text::LayoutJob::default();
+                    for line in diff.text.split_inclusive('\n') {
+                        let color = if line.starts_with("@@") || line.starts_with("diff --git ") {
+                            theme::section_color(ui, 1)
+                        } else if line.starts_with('+') {
+                            theme::accent(ui)
+                        } else if line.starts_with('-') {
+                            ui.visuals().error_fg_color
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                        job.append(line, 0.0, egui::TextFormat {
+                            font_id: egui::TextStyle::Monospace.resolve(ui.style()),
+                            color, ..Default::default()
+                        });
+                    }
                     ui.add(
-                        egui::Label::new(egui::RichText::new(&diff.text).monospace())
+                        egui::Label::new(job)
                             .wrap()
                             .selectable(true),
                     );
@@ -1603,20 +1853,41 @@ impl Desktop {
                 self.submit(ctx, translations::text(self.locale, "Commit operations").into(), request("change_transaction",
                     json!({"action":"commit-list", "root": self.repo})));
             }
-            labelled_input(ui, translations::text(self.locale, "Operation ID"), &mut self.changes.change_operation);
-            if ui.button(translations::text(self.locale, "Inspect operation (no retry)")).clicked() {
-                self.submit(ctx, translations::text(self.locale, "Commit inspection").into(), request("change_transaction",
-                    json!({"action":"commit-inspect", "root": self.repo, "operation_id": self.changes.change_operation})));
+            if let Some(rows) = self.snapshot.as_ref().and_then(|v| v["operations"].as_array()) {
+                if rows.is_empty() {
+                    ui.small(translations::text(self.locale, "No recent commit operations."));
+                } else {
+                    egui::ScrollArea::vertical().id_salt("recent_commits").max_height(150.).show(ui, |ui| {
+                        for row in rows {
+                            let Some(id) = row["id"].as_str() else { continue };
+                            let branch = row["branch"].as_str().unwrap_or("").trim_start_matches("refs/heads/");
+                            if ui.selectable_label(self.changes.change_operation == id, format!("{branch} · {id}")).clicked() {
+                                self.changes.change_operation = id.to_owned();
+                            }
+                        }
+                    });
+                }
             }
-            let reconcile_ready = self.snapshot.as_ref().is_some_and(|value| {
-                value["operation_id"].as_str() == Some(self.changes.change_operation.as_str())
+            labelled_input(ui, translations::text(self.locale, "Operation ID"), &mut self.changes.change_operation);
+            let operation = self.changes.change_operation.trim();
+            let valid = operation.len() == 32 && operation.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+            if !valid {
+                ui.small(translations::text(self.locale, "Enter the 32-character ID from recent operations (0–9, a–f)."));
+            }
+            if ui.add_enabled(valid, egui::Button::new(translations::text(self.locale, "Inspect operation (no retry)"))).clicked() {
+                self.submit(ctx, translations::text(self.locale, "Commit inspection").into(), request("change_transaction",
+                    json!({"action":"commit-inspect", "root": self.repo, "operation_id": operation})));
+                return;
+            }
+            let reconcile_ready = valid && self.snapshot.as_ref().is_some_and(|value| {
+                value["success"] == true && value["id"].as_str() == Some(operation)
                     && value["state"] == "prepared"
                     && value["recovery_status"] == "candidate_is_branch_tip"
             });
             if ui.add_enabled(reconcile_ready, egui::Button::new(translations::text(self.locale, "Reconcile published operation"))).clicked() {
                 self.confirm(translations::text(self.locale, "Mark the already-published candidate as complete (no Git retry)"), request("change_transaction",
                     json!({"action":"commit-reconcile", "root": self.repo,
-                        "operation_id": self.changes.change_operation, "confirmed": true})));
+                        "operation_id": operation, "confirmed": true})));
             }
             ui.small(translations::text(self.locale, "Reconciliation changes only the local journal, and only when inspection shows that exact candidate is already the branch tip."));
         });
@@ -1629,7 +1900,96 @@ mod integration_tests {
     use crate::read_order_tests::{begin_read, finish_read};
 
     #[test]
+    #[ignore = "reads a changed tracked file in LOCAL_AI_HUB_ROOT"]
+    fn live_quick_file_search_and_diff() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.enable_accesskit();
+        let mut app = Desktop::new();
+        app.repo = std::env::var("LOCAL_AI_HUB_ROOT").unwrap();
+        app.auto_probe = false;
+        app.auto_live = false;
+        app.auto_log = false;
+        let (page, view) = view_destination("Changes & commits").unwrap();
+        assert!(app.navigate(page, view));
+        app.read_after_navigation(&ctx);
+        let frame = |app: &mut Desktop, events| {
+            crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 850.0))),
+                events, ..Default::default()
+            }, |ui| app.render_ui(ui)).platform_output.accesskit_update.unwrap()
+        };
+        let settle = |app: &mut Desktop| {
+            let start = std::time::Instant::now();
+            while !app.operations.is_empty() || app.busy.is_some() {
+                assert!(start.elapsed().as_secs() < 30);
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                frame(app, vec![]);
+            }
+            assert!(app.response_error.is_none());
+            frame(app, vec![]);
+        };
+        let click = |app: &mut Desktop, pos| {
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(app, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        };
+        settle(&mut app);
+        assert!(app.changes.quick_total.unwrap() > 0);
+        let path = app.changes.change_path_catalog.iter().find(|(_, f)| f.status == " M")
+            .expect("a tracked working tree change").0.clone();
+        let tree = frame(&mut app, vec![]);
+        let input = tree.nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::TextInput)
+            .filter_map(|(_,n)| n.bounds()).find(|b| b.x0 > 220.0 && b.y0 > 150.0).unwrap();
+        click(&mut app, egui::pos2(input.x0 as f32 + 15.0, (input.y0 + input.y1) as f32 / 2.0));
+        frame(&mut app, vec![egui::Event::Text(path.clone())]);
+        assert_eq!(app.changes.quick_filter, path);
+        let tree = frame(&mut app, vec![]);
+        let file = tree.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button
+            && n.label().is_some_and(|s| s.ends_with(&path))).unwrap().1.bounds().unwrap();
+        click(&mut app, egui::pos2(file.x0 as f32 + 20.0, (file.y0 + file.y1) as f32 / 2.0));
+        settle(&mut app);
+        assert_eq!(app.changes.inspected_file.as_deref(), Some(path.as_str()));
+        let diff = app.changes.inspected_diff.as_ref().expect("file diff response");
+        assert!(diff.error.is_none() && !diff.text.is_empty());
+        assert!(!app.changes.change_list_fresh && app.pending.is_none());
+    }
+
+    #[test]
+    fn quick_inventory_is_unscoped_and_cannot_authorize_staging() {
+        let mut state = State::default();
+        assert_eq!(state.request("/repo", "")["args"], json!({"root":"/repo","mode":"quick"}));
+        assert_eq!(state.request("/repo", "a.txt")["args"]["mode"], "details");
+        state.change_tree = "old".into();
+        state.change_revision = "old".into();
+        state.change_stage_preview_ready = true;
+        state.observe("Changes & commits", &json!({
+            "success": true, "quick_status": true, "total_files": 2,
+            "clusters":[{"changes":[{"path":"a.txt","status":"MM"},{"path":"b.txt","status":"??"}]}]
+        }));
+        assert_eq!(state.quick_total, Some(2));
+        assert_eq!(file_diff_layers(&state.change_path_catalog["a.txt"]), (true,true));
+        assert!(state.change_revision.is_empty() && state.change_tree.is_empty());
+        assert!(!state.change_stage_preview_ready && !state.change_list_fresh);
+        state.change_base = "HEAD~2".into();
+        assert!(state.has_review_inputs());
+        assert_eq!(state.request("/repo", "")["args"]["mode"], "details");
+    }
+
+    #[test]
     fn change_pagination_continues_observation_before_projecting_pages() {
+        let mut partial = json!({
+            "git_visible_observation_complete": false,
+            "observed_change_set_id": "b".repeat(64), "next_offset": 4,
+        });
+        assert!(ChangePage::next(&partial).is_none());
+        partial["continuation_token"] = json!("next-scan");
+        assert!(matches!(ChangePage::next(&partial), Some(ChangePage::Observation(_))));
+        partial["success"] = json!(false);
+        assert!(ChangePage::next(&partial).is_none());
         let token = "server-cursor-".repeat(3);
         let mut state = State {
             change_page: ChangePage::next(&json!({"continuation_token": token}))
@@ -1670,7 +2030,7 @@ mod integration_tests {
 
     #[test]
     fn editing_a_sequence_fences_an_already_running_preview() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let pending = begin_read(
             &mut app,
@@ -1712,7 +2072,7 @@ mod integration_tests {
     fn stage_review_controls_are_discoverable_on_first_render() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = crate::navigation::view_destination("Changes & commits").unwrap();
         app.repo = "/repo".into();
@@ -1893,7 +2253,7 @@ mod integration_tests {
 
     #[test]
     fn file_review_has_text_counts_and_a_separate_diff_at_both_widths() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         app.changes.observe(
@@ -1964,7 +2324,7 @@ mod integration_tests {
 
     #[test]
     fn changed_file_inventory_uses_the_main_page_scroll() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         let changes = (0..50)

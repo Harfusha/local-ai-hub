@@ -122,7 +122,7 @@ def test_general_context_keeps_deterministic_order_and_exclusions(tmp_path: Path
     )
     tools = _tools(tmp_path)
     tools._rg = None
-    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args: (None, False))
+    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args, **_kwargs: (None, False))
 
     result = tools.context_pack(str(root), "needle", max_tokens=1200, top_k=10)
 

@@ -33,6 +33,9 @@ _ENV_DETECTION_ORDER: list[tuple[str, str]] = [
 _HEADER_PREFIX_MAP: dict[str, str] = {
     "devin":       "devin",
     "antigravity": "antigravity",
+    "gemini_antigravity": "antigravity",
+    "gemini-antigravity": "antigravity",
+    "multigravity": "antigravity",
     "codex":       "codex",
     "claude":      "claude",
     "opencode":    "opencode",
@@ -86,8 +89,9 @@ def detect_client_from_header(agent_header: str | None) -> str | None:
     """Detect client from X-LocalAI-Agent HTTP header."""
     if not isinstance(agent_header, str) or not agent_header.strip():
         return None
-    raw_prefix = agent_header.split("/")[0].split("-")[0].lower().strip()
-    return _HEADER_PREFIX_MAP.get(raw_prefix)
+    name = agent_header.partition("/")[0].strip().lower()
+    # Resolve compound client names before generic suffixes such as -cli.
+    return _HEADER_PREFIX_MAP.get(name) or _HEADER_PREFIX_MAP.get(name.partition("-")[0].strip())
 
 
 def detect_client_from_env() -> str:
@@ -142,7 +146,7 @@ class ClientRegistry:
         if res == "generic_mcp" and repo_root is not None:
             try:
                 from local_ai_hub.repo_plan.host_adapters import detect_host_environment
-                host = detect_host_environment(repo_root=str(repo_root))
+                host = detect_host_environment()
                 if host and host in _REGISTRY:
                     return host
             except Exception:

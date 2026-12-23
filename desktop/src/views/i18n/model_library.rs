@@ -101,11 +101,13 @@ const CATALOG: &[(&str, &str)] = &[
     ("Parameters", "Parametry"),
     ("Quantization", "Kvantizace"),
     ("Memory", "Paměť"),
+    ("On disk", "Na disku"),
+    ("Resident size", "Velikost v paměti"),
     ("Context", "Kontext"),
     ("tokens", "tokenů"),
     ("% of model memory on GPU", "% paměti modelu na GPU"),
     ("Benchmark…", "Benchmark…"),
-    ("Open a benchmark with this model selected. Inference starts only after review.", "Otevřít benchmark s vybraným modelem. Inference začne až po kontrole."),
+    ("Run a benchmark with this model selected to measure speed. Inference starts only after review.", "Spusťte benchmark s vybraným modelem pro změření rychlosti. Inference začne až po kontrole."),
     ("This reported name cannot be used as a benchmark model identifier.", "Tento nahlášený název nelze použít jako identifikátor modelu pro benchmark."),
     ("Reported model memory placement, not GPU utilization.", "Nahlášené rozložení paměti modelu, nikoli využití GPU."),
     ("GPU memory", "Paměť GPU"),
@@ -137,6 +139,14 @@ mod tests {
     #[test]
     fn czech_model_library_text_is_translated() {
         assert_eq!(text(Locale::Czech, "Not reported"), "Není nahlášeno");
+        assert_eq!(text(Locale::Czech, "On disk"), "Na disku");
+        assert_eq!(
+            text(
+                Locale::Czech,
+                "Run a benchmark with this model selected to measure speed. Inference starts only after review."
+            ),
+            "Spusťte benchmark s vybraným modelem pro změření rychlosti. Inference začne až po kontrole."
+        );
     }
 
     #[test]

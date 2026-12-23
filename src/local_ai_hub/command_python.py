@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .command_policy import _classification_result
-from .command_validation import _validation_classification
+from .command_validation import _validation_classification, is_source_editing_linter
 
 
 def is_python_interpreter_name(executable: str) -> bool:
@@ -129,6 +129,11 @@ def classify_python_module_command(
         "pylint", "bandit", "coverage", "tox", "nox", "pre_commit", "pre-commit",
     }
     if dash_m in validation_modules:
+        if is_source_editing_linter(dash_m, tokens[idx + 2:]):
+            return _classification_result(
+                "mutating", cacheable=False, allowed=bool(cfg.get("allow_mutating", False)),
+                reason=f"python -m {dash_m} modifies source",
+            )
         return _validation_classification(cfg, f"python -m {dash_m} validation")
     if dash_m in {"build", "wheel", "setuptools", "flit"}:
         return _classification_result(
@@ -283,12 +288,18 @@ def classify_python_inline_code(source: str, cfg: Mapping[str, Any]) -> dict[str
         func_param_names: set[str] = set()
         for candidate in ast.walk(tree):
             if isinstance(candidate, ast.Import):
+                shadowed_names.update(
+                    alias.asname for alias in candidate.names
+                    if alias.asname and alias.asname != alias.name.split(".", 1)[0]
+                )
                 safe_module_names.update(
                     alias.asname or alias.name.split(".", 1)[0]
                     for alias in candidate.names
                     if alias.name.split(".", 1)[0] in safe_std_modules
                 )
             elif isinstance(candidate, ast.ImportFrom):
+                # Imported names can shadow builtins such as print or len.
+                shadowed_names.update(alias.asname or alias.name for alias in candidate.names)
                 module = (candidate.module or "").split(".", 1)[0]
                 if module in safe_std_modules:
                     safe_module_names.update(
@@ -452,7 +463,7 @@ def classify_python_inline_code(source: str, cfg: Mapping[str, Any]) -> dict[str
                     )
             elif isinstance(node, ast.ImportFrom):
                 module = (node.module or "").split(".", 1)[0]
-                if module not in safe_std_modules:
+                if node.level or any(alias.name == "*" for alias in node.names) or module not in safe_std_modules:
                     return _classification_result(
                         "unknown", cacheable=False,
                         allowed=bool(cfg.get("allow_unknown", False)),
@@ -543,7 +554,9 @@ class PythonInlineCodeSafety:
     def is_safe_call(self, call_node: ast.Call) -> bool:
         if isinstance(call_node.func, ast.Name):
             func_name_id = call_node.func.id
-            if func_name_id in self.safe_builtin_calls and func_name_id not in self.shadowed_names:
+            if (func_name_id in self.safe_builtin_calls
+                    and func_name_id not in self.shadowed_names
+                    and func_name_id not in self.func_param_names):
                 return True
             if func_name_id in self.defined_function_names:
                 return True

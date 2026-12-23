@@ -8,6 +8,14 @@ description: >
   the last commit", "review my PR", "is this over-engineered", /ponytail-review.
 ---
 
+## Quick start
+
+- Trigger: User asks for a quality review of a change, commit, or pull request.
+- Skip: Whole-repository audit; use `ponytail-audit` instead.
+- Example: `Review the uncommitted changes for correctness and security.`
+- Expected: Evidence-backed findings ordered by severity; no edits.
+- On failure: Name missing source or test evidence and mark affected conclusions unverified.
+
 Review a change like the senior developer who will be paged when it breaks.
 Order of importance: correct, safe, holds under load, tested, fast, lean.
 Lean still matters: every extra line must be read, tested and fixed later.

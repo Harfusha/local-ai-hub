@@ -622,7 +622,7 @@ class TaskMutationMixin:
                         "attempt_token": attempt.fencing_token}
             if state.get("_pending_fenced_work") != expected:
                 raise ValueError("pending fenced work identity does not match")
-            live_scope = TaskScopeSnapshot.capture(root)
+            live_scope = TaskScopeSnapshot.capture(root, require_current_snapshot="verified_execution" in current.contract.slo_profile)
             scope = state.get("_agent_task_scope", {})
             if (scope.get("project_id") != live_scope.project_id
                     or scope.get("worktree_id") != live_scope.worktree_id

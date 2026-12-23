@@ -129,6 +129,10 @@ def test_explicit_rag_ingestion_normalizes_windows_path_before_policy_and_storag
         embed=lambda texts, **_kwargs: {
             "success": True,
             "embedding_space_id": "test-space",
+            "backend": "test",
+            "model": "qwen3-embedding:0.6b",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embeddings": [[1.0, 0.0] for _ in texts],
         }
     )

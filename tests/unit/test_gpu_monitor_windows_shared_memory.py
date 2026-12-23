@@ -37,6 +37,21 @@ def test_windows_shared_memory_metrics_reads_physical_available_memory(monkeypat
     }
 
 
+def test_host_sampler_preserves_windows_commit_headroom_for_uma_admission(monkeypatch) -> None:
+    monkeypatch.setattr(gpu_monitor.os, "name", "nt")
+    monkeypatch.setattr(gpu_monitor, "_memory_bytes", lambda: (32 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr(gpu_monitor, "_windows_commit_available_bytes", lambda: 5 * 1024**3)
+    monkeypatch.setattr(gpu_monitor, "_windows_sample", lambda: {})
+    monkeypatch.setattr(gpu_monitor, "get_system_power_status", lambda: {})
+
+    sample = gpu_monitor.get_host_resource_telemetry()
+
+    assert sample["host_ram_available_bytes"] == 8 * 1024**3
+    assert sample["host_commit_available_bytes"] == 5 * 1024**3
+    assert sample["host_commit_sample_state"] == "available"
+    assert sample["host_commit_sample_timestamp"] > 0
+
+
 def test_integrated_windows_gpu_uses_fresh_shared_memory_telemetry(monkeypatch) -> None:
     monkeypatch.setattr(gpu_monitor.os, "name", "nt")
     monkeypatch.setattr(

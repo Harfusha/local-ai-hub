@@ -64,7 +64,8 @@ def test_embedding_cache_stores_identity_and_dimension(tmp_path):
     model = EmbeddingModel(_config(tmp_path))
     cache = Cache()
     model.cache = cache
-    model._encode_ollama = lambda texts: [[1.0, 2.0] for _ in texts]
+    model._encode_ollama = lambda texts, **_kwargs: [[1.0, 2.0] for _ in texts]
+    model._auxiliary_ollama_runtime = type("Runtime", (), {"model_digest": lambda *_a, **_k: "a" * 64})()
 
     model.encode(["same text"])
 

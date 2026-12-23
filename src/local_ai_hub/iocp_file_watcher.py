@@ -59,6 +59,8 @@ DEFAULT_FILTER = (
 )
 
 BUFFER_SIZE = 64 * 1024  # 64 KB buffer for notification records
+ERROR_IO_PENDING = 997
+WAIT_TIMEOUT = 258
 
 
 @dataclass(frozen=True)
@@ -129,22 +131,26 @@ class IOCPFileWatcher:
 
     def _worker_loop(self) -> None:
         """Background thread servicing completion port."""
+        try:
+            self._worker_loop_body()
+        except Exception as exc:
+            logger.warning("IOCP watcher worker failed for %s: %s", self.directory, exc)
+            if not self._stop_event.is_set():
+                # An unexpected worker exit makes cached filesystem state
+                # untrustworthy. Keep consumers on their full-scan fallback.
+                self._publish_control_event("watcher_error")
+
+    def _worker_loop_body(self) -> None:
+        """Run completion handling; the public thread target fails closed."""
         k32 = ctypes.windll.kernel32
 
         buffer = ctypes.create_string_buffer(BUFFER_SIZE)
         overlapped = ctypes.c_buffer(32)  # OVERLAPPED struct
 
-        # Initial arm
-        k32.ReadDirectoryChangesW(
-            self._dir_handle,
-            buffer,
-            BUFFER_SIZE,
-            ctypes.c_bool(self.recursive),
-            DEFAULT_FILTER,
-            None,
-            overlapped,
-            None,
-        )
+        armed = self._arm_read(k32, buffer, overlapped)
+        recovery_pending = not armed
+        if not armed:
+            self._publish_control_event("watcher_error")
 
         while not self._stop_event.is_set():
             num_bytes = ctypes.c_ulong(0)
@@ -159,24 +165,75 @@ class IOCPFileWatcher:
                 ctypes.byref(p_overlapped),
                 150,
             )
+            completion_error = 0 if res else k32.GetLastError()
 
             if self._stop_event.is_set():
                 break
 
-            if res != 0 and num_bytes.value > 0:
+            if not p_overlapped.value:
+                # Timeouts are normal. Retry an arm that failed so a transient
+                # Windows error cannot leave the root unwatched indefinitely.
+                if not res and completion_error != WAIT_TIMEOUT:
+                    self._publish_control_event("watcher_error")
+                    armed = False
+                    recovery_pending = True
+                if not armed:
+                    armed = self._arm_read(k32, buffer, overlapped)
+                    if armed and recovery_pending:
+                        self._publish_control_event("watcher_rearmed")
+                        recovery_pending = False
+                    if not armed:
+                        self._stop_event.wait(0.15)
+                continue
+
+            armed = False
+            if not res:
+                # A failed completion may have lost notifications. Consumers
+                # must reconcile the full root before trusting cached state.
+                self._publish_control_event("watcher_error")
+                recovery_pending = True
+            elif num_bytes.value == 0:
+                # ReadDirectoryChangesW documents zero bytes as buffer overflow:
+                # all details were discarded, so request a full subtree rescan.
+                self._publish_control_event("rescan_required")
+            else:
                 self._parse_notifications(buffer.raw, num_bytes.value)
 
-                # Re-arm ReadDirectoryChangesW
-                k32.ReadDirectoryChangesW(
-                    self._dir_handle,
-                    buffer,
-                    BUFFER_SIZE,
-                    ctypes.c_bool(self.recursive),
-                    DEFAULT_FILTER,
-                    None,
-                    overlapped,
-                    None,
-                )
+            if not self._stop_event.is_set():
+                armed = self._arm_read(k32, buffer, overlapped)
+                if not armed:
+                    self._publish_control_event("watcher_error")
+                    recovery_pending = True
+                elif recovery_pending:
+                    self._publish_control_event("watcher_rearmed")
+                    recovery_pending = False
+
+    def _arm_read(self, k32, buffer, overlapped) -> bool:
+        """Arm a directory read, accepting the normal overlapped-pending result."""
+        started = k32.ReadDirectoryChangesW(
+            self._dir_handle,
+            buffer,
+            BUFFER_SIZE,
+            ctypes.c_bool(self.recursive),
+            DEFAULT_FILTER,
+            None,
+            overlapped,
+            None,
+        )
+        if started:
+            return True
+        return k32.GetLastError() == ERROR_IO_PENDING
+
+    def _publish_control_event(self, action: str) -> None:
+        """Publish root-wide invalidation when event details are incomplete."""
+        event = FileChangeEvent(path=str(self.directory), action=action, timestamp=time.time())
+        with self._lock:
+            self._event_queue.append(event)
+        if self.callback:
+            try:
+                self.callback(event)
+            except Exception as exc:
+                logger.warning("Watcher callback error for %s: %s", action, exc)
 
     def _parse_notifications(self, raw_bytes: bytes, length: int) -> None:
         """Parse FILE_NOTIFY_INFORMATION linked list records."""

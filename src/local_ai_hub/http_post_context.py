@@ -2,19 +2,35 @@ from __future__ import annotations
 
 from typing import Any
 
+from .execution_admission import request_budgeted
+
+
+@request_budgeted
+def _run_adaptive_context_pack(services: Any, args: dict[str, Any]) -> dict[str, Any]:
+    return services.adaptive_context_pack(
+        args["request"],
+        mode=args["mode"],
+        since_hash=args["since_hash"],
+    )
+
 
 def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
     from . import http_server as services_module
-    context_request_started = services_module.time.perf_counter()
+    collect_timings = services_module.detailed_diagnostics_enabled(
+        getattr(services_module.APP, "config", {}),
+        store=getattr(services_module.APP, "debug_traces", None),
+    )
+    clock = services_module.time.perf_counter if collect_timings else lambda: 0.0
+    context_request_started = clock()
 
     def attach_context_phase_timings(
         result: Any, preparation_ms: float, retrieval_ms: float,
     ) -> Any:
-        if not isinstance(result, dict):
+        if not collect_timings or not isinstance(result, dict):
             return result
         timings = result.get("phase_timings_ms")
         timings = dict(timings) if isinstance(timings, dict) else {}
-        total_ms = round((services_module.time.perf_counter() - context_request_started) * 1000.0, 1)
+        total_ms = round((clock() - context_request_started) * 1000.0, 1)
         timings.update({
             "request_preparation_ms": preparation_ms,
             "context_retrieval_ms": retrieval_ms,
@@ -62,6 +78,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
     project_config_digest = ""
     project_retrieval_weights = None
     project_memory_revision = ""
+    project_memory_revision_unavailable = False
     if path_controls_requested:
         for field in path_control_fields:
             if payload.get(field) is not None and not isinstance(payload.get(field), list):
@@ -125,18 +142,21 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         try:
             project_memory_revision = services_module.APP.services._adaptive_memory_revision(ConsistencyRequest(root=root, query=query_text, workspace=str(payload.get("workspace") or ""), token_budget=max_tokens))
         except (OSError, RuntimeError, TypeError, ValueError, services_module.sqlite3.Error) as exc:
-            self._send(500, {
-                "success": False,
-                "terminal": True,
-                "retryable": False,
-                "stop_code": "context_memory_revision_unavailable",
-                "error": f"context memory revision unavailable: {type(exc).__name__}",
-                "context": "",
-                "evidence": [],
-                "query": query_text,
-                "delivery_mode": mode,
-            }); return
-    auto_injected_task = False
+            if not (payload.get("guarded") is True or payload.get("approval") or payload.get("override_reason")):
+                # Optional memory metadata must not stop ordinary source retrieval.
+                project_memory_revision_unavailable = True
+            else:
+                self._send(500, {
+                    "success": False,
+                    "terminal": True,
+                    "retryable": False,
+                    "stop_code": "context_memory_revision_unavailable",
+                    "error": f"context memory revision unavailable: {type(exc).__name__}",
+                    "context": "",
+                    "evidence": [],
+                    "query": query_text,
+                    "delivery_mode": mode,
+                }); return
     guarded = payload.get("guarded", False)
     if not isinstance(guarded, bool):
         self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "guarded must be boolean"}); return
@@ -183,12 +203,13 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         approval = payload.get("approval", "")
         if not isinstance(approval, (bool, str)):
             self._send(400, {"success": False, "terminal": True, "retryable": False, "error": "approval must be boolean or string"}); return
+        enforce_guard = guarded or bool(approval or payload.get("override_reason"))
         focus_values = tuple(str(item).strip() for item in (payload.get("focus") or []) if str(item).strip())
         guarded_query = query_text.strip() or " ".join(focus_values[:8]).strip()
         if not guarded_query:
             guarded_query = f"repository context {str(payload.get('phase', '')).strip() or 'unspecified phase'}"
 
-        request = ConsistencyRequest(root=root, task_id=str(payload.get("task_id", "")), session_id=str(payload.get("session_id", "")), query=guarded_query, phase=phase, focus=focus_values, workspace=str(payload.get("workspace", "")), preload_profile=str(payload.get("preload_profile", "")), token_budget=max_tokens, changed_paths=tuple(str(item) for item in (payload.get("changed_paths") or [])), base=str(payload.get("base", "HEAD")), staged=bool(payload.get("staged", False)), override_reason=str(payload.get("override_reason", "")), approval=approval, path_hints=path_controls.path_hints if path_controls else (), directory_hints=path_controls.directory_hints if path_controls else (), exclude_paths=path_controls.exclude_paths if path_controls else (), force_include_paths=path_controls.force_include_paths if path_controls else (), project_config_digest=project_config_digest)
+        request = ConsistencyRequest(root=root, task_id=str(payload.get("task_id", "")), session_id=str(payload.get("session_id", "")), query=guarded_query, phase=phase, focus=focus_values, workspace=str(payload.get("workspace", "")), preload_profile=str(payload.get("preload_profile", "")), token_budget=max_tokens, changed_paths=tuple(str(item) for item in (payload.get("changed_paths") or [])), base=str(payload.get("base", "HEAD")), staged=bool(payload.get("staged", False)), override_reason=str(payload.get("override_reason", "")), approval=approval, path_hints=path_controls.path_hints if path_controls else (), directory_hints=path_controls.directory_hints if path_controls else (), exclude_paths=path_controls.exclude_paths if path_controls else (), force_include_paths=path_controls.force_include_paths if path_controls else (), project_config_digest=project_config_digest, enforce_guard=enforce_guard, memory_revision=project_memory_revision, memory_revision_resolved=path_controls_requested, memory_revision_unavailable=project_memory_revision_unavailable)
         has_task_id = bool(str(payload.get("task_id", "")).strip())
         task_request = None
         if guarded_requested and has_task_id and getattr(services_module.APP, "agent_context", None):
@@ -214,21 +235,34 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                 task_request_payload,
                 project_context=services_module._trusted_project_context(root),
             )
-        if guarded_requested and has_task_id:
+            if not enforce_guard and phase not in {"review", "test"}:
+                from dataclasses import replace
+                task_request = replace(task_request, include_git_changes=False)
+        task_context_unavailable = False
+        if guarded_requested and has_task_id and (enforce_guard or task_request is not None):
             preflight = services_module.APP.services.preflight_guard_task_state(request)
             if preflight is not None:
-                status_code = int(preflight.get("status_code", 503))
-                response = {key: value for key, value in preflight.items() if key != "status_code"}
-                self._send(status_code, response); return
+                if enforce_guard:
+                    status_code = int(preflight.get("status_code", 503))
+                    response = {key: value for key, value in preflight.items() if key != "status_code"}
+                    self._send(status_code, response); return
+                # Task context is optional for routine repository retrieval.
+                # Never compile it when its scope could not be verified.
+                task_context_unavailable = True
+                task_request = None
         context_preparation_ms = round(
-            (services_module.time.perf_counter() - context_request_started) * 1000.0, 1,
+            (clock() - context_request_started) * 1000.0, 1,
         )
-        context_retrieval_started = services_module.time.perf_counter()
+        context_retrieval_started = clock()
         try:
-            result = services_module.APP.services.adaptive_context_pack(
-                request,
-                mode=mode,
-                since_hash=str(payload.get("since_hash", "")),
+            result = _run_adaptive_context_pack(
+                services_module.APP.services,
+                {
+                    **payload,
+                    "request": request,
+                    "mode": mode,
+                    "since_hash": str(payload.get("since_hash", "")),
+                },
             )
         except Exception as exc:
             result = {
@@ -240,7 +274,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                 "error": f"repository context unavailable: {type(exc).__name__}",
             }
         context_retrieval_ms = round(
-            (services_module.time.perf_counter() - context_retrieval_started) * 1000.0, 1,
+            (clock() - context_retrieval_started) * 1000.0, 1,
         )
         if (
             isinstance(result, dict)
@@ -249,20 +283,26 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         ):
             result.update({"context": "", "evidence": [], "evidence_ids": []})
             self._send(200, result); return
+        if task_context_unavailable and isinstance(result, dict):
+            result["task_context_unavailable"] = True
         repository_failed = isinstance(result, dict) and result.get("success") is False
+        if repository_failed and result.get("error_code") in {
+            "execution_budget_exceeded", "invalid_execution_budget",
+        }:
+            status, response = services_module._api_result_http_response(result)
+            self._send(status, response); return
         if repository_failed and result.get("stop_code") == "context_diff_incomplete":
             status, response = services_module._api_result_http_response(result)
             self._send(status, response); return
-        if repository_failed and (not (guarded_requested and has_task_id) or auto_injected_task):
+        if repository_failed and (not (guarded_requested and has_task_id) or task_context_unavailable):
             status_code = 503 if result.get("retryable") is True else 500
             self._send(status_code, result); return
-        if guarded_requested and has_task_id and not getattr(services_module.APP, "agent_context", None):
-            if not auto_injected_task:
-                self._send(503, {
-                    "success": False, "terminal": False, "retryable": True,
-                    "stop_code": "context_task_context_unavailable",
-                    "error": "task context compiler unavailable",
-                }); return
+        if enforce_guard and has_task_id and not getattr(services_module.APP, "agent_context", None):
+            self._send(503, {
+                "success": False, "terminal": False, "retryable": True,
+                "stop_code": "context_task_context_unavailable",
+                "error": "task context compiler unavailable",
+            }); return
         if guarded_requested and has_task_id and task_request is not None:
             unified = None
             try:
@@ -274,7 +314,9 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                     token_budget=task_request.token_budget,
                 )
             except Exception as exc:
-                if not auto_injected_task:
+                if not enforce_guard and isinstance(result, dict):
+                    result["task_context_unavailable"] = True
+                if enforce_guard:
                     self._send(503, {
                         "success": False, "terminal": False, "retryable": True,
                         "stop_code": "context_task_context_unavailable",
@@ -294,14 +336,16 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                     and provenance.get("status") == "success"
                 )
                 if not receipt_complete:
-                    if repository_failed and not auto_injected_task:
+                    if not enforce_guard and isinstance(result, dict):
+                        result["task_context_unavailable"] = True
+                    if repository_failed:
                         if isinstance(result, dict):
                             result.setdefault("stop_code", "context_task_context_incomplete")
                             if isinstance(unified, dict) and isinstance(unified.get("text"), str) and unified["text"].strip():
                                 result["task_context"] = unified
                         status_code = 503 if isinstance(result, dict) and result.get("retryable") is True else 500
                         self._send(status_code, result); return
-                    if not auto_injected_task:
+                    if enforce_guard:
                         self._send(503, {
                             "success": False, "terminal": True, "retryable": False,
                             "stop_code": "context_task_context_incomplete",
@@ -309,7 +353,10 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                             "task_context": unified if isinstance(unified, dict) else {},
                         }); return
                 else:
-                    if isinstance(result, dict):
+                    if isinstance(result, dict) and not enforce_guard:
+                        result["task_context"] = unified
+                        result["task_context_id"] = unified["context_id"]
+                    elif isinstance(result, dict):
                         from .context_delivery import persist_compiled_context
                         try:
                             context_artifact_id = persist_compiled_context(
@@ -324,8 +371,9 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
                         unified.pop("_omitted_task_goal", None)
                         result["task_context"] = unified
                         result["task_context_id"] = unified["context_id"]
-                        if auto_injected_task:
-                            result["task_id"] = payload.get("task_id", "")
+        if repository_failed:
+            status_code = 503 if result.get("retryable") is True else 500
+            self._send(status_code, result); return
         if isinstance(result, dict) and "query" not in result:
             result["query"] = guarded_query
         attach_context_phase_timings(
@@ -334,15 +382,15 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         self._send(200, result); return
     if mode == "fast":
         context_preparation_ms = round(
-            (services_module.time.perf_counter() - context_request_started) * 1000.0, 1,
+            (clock() - context_request_started) * 1000.0, 1,
         )
-        context_retrieval_started = services_module.time.perf_counter()
+        context_retrieval_started = clock()
         from .agent_context import ContextRequest
         result = services_module.APP.services.fast_context(
             ContextRequest(task_id=query_text, root=root, token_budget=max_tokens, phase="fast")
         )
         context_retrieval_ms = round(
-            (services_module.time.perf_counter() - context_retrieval_started) * 1000.0, 1,
+            (clock() - context_retrieval_started) * 1000.0, 1,
         )
         if isinstance(result, dict):
             result["delivery_mode"] = mode
@@ -351,9 +399,9 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         )
         self._send(200, result); return
     context_preparation_ms = round(
-        (services_module.time.perf_counter() - context_request_started) * 1000.0, 1,
+        (clock() - context_request_started) * 1000.0, 1,
     )
-    context_retrieval_started = services_module.time.perf_counter()
+    context_retrieval_started = clock()
     result = services_module.APP.services._hybrid_context(
         root, query_text,
         workspace=payload.get("workspace"), max_tokens=max_tokens,
@@ -365,6 +413,7 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
             "force_include_paths": path_controls.force_include_paths if path_controls else (),
             "project_config_digest": project_config_digest,
             "memory_revision": project_memory_revision,
+            "memory_revision_unavailable": project_memory_revision_unavailable,
         },
         path_hints=path_controls.path_hints if path_controls else (),
         directory_hints=path_controls.directory_hints if path_controls else (),
@@ -373,10 +422,12 @@ def handle_context_pack(self: Any, path: str, payload: dict[str, Any]) -> None:
         retrieval_weights=project_retrieval_weights,
     )
     context_retrieval_ms = round(
-        (services_module.time.perf_counter() - context_retrieval_started) * 1000.0, 1,
+        (clock() - context_retrieval_started) * 1000.0, 1,
     )
     if isinstance(result, dict):
         result["delivery_mode"] = mode
+        if project_memory_revision_unavailable:
+            result["memory_revision_unavailable"] = True
     attach_context_phase_timings(
         result, context_preparation_ms, context_retrieval_ms,
     )

@@ -742,6 +742,76 @@ def test_index_test_candidates_link_to_matching_changed_group_as_uncertain(tmp_p
     assert plan["dependency_plan"]["coverage"]["unmodeled_edge_classes"] == []
 
 
+def test_index_test_candidates_include_explicit_imported_calls(tmp_path):
+    from unittest.mock import MagicMock
+    from local_ai_hub.change_task_context import attach_index_impact
+    from local_ai_hub.source_test_references import find_test_source_references
+
+    root = tmp_path / "repo"
+    (root / "tests").mkdir(parents=True)
+    (root / "tests/test_behavior.py").write_text(
+        "from pkg.rules import validate as check\n"
+        "def test_valid():\n    assert check(1)\n"
+        "def test_shadow(check):\n    check(2)\n", encoding="utf-8",
+    )
+    symbols = [{"name": "validate", "path": "src/pkg/rules.py"}]
+    refs = find_test_source_references(str(root), "tests/test_behavior.py", symbols)
+    assert len(refs) == 1
+    assert refs[0]["test_symbol"] == "test_valid"
+    assert refs[0]["runtime_verified"] is False
+    assert find_test_source_references(str(root), "../outside.py", symbols) == []
+    index = MagicMock()
+    index.impact.return_value = {
+        "success": True, "root": str(root), "indexed_changed_files": 1, "truncated": False,
+        "changed_symbols": symbols, "likely_dependents": [],
+        "suggested_tests": [{"path": "tests/test_behavior.py"}],
+        "freshness": {"status": "verified_current_candidates", "stale_paths": [], "unknown_paths": []},
+    }
+    plan = {"success": True, "clusters": [{"group_key": "group-rules", "files": ["src/pkg/rules.py"]}],
+            "dependency_plan": {"coverage": {"complete": False, "unmodeled_edge_classes": []}}}
+    attach_index_impact(SimpleNamespace(code_index=index), plan, str(root))
+    candidate = plan["dependency_plan"]["test_mapping_candidates"]["candidates"][0]
+    assert candidate["evidence"]["static_calls"] == refs
+    assert candidate["certainty"] == "uncertain_candidate"
+
+
+def test_static_test_references_support_class_methods_and_aliases(tmp_path):
+    from local_ai_hub.source_test_references import find_test_source_references
+
+    (tmp_path / "test_rules.py").write_text(
+        "import pkg.rules as rules\nfrom pkg.rules import Policy as P\n"
+        "class TestPolicy:\n"
+        "    def test_allowed(self):\n        assert P.allowed()\n"
+        "    def test_other(self):\n        assert rules.Policy.allowed()\n", encoding="utf-8",
+    )
+    refs = find_test_source_references(str(tmp_path), "test_rules.py", [
+        {"path": "src/pkg/rules.py", "name": "Policy.allowed"},
+    ])
+    assert [ref["test_symbol"] for ref in refs] == ["TestPolicy.test_allowed", "TestPolicy.test_other"]
+    assert all(ref["source_symbol"] == "Policy.allowed" and not ref["runtime_verified"] for ref in refs)
+
+
+def test_static_test_references_resolve_explicit_relative_packages(tmp_path):
+    from local_ai_hub.source_test_references import find_test_source_references
+
+    package = tmp_path / "src" / "shop"
+    tests = package / "tests"
+    tests.mkdir(parents=True)
+    (package / "__init__.py").write_bytes(b"")
+    (tests / "__init__.py").write_bytes(b"")
+    (tests / "test_rules.py").write_text(
+        "from ..rules import validate as check\n"
+        "from .. import rules\n"
+        "def test_rule():\n    assert check()\n    assert rules.validate()\n"
+        "def test_shadow(check):\n    check()\n", encoding="utf-8")
+    symbols = [{"path": "src/shop/rules.py", "name": "validate"}]
+    refs = find_test_source_references(str(tmp_path), "src/shop/tests/test_rules.py", symbols)
+    assert len(refs) == 2
+    assert all(ref["source_symbol"] == "validate" and ref["test_symbol"] == "test_rule" for ref in refs)
+    (tests / "__init__.py").unlink()
+    assert find_test_source_references(str(tmp_path), "src/shop/tests/test_rules.py", symbols) == []
+
+
 def test_index_test_mapping_candidates_are_bounded_and_report_omissions():
     from unittest.mock import MagicMock
     from local_ai_hub.change_task_context import attach_index_impact

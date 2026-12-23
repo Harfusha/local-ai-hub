@@ -30,11 +30,13 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
+from .external_gpu_reservation import GPU_CAPACITY_SNAPSHOT_REASONS
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
 from .auxiliary_execution import (
     auxiliary_call, auxiliary_timeout, auxiliary_tokens, canonical_json, check_auxiliary_budget,
 )
 from .trained_models import _valid_hash_manifest, verify_hash_manifest
+from .opencode_priority import opencode_has_priority
 
 from .laya_decisions import (
     ContextSourceEvidence,
@@ -443,6 +445,8 @@ class LayaRuntimeMetadata:
     input_tokens: int | None
     output_tokens: int | None
     fallback_reason: str | None
+    model_digest: str | None = None
+    tokenizer_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -463,6 +467,16 @@ class _LayaCleanupUnconfirmed(LayaRuntimeUnavailable):
 
 class _LayaCapacityUnavailable(LayaRuntimeUnavailable):
     """A transient admission denial that must not retire an otherwise valid device."""
+
+    def __init__(self, reason: Any, detail: Any = None):
+        reasons = {
+            "gpu_capacity_rejected", "gpu_capacity_store_unavailable", "gpu_capacity_unknown",
+            "vram_telemetry_stale", "vram_telemetry_unavailable", "opencode_gpu_headroom",
+            "insufficient_capacity",
+        }
+        self.reason = reason if isinstance(reason, str) and reason in reasons else "gpu_capacity_rejected"
+        self.detail = detail if isinstance(detail, str) and detail in GPU_CAPACITY_SNAPSHOT_REASONS else None
+        super().__init__(self.reason + (f":{self.detail}" if self.detail else ""))
 
 
 def _laya_failure_category(error: BaseException) -> str:
@@ -597,6 +611,8 @@ class LayaRuntimeAdapter:
                 for candidate in self.device_candidates
                 if candidate.available
                 and candidate.supports_laya
+                and (not opencode_has_priority() or candidate.device_class in {"cpu", "npu", "igpu"}
+                     or (candidate.device_class == "dgpu" and self._capacity_manager is not None))
                 and (candidate.provider, candidate.device) not in self._failed_devices
             ),
             key=lambda item: (_DEVICE_PRIORITY[item.device_class], item.provider, item.device),
@@ -615,6 +631,9 @@ class LayaRuntimeAdapter:
         errors: list[str] = []
         last_error: Exception | None = None
         for selected in candidates:
+            if (opencode_has_priority() and selected.device_class == "dgpu"
+                    and self._capacity_manager is None):
+                continue
             model = None
             capacity_lease = None
             try:
@@ -642,13 +661,15 @@ class LayaRuntimeAdapter:
                             if isinstance(capacity_lease, Mapping)
                             else "gpu_capacity_rejected"
                         )
+                        detail = capacity_lease.get("detail") if isinstance(capacity_lease, Mapping) else None
                         capacity_lease = None
-                        raise _LayaCapacityUnavailable(str(reason))
+                        raise _LayaCapacityUnavailable(reason, detail)
                     if not all(
                         isinstance(capacity_lease.get(key), str) and capacity_lease[key]
                         for key in ("lease_id", "generation")
                     ):
                         raise _LayaCleanupUnconfirmed("GPU capacity lease identity is invalid")
+                    self._shared_gpu_admitted = capacity_lease.get("opencode_shared") is True
                 if loader is None:
                     if self._runtime_python is not None:
                         model = _LayaWorkerSession(
@@ -687,6 +708,8 @@ class LayaRuntimeAdapter:
                 last_error = exc
                 if not isinstance(exc, _LayaCapacityUnavailable):
                     self._failed_devices.add((selected.provider, selected.device))
+                else:
+                    _LOGGER.warning("Laya GPU capacity unavailable; reason=%s detail=%s", exc.reason, exc.detail)
                 errors.append(type(exc).__name__)
                 if model is not None:
                     try:
@@ -726,32 +749,6 @@ class LayaRuntimeAdapter:
         model = self._load()
         if not self._close_with_capacity(model):
             raise LayaRuntimeUnavailable("Laya setup check could not confirm worker shutdown")
-
-    @classmethod
-    def _qualify_prediction(cls, model: Any) -> None:
-        request = DecisionRequest(
-            decision_id="device-qualification", mode=DecisionMode.ADVISORY,
-            category=DecisionCategory.MODEL_ROUTE, repository_id="device-qualification",
-            task_id=None, session_id=None,
-            evidence_ids=("qualification-evidence",), options=("fast", "smart"),
-        )
-        # Match the Hub's route contract and exercise both choices on the
-        # checkpoint's trained task. A constant or malformed reply cannot pass.
-        for complexity, expected, task in (
-            ("fast", "fast", "Make a one-line edit to rename a local variable in this function."),
-            ("heavy", "smart", "Diagnose and fix an intermittent concurrency bug spanning the scheduler, worker and service."),
-        ):
-            decision_input = DecisionInput.from_mapping({
-                "state": {
-                    "task_type": "code", "complexity": complexity, "context_present": "true",
-                    "semantic_required": "true",
-                },
-                "training_content": {"task_input": task},
-            })
-            state, questions = cls._decision_input(request, decision_input)
-            decision = cls._decode(request, model.predict(state, questions))
-            if not decision.success or decision.suggestion != expected:
-                raise LayaRuntimeUnavailable(f"Laya did not pass the {complexity} model-route device check")
 
     def _load_router_session(
         self, module: Any, path: Path, selected: DeviceCandidate
@@ -878,6 +875,23 @@ class LayaRuntimeAdapter:
             self._capacity_lease_release_pending = False
         return True
 
+    def gpu_session_selected(self) -> bool:
+        selected = self._selected_device
+        return selected is not None and selected.device_class in {"dgpu", "igpu"}
+
+    def gpu_session_should_yield(self) -> bool:
+        # OpenCode process presence does not establish contention on an iGPU.
+        if (self._selected_device is None or self._selected_device.device_class != "dgpu"
+                or not opencode_has_priority()):
+            return False
+        if not getattr(self, "_shared_gpu_admitted", False) or self._capacity_lease is None:
+            return True
+        from .gpu_monitor import get_gpu_telemetry
+        from .gpu_sharing import sharing_budget
+
+        budget = sharing_budget(get_gpu_telemetry(), self.config)
+        return budget is None or budget[1] <= 0
+
     @staticmethod
     def _decision_input(
         request: DecisionRequest,
@@ -963,6 +977,13 @@ class LayaRuntimeAdapter:
         try:
             acquired = self._clock()
             check_auxiliary_budget("Laya session admission")
+            if self.gpu_session_should_yield():
+                released = session_lifecycle.poll_idle_unload(force=True)
+                if released not in {"unloaded", "no_session"}:
+                    return LayaRuntimeOutcome(decision=DecisionResult(
+                        request=request, success=False, status=DecisionStatus.SKIPPED,
+                        suggestion=None, reason_codes=("MODEL_UNAVAILABLE",),
+                    ), runtime=None)
             queue_wait = max(0.0, (acquired - started) * 1000.0)
             if not math.isfinite(queue_wait):
                 queue_wait = 0.0
@@ -1036,6 +1057,8 @@ class LayaRuntimeAdapter:
                         input_tokens=None,
                         output_tokens=None,
                         fallback_reason="PREDICTION_FAILED",
+                        model_digest=self._model_digest,
+                        tokenizer_digest=self._tokenizer_digest,
                     )
                     outcome = LayaRuntimeOutcome(decision=failed, runtime=runtime)
                     if outcome_recorder is not None:
@@ -1076,6 +1099,8 @@ class LayaRuntimeAdapter:
                     input_tokens=self._tokens(result, "input_tokens") if isinstance(result, Mapping) else None,
                     output_tokens=self._tokens(result, "output_tokens") if isinstance(result, Mapping) else None,
                     fallback_reason=("EARLIER_DEVICE_UNAVAILABLE" if self._failed_devices else None),
+                    model_digest=self._model_digest,
+                    tokenizer_digest=self._tokenizer_digest,
                 )
                 outcome = LayaRuntimeOutcome(decision=decision, runtime=runtime)
                 if outcome_recorder is not None:

@@ -62,6 +62,30 @@ def solve(pipeline, tmp_path):
     return pipeline.solve_repo({"root": str(tmp_path), "task": "explain the source", "mode": "quality"})
 
 
+def test_complex_task_prepares_then_solves_without_automatic_critic(tmp_path, clock):
+    from local_ai_hub.planner import AdaptivePlanner
+    pipeline, calls = make_pipeline(tmp_path, clock, timeout=20)
+    pipeline.planner = AdaptivePlanner(pipeline.config)
+    pipeline.direct_smart_enabled = True
+    pipeline.direct_smart_risk_score = 0
+    original = pipeline.services._generate
+    prompts = []
+
+    def generate(model, prompt, system, *args, **kwargs):
+        prompts.append((model, system))
+        return original(model, prompt, system, *args, **kwargs)
+
+    pipeline.services._generate = generate
+    result = solve(pipeline, tmp_path)
+    assert result["success"] is True
+    assert [source for source, _ in calls] == ["pipeline:explorer", "pipeline:worker"]
+    assert prompts[0][0] == prompts[1][0]
+    assert "ordered small steps" in prompts[0][1]
+    assert "Do not solve the task yet" in prompts[0][1]
+    assert result["canonical"]["critic"]["used"] is False
+    assert result["canonical"]["plan"]["preparation"] is True
+
+
 def test_preparation_consumes_request_budget_and_preserves_exact_evidence(tmp_path, clock):
     pipeline, calls = make_pipeline(tmp_path, clock)
     prepare = pipeline.services._hybrid_context
@@ -91,6 +115,47 @@ def test_stages_share_remaining_budget_and_late_result_cannot_complete_request(t
     assert result["canonical"]["worker"]["text"] == "candidate"
     assert result["pipeline"]["failed_stage"] == "critic"
     assert "text" not in result
+
+
+def test_failed_quality_critic_preserves_worker_candidate_as_incomplete(tmp_path, clock):
+    pipeline, calls = make_pipeline(tmp_path, clock, timeout=20)
+    generate = pipeline.services._generate
+    def fail_critic(*args, **kwargs):
+        if kwargs["source"] == "pipeline:critic":
+            calls.append(("pipeline:critic", current_deadline().remaining_seconds))
+            return {"success": False, "error": "provider unavailable"}
+        return generate(*args, **kwargs)
+    pipeline.services._generate = fail_critic
+    result = solve(pipeline, tmp_path)
+    assert result["success"] is False and result["incomplete"] is True
+    assert result["canonical"]["worker"]["text"] == "candidate"
+    assert result["pipeline"]["degraded"] is True
+    assert result["verification_incomplete"] is True
+    assert result["pipeline"]["failed_stage"] == "critic"
+    assert [source for source, _ in calls] == ["pipeline:explorer", "pipeline:worker", "pipeline:critic"]
+
+
+@pytest.mark.parametrize("mode", ["quality", "adaptive"])
+def test_failed_explorer_uses_retrieved_evidence_for_planned_worker(tmp_path, clock, mode):
+    pipeline, calls = make_pipeline(tmp_path, clock, timeout=20)
+    pipeline.explorer_skip_worker_confidence = 0
+    pipeline.direct_smart_risk_score = 100
+    generate = pipeline.services._generate
+    def fail_explorer(*args, **kwargs):
+        if kwargs["source"] == "pipeline:explorer":
+            calls.append(("pipeline:explorer", current_deadline().remaining_seconds))
+            return {"success": False, "error_code": "provider_unavailable"}
+        return generate(*args, **kwargs)
+    pipeline.services._generate = fail_explorer
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "explain the source", "mode": mode})
+    assert result["success"] is True and result["text"].startswith("candidate")
+    assert result["pipeline"]["degraded"] is True
+    assert result["pipeline"]["explorer_failure"] == "provider_unavailable"
+    assert result["repo_context"]["evidence"][0]["evidence_id"] == "ev-a"
+    expected = ["pipeline:explorer", "pipeline:worker"]
+    if mode == "quality":
+        expected.append("pipeline:critic")
+    assert [source for source, _ in calls] == expected
 
 
 def test_expired_explorer_never_starts_plain_or_repository_fallback(tmp_path, clock):
@@ -451,7 +516,8 @@ def test_real_generation_keeps_unresolved_state_without_fallback_or_cache_write(
     assert result["incomplete"] is True
     assert result["terminal"] is terminal
     assert result["retryable"] is False
-    assert result["_cacheable"] is False
+    # Generation strips internal cache controls from its public result.
+    assert "_cacheable" not in result
     assert result["error_code"] == "backend_result_pending"
     assert result["artifact"]["id"]
     assert result["text"].startswith("Unconfirmed evidence.")
@@ -470,3 +536,59 @@ def test_real_generation_keeps_unresolved_state_without_fallback_or_cache_write(
     service.stale_generation_cache.get.assert_not_called()
     service.stale_generation_cache.set.assert_not_called()
     assert service.telemetry.record_error.call_args.kwargs["retryable"] is False
+
+
+def test_pipeline_keeps_full_answer_unless_explicitly_capped(tmp_path, clock):
+    pipeline, _ = make_pipeline(tmp_path, clock, timeout=20)
+    answer = "source-backed answer " * 400
+    pipeline.services._generate = lambda model, *args, **kwargs: {
+        "success": True, "text": answer, "model": model,
+    }
+    pipeline.planner = SimpleNamespace(plan=lambda *args: {
+        "explorer": True, "worker": False, "critic": False, "confidence": 0.9,
+    })
+    result = solve(pipeline, tmp_path)
+    assert result["text"] == answer
+    assert "output_truncated" not in result
+
+    pipeline.max_final_chars = 100
+    limited = solve(pipeline, tmp_path)
+    assert limited["text"] == answer[:100]
+    assert limited["output_truncated"] is True
+    assert limited["original_text_chars"] == len(answer)
+
+
+@pytest.mark.parametrize("flags", [
+    {"output_truncated": True}, {"partial": True}, {"incomplete": True},
+    {"complete": False}, {"stop_reason": "length"},
+    {"final_response_produced": False}, {"final_response_status": "truncated"},
+])
+def test_pipeline_stops_on_incomplete_stage_output(tmp_path, clock, flags):
+    pipeline, calls = make_pipeline(tmp_path, clock, timeout=20)
+    def generate(model, *args, **kwargs):
+        calls.append(kwargs["source"])
+        return {"success": True, "text": "partial content", "model": model, **flags}
+    pipeline.services._generate = generate
+    result = solve(pipeline, tmp_path)
+    assert len(calls) == 1
+    assert result["success"] is False
+    assert result["incomplete"] is True
+    assert result["error_code"] == "pipeline_stage_output_incomplete"
+    assert result["canonical"]["explorer"]["text"] == "partial content"
+    assert result["pipeline"]["skipped_stages"] == ["fallback_after_partial_output"]
+
+
+@pytest.mark.parametrize(("task", "expected"), [
+    ("Explain address prefixes", False), ("Explain the fixture", False),
+    ("Fix address handling", True), ("Review diff for address handling", True),
+])
+def test_pipeline_impact_only_for_change_terms(tmp_path, clock, task, expected):
+    pipeline, _ = make_pipeline(tmp_path, clock, timeout=20)
+    impact_calls = []
+    def impact(*args):
+        impact_calls.append(args)
+        return {"success": True, "risk": {"score": 0, "level": "low"}}
+    pipeline.services.repo_impact = impact
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": task, "mode": "quality"})
+    assert result["success"] is True
+    assert bool(impact_calls) is expected

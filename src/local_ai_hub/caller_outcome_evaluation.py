@@ -17,6 +17,7 @@ from typing import Any
 
 RECORD_SCHEMA = "local-ai-hub.caller-outcome-records.v1"
 REPORT_SCHEMA = "local-ai-hub.caller-outcome-comparison.v1"
+RECEIPT_SCHEMA = "local-ai-hub.caller-run-receipt.v1"
 MAX_RECORDS = 4096
 MAX_PAIRS = 512
 MAX_VARIANTS = 8
@@ -288,13 +289,14 @@ def _comparison(pairs: list[tuple[dict, dict]]) -> dict:
     }
 
 
-def evaluate_caller_outcomes(bundle: Any, *, manifest: dict | None = None) -> dict:
+def evaluate_caller_outcomes(bundle: Any, *, manifest: dict | None = None, evidence_root: Path | None = None) -> dict:
     """Validate and compare supplied live runs without executing any workload."""
     _object(bundle, {"schema", "records"}, {"schema", "records"}, "bundle")
     if bundle["schema"] != RECORD_SCHEMA or type(bundle["records"]) is not list or not 2 <= len(bundle["records"]) <= MAX_RECORDS:
         raise ValueError(f"bundle: {RECORD_SCHEMA} with 2..{MAX_RECORDS} records required")
     routes = _manifest_routes(manifest) if manifest is not None else set()
     records = [_record(row) for row in bundle["records"]]
+    receipt_verification = verify_local_run_receipts(records, evidence_root) if evidence_root is not None else None
     runs, evidence_refs, case_scopes, scope_cases = set(), set(), {}, {}
     paired: dict[tuple, dict[str, dict]] = defaultdict(dict)
     for row in records:
@@ -368,7 +370,10 @@ def evaluate_caller_outcomes(bundle: Any, *, manifest: dict | None = None) -> di
         "schema": REPORT_SCHEMA, "status": "descriptive_paired_comparison",
         "input_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "record_count": len(records), "paired_observation_count": len(paired), "unique_case_count": len(case_scopes),
-        "measurement_kind": "supplied_live_records", "evidence_verification": "references_not_replayed_or_authenticated",
+        "measurement_kind": "supplied_live_records", "evidence_verification": (
+            "local_receipt_hashes_and_fields_match_authenticity_not_verified" if receipt_verification
+            else "references_not_replayed_or_authenticated"),
+        **({"local_receipt_verification": receipt_verification} if receipt_verification else {}),
         "inference_performed": False, "qualification_created": False, "automatic_promotion": False,
         "timing_is_quality_evidence": False, "aggregation": "equal case weight; repeated runs are observations, not extra cases",
         "delta_convention": "candidate minus baseline; missing values are never replaced by zero",
@@ -384,6 +389,10 @@ def load_bounded_json(path: str | Path, *, max_bytes: int = MAX_INPUT_BYTES) -> 
         raw = handle.read(max_bytes + 1)
     if len(raw) > max_bytes:
         raise ValueError(f"input exceeds {max_bytes} bytes")
+    return _decode_bounded_json(raw)
+
+
+def _decode_bounded_json(raw: bytes) -> Any:
 
     def unique_keys(items):
         result = {}
@@ -400,3 +409,38 @@ def load_bounded_json(path: str | Path, *, max_bytes: int = MAX_INPUT_BYTES) -> 
         return json.loads(raw, object_pairs_hook=unique_keys, parse_constant=reject_constant)
     except (RecursionError, UnicodeDecodeError) as exc:
         raise ValueError("malformed or excessively nested JSON") from exc
+
+
+def verify_local_run_receipts(records: list[dict], root: Path) -> dict:
+    """Check local normalized receipts against the supplied records and hashes.
+
+    This verifies file integrity and field binding, without authenticating the
+    origin of provider measurements or executing the recorded workload.
+    """
+    from .evidence import _evidence_path_under_root
+
+    root = Path(root).resolve(strict=True)
+    total = 0
+    for row in records:
+        ref = row["raw_evidence"]["ref"]
+        if (len(ref) > 1024 or any(char in ref for char in ("\\", ":"))
+                or any(part in {"", ".", ".."} for part in ref.split("/"))):
+            raise ValueError("local receipt reference must be a relative path under evidence root")
+        path = _evidence_path_under_root(str(root), ref, strict=True)
+        if path is None or not path.is_file():
+            raise ValueError(f"local receipt missing or linked: {ref}")
+        with path.open("rb") as handle:
+            raw = handle.read(1024 * 1024 + 1)
+        total += len(raw)
+        if len(raw) > 1024 * 1024 or total > 64 * 1024 * 1024:
+            raise ValueError("local receipt size budget exceeded")
+        if hashlib.sha256(raw).hexdigest() != row["raw_evidence"]["sha256"]:
+            raise ValueError(f"local receipt hash mismatch: {ref}")
+        receipt = _decode_bounded_json(raw)
+        _object(receipt, {"schema", "record"}, {"schema", "record"}, "local receipt")
+        expected = {key: value for key, value in row.items() if key != "raw_evidence"}
+        canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        if receipt["schema"] != RECEIPT_SCHEMA or canonical(receipt["record"]) != canonical(expected):
+            raise ValueError(f"local receipt record mismatch: {ref}")
+    return {"status": "hashes_and_record_fields_match", "receipt_count": len(records),
+            "bytes_checked": total, "origin_authenticated": False}

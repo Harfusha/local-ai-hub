@@ -4,11 +4,21 @@ from local_ai_hub.rag_index import RAGIndexMixin
 
 
 class _ByteTokenizer:
+    def __init__(self):
+        self.batch_calls = 0
+
     def encode(self, text, *, text_pair=None, add_special_tokens=True, truncation=False):
         assert text_pair is None
         assert add_special_tokens is True
         assert truncation is False
         return list(range(len(text.encode("utf-8")) + 2))
+
+    def __call__(self, texts, *, add_special_tokens=True, truncation=False, padding=False):
+        assert add_special_tokens is True
+        assert truncation is False
+        assert padding is False
+        self.batch_calls += 1
+        return {"input_ids": [self.encode(text) for text in texts]}
 
 
 class _Owner(RAGIndexMixin):
@@ -52,6 +62,20 @@ def test_short_loaded_input_remains_unchanged():
     )
 
     assert chunks == [short]
+
+
+def test_loaded_tokenizer_batch_validates_normal_chunks_once():
+    tokenizer = _ByteTokenizer()
+    model = SimpleNamespace(tokenizer=tokenizer, max_seq_length=96)
+    route = {"model": "Harfusha/local-ai-hub-bge-small-en-v1-5-code"}
+    chunks = ["short first chunk", "short second chunk"]
+
+    result = RAGIndexMixin._embedding_safe_chunks(
+        _owner(model=model, model_name=route["model"]), chunks, route,
+    )
+
+    assert result == chunks
+    assert tokenizer.batch_calls == 1
 
 
 def test_cold_bge_small_uses_utf8_headroom_and_preserves_code():

@@ -15,17 +15,6 @@ def _index_config(tmp_path: Path) -> dict[str, dict[str, str]]:
     return {"server": {"state_dir": str(tmp_path / "state")}}
 
 
-def _create_legacy_files_table(config: dict[str, dict[str, str]]) -> None:
-    db_path = Path(config["server"]["state_dir"]) / "code-index.sqlite3"
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(db_path)) as con:
-        con.execute(
-            "CREATE TABLE files(root TEXT,path TEXT,content_hash TEXT,analyzer_version TEXT,"
-            "language TEXT,updated_at REAL,PRIMARY KEY(root,path))"
-        )
-        con.commit()
-
-
 def _track_snapshot_work(monkeypatch, payloads: dict[Path, bytes]) -> dict[Path, dict[str, int]]:
     targets = {path.resolve(): payload for path, payload in payloads.items()}
     work = {path: {"bytes_read": 0, "sha256_calls": 0} for path in targets}
@@ -79,7 +68,6 @@ def test_update_file_skips_snapshot_io_and_hash_after_cold_reopen(tmp_path, monk
     content = b"def target():\n    return 1\n"
     source.write_bytes(content)
     config = _index_config(tmp_path)
-    _create_legacy_files_table(config)
 
     initial = CodeIndex(config, repo_tools=RepositoryTools(config))
     assert initial.update_file(str(root), "src/target.py")["success"] is True

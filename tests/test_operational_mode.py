@@ -197,7 +197,15 @@ def test_mcp_agent_inference_is_rejected_before_dispatch_but_status_remains_avai
     assert rejected["terminal"] is False
     assert rejected["retryable"] is True
     assert 0 < rejected["retry_after_seconds"] <= 10
-    assert adoption_calls == []
+    assert len(adoption_calls) == 1
+    tool, arguments, outcome, duration_ms = adoption_calls[0]
+    assert tool == "local_ai_task"
+    assert arguments == {"action": "delegate", "task": "review the current change"}
+    assert outcome == {
+        "operation_not_started": True,
+        "error": "hub paused: gaming mode active",
+    }
+    assert duration_ms >= 0
 
     status_calls = []
     monkeypatch.setattr(mcp_server.FEATURES, "status", True)

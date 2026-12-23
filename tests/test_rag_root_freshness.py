@@ -12,6 +12,7 @@ class _Services:
         return {
             "success": True,
             "embedding_space_id": "root-freshness-test-v1",
+            "model": "test-embedding-model", "backend": "test-backend", "device": "cpu",
             "embeddings": [[1.0, 0.0] for _ in texts],
         }
 
@@ -20,6 +21,7 @@ def _store(tmp_path: Path) -> RAGStore:
     return RAGStore(
         {
             "server": {"state_dir": str(tmp_path / "state")},
+            "models": {"embedding": "test-embedding-model"},
             "rag": {"extensions": [".py"], "chunk_chars": 4096, "chunk_overlap_chars": 0},
             "features": {"reranker": False},
         },

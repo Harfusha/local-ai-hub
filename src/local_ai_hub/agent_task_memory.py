@@ -206,6 +206,12 @@ class TaskMemoryMixin:
         root_override: str = "",
         previous: Mapping[str, Any] | None = None,
     ) -> dict[str, Any] | None:
+        from .verified_execution import EXECUTION_KEY
+
+        # Routine tracking does not need a memory search or an audit. Preserve
+        # an existing snapshot on resume without querying it again.
+        if EXECUTION_KEY not in contract.slo_profile:
+            return dict(previous) if previous is not None else None
         if self.memory_context_compiler is None or self.memory_store is None:
             return self._memory_warning("memory_context_unavailable") if previous is not None else None
 
@@ -575,7 +581,7 @@ class TaskMemoryMixin:
                     from .repo_knowledge import RepoKnowledgeStore
                     from .repo_project_incidents import list_project_incidents
 
-                    project_store = RepoKnowledgeStore(root)
+                    project_store = RepoKnowledgeStore(root, read_only=True)
                     manifest, _ = project_store.manifest()
                     goal_terms = {word.casefold() for word in contract.goal.split() if len(word) > 2}
                     incidents = []

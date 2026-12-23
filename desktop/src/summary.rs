@@ -34,8 +34,10 @@ fn metric_grid(
     };
     for row in values.chunks(columns) {
         ui.columns(columns.min(row.len()), |columns| {
-            for (ui, (label, value, detail)) in columns.iter_mut().zip(row) {
-                ui.scope(|ui| {
+                for (ui, (label, value, detail)) in columns.iter_mut().zip(row) {
+                    egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8)
+                        .inner_margin(10).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 5.0;
                     ui.add(
                         egui::Label::new(
@@ -1086,14 +1088,13 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                             ))
                             .wrap(),
                         );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(detail)
-                                    .size(12.0)
-                                    .color(crate::theme::muted(ui)),
-                            )
-                            .wrap(),
-                        );
+                    // Reserve two lines for a processor name so adjacent meters line up.
+                    ui.allocate_ui(egui::vec2(ui.available_width(), 32.0), |ui| {
+                        ui.set_min_height(32.0);
+                        ui.add(egui::Label::new(
+                            egui::RichText::new(detail).size(12.0).color(crate::theme::muted(ui)),
+                        ).wrap().halign(egui::Align::Min));
+                    });
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
@@ -1110,11 +1111,7 @@ fn render_hardware(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                             ));
                         });
                         if let Some(percent) = percent {
-                            ui.add(
-                                egui::ProgressBar::new(*percent)
-                                    .fill(crate::theme::accent(ui))
-                                    .desired_height(6.0),
-                            );
+                        crate::theme::meter(ui, *percent, None, ui.available_width(), crate::theme::section_color(ui, [1, 3, 4][index]));
                         }
                         ui.add_space(12.0);
                     });
@@ -1294,6 +1291,9 @@ pub fn observe_live_telemetry(samples: &mut Vec<LiveTelemetrySample>, snapshot: 
             .as_f64()
             .filter(|value| value.is_finite() && *value >= 0.0)
     };
+    let requests = observability
+        .pointer("/cohorts/agent_http/events")
+        .and_then(Value::as_u64);
     let sample = LiveTelemetrySample {
         scope: scope.to_owned(),
         observed_at_s: std::time::SystemTime::now()
@@ -1301,14 +1301,11 @@ pub fn observe_live_telemetry(samples: &mut Vec<LiveTelemetrySample>, snapshot: 
             .ok()
             .map(|duration| duration.as_secs())
             .unwrap_or_default(),
-        requests: observability
-            .pointer("/cohorts/agent_http/events")
-            .and_then(Value::as_u64),
-        p95_ms: nonnegative(&observability["cohorts"]["agent_http"]["p95_duration_ms"]),
-        queue_ms: observability["wait_count"]
-            .as_u64()
+        requests,
+        p95_ms: requests
             .filter(|count| *count > 0)
-            .and_then(|_| nonnegative(&observability["avg_queue_wait_ms"])),
+            .and_then(|_| nonnegative(&observability["cohorts"]["agent_http"]["p95_duration_ms"])),
+        queue_ms: nonnegative(&observability["avg_measured_queue_wait_ms"]),
     };
     if samples
         .last()
@@ -1777,9 +1774,7 @@ pub fn render_realtime_watch_status(
                             ));
                         });
                         if let Some(progress) = progress {
-                            ui.add(
-                                egui::ProgressBar::new(progress).desired_height(8.0),
-                            );
+                            crate::theme::meter(ui, progress, None, 280.0, crate::theme::accent(ui));
                         }
                     }
                 } else {
@@ -1836,11 +1831,14 @@ fn gpu_reservation_lines(status: &Value, locale: crate::settings::Locale) -> Vec
     if status["success"] != true {
         return vec![translations::text(locale, "GPU reservation status unavailable").into()];
     }
-    let mut lines = vec![format!(
-        "{}: {}",
-        translations::text(locale, "State"),
-        status["state"].as_str().unwrap_or("unknown")
-    )];
+    let state = match status["state"].as_str().unwrap_or("unknown") {
+        "free" => translations::text(locale, "free"),
+        "active" => translations::text(locale, "active"),
+        "reserved" => translations::text(locale, "reserved"),
+        "unknown" => translations::text(locale, "unknown"),
+        other => other,
+    };
+    let mut lines = vec![format!("{}: {state}", translations::text(locale, "State"))];
     if let Some(owner) = status["owner"].as_str() {
         lines.push(format!("{}: {owner}", translations::text(locale, "Owner")));
     }
@@ -1850,11 +1848,14 @@ fn gpu_reservation_lines(status: &Value, locale: crate::settings::Locale) -> Vec
             translations::text(locale, "Generation")
         ));
     }
-    if let Some(expires_at) = status["expires_at"].as_f64() {
+    if status["expires_at"].is_number() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .ok().map(|duration| duration.as_secs_f64());
         lines.push(format!(
             "{}: {}",
             translations::text(locale, "Expires at"),
-            crate::records::display(&Value::from(expires_at))
+            crate::records::localized_relative_time(locale, "expires_at", &status["expires_at"], now)
+                .unwrap_or_else(|| translations::text(locale, "Unknown").into())
         ));
     }
     if status["manual_intervention_required"] == true {
@@ -2135,6 +2136,129 @@ fn render_request_durations(
     open_filtered_requests
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) struct TokenEfficiencyBreakdown {
+    pub(crate) strict_input: Option<f64>,
+    pub(crate) strict_output: Option<f64>,
+    pub(crate) realistic_input: Option<f64>,
+    pub(crate) realistic_output: Option<f64>,
+    pub(crate) realistic_cache_read: Option<f64>,
+    pub(crate) strict_total: Option<f64>,
+    pub(crate) realistic_total: Option<f64>,
+    pub(crate) strict_cost_usd: Option<f64>,
+    pub(crate) realistic_cost_usd: Option<f64>,
+}
+
+pub(crate) fn token_efficiency_breakdown(
+    scenario: &Value,
+    rates: Option<[f64; 3]>,
+) -> TokenEfficiencyBreakdown {
+    let accounting = &scenario["recorded_accounting"];
+    let scenario_tokens = &scenario["estimated_tokens"];
+    let accounting_available = accounting["status"] == "available";
+    let strict_input = accounting_available
+        .then(|| numeric(&accounting["estimated_tokens"]["input"]))
+        .flatten();
+    let strict_output = accounting_available
+        .then(|| numeric(&accounting["estimated_tokens"]["output"]))
+        .flatten();
+    let slice = numeric(&scenario_tokens["repository_slice"]).filter(|value| *value >= 0.0);
+    let output_avoided = numeric(&scenario_tokens["agent_output"]).filter(|value| *value >= 0.0);
+    let cache_read = numeric(&scenario_tokens["cache_read"]).filter(|value| *value >= 0.0);
+    let realistic_input = strict_input.zip(slice).map(|(value, extra)| value + extra);
+    let realistic_output = strict_output
+        .zip(output_avoided)
+        .map(|(value, extra)| value + extra);
+    let rates = rates.filter(|values| values.iter().all(|value| value.is_finite() && *value >= 0.0));
+    let strict_cost_usd = strict_input
+        .zip(strict_output)
+        .zip(rates)
+        .map(|((input, output), [input_rate, output_rate, _])| {
+            input * input_rate / 1_000_000.0 + output * output_rate / 1_000_000.0
+        });
+    let realistic_cost_usd = realistic_input
+        .zip(realistic_output)
+        .zip(cache_read)
+        .zip(rates)
+        .map(|(((input, output), cache), [input_rate, output_rate, cache_rate])| {
+            input * input_rate / 1_000_000.0
+                + output * output_rate / 1_000_000.0
+                + cache * cache_rate / 1_000_000.0
+        });
+    let strict_total = strict_input.zip(strict_output).map(|(input, output)| input + output);
+    let realistic_total = realistic_input
+        .zip(realistic_output)
+        .zip(cache_read)
+        .map(|((input, output), cache)| input + output + cache);
+    TokenEfficiencyBreakdown {
+        strict_input,
+        strict_output,
+        realistic_input,
+        realistic_output,
+        realistic_cache_read: cache_read,
+        strict_total,
+        realistic_total,
+        strict_cost_usd,
+        realistic_cost_usd,
+    }
+}
+
+pub(crate) fn selected_token_efficiency(obs: &Value, selected_profile: &str) -> Option<TokenEfficiencyBreakdown> {
+    let scenario = obs.get("cloud_usage_scenario")?;
+    let profile = obs["pricing_profiles"].get(selected_profile);
+    let rates = profile
+        .and_then(|profile| {
+            Some([
+                numeric(&profile["input"] )?,
+                numeric(&profile["output"] )?,
+                numeric(&profile["cache_read"] )?,
+            ])
+        })
+        .or_else(|| {
+            // Only an explicit backend selection may use backend rates.
+            // A missing or incomplete selected profile must not silently change the estimate.
+            if !selected_profile.is_empty() {
+                return None;
+            }
+            let pricing = &scenario["pricing"];
+            Some([
+                numeric(&pricing["input_usd_per_million"] )?,
+                numeric(&pricing["output_usd_per_million"] )?,
+                numeric(&pricing["cache_read_usd_per_million"] )?,
+            ])
+        });
+    Some(token_efficiency_breakdown(scenario, rates))
+}
+
+fn signed_metric(value: Option<f64>, locale: crate::settings::Locale) -> String {
+    value
+        .map(|value| format!("{value:+.0}"))
+        .unwrap_or_else(|| translations::text(locale, "Unknown").to_owned())
+}
+
+fn scenario_assumption_summary(assumptions: &Value, locale: crate::settings::Locale) -> String {
+    let mut values = Vec::new();
+    for (key, label) in [
+        ("repository_slice_tokens_per_event", "Repository input per event"),
+        ("agent_output_tokens_per_event", "Additional output per event"),
+        ("cache_read_tokens_per_event", "Cache read per event"),
+        ("calls_per_session_estimate", "Estimated calls per session"),
+    ] {
+        if let Some(value) = numeric(&assumptions[key]) {
+            values.push(format!(
+                "{}: {}",
+                translations::text(locale, label),
+                number_label(value)
+            ));
+        }
+    }
+    if values.is_empty() {
+        translations::text(locale, "No scenario assumptions reported").into()
+    } else {
+        values.join(" · ")
+    }
+}
+
 fn render_token_efficiency(
     ui: &mut egui::Ui,
     snapshot: &Value,
@@ -2170,102 +2294,106 @@ fn render_token_efficiency(
                 );
                 return;
             }
-            if let Some(profiles) = obs["pricing_profiles"].as_object() {
-                let active = obs["active_pricing_profile"].as_str().unwrap_or_default();
-                let selected = if profiles.contains_key(selected_pricing_profile.as_str()) {
-                    selected_pricing_profile.as_str()
-                } else if profiles.contains_key(active) {
-                    active
-                } else {
-                    ""
-                };
-                let mut profile_id = selected.to_owned();
-                egui::ComboBox::from_label(translations::text(
-                    locale,
-                    "Pricing profile for estimated cloud savings",
-                ))
-                .selected_text(
-                    profiles
-                        .get(selected)
-                        .and_then(|profile| profile["name"].as_str())
-                        .unwrap_or(translations::text(locale, "Unavailable")),
-                )
-                .show_ui(ui, |ui| {
-                    for (id, profile) in profiles {
-                        ui.selectable_value(
-                            &mut profile_id,
-                            id.clone(),
-                            profile["name"].as_str().unwrap_or(id),
-                        );
-                    }
-                });
-                if profile_id != selected {
-                    *selected_pricing_profile = profile_id.clone();
-                }
-                if let Some(estimate) = obs["estimated_savings_by_pricing_profile"].get(&profile_id)
-                {
-                    let amount = |key| {
-                        numeric(&estimate[key])
-                            .map(|value| format!("${value:.4}"))
-                            .unwrap_or_else(|| "Unknown".into())
+            let scenario = obs
+                .get("cloud_usage_scenario")
+                .filter(|value| value["interpretation"] == "modeled_not_measured");
+            if let Some(scenario) = scenario {
+                let profiles = obs["pricing_profiles"].as_object();
+                if profiles.is_some() || !selected_pricing_profile.is_empty() {
+                    let displayed = if selected_pricing_profile.is_empty() {
+                        scenario["pricing"]["profile"].as_str()
+                            .unwrap_or_else(|| translations::text(locale, "Backend pricing profile"))
+                            .to_owned()
+                    } else {
+                        profiles.and_then(|entries| entries.get(selected_pricing_profile.as_str()))
+                            .and_then(|profile| profile["name"].as_str())
+                            .unwrap_or(selected_pricing_profile.as_str())
+                            .to_owned()
                     };
-                    ui.add_space(8.0);
-                    metric_grid(
-                        ui,
-                        &[
-                            (
-                                "Strict minimum estimate",
-                                amount("strict_min_usd"),
-                                "Estimated USD impact",
-                            ),
-                            (
-                                "Realistic estimate",
-                                amount("realistic_usd"),
-                                "Estimated USD impact",
-                            ),
-                        ],
-                        locale,
-                    );
-                    if let Some(profile) = profiles.get(&profile_id) {
-                        let rate = |key| {
-                            numeric(&profile[key])
-                                .map(|value| format!("${value:.4}"))
-                                .unwrap_or_else(|| translations::text(locale, "Unknown").into())
-                        };
-                        let rates = translations::text(
-                            locale,
-                            "Selected profile rates per million tokens: input {} · output {} · cache read {}",
-                        );
-                        let rates = rates.replacen("{}", &rate("input"), 1);
-                        let rates = rates.replacen("{}", &rate("output"), 1);
-                        ui.small(rates.replacen("{}", &rate("cache_read"), 1));
-                    }
-                } else {
-                    ui.small(translations::text(
-                        locale,
-                        "Estimated savings unavailable for the selected profile",
-                    ));
+                    egui::ComboBox::from_label(translations::text(locale, "Pricing profile"))
+                        .selected_text(displayed)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(selected_pricing_profile, String::new(), translations::text(locale, "Backend pricing profile"));
+                            for (id, profile) in profiles.into_iter().flatten() {
+                                ui.selectable_value(
+                                    selected_pricing_profile,
+                                    id.clone(),
+                                    profile["name"].as_str().unwrap_or(id),
+                                );
+                            }
+                        });
                 }
+                let breakdown = selected_token_efficiency(obs, selected_pricing_profile);
+                let cost_range = breakdown.as_ref().map(|value| {
+                    let strict = value.strict_cost_usd.map(|number| format!("{number:+.4}"));
+                    let realistic = value
+                        .realistic_cost_usd
+                        .map(|number| format!("{number:+.4}"));
+                    match (strict, realistic) {
+                        (Some(strict), Some(realistic)) => format!("{strict} .. {realistic} USD"),
+                        _ => translations::text(locale, "Unknown").to_owned(),
+                    }
+                }).unwrap_or_else(|| translations::text(locale, "Unknown").to_owned());
+                metric_grid(ui, &[("Cost estimate (USD)", cost_range, "Strict input/output subtotal excludes cache; realistic adds modeled cache.")], locale);
+                let value = breakdown.as_ref();
+                ui.strong(translations::text(locale, "Token delta estimate (strict → realistic)"));
+                egui::Grid::new("token_efficiency_breakdown")
+                    .num_columns(3)
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label("");
+                        ui.strong(translations::text(locale, "Conservative"));
+                        ui.strong(translations::text(locale, "Modeled"));
+                        ui.end_row();
+
+                        for (label, conservative, modeled) in [
+                            (
+                                "Total change",
+                                value.and_then(|item| item.strict_total),
+                                value.and_then(|item| item.realistic_total),
+                            ),
+                            (
+                                "Input",
+                                value.and_then(|item| item.strict_input),
+                                value.and_then(|item| item.realistic_input),
+                            ),
+                            (
+                                "Output",
+                                value.and_then(|item| item.strict_output),
+                                value.and_then(|item| item.realistic_output),
+                            ),
+                            (
+                                "Cache reads",
+                                None,
+                                value.and_then(|item| item.realistic_cache_read),
+                            ),
+                        ] {
+                            ui.label(translations::text(locale, label));
+                            ui.label(signed_metric(conservative, locale));
+                            ui.label(signed_metric(modeled, locale));
+                            ui.end_row();
+                        }
+                    });
                 ui.small(translations::text(
                     locale,
-                    "Profile changes affect this estimate only; Hub configuration stays unchanged.",
+                    "Conservative cache is unknown; modeled cache reads are estimates.",
                 ));
-                ui.add_space(10.0);
+                ui.label(translations::text(locale, "Scenario assumptions"));
+                ui.label(scenario_assumption_summary(
+                    &scenario["assumptions"],
+                    locale,
+                ));
+                if scenario["status"] == "incomplete" {
+                    ui.small(translations::text(
+                        locale,
+                        "Scenario accounting boundary is incomplete; totals may omit records.",
+                    ));
+                }
+                ui.small(translations::text(locale, "Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings."));
+            } else {
+                ui.label(translations::text(locale, "Modeled scenario unavailable"));
             }
-            let metrics = [
-                (
-                    "Gross estimated avoided cloud tokens",
-                    "gross_cloud_tokens_avoided_est",
-                ),
-                (
-                    "Net estimated cloud-token delta",
-                    "net_cloud_token_delta_est",
-                ),
-                (
-                    "Realistic estimated net delta",
-                    "realistic_net_cloud_token_delta_est",
-                ),
-            ];
+            let metrics = [("Gross estimated avoided cloud tokens", "gross_cloud_tokens_avoided_est"), ("Strict estimated net cloud-token delta", "net_cloud_token_delta_est"), ("Realistic estimated net cloud-token delta", "realistic_net_cloud_token_delta_est")];
             let mut measured = Vec::new();
             for (label, key) in metrics {
                 if let Some(value) = numeric(&obs[key]) {
@@ -2285,10 +2413,10 @@ fn render_token_efficiency(
                     "Values left of zero represent a negative estimated token delta.",
                 ));
             }
-            ui.collapsing(translations::text(locale, "How token savings are estimated"), |ui| {
-                ui.label(translations::text(locale, "Gross savings estimate the cloud tokens avoided by recorded local work. Net savings subtract the estimated tool request and response tokens."));
-                ui.label(translations::text(locale, "Strict minimum prices recorded avoided input and output tokens after estimated tool traffic; it excludes discovery turns. Realistic also models avoided discovery turns, agent output, cache-read context, and slice tokens."));
-                ui.label(translations::text(locale, "Dollar estimates use the selected profile rates and are an estimated impact, not billing data."));
+            ui.collapsing(translations::text(locale, "How the modeled scenario is built"), |ui| {
+                ui.label(translations::text(locale, "Gross token estimates use recorded local work. Net estimates subtract estimated tool request and response tokens."));
+                ui.label(translations::text(locale, "Scenario assumptions and token components come from the backend. Values are heuristic, not measured savings or an upper bound."));
+                ui.label(translations::text(locale, "Strict cost is only a recorded input/output subtotal and excludes cache; the realistic estimate includes modeled cache. Both use the selected profile rates, remain heuristic, and are not billing data."));
             });
         },
     );
@@ -2530,7 +2658,7 @@ fn render_metric_comparison(
                         ))
                     })
                     .collect();
-                (reported, value_key)
+                (reported, translations::text(locale, value_key))
             };
             let (measured, total) = top_comparison_series(measured);
             if measured.is_empty() {
@@ -2604,7 +2732,7 @@ fn render_projects(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings:
                     )
                     .on_hover_text(root);
                     if let Some(progress) = project_progress(project) {
-                        ui.add(egui::ProgressBar::new(progress).show_percentage());
+                        crate::theme::meter(ui, progress, Some(&format!("{:.0}%", progress * 100.0)), 280.0, crate::theme::accent(ui));
                     } else {
                         ui.weak(translations::text(locale, "Overall estimate unavailable"));
                     }
@@ -2742,10 +2870,7 @@ fn render_laya(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Loc
                         translations::text(locale, "eligible decisions")
                     );
                     ui.label(&label);
-                    ui.add(
-                        egui::ProgressBar::new(rate as f32)
-                            .desired_height(10.0),
-                    );
+                    crate::theme::meter(ui, rate as f32, None, 280.0, crate::theme::accent(ui));
                 } else {
                     ui.weak(translations::text(locale, "Coverage rate unavailable"));
                 }
@@ -2993,7 +3118,12 @@ pub fn render(
         open_filtered_requests = render_request_durations(ui, snapshot, request_period, locale);
         render_hardware(ui, snapshot, locale);
     }
-    if matches!(view, "Hardware" | "GPU") {
+    // The reservation endpoint can return only ownership, without host telemetry.
+    if view == "Hardware" || (view == "GPU" && (
+        snapshot["gpu"].is_object()
+        || snapshot.get("hardware").unwrap_or(snapshot)["gpus"].is_array()
+        || snapshot.get("hardware").unwrap_or(snapshot)["npus"].is_array()
+    )) {
         render_hardware(ui, snapshot, locale);
     }
     if view == "GPU" {
@@ -3003,8 +3133,13 @@ pub fn render(
             "External GPU reservation",
             "Reported ownership and release state",
             |ui| {
-                for line in gpu_reservation_lines(&snapshot["gpu_reservation"], locale) {
-                    ui.label(line);
+                for (index, line) in gpu_reservation_lines(&snapshot["gpu_reservation"], locale).into_iter().enumerate() {
+                    if index == 0 {
+                        crate::theme::badge(ui, &line, crate::theme::section_color(ui, 4));
+                    } else {
+                        ui.separator();
+                        ui.add(egui::Label::new(line).wrap());
+                    }
                 }
             },
         );
@@ -3457,7 +3592,21 @@ mod tests {
 
     #[test]
     fn current_token_efficiency_exposes_estimation_method() {
-        let snapshot = json!({"observability": {"data_available": true}});
+        let snapshot = json!({"observability": {
+            "data_available": true,
+            "active_pricing_profile":"test",
+            "pricing_profiles":{"test":{"name":"Test profile","input":2.0,"output":8.0,"cache_read":0.8}},
+            "cloud_usage_scenario": {
+                "kind": "discovery_heuristic_v1",
+                "interpretation": "modeled_not_measured",
+                "status": "available",
+                "estimated_tokens": {"repository_slice": 600,"agent_output":250,"cache_read":120},
+                "recorded_accounting":{"status":"available","interpretation":"recorded_accounting_estimate","estimated_tokens":{"input":-100,"output":-20}},
+                "delta_convention": "positive_is_modeled_savings",
+                "assumptions": {"repository_slice_tokens_per_event": 600},
+                "pricing": {"profile": "Test profile"}
+            }
+        }});
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
@@ -3465,20 +3614,226 @@ mod tests {
             render_token_efficiency(
                 ui,
                 &snapshot,
-                &mut String::new(),
+                &mut "test".to_owned(),
                 crate::settings::Locale::English,
             );
         });
+        let painted: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(painted.iter().any(|text| text.contains("Cost estimate (USD)")));
+        assert!(painted.iter().any(|text| text.contains("-0.0004 .. +0.0029 USD")));
+        assert!(painted.iter().any(|text| text == "Conservative"));
+        assert!(painted.iter().any(|text| text == "Modeled"));
+        assert!(painted.iter().any(|text| text == "Total change"));
+        assert!(painted.iter().any(|text| text == "Input"));
+        assert!(painted.iter().any(|text| text == "Output"));
+        assert!(painted.iter().any(|text| text == "Cache reads"));
+        assert!(painted.iter().any(|text| text == "-100"));
+        assert!(painted.iter().any(|text| text == "Unknown"));
+        assert!(painted
+            .iter()
+            .any(|text| text.contains("Repository input per event: 600")));
+        assert!(!painted
+            .iter()
+            .any(|text| text.contains("repository_slice_tokens_per_event")));
         let update = output.platform_output.accesskit_update.unwrap();
         let labels: Vec<_> = update
             .nodes
             .iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()))
             .collect();
-        assert!(labels.contains(&"How token savings are estimated"));
+        assert!(labels.contains(&"How the modeled scenario is built"));
         assert!(labels
             .iter()
-            .any(|label| label.contains("Net savings subtract")));
+            .any(|label| label.contains("Net estimates subtract")));
+        assert!(labels.contains(&"Cost estimate (USD)"));
+        assert!(labels.contains(&"Strict input/output subtotal excludes cache; realistic adds modeled cache."));
+        assert!(labels.iter().any(|label| label.contains("-0.0004 .. +0.0029 USD")));
+        assert!(labels.contains(&"Conservative"));
+        assert!(labels.contains(&"Modeled"));
+        assert!(labels.contains(&"Total change"));
+        assert!(labels.contains(&"Input"));
+        assert!(labels.contains(&"Output"));
+        assert!(labels.contains(&"Cache reads"));
+        assert!(labels.contains(&"-100"));
+        assert!(labels.contains(&"-20"));
+        assert!(labels.contains(&"+500"));
+        assert!(labels.contains(&"+230"));
+        assert!(labels.contains(&"+120"));
+        assert!(labels.contains(&"Unknown"));
+        assert!(labels.contains(&"Conservative cache is unknown; modeled cache reads are estimates."));
+        assert!(labels.iter().any(|label| label.contains("not billed savings")));
+        assert!(labels.contains(&"Scenario assumptions"));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("Repository input per event: 600")));
+    }
+
+    #[test]
+    fn incomplete_selected_profile_does_not_use_backend_rates() {
+        let obs = json!({
+            "pricing_profiles": {"incomplete": {"input": 1.0, "output": 2.0}},
+            "cloud_usage_scenario": {
+                "pricing": {"input_usd_per_million": 3.0, "output_usd_per_million": 4.0, "cache_read_usd_per_million": 0.5},
+                "estimated_tokens": {"repository_slice": 100, "agent_output": 50, "cache_read": 10},
+                "recorded_accounting": {"status": "available", "estimated_tokens": {"input": 100, "output": 20}}
+            }
+        });
+        let selected = selected_token_efficiency(&obs, "incomplete").unwrap();
+        assert_eq!(selected.strict_cost_usd, None);
+        assert_eq!(selected.realistic_cost_usd, None);
+        let missing = selected_token_efficiency(&obs, "removed-profile").unwrap();
+        assert_eq!(missing.strict_cost_usd, None);
+        assert_eq!(missing.realistic_cost_usd, None);
+        assert!(selected_token_efficiency(&obs, "").unwrap().strict_cost_usd.is_some());
+    }
+
+    #[test]
+    fn token_efficiency_uses_selected_rates_and_keeps_partial_data_unknown() {
+        let obs = json!({
+            "pricing_profiles":{
+                "first":{"input":2.0,"output":8.0,"cache_read":0.8},
+                "second":{"input":4.0,"output":16.0,"cache_read":1.6}
+            },
+            "cloud_usage_scenario": {
+                "estimated_tokens":{"repository_slice":600,"agent_output":250,"cache_read":120},
+                "recorded_accounting":{"status":"available","interpretation":"recorded_accounting_estimate","estimated_tokens":{"input":-100,"output":-20}}
+            }
+        });
+        let first = selected_token_efficiency(&obs, "first").unwrap();
+        let second = selected_token_efficiency(&obs, "second").unwrap();
+        assert_eq!(first.strict_cost_usd, Some(-0.00036));
+        assert_eq!(second.strict_cost_usd, Some(-0.00072));
+        assert!((first.realistic_cost_usd.unwrap() - 0.002936).abs() < 1e-12);
+        assert!((second.realistic_cost_usd.unwrap() - 0.005872).abs() < 1e-12);
+        assert_eq!(first.strict_total, Some(-120.0));
+        assert_eq!(first.realistic_total, Some(850.0));
+
+        let partial = token_efficiency_breakdown(
+            &json!({"recorded_accounting":{"status":"unavailable","interpretation":"recorded_accounting_estimate","estimated_tokens":{"input":0,"output":0}},"estimated_tokens":{"cache_read":0}}),
+            Some([2.0, 8.0, 0.8]),
+        );
+        assert_eq!(partial.strict_input, None);
+        assert_eq!(partial.strict_output, None);
+        assert_eq!(partial.strict_cost_usd, None);
+        assert_eq!(partial.realistic_input, None);
+        assert_eq!(partial.realistic_output, None);
+        assert_eq!(partial.realistic_cache_read, Some(0.0));
+        assert_eq!(partial.realistic_total, None);
+
+        let missing_cache = token_efficiency_breakdown(
+            &json!({"recorded_accounting":{"status":"available","interpretation":"recorded_accounting_estimate","estimated_tokens":{"input":-100,"output":-20}},"estimated_tokens":{"repository_slice":600,"agent_output":250}}),
+            Some([2.0, 8.0, 0.8]),
+        );
+        assert_eq!(missing_cache.realistic_cache_read, None);
+        assert_eq!(missing_cache.realistic_total, None);
+        assert_eq!(missing_cache.realistic_cost_usd, None);
+    }
+
+    #[test]
+    fn token_efficiency_render_recomputes_cost_when_selected_profile_changes() {
+        let snapshot = json!({"observability":{
+            "data_available":true,
+            "active_pricing_profile":"first",
+            "pricing_profiles":{
+                "first":{"name":"First","input":1.0,"output":2.0,"cache_read":0.5},
+                "second":{"name":"Second","input":2.0,"output":4.0,"cache_read":1.0}
+            },
+            "cloud_usage_scenario":{
+                "interpretation":"modeled_not_measured",
+                "status":"available",
+                "estimated_tokens":{"repository_slice":600,"agent_output":250,"cache_read":120},
+                "recorded_accounting":{"status":"available","interpretation":"recorded_accounting_estimate","estimated_tokens":{"input":-100,"output":-20}},
+                "assumptions":{},
+                "pricing":{"profile":"Server rate","input_usd_per_million":5.0,"output_usd_per_million":10.0,"cache_read_usd_per_million":2.0}
+            }
+        }});
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let mut selected = "first".to_owned();
+        let render_outputs = |selected: &mut String| {
+            let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+                render_token_efficiency(ui, &snapshot, selected, crate::settings::Locale::English);
+            });
+            let labels = output
+                .platform_output
+                .accesskit_update
+                .unwrap()
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            let painted = output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            (labels, painted)
+        };
+        let (first_labels, first_painted) = render_outputs(&mut selected);
+        assert!(first_labels.iter().any(|label| label.contains("Pricing profile")));
+        assert!(first_painted.iter().any(|text| text.contains("-0.0001 .. +0.0010 USD")));
+        selected = "second".to_owned();
+        let (second_labels, second_painted) = render_outputs(&mut selected);
+        assert!(second_labels.iter().any(|label| label.contains("Pricing profile")));
+        assert!(second_painted.iter().any(|text| text.contains("-0.0003 .. +0.0020 USD")));
+        assert!(!first_painted.iter().any(|text| text.contains("-0.0003 .. +0.0020 USD")));
+        selected.clear();
+        let (_, backend_painted) = render_outputs(&mut selected);
+        assert!(selected.is_empty(), "Rendering must not overwrite the backend preference");
+        assert!(backend_painted.iter().any(|text| text.contains("Server rate")));
+        assert!(backend_painted.iter().any(|text| text.contains("-0.0007 .. +0.0050 USD")));
+    }
+
+    #[test]
+    fn token_efficiency_labels_have_czech_translations() {
+        for (key, expected) in [
+            ("Pricing profile", "Cenový profil"),
+            ("Conservative", "Konzervativní"),
+            ("Modeled", "Modelovaný"),
+            ("Total change", "Celková změna"),
+            ("Input", "Vstup"),
+            ("Output", "Výstup"),
+            ("Cache reads", "Čtení z cache"),
+            ("Conservative cache is unknown; modeled cache reads are estimates.", "Konzervativní hodnota cache není známa; modelované čtení z cache je odhad."),
+            ("Cost estimate (USD)", "Odhad nákladů (USD)"),
+            ("Strict input/output subtotal excludes cache; realistic adds modeled cache.", "Přísný mezisoučet vstupu a výstupu vynechává cache; realistický odhad přidává modelovanou cache."),
+            ("Token delta estimate (strict → realistic)", "Odhad změny tokenů (přísný → realistický)"),
+            ("Strict cache is unknown", "Přísný údaj o mezipaměti není znám"),
+            ("Repository input per event", "Vstup z repozitáře na událost"),
+            ("Additional output per event", "Dodatečný výstup na událost"),
+            ("Cache read per event", "Čtení z cache na událost"),
+            ("Estimated calls per session", "Odhad volání za relaci"),
+            ("No scenario assumptions reported", "Předpoklady scénáře nebyly uvedeny"),
+            ("Strict input token change", "Konzervativní změna vstupních tokenů"),
+            ("Strict output token change", "Konzervativní změna výstupních tokenů"),
+            ("Strict cache read token change", "Konzervativní změna tokenů čtených z cache"),
+            ("Realistic input token change", "Realistická změna vstupních tokenů"),
+            ("Realistic output token change", "Realistická změna výstupních tokenů"),
+            ("Realistic cache read token change", "Realistická změna tokenů čtených z cache"),
+            ("Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings.", "Kladné změny tokenů a nákladů znamenají modelovanou úsporu; záporné značí modelovanou režii. Jde o heuristiku, nikoli fakturované úspory."),
+        ] {
+            assert_eq!(translations::text(crate::settings::Locale::Czech, key), expected);
+        }
+        assert_eq!(signed_metric(None, crate::settings::Locale::Czech), "Neznámé");
+        assert_eq!(
+            scenario_assumption_summary(
+                &json!({"repository_slice_tokens_per_event":600,"agent_output_tokens_per_event":250}),
+                crate::settings::Locale::Czech,
+            ),
+            "Vstup z repozitáře na událost: 600 · Dodatečný výstup na událost: 250"
+        );
     }
 
     #[test]
@@ -4122,6 +4477,44 @@ mod tests {
             recent_durations(&snapshot, "", now),
             vec![20.0, 40.0, 100.0, 200.0, 999.0]
         );
+    }
+
+    #[test]
+    fn live_telemetry_distinguishes_unmeasured_p95_from_a_measured_zero() {
+        let mut samples = Vec::new();
+        for (events, expected) in [(0, None), (1, Some(0.0))] {
+            observe_live_telemetry(
+                &mut samples,
+                &json!({"observability":{
+                    "data_available":true,
+                    "scope":"process",
+                    "cohorts":{"agent_http":{"events":events,"p95_duration_ms":0.0}}
+                }}),
+            );
+            let sample = samples.last().expect("HTTP event count is available");
+            assert_eq!(sample.requests, Some(events));
+            assert_eq!(sample.p95_ms, expected);
+        }
+    }
+
+    #[test]
+    fn live_telemetry_uses_only_measured_queue_wait() {
+        let mut samples = Vec::new();
+        for (wire, expected) in [
+            (Value::Null, None),
+            (json!(0.0), Some(0.0)),
+            (json!(50.0), Some(50.0)),
+        ] {
+            observe_live_telemetry(
+                &mut samples,
+                &json!({"observability":{
+                    "data_available":true,"scope":"process","cohorts":{"agent_http":{"events":1}},
+                    "avg_measured_queue_wait_ms":wire,"avg_queue_wait_ms":400.0,"wait_count":7,
+                    "queue":{"events":25,"avg_age_ms":63.0}
+                }}),
+            );
+            assert_eq!(samples.last().unwrap().queue_ms, expected);
+        }
     }
 
     #[test]

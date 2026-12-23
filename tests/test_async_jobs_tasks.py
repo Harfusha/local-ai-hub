@@ -78,7 +78,6 @@ def test_async_job_receipt_requires_committed_success(tmp_path: Path, monkeypatc
         },
         debug_traces=traces,
         task_store=task_store,
-        verification_store=verification_store,
     ) as manager:
         monkeypatch.setattr(manager, "_dispatch_background", lambda _job_id: None)
         submitted = manager.submit("reason", {"task": "do work", "task_id": task.task_id})
@@ -104,14 +103,8 @@ def test_async_job_receipt_requires_committed_success(tmp_path: Path, monkeypatc
             assert cancellations[0]["state"] == "running" and cancellations[0]["cancel_requested"] is True
 
         receipts = verification_store.completion(task.task_id).receipts
-        assert receipt_attempts == (["art-123"] if durable_state == "done" else [])
-        if durable_state == "done":
-            assert len(receipts) == 1
-            assert receipts[0].criterion == "async_job:reason"
-            assert receipts[0].evidence_id == "art-123"
-            assert receipts[0].passed is True
-        else:
-            assert not receipts
+        assert receipt_attempts == []
+        assert not receipts
         updated_task = task_store.get(task.task_id)
         assert updated_task is not None
         assert (updated_task.checkpoint.phase == "async_job:reason:done") is (durable_state == "done")

@@ -14,8 +14,26 @@ from local_ai_hub.repo_tools import RepositoryTools
 
 
 def _preprocessor(state_dir: Path) -> ProjectPreprocessor:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    db_path = state_dir / "projects.sqlite"
+    import sqlite3
+
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "CREATE TABLE IF NOT EXISTS projects ("
+            "root TEXT PRIMARY KEY, paused INTEGER DEFAULT 0, "
+            "inventory_request_generation INTEGER NOT NULL DEFAULT 0, "
+            "inventory_completed_generation INTEGER NOT NULL DEFAULT 0)"
+        )
+        con.commit()
+    finally:
+        con.close()
     pre = object.__new__(ProjectPreprocessor)
     pre.state_dir = state_dir
+    pre.db_path = db_path
+    pre._db_lock = threading.RLock()
+    pre._sqlite_busy_seconds = 5.0
     pre.cpu_runs_during_foreground = True
     pre.cfg = {"poll_seconds": 0.2}
     pre.cpu_priority = "idle"
@@ -33,6 +51,71 @@ def _set_mode(state_dir: Path, mode: str) -> None:
         json.dumps({"mode": mode, "revision": 1, "updated_at": "now"}),
         encoding="utf-8",
     )
+
+
+def test_filesystem_watch_budget_prefers_recent_roots(tmp_path, monkeypatch):
+    roots = [tmp_path / name for name in ("recent", "second", "older")]
+    for root in roots:
+        root.mkdir()
+    pre = _preprocessor(tmp_path)
+    pre.cfg["max_filesystem_watches"] = 2
+    pre._db_lock = threading.RLock()
+    pre._stats["watcher_errors"] = 0
+    pre._background_work_allowed = lambda: True
+    observed = []
+
+    class Connection:
+        def execute(self, _sql):
+            return self
+
+        def fetchall(self):
+            return [(str(root),) for root in roots]
+
+        def close(self):
+            pass
+
+    class Observer:
+        def start(self):
+            pass
+
+        def schedule(self, _handler, root, recursive):
+            observed.append(root)
+            return root
+
+        def unschedule(self, _watch):
+            pass
+
+        def stop(self):
+            pass
+
+        def join(self, timeout):
+            pass
+
+    class Stop:
+        done = False
+
+        def is_set(self):
+            return self.done
+
+        def wait(self, _timeout):
+            assert pre._watched_roots == frozenset(map(str, roots[:2]))
+            assert not pre._watcher_covers(str(roots[2]))
+            self.done = True
+
+    observers = types.ModuleType("watchdog.observers")
+    observers.Observer = Observer
+    events = types.ModuleType("watchdog.events")
+    events.FileSystemEventHandler = type("FileSystemEventHandler", (), {})
+    watchdog = types.ModuleType("watchdog")
+    watchdog.__path__ = []
+    monkeypatch.setitem(sys.modules, "watchdog", watchdog)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+    monkeypatch.setitem(sys.modules, "watchdog.events", events)
+    pre._connect = Connection
+    pre._stop = Stop()
+    pre._fs_watcher_loop()
+    assert set(observed) == set(map(str, roots[:2]))
+    assert not pre._watched_roots
 
 
 def test_gaming_finishes_current_step_then_active_resumes_one_checkpoint(tmp_path: Path) -> None:

@@ -5,6 +5,14 @@ description: Use for multi-step engineering work across repositories.
 
 # Tool Orchestration
 
+## Quick start
+
+- Trigger: Multi-step engineering work across repository tools.
+- Skip: One-command tasks or self-contained questions.
+- Example: `Fix a parser bug in /repo and verify its focused test.`
+- Expected: Bounded discovery, implementation, targeted validation, and review.
+- On failure: Follow the tool's status and retry contract; use only authorized fallbacks.
+
 Sequence: discover -> inspect -> reason -> act -> verify -> review.
 
 ## Discover and inspect

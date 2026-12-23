@@ -57,7 +57,8 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
     assert "Skip routine solo edits" in skill
     assert "verify_completion" in skill
     assert "Agent OS trigger and lifecycle" in references["tools.md"]
-    assert "Agent OS through `local_ai_coord`" in references["multi-agent.md"]
+    assert "Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance" in references["multi-agent.md"]
+    assert "ordinary multi-step solo work needs no task lifecycle" in references["multi-agent.md"]
     assert "create an Agent OS task" in schemas["local_ai_coord"]["description"]
     for semantic_action in ("delegate", "reason", "second_opinion", "compress"):
         assert semantic_action in skill.lower()
@@ -71,7 +72,8 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
     assert 'local_ai_task(action="compress", ...)' in tools_reference
     assert "## local semantic work" in workflows_reference
     assert "use only exposed actions" in workflows_reference
-    assert "local_ai_work" not in tools_reference
+    assert "`local_ai_work`: `status`, `wait`, `get`, `cancel`" in tools_reference
+    assert "`local_ai_work`: `submit`" not in tools_reference
     assert "local_ai_task" in workflows_reference
 
     expected_actions = {
@@ -97,7 +99,7 @@ def test_enabled_agent_os_and_tool_actions_are_discoverable():
     assert get_rule["then"]["required"] == ["artifact_id"]
     assert "id" not in artifact_parameters["properties"]
     assert schemas["local_ai_status"]["parameters"]["properties"]["detail"]["enum"] == ["brief"]
-    assert "local_ai_work" not in schemas
+    assert set(_actions(schemas["local_ai_work"])) == {"status", "wait", "get", "cancel"}
 
 
 def test_disabled_agent_os_actions_are_omitted_from_generated_surfaces():
@@ -138,11 +140,13 @@ def test_whole_task_tool_obeys_its_feature_gate():
     qualified = qualified_work_config(enabled)
     qualified_schemas = generate_mcp_tool_schemas(qualified)
 
-    assert "local_ai_work" not in disabled_refs["tools.md"]
+    assert "`local_ai_work`: `status`, `wait`, `get`, `cancel`" in disabled_refs["tools.md"]
+    assert "`local_ai_work`: `submit`" not in disabled_refs["tools.md"]
     assert "local_ai_work" not in disabled_refs["multi-agent.md"]
-    assert "local_ai_work" not in disabled_schemas
+    assert set(_actions(disabled_schemas["local_ai_work"])) == {"status", "wait", "get", "cancel"}
     assert "local_ai_work" in enabled_refs["tools.md"]
     assert "local_ai_work" in enabled_refs["multi-agent.md"]
+    assert "scoped authorization governs edits regardless of model size or quantization" in enabled_refs["workflows.md"].lower()
     assert "local_ai_work" in enabled_schemas
     assert "submit" in _actions(enabled_schemas["local_ai_work"])
     assert "submit" in _actions(qualified_schemas["local_ai_work"])

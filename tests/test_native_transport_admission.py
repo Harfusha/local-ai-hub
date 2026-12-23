@@ -34,7 +34,7 @@ def test_direct_native_unowned_call_stops_before_model_load_or_request(monkeypat
     native = router(monkeypatch)
     monkeypatch.setattr(native, "ensure_model", lambda *_args, **_kwargs: pytest.fail("unowned model load"))
     result = native.request_stream("/api/generate", payload(), None)
-    assert result["error_code"] == "model_task_not_qualified" and result["operation_not_started"]
+    assert result["error_code"] == "execution_scope_missing" and result["operation_not_started"]
 
 
 def test_exact_native_evaluation_scope_sends_one_request_without_double_charge(monkeypatch):
@@ -103,7 +103,7 @@ def test_native_scope_rechecks_provider_after_model_readiness(monkeypatch):
         budget.reserve("small", 100, 32)
         with qualification_boundary(native.config, endpoint="/api/generate", payload=request, provider="llama.cpp-cpu"):
             result = native.request_stream("/api/generate", request, None)
-    assert result["error_code"] == "model_task_not_qualified"
+    assert result["error_code"] == "execution_contract_mismatch"
 
 
 def test_native_chat_adapter_does_not_silently_template_raw_fim(monkeypatch):
@@ -115,7 +115,7 @@ def test_native_chat_adapter_does_not_silently_template_raw_fim(monkeypatch):
         budget.reserve("small", 100, 32)
         with qualification_boundary(native.config, endpoint="/api/generate", payload=request, provider="llama.cpp-cpu"):
             result = native.request_stream("/api/generate", request, None)
-    assert result["error_code"] == "model_task_not_qualified" and "raw" in result["error"]
+    assert result["error_code"] == "execution_contract_mismatch" and "raw" in result["error"]
 
 
 @pytest.mark.parametrize("endpoint", ["/api/generate", "/api/chat"])
@@ -138,3 +138,26 @@ def test_native_images_cannot_introduce_file_or_network_reads():
     for value in ["https://example.com/image.png", "/private/image.png", ""]:
         with pytest.raises(ValueError):
             llama_cpp.LlamaCppRouter._openai_payload("/api/generate", {"prompt": "x", "images": [value]}, {})
+
+def test_routine_native_dispatch_does_not_observe_evaluation_identity(monkeypatch):
+    from local_ai_hub.execution_admission import generation_boundary
+
+    native = router(monkeypatch)
+    monkeypatch.setattr(backend_execution_identity, "observe_llama_cpp_identity",
+                        lambda *_args, **_kwargs: pytest.fail("unexpected evaluation probe"))
+    with generation_boundary(native.config, "reason", {"local_only": True, "model": "small"}):
+        assert native._transport_admission("/api/generate", payload(), 100, None) is None
+
+
+def test_routine_ollama_adapter_skips_native_identity_probe(monkeypatch):
+    from local_ai_hub import ollama
+    from local_ai_hub.execution_admission import generation_boundary
+
+    native = router(monkeypatch)
+    runtime = ollama.OllamaRuntime.__new__(ollama.OllamaRuntime)
+    runtime.config, runtime.timeout, runtime.llama_cpp = native.config, 10, native
+    monkeypatch.setattr(backend_execution_identity, "observe_llama_cpp_identity",
+                        lambda *_args, **_kwargs: pytest.fail("unexpected evaluation probe"))
+    monkeypatch.setattr(ollama, "admit_transport", lambda *_args, **_kwargs: {"stopped": True})
+    with generation_boundary(runtime.config, "reason", {"local_only": True, "model": "small"}):
+        assert runtime._request_stream_impl("/api/generate", payload(), None) == {"stopped": True}

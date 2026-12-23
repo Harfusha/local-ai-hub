@@ -54,7 +54,9 @@ def test_featureset_profiles_and_models_hardening():
     assert fs_models.reranker_model != "None"
 
     fs_malformed_model = FeatureSet({"models": {"fast_code": 123}})
-    assert fs_malformed_model.fast_model == "qwen2.5-coder:3b"
+    # An explicit invalid selection must not silently select another model.
+    assert fs_malformed_model.fast_model == ""
+    assert FeatureSet({}).fast_model == "qwen2.5-coder:3b"
 
     fs_malformed_profile = FeatureSet({"ollama_subagents": {"profiles": {1: {}}}})
     assert "1" not in fs_malformed_profile.subagent_profiles

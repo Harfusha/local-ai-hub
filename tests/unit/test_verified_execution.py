@@ -11,7 +11,7 @@ import pytest
 
 from local_ai_hub.agent_task_models import GoalContract
 from local_ai_hub.verified_execution import (
-    execution_projection as _execution_projection, mutation_affected_criteria, normalize_execution,
+    _order, execution_projection as _execution_projection, mutation_affected_criteria, normalize_execution,
 )
 
 
@@ -30,6 +30,11 @@ def execution_projection(criteria, config, **kwargs):
         for check in inventory.get("checks", []):
             if isinstance(check, dict):
                 check.setdefault("evidence_type", "source_review")
+    if "receipt_observed_at" not in kwargs:
+        normalized = normalize_execution(criteria, typed)
+        kwargs["receipt_observed_at"] = {
+            criterion: index + 1 for index, criterion in enumerate(_order(criteria, normalized["units"]))
+        }
     return _execution_projection(criteria, typed, **kwargs)
 
 
@@ -368,8 +373,6 @@ def test_parent_obligation_aggregates_child_completion():
 
 
 def test_nested_obligations_aggregate_beyond_64_children():
-    from local_ai_hub.verified_execution import execution_projection, normalize_execution
-
     root = "project review"
     branches = tuple(f"package review {index:02}" for index in range(10))
     leaves = tuple(f"file check {index:03}" for index in range(150))
@@ -782,6 +785,20 @@ def test_dependency_receipt_order_invalidates_only_affected_chain():
         receipt_observed_at={"api": 20, "consumer": 40, "integration": 50, "docs": 5},
     )
     assert complete["ready_for_completion_attempt"]
+
+
+@pytest.mark.parametrize("times", [None, {"api": 20, "consumer": 20}])
+def test_dependency_requires_strictly_later_observation(times):
+    criteria = ("api", "consumer")
+    config = {"units": {"api": {"evidence_type": "source_review"},
+                        "consumer": {"evidence_type": "test", "depends_on": ["api"]}}}
+    result = execution_projection(
+        criteria, config, satisfied=criteria, unsatisfied=(), stale=(),
+        receipt_ids={key: key for key in criteria}, receipt_gate_complete=True,
+        receipt_observed_at=times,
+    )
+    assert result["dependency_stale_criteria"] == ["consumer"]
+    assert not result["ready_for_completion_attempt"]
 
 
 def test_evidence_progress_detects_repeated_failures_only_for_current_scope():

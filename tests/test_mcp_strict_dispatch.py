@@ -22,12 +22,11 @@ def dispatch(monkeypatch):
             raise behavior.error
         return behavior.result
 
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
     monkeypatch.setattr(mcp_server.FEATURES, "agent_os", True)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.mcp._tool_manager, "get_tool", lambda _name: SimpleNamespace(run=run))
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
@@ -70,7 +69,7 @@ def test_forbidden_plan_fields_are_not_silently_removed(dispatch, tmp_path):
 
 def test_source_text_reaches_tool_byte_for_byte(dispatch, monkeypatch):
     calls, _ = dispatch
-    monkeypatch.setattr(mcp_server.FEATURES, "operation_qualified", lambda _tool, _action: True)
+    monkeypatch.setattr(mcp_server.FEATURES, "operation_enabled", lambda _tool, _action: True)
     source = "\n    return 'indentation and trailing space matter'  \r\n"
     _, result = asyncio.run(_compact_mcp_call_tool("local_ai_task", {
         "action": "review", "code": source,

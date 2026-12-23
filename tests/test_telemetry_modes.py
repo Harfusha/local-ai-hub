@@ -5,6 +5,16 @@ from src.local_ai_hub.laya_unified_coordinator import LayaUnifiedCoordinator
 from src.local_ai_hub.telemetry import TelemetryStore
 
 
+def test_disabled_telemetry_does_not_create_storage(tmp_path):
+    state_dir = tmp_path / "missing"
+    store = TelemetryStore(state_dir, enabled=False, mode="off")
+    try:
+        assert not state_dir.exists()
+    finally:
+        store.close()
+    assert not state_dir.exists()
+
+
 def test_training_capture_disabled_zero_overhead(tmp_path):
     laya_file = tmp_path / "should_not_exist_laya.jsonl"
     dpo_file = tmp_path / "should_not_exist_dpo.jsonl"
@@ -80,33 +90,22 @@ def test_coordinator_with_disabled_training_capture(tmp_path):
     assert coordinator.collector.get_stats()["total_samples"] == 0
 
 
-def test_telemetry_modes_decoupling():
-    # Helper to simulate config parsing logic from app_runtime
-    def resolve_telemetry_modes(telemetry_mode: str, obs_enabled: bool = True):
-        mode = telemetry_mode.lower()
-        if mode == "off":
-            return {"telemetry_enabled": False, "endpoint_stats_enabled": False}
-        elif mode == "minimal":
-            return {"telemetry_enabled": True, "endpoint_stats_enabled": False}
-        elif mode == "full":
-            return {"telemetry_enabled": True, "endpoint_stats_enabled": True}
-        else:
-            return {"telemetry_enabled": obs_enabled, "endpoint_stats_enabled": obs_enabled}
-
-    # 1. Telemetry OFF
-    off_cfg = resolve_telemetry_modes("off")
-    assert off_cfg["telemetry_enabled"] is False
-    assert off_cfg["endpoint_stats_enabled"] is False
-
-    # 2. Telemetry MINIMAL
-    min_cfg = resolve_telemetry_modes("minimal")
-    assert min_cfg["telemetry_enabled"] is True
-    assert min_cfg["endpoint_stats_enabled"] is False
-
-    # 3. Telemetry FULL
-    full_cfg = resolve_telemetry_modes("full")
-    assert full_cfg["telemetry_enabled"] is True
-    assert full_cfg["endpoint_stats_enabled"] is True
+def test_minimal_counts_http_inference_and_attempts_separately(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True, mode="minimal")
+    store.record_http(input_tokens=20, output_tokens=5)
+    store.record_stage(stage="inference_attempt", input_tokens=20, output_tokens=5)
+    store.record(event_type="inference", input_tokens=20, output_tokens=5)
+    store.record(event_type="inference", cache_hit=True, input_tokens=20, output_tokens=5)
+    store.record(event_type="inference", coalesced=True)
+    store.record_system("startup")
+    summary = store.summary()
+    assert summary["requests_total"] == 1
+    assert summary["events"] == 3
+    assert summary["inference_attempts_observed"] == 1
+    assert summary["cache_or_coalesced_events"] == 2
+    assert summary["total_tokens"] == 50
+    assert store.realtime_summary()["inference_attempts_observed"] == 1
+    store.close()
 
 
 def test_telemetry_store_minimal_mode(tmp_path):
@@ -131,7 +130,8 @@ def test_telemetry_store_minimal_mode(tmp_path):
     summ = store.summary()
     assert summ["enabled"] is True
     assert summ["mode"] == "minimal"
-    assert summ["requests_total"] == 2
+    assert summ["requests_total"] == 0
+    assert summ["events"] == 2
     assert summ["errors_total"] == 1
     assert summ["input_tokens"] == 250
     assert summ["output_tokens"] == 75
@@ -140,7 +140,8 @@ def test_telemetry_store_minimal_mode(tmp_path):
     report = store.report()
     assert report["status"] == "unavailable"
     assert report["reason"] == "telemetry_mode_minimal"
-    assert report["summary"]["requests_total"] == 2
+    assert report["summary"]["requests_total"] == 0
+    assert report["summary"]["events"] == 2
     assert report["by_agent"] == []
     assert not (tmp_path / "telemetry.sqlite3").exists()
 
@@ -166,3 +167,96 @@ def test_telemetry_store_full_mode(tmp_path):
     store._stop.set()
     if store._thread and store._thread.is_alive():
         store._thread.join(timeout=1.0)
+
+
+def test_minimal_attempt_status_distinguishes_reuse_from_unknown(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True, mode="minimal")
+    try:
+        def status():
+            summary = store.summary()["inference_attempts_status"]
+            assert store.realtime_summary()["inference_attempts_status"] == summary
+            return summary
+
+        assert status() == "unknown"
+        store.record(event_type="inference", cache_hit=True)
+        assert status() == "observed_zero"
+        store.record(event_type="inference", coalesced=True)
+        assert status() == "observed_zero"
+        store.record(event_type="inference", cache_hit=False)
+        assert status() == "unknown"
+        store.record_stage(stage="inference_attempt")
+        assert status() == "observed"
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize(("config", "expected"), [
+    ({}, ("", True, True)),
+    ({"telemetry": {"mode": "off"}}, ("off", False, False)),
+    ({"observability": {"enabled": False}, "telemetry": {"mode": "full"}}, ("off", False, False)),
+    ({"observability": {"enabled": True}, "telemetry": {"mode": "off"}}, ("off", False, False)),
+    ({"telemetry": {"mode": "minimal"}}, ("minimal", True, False)),
+    ({"telemetry": {"mode": "full"}}, ("full", True, True)),
+])
+def test_shared_telemetry_mode_settings(config, expected):
+    from local_ai_hub.telemetry_modes import telemetry_mode_settings
+
+    assert telemetry_mode_settings(config) == expected
+
+
+def test_mcp_accounting_does_not_queue_or_send_when_telemetry_is_off(monkeypatch):
+    from unittest.mock import Mock
+    from local_ai_hub import mcp_server
+    from local_ai_hub.mcp_accounting import _ProtocolAccountingReporter
+
+    monkeypatch.setattr(mcp_server, "CFG", {"observability": {"enabled": True}, "telemetry": {"mode": "off"}})
+    client = Mock()
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    reporter = _ProtocolAccountingReporter()
+    reporter._ensure_worker = Mock()
+    reporter.record({"tool": "local_ai_repo"})
+    reporter._send([{"tool": "local_ai_repo"}], client=client)
+    assert reporter._queue.empty()
+    reporter._ensure_worker.assert_not_called()
+    client.post.assert_not_called()
+
+
+def test_mcp_accounting_still_queues_minimal_mode(monkeypatch):
+    from unittest.mock import Mock
+    from local_ai_hub import mcp_server
+    from local_ai_hub.mcp_accounting import _ProtocolAccountingReporter
+
+    monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
+    reporter = _ProtocolAccountingReporter()
+    reporter._ensure_worker = Mock()
+    reporter.record({"tool": "local_ai_repo"})
+    assert reporter._queue.get_nowait()[0] == {"tool": "local_ai_repo"}
+    reporter._ensure_worker.assert_called_once()
+
+
+@pytest.mark.parametrize("mode", ["minimal", "full"])
+def test_malformed_counters_do_not_interrupt_recording(tmp_path, mode):
+    store = TelemetryStore(tmp_path, enabled=True, mode=mode)
+    try:
+        assert store.record(event_type="inference", input_tokens="invalid",
+                            output_tokens=float("inf"), net_cloud_token_delta=-12,
+                            tool_calls=10 ** 100, created_at="invalid",
+                            wait_duration_ms="invalid", load_duration_ms=float("inf")) is True
+        assert store.record(event_type="inference", input_tokens=7, output_tokens=3) is True
+        assert store.flush(timeout=2.0) is True
+        summary = store.summary()
+        if mode == "minimal":
+            assert summary["total_tokens"] == 10
+        else:
+            assert summary["local_input_tokens_est"] == 7
+            assert summary["local_output_tokens_est"] == 3
+            import sqlite3
+            from contextlib import closing
+            with closing(sqlite3.connect(tmp_path / "telemetry.sqlite3")) as connection:
+                rows = connection.execute(
+                    "SELECT input_tokens, output_tokens, net_cloud_token_delta, tool_calls "
+                    "FROM events ORDER BY id"
+                ).fetchall()
+            assert rows[0] == (0, 0, -12, 0)
+    finally:
+        store.close()

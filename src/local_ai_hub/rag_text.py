@@ -17,7 +17,7 @@ def decode_rag_text(raw: bytes) -> str | None:
         text = raw.decode("utf-8", errors="replace")
     if "\x00" in text:
         return None
-    return text.replace("\r\n", "\n")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def source_override_matches(raw: bytes, decoded_text: str, override: str) -> bool:

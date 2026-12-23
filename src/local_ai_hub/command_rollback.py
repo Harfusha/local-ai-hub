@@ -6,7 +6,6 @@ import hashlib
 import ntpath
 import os
 import stat
-import subprocess
 import sys
 import tempfile
 import uuid
@@ -25,7 +24,7 @@ from .command_transactions import (
     RollbackPostimage,
     RollbackSnapshot,
 )
-from .process_utils import hidden_run_kwargs
+from .process_utils import hidden_run_kwargs, run_hidden
 
 __all__ = [
     "_MAX_ROLLBACK_PATHS",
@@ -1078,15 +1077,18 @@ def _restore_rollback_scope(
 
 def _patch_write_paths(root: Path, patch: bytes, timeout: float) -> list[str]:
     """Return patch paths only after rejecting escapes and symlink traversal."""
-    result = subprocess.run(
+    result = run_hidden(
         ["git", "apply", "--numstat", "-z"],
         input=patch,
         cwd=str(root),
         capture_output=True,
         check=False,
         timeout=timeout,
+        max_output_bytes=1_000_000,
         **hidden_run_kwargs(),
     )
+    if getattr(result, "stdout_truncated", False) or getattr(result, "stderr_truncated", False):
+        raise ValueError("patch write-set output exceeded its capture limit")
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(detail or "patch write set could not be inspected")
@@ -1182,15 +1184,22 @@ def simulate_patch(
     total_additions = 0
     total_deletions = 0
 
-    numstat_proc = subprocess.run(
+    numstat_proc = run_hidden(
         ["git", "apply", "--numstat", "-z"],
         input=patch_bytes,
         cwd=str(cwd_path),
         capture_output=True,
         check=False,
         timeout=timeout,
+        max_output_bytes=1_000_000,
         **hidden_run_kwargs(),
     )
+    if getattr(numstat_proc, "stdout_truncated", False) or getattr(numstat_proc, "stderr_truncated", False):
+        return {
+            "valid": False, "files": [], "additions": 0, "deletions": 0,
+            "file_stats": [], "error": "patch metadata output exceeded its capture limit",
+            "whitespace_fallback_used": False,
+        }
     if numstat_proc.returncode == 0:
         records = numstat_proc.stdout.split(b"\0")
         idx = 0
@@ -1233,13 +1242,14 @@ def simulate_patch(
             file_stats.append({"path": p, "additions": total_additions, "deletions": total_deletions})
 
     # 2. Dry-run applicability check (zero disk write)
-    check_proc = subprocess.run(
+    check_proc = run_hidden(
         ["git", "apply", "--check", "--whitespace=nowarn"],
         input=patch_bytes,
         cwd=str(cwd_path),
         capture_output=True,
         check=False,
         timeout=timeout,
+        max_output_bytes=1_000_000,
         **hidden_run_kwargs(),
     )
     if check_proc.returncode == 0:
@@ -1255,13 +1265,14 @@ def simulate_patch(
 
     err_msg = check_proc.stderr.decode("utf-8", errors="replace").strip()
     if allow_whitespace_fallback:
-        ws_proc = subprocess.run(
+        ws_proc = run_hidden(
             ["git", "apply", "--check", "--ignore-whitespace", "--ignore-space-change"],
             input=patch_bytes,
             cwd=str(cwd_path),
             capture_output=True,
             check=False,
             timeout=timeout,
+            max_output_bytes=1_000_000,
             **hidden_run_kwargs(),
         )
         if ws_proc.returncode == 0:

@@ -316,9 +316,10 @@ def test_execution_portable_problem_preview_apply_and_clone_retrieval(tmp_path):
     (root / ".gitattributes").write_text("*.json text eol=lf\n", encoding="utf-8")
 
     def git(path, *args):
-        return subprocess.check_output(["git", "-C", str(path), *args], text=True).strip()
+        return subprocess.check_output(["git", "-c", "core.longpaths=true", "-C", str(path), *args], text=True).strip()
 
     git(root, "init")
+    git(root, "config", "core.longpaths", "true")
     git(root, "config", "user.email", "fixture@example.invalid")
     git(root, "config", "user.name", "Fixture")
     git(root, "add", ".")

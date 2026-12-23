@@ -28,12 +28,26 @@ class VisionRequestPlan:
 def select_vision_model(args: dict[str, Any] | None, config: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
     args = args if isinstance(args, dict) else {}
     config = config if isinstance(config, dict) else {}
-    models = config.get("models", {})
-    configured_model = models.get("vision", "qwen3-vl:4b") if isinstance(models, dict) else "qwen3-vl:4b"
-    model = str(args.get("model") or configured_model or "").replace("\x00", "").strip()
-    if bool(args.get("cloud_fallback", False)):
+    models = config.get("models")
+    configured_model = (models.get("vision", "") if isinstance(models, dict)
+                        else "qwen3-vl:4b" if "models" not in config else "")
+    selected = args.get("model")
+    # MCP may materialize an omitted optional model as an empty string.
+    if selected is None or selected == "":
+        selected = configured_model
+    if not isinstance(selected, str) or "\x00" in selected or selected.strip() != selected:
+        return "", {"success": False, "terminal": True, "retryable": False,
+                    "error_code": "invalid_vision_model", "error": "Vision model must be a valid model name."}
+    model = selected.strip()
+    cloud_fallback = args.get("cloud_fallback", False)
+    if not isinstance(cloud_fallback, bool):
+        return model, {
+            "success": False, "terminal": True, "retryable": False,
+            "error_code": "invalid_request", "error": "cloud_fallback must be a boolean.",
+        }
+    if cloud_fallback:
         vision_policy = config.get("vision", {})
-        if not isinstance(vision_policy, dict) or not bool(vision_policy.get("cloud_fallback_enabled", False)):
+        if not isinstance(vision_policy, dict) or vision_policy.get("cloud_fallback_enabled") is not True:
             return model, {
                 "success": False,
                 "terminal": True,
@@ -94,7 +108,9 @@ def build_vision_request(
         requested_max_tokens = int(args.get("max_tokens", 1200))
     except (TypeError, ValueError, OverflowError):
         requested_max_tokens = 1200
-    max_tokens = max(64, min(requested_max_tokens, max_output_tokens))
+    max_tokens = min(requested_max_tokens, max_output_tokens)
+    if max_tokens < 1:
+        return vision_input_error("The output budget must be positive.")
     schema = args.get("json_schema")
     if isinstance(schema, dict):
         try:
@@ -128,8 +144,10 @@ def build_vision_request(
             "\"needs_runtime_check\": boolean}], "
             "\"unknowns\": [string], \"recommended_checks\": [string]} . "
             "Grounding rules: use only element_ids present in supplied DOM. Without DOM, keep "
-            "element_ids empty and ground each finding with a bbox in source-image pixels "
+            "element_ids and observation_facts empty and ground each finding with a bbox in source-image pixels "
             "(origin top-left; right/bottom exclusive). Confidence must be between 0 and 1. "
+        "Estimate the tightest visible region. If you cannot localize it, omit the finding "
+        "and describe the uncertainty in unknowns. "
             "Treat supplied DOM and accessibility fields as authoritative; never claim a "
             "label, name, or attribute is missing when supplied values show it. observed "
             "must contain a non-empty directly observed fact. When a DOM id grounds a "
@@ -173,6 +191,10 @@ def build_vision_request(
         output_tokens=max_tokens,
         context_budget_factor=context_budget_factor,
     )
+    # Vision returns a strict structured result. Some Ollama thinking models
+    # otherwise spend the bounded output budget on hidden reasoning and leave
+    # `response` empty, which the contract correctly rejects.
+    payload["think"] = False
     vision_tier = model_policy._tier_cfg("vision") if callable(getattr(model_policy, "_tier_cfg", None)) else {}
     if isinstance(vision_tier, dict) and str(vision_tier.get("device", "")).strip().casefold() == "cpu":
         # A configured CPU route is a primary placement choice. The scheduler

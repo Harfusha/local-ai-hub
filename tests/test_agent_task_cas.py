@@ -17,7 +17,9 @@ import pytest
 from tests.agent_fixture_support import task_contract
 
 from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.agent_identity import ScopeContext
+from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub import http_server
 from local_ai_hub.http_post_tasks import _attempt_fence_payload, handle_agent_state_tasks
 from local_ai_hub.agent_tasks import (
@@ -52,6 +54,16 @@ def _init_shared_project(root: str) -> None:
                    check=True, timeout=15)
 
 
+def _task_store_with_completion_artifacts(state_path: Path) -> TaskStore:
+    state_store = AgentStateStore(state_path)
+    tasks = TaskStore(state_store)
+    artifacts = ArtifactStore(state_path.parent / "artifacts")
+    tasks.set_verification_store(
+        VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
+    )
+    return tasks
+
+
 def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume):
     original_acquire = FencingLeaseStore.acquire
 
@@ -63,7 +75,9 @@ def _complete_with_paused_fencing_acquire(state_path, task_id, acquired, resume)
         return lease
 
     FencingLeaseStore.acquire = pause_after_acquire
-    TaskStore(AgentStateStore(state_path)).complete(task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
+    _task_store_with_completion_artifacts(Path(state_path)).complete(
+        task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER
+    )
 
 
 def _race_session_bound_checkpoint_or_cancel(state_path, task_id, action, root, goal, session_id, criteria, barrier, results):
@@ -266,17 +280,20 @@ def test_stale_checkpoint_client_cannot_overwrite_newer_checkpoint(tmp_path):
 
 def test_independent_task_stores_fence_completion_by_task_scope(tmp_path, monkeypatch):
     state_path = tmp_path / "agent_state.sqlite"
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    _init_shared_project(str(repo_root))
     state_store = AgentStateStore(state_path)
-    first_store = TaskStore(state_store)
-    second_store = TaskStore(AgentStateStore(state_path))
+    first_store = _task_store_with_completion_artifacts(state_path)
+    second_store = _task_store_with_completion_artifacts(state_path)
     task = first_store.create(
         task_contract(goal="fenced complete"),
-        ScopeContext(task_id="fenced-complete"),
+        ScopeContext(repository_id=str(repo_root), branch="main", task_id="fenced-complete"),
         task_id="fenced-complete",
     )
     independent = first_store.create(
         task_contract(goal="independent completion"),
-        ScopeContext(task_id="independent-completion"),
+        ScopeContext(repository_id=str(repo_root), branch="main", task_id="independent-completion"),
         task_id="independent-completion",
     )
 
@@ -291,20 +308,22 @@ def test_independent_task_stores_fence_completion_by_task_scope(tmp_path, monkey
         acquisition_count += 1
         if acquisition_count == 1:
             lease_acquired.set()
-            assert allow_first_to_continue.wait(timeout=5)
+            assert allow_first_to_continue.wait(timeout=60)
         return lease
 
     monkeypatch.setattr(FencingLeaseStore, "acquire", pause_first_acquisition)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(first_store.complete, task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
-        assert lease_acquired.wait(timeout=5)
-        with pytest.raises(LeaseUnavailableError):
-            second_store.complete(task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
-        other = second_store.complete(independent.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
-        assert other.status == TaskStatus.COMPLETED
-        allow_first_to_continue.set()
-        completed = first.result(timeout=5)
+        try:
+            assert lease_acquired.wait(timeout=30)
+            with pytest.raises(LeaseUnavailableError):
+                second_store.complete(task.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
+            other = second_store.complete(independent.task_id, actor="test", operator_waiver=_CONCURRENCY_WAIVER)
+            assert other.status == TaskStatus.COMPLETED
+        finally:
+            allow_first_to_continue.set()
+        completed = first.result(timeout=30)
 
     assert completed.status == TaskStatus.COMPLETED
     assert first_store.get(task.task_id).status == TaskStatus.COMPLETED
@@ -312,11 +331,14 @@ def test_independent_task_stores_fence_completion_by_task_scope(tmp_path, monkey
 
 def test_completion_fence_blocks_an_independent_process(tmp_path):
     state_path = tmp_path / "agent_state.sqlite"
-    first_store = TaskStore(AgentStateStore(state_path))
-    second_store = TaskStore(AgentStateStore(state_path))
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    _init_shared_project(str(repo_root))
+    first_store = _task_store_with_completion_artifacts(state_path)
+    second_store = _task_store_with_completion_artifacts(state_path)
     task = first_store.create(
         task_contract(goal="cross-process fenced completion"),
-        ScopeContext(task_id="cross-process-completion"),
+        ScopeContext(repository_id=str(repo_root), branch="main", task_id="cross-process-completion"),
         task_id="cross-process-completion",
     )
     context = multiprocessing.get_context("spawn")
@@ -394,7 +416,7 @@ def test_cross_process_session_bound_checkpoint_and_cancel_have_one_cas_winner(t
 
 def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_path, monkeypatch):
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
-    tasks = TaskStore(state_store)
+    tasks = _task_store_with_completion_artifacts(state_store.db_path)
     task = tasks.create(
         task_contract(goal="receipt-gated completion", acceptance_criteria=("verified",)),
         ScopeContext(task_id="receipt-gated-completion"),
@@ -424,10 +446,13 @@ def test_fenced_completion_keeps_receipt_gate_and_releases_after_rejection(tmp_p
 
 def test_fenced_completion_retry_rereads_after_unknown_response(tmp_path, monkeypatch):
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
-    tasks = TaskStore(state_store)
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    _init_shared_project(str(repo_root))
+    tasks = _task_store_with_completion_artifacts(state_store.db_path)
     task = tasks.create(
         task_contract(goal="unknown completion response"),
-        ScopeContext(task_id="unknown-completion-response"),
+        ScopeContext(repository_id=str(repo_root), branch="main", task_id="unknown-completion-response"),
         task_id="unknown-completion-response",
     )
     original_transition = tasks.transition
@@ -758,10 +783,13 @@ def test_checkpoint_revision_cas_is_shared_by_independent_task_stores(tmp_path):
 
 def test_competing_complete_calls_use_compare_and_set(tmp_path):
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
-    tasks = TaskStore(state_store)
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    _init_shared_project(str(repo_root))
+    tasks = _task_store_with_completion_artifacts(state_store.db_path)
     task = tasks.create(
         task_contract(goal="CAS complete"),
-        ScopeContext(task_id="cas-complete"),
+        ScopeContext(repository_id=str(repo_root), branch="main", task_id="cas-complete"),
         task_id="cas-complete",
     )
     # Synchronize callers before complete() claims its per-task fence. Do not

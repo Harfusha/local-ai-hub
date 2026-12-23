@@ -12,12 +12,11 @@ def test_generated_guidance_has_actionable_local_workflow():
         "features": {"local_semantic_analysis": True},
     })
     text = _semantic_handoff_contract(features)
-    assert "Qualified semantic assistance is optional" in text
-    assert "Skip when exact evidence already satisfies the requested output" in text
-    assert "Semantic output is advisory and never replaces deterministic facts" in text
+    assert "Local text actions are optional and advisory" in text
+    assert "smallest sufficient deterministic/indexed evidence" in text
     assert "unavailable" in text
     assert 'local_ai_task(action="compress", text="...")' in text
-    assert "Call an exposed `local_ai_task` action only when its specific output is needed" in text
+    assert "call an exposed `local_ai_task` action when its output is useful" in text
     assert "Actions unavailable under this profile are omitted" in text
     assert "Required semantic second pass" not in text
 
@@ -32,8 +31,8 @@ def test_install_and_update_prompts_link_local_workflow():
     from work_qualification_support import qualified_work_config
 
     guidance = generate_skill_references(qualified_work_config())["workflows.md"]
-    assert "Only when the user explicitly requests closed delegation" in guidance
-    assert "the primary agent checks the diff, actual test results and integration" in guidance
+    assert "when bounded execution is useful and enabled" in guidance
+    assert "Review the actual changed files and command results before integration" in guidance
 
 
 def test_prompts_link_advisory_capability_and_fallback_guidance():
@@ -60,7 +59,7 @@ def test_test_suggestion_hint_needs_actual_relevant_evidence_and_enabled_backend
     assert targeted_semantic_handoff("local_ai_repo", "affected_tests", {"success": False, "test_files": ["x"]}, True) is None
 
 
-def test_test_impact_mcp_response_offers_targeted_handoff_by_default(monkeypatch, tmp_path):
+def test_test_impact_mcp_response_offers_handoff_only_when_requested(monkeypatch, tmp_path):
     from types import SimpleNamespace
     from local_ai_hub import mcp_server
     monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(tasks=True, status=True, has_any_model=lambda: True))
@@ -75,8 +74,10 @@ def test_test_impact_mcp_response_offers_targeted_handoff_by_default(monkeypatch
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
 
     @mcp_server._instrumented_tool()
-    def local_ai_repo(action):
+    def local_ai_repo(action, extra_fields=None):
         return {"success": True, "test_files": ["tests/test_example.py"]}
 
     result = local_ai_repo("affected_tests")
+    assert "local_handoff" not in result
+    result = local_ai_repo("affected_tests", extra_fields=["routing"])
     assert result["local_handoff"]["actions"] == ["delegate"]

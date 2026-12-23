@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-from .app import (
-    Any as Any,
-    CompletionGateError as CompletionGateError,
-    Mapping as Mapping,
-)
+
 
 
 LocalAIApp = None
@@ -250,3 +246,10 @@ class AppLayaObservationMixin:
         config = getattr(self, "config", {})
         laya_cfg = config.get("laya", {}) if isinstance(config, Mapping) else {}
         return not (isinstance(laya_cfg, Mapping) and laya_cfg.get("enabled", True) is False)
+
+# Import shared app globals after defining the mixin so either module can be imported first.
+from .app import (
+    Any as Any,
+    CompletionGateError as CompletionGateError,
+    Mapping as Mapping,
+)

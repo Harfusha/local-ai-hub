@@ -52,6 +52,7 @@ def _install_event_route_app(monkeypatch, agent_state, extra_config=None):
     agent_tasks = {
         task_id: SimpleNamespace(
             task_id=task_id,
+            contract=SimpleNamespace(slo_profile={"verified_execution": {}}),
             context=SimpleNamespace(
                 repository_id=_EVENT_TEST_ROOT,
                 session_id=_EVENT_TEST_SESSION_ID,
@@ -169,7 +170,14 @@ def test_telemetry_report_caps_high_cardinality_groups(tmp_path):
             store.record(event_type="http", error_type=f"error-{index}", success=False)
             store.record_stage(stage="cache_decision", error_type=f"decision-{index}", success=True)
             store.record(event_type="tool_accounting", input_savings_source=f"source-{index}", gross_input_tokens_avoided=1)
-        store.flush(2.0)
+        older_use = time.time() - 60
+        latest_use = time.time() - 3
+        store.record(event_type="inference", model="latest-use", created_at=older_use, success=True)
+        store.record(event_type="inference", model="latest-use", created_at=latest_use, success=True)
+        store.record_snapshot("runtime", {"queued": 3, "inflight": 1, "private": "hidden"})
+        store.record_snapshot("laya_decision", {"queued": 99, "inflight": 99})
+        flush_status = store.flush_status(2.0)
+        assert flush_status["durable"] is True, flush_status
         report = store.report(days=1)
         assert len(report["by_agent"]) <= 100
         assert len(report["by_model"]) <= 100
@@ -181,6 +189,12 @@ def test_telemetry_report_caps_high_cardinality_groups(tmp_path):
         assert [(-row["calls"], row["model"]) for row in report["by_model"]] == sorted(
             (-row["calls"], row["model"]) for row in report["by_model"]
         )
+        latest_model = next(row for row in report["by_model"] if row["model"] == "latest-use")
+        assert latest_model["last_used_at"] == latest_use
+        assert len(report["runtime_work_snapshots"]) == 1
+        assert report["runtime_work_snapshots"][0]["queued"] == 3
+        assert report["runtime_work_snapshots"][0]["inflight"] == 1
+        assert set(report["runtime_work_snapshots"][0]) == {"created_at", "queued", "inflight"}
         assert [row["layer"] for row in report["cache_layers"]][1:] == sorted(row["layer"] for row in report["cache_layers"][1:])
         assert list(report["cache_decisions"]) == sorted(report["cache_decisions"])
         summary = store.summary(days=1)
@@ -193,6 +207,13 @@ def test_telemetry_report_caps_high_cardinality_groups(tmp_path):
         assert outcome_keys[1:] == sorted(outcome_keys[1:])
         source_keys = list(summary["token_savings_breakdown"])
         assert source_keys == sorted(source_keys)
+        realtime = store.realtime_summary(scope="window")
+        assert "runtime_snapshots" not in realtime
+        runtime_work = realtime["runtime_work_snapshots"]
+        assert len(runtime_work) == 1
+        assert runtime_work[0]["queued"] == 3
+        assert runtime_work[0]["inflight"] == 1
+        assert set(runtime_work[0]) == {"created_at", "queued", "inflight"}
     finally:
         store.close()
 

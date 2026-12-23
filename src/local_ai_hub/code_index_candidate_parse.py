@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from .json_utils import dumps as json_dumps
+from .code_index_parse_blobs import encode_parse_blob
 
 
 def parse_index_candidate(
@@ -25,11 +26,11 @@ def parse_index_candidate(
             content_hash,
             analyzer_version,
             language,
-            json_dumps(
+            encode_parse_blob(json_dumps(
                 {"symbols": symbols, "refs": refs, "edges": edges, "parse_outcome": diagnostic},
                 ensure_ascii=False,
                 separators=(",", ":"),
-            ),
+            )),
             now,
         )
     else:

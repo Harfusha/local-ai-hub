@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from local_ai_hub.http_api_get import _model_list_response
+from local_ai_hub.http_admin import HTTPAdminMixin
+from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+
+def test_model_list_defers_execution_identity_and_keeps_model_ids() -> None:
+    runtime = SimpleNamespace(
+        installed_models=lambda: ["model-a", "model-b"],
+        model_digest=Mock(side_effect=AssertionError("execution identity is detail-only")),
+    )
+
+    assert _model_list_response(runtime) == {
+        "object": "list",
+        "data": [
+            {"id": "model-a", "object": "model", "owned_by": "ollama", "installed": True,
+             "loaded": None, "size_bytes": None, "size_bytes_scope": "on_disk",
+             "context_length": None, "backend": None},
+            {"id": "model-b", "object": "model", "owned_by": "ollama", "installed": True,
+             "loaded": None, "size_bytes": None, "size_bytes_scope": "on_disk",
+             "context_length": None, "backend": None},
+        ],
+    }
+    runtime.model_digest.assert_not_called()
+
+
+def test_loaded_model_http_projection_preserves_unknown_placement() -> None:
+    runtime = SimpleNamespace(loaded_model_inventory=lambda **_kwargs: {
+        "backend_available": True,
+        "complete": True,
+        "models": [{
+            "name": "moe-model", "backend": "llama.cpp-cuda", "status": "loaded",
+            "placement_observed": False, "size_bytes": None, "vram_bytes": None,
+            "cpu_bytes": None, "gpu_fraction": None, "cpu_offload_fraction": None,
+            "context_length": None,
+        }],
+    })
+
+    result = HTTPAdminMixin._resident_model_snapshot(runtime)
+
+    assert result["loaded_model_details"] == [{
+        "name": "moe-model", "backend": "llama.cpp-cuda", "placement_observed": False,
+        "placement_source": "unknown",
+        "size_bytes": None, "vram_bytes": None, "cpu_bytes": None,
+        "gpu_fraction": None, "cpu_offload_fraction": None, "context_length": None,
+        "parameter_size": None, "quantization": None,
+        "runner_memory_status": "unavailable", "runner_memory_effective_state": "unknown",
+        "runner_memory_effective": None,
+        "runner_resize_capabilities": None,
+    }]
+
+
+def test_loaded_model_http_projection_preserves_runner_measured_hybrid_placement() -> None:
+    runtime = SimpleNamespace(loaded_model_inventory=lambda **_kwargs: {
+        "backend_available": True,
+        "complete": True,
+        "models": [{
+            "name": "moe-model", "backend": "llama.cpp-cuda", "status": "loaded",
+            "placement_observed": True, "placement_source": "runner_memory_effective",
+            "size_bytes": 33 * 1024**3, "vram_bytes": 9 * 1024**3,
+            "cpu_bytes": 24 * 1024**3, "context_length": 8192,
+            "gpu_fraction": 9 / 33, "cpu_offload_fraction": 24 / 33,
+            "runner_memory_status": "measured", "runner_memory_effective_state": "observed",
+            "runner_memory_effective": {
+                "context_length": 8192,
+                "devices": [
+                    {"kind": "device", "name": "CUDA0", "total_bytes": 16 * 1024**3,
+                     "free_bytes": 3 * 1024**3, "model_bytes": 9 * 1024**3,
+                     "context_bytes": 1024**2, "compute_bytes": 512 * 1024**2},
+                    {"kind": "host", "name": "CPU", "total_bytes": None,
+                     "free_bytes": None, "model_bytes": 24 * 1024**3,
+                     "context_bytes": 1024**2, "compute_bytes": 512 * 1024**2},
+                ],
+            },
+        }],
+    })
+
+    result = HTTPAdminMixin._resident_model_snapshot(runtime)
+
+    assert result["loaded_model_details"] == [{
+        "name": "moe-model", "backend": "llama.cpp-cuda", "placement_observed": True,
+        "placement_source": "runner_memory_effective",
+        "size_bytes": 33 * 1024**3, "vram_bytes": 9 * 1024**3,
+        "cpu_bytes": 24 * 1024**3, "gpu_fraction": 9 / 33,
+        "cpu_offload_fraction": 24 / 33, "context_length": 8192,
+        "parameter_size": None, "quantization": None,
+        "runner_memory_status": "measured", "runner_memory_effective_state": "observed",
+        "runner_memory_effective": {
+            "context_length": 8192,
+            "devices": [
+                {"kind": "device", "name": "CUDA0", "total_bytes": 16 * 1024**3,
+                 "free_bytes": 3 * 1024**3, "model_bytes": 9 * 1024**3,
+                 "context_bytes": 1024**2, "compute_bytes": 512 * 1024**2},
+                {"kind": "host", "name": "CPU", "total_bytes": None,
+                 "free_bytes": None, "model_bytes": 24 * 1024**3,
+                 "context_bytes": 1024**2, "compute_bytes": 512 * 1024**2},
+            ],
+        },
+        "runner_resize_capabilities": None,
+    }]
+
+
+def test_loaded_model_http_projection_hides_inconsistent_runner_memory() -> None:
+    runtime = SimpleNamespace(loaded_model_inventory=lambda **_kwargs: {
+        "backend_available": True,
+        "complete": True,
+        "models": [{
+            "name": "moe-model", "backend": "llama.cpp-cuda", "status": "loaded",
+            "placement_observed": False, "runner_memory_status": "unmeasured",
+            "runner_memory_effective_state": "observed",
+            "runner_memory_effective": {"context_length": 8192, "devices": []},
+        }],
+    })
+
+    result = HTTPAdminMixin._resident_model_snapshot(runtime)
+
+    row = result["loaded_model_details"][0]
+    assert row["runner_memory_status"] == "unmeasured"
+    assert row["runner_memory_effective_state"] == "invalid"
+    assert row["runner_memory_effective"] is None
+
+
+def test_loaded_model_http_projection_preserves_known_runner_resize_limits() -> None:
+    runtime = SimpleNamespace(loaded_model_inventory=lambda **_kwargs: {
+        "backend_available": True,
+        "complete": True,
+        "models": [{
+            "name": "moe-model", "backend": "llama.cpp-cuda", "status": "loaded",
+            "runner_resize_capabilities": {
+                "in_place_context_resize": False,
+                "in_place_moe_placement_resize": False,
+            },
+        }],
+    })
+
+    result = HTTPAdminMixin._resident_model_snapshot(runtime)
+
+    assert result["loaded_model_details"][0]["runner_resize_capabilities"] == {
+        "in_place_context_resize": False,
+        "in_place_moe_placement_resize": False,
+    }
+
+
+def test_loaded_model_http_projection_rejects_unknown_placement_source() -> None:
+    runtime = SimpleNamespace(loaded_model_inventory=lambda **_kwargs: {
+        "backend_available": True,
+        "complete": True,
+        "models": [{
+            "name": "moe-model", "backend": "llama.cpp-cuda", "status": "loaded",
+            "placement_observed": True, "placement_source": ["unexpected"],
+        }],
+    })
+
+    result = HTTPAdminMixin._resident_model_snapshot(runtime)
+
+    assert result["loaded_model_details"][0]["placement_observed"] is True
+    assert result["loaded_model_details"][0]["placement_source"] == "unknown"
+
+
+def test_model_list_projects_only_known_inventory_metadata() -> None:
+    runtime = SimpleNamespace(
+        model_listing_details=lambda: [
+            {"name": "installed", "installed": True, "backend": "ollama",
+             "size_bytes": 4096, "context_length": 8192},
+            {"name": "remote", "installed": None, "backend": "llama.cpp",
+             "size_bytes": None, "context_length": None},
+        ],
+    )
+
+    rows = _model_list_response(runtime)["data"]
+    assert rows == [
+        {"id": "installed", "object": "model", "owned_by": "ollama", "installed": True,
+         "loaded": None, "size_bytes": 4096, "size_bytes_scope": "on_disk",
+         "context_length": 8192, "backend": "ollama"},
+        {"id": "remote", "object": "model", "owned_by": "ollama", "installed": None,
+         "loaded": None, "size_bytes": None, "size_bytes_scope": "on_disk",
+         "context_length": None, "backend": "llama.cpp"},
+    ]
+
+
+def test_ollama_listing_metadata_comes_from_same_tags_inventory() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {"_execution_manifest": {}}
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.request = Mock(return_value={"models": [
+        {"name": "known", "size": 4096, "details": {"context_length": 8192}},
+        {"name": "unknown", "size": 0},
+    ]})
+
+    assert runtime.model_listing_details() == [
+        {"name": "known", "installed": True, "backend": "ollama",
+         "size_bytes": 4096, "context_length": 8192, "digest": None},
+        {"name": "unknown", "installed": True, "backend": "ollama",
+         "size_bytes": None, "context_length": None, "digest": None},
+    ]
+    runtime.request.assert_called_once_with("/api/tags", timeout=1.0)
+
+
+def test_model_list_uses_only_listing_safe_optional_digest() -> None:
+    runtime = SimpleNamespace(
+        installed_models=lambda: ["model-a"],
+        model_listing_digest=lambda _model: "a" * 64,
+        model_digest=Mock(side_effect=AssertionError("do not probe execution identity")),
+    )
+
+    assert _model_list_response(runtime)["data"][0]["digest"] == "a" * 64
+    runtime.model_digest.assert_not_called()
+
+
+def test_installed_policy_uses_digest_from_cached_tags_inventory_only() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {"_execution_manifest": {}}
+    runtime._meta_cache = {
+        "installed": ["listed-model"],
+        "model_listing_snapshot": {
+            "complete": True,
+            "names": ["listed-model"],
+            "models": [{"name": "listed-model", "digest": "d" * 64}],
+        },
+    }
+    runtime._meta_cache_at = {"installed": time.monotonic()}
+    runtime.model_digest = Mock(side_effect=AssertionError("must not inspect a serving model"))
+
+    assert runtime.model_listing_digest("LISTED-MODEL") == "d" * 64
+    runtime.model_digest.assert_not_called()
+
+
+def test_installed_model_inventory_caches_all_listing_digests_in_one_tags_request() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {"_execution_manifest": {}}
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.request = Mock(return_value={"models": [
+        {"name": "first", "digest": "sha256:" + "a" * 64},
+        {"name": "second", "digest": "b" * 64},
+        {"name": "bad", "digest": "short"},
+    ]})
+
+    assert runtime.installed_models() == ["first", "second", "bad"]
+    assert runtime.model_listing_digest("first") == "a" * 64
+    assert runtime.model_listing_digest("second") == "b" * 64
+    assert runtime.model_listing_digest("bad") is None
+    runtime.request.assert_called_once_with("/api/tags", timeout=1.0)
+
+
+def test_llama_cpp_fallback_does_not_reuse_stale_ollama_listing_digest() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {"_execution_manifest": {}}
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.request = Mock(return_value={"error": "Ollama unavailable"})
+    runtime.llama_cpp = SimpleNamespace(
+        is_online=Mock(return_value=True),
+        available_models=Mock(return_value=["shared-name"]),
+    )
+
+    assert runtime.installed_models() == ["shared-name"]
+    assert runtime.model_listing_digest("shared-name") is None
+    assert runtime.model_listing_details() == [
+        {"name": "shared-name", "installed": None, "backend": "llama.cpp",
+         "size_bytes": None, "context_length": None},
+    ]
+
+
+def test_source_mode_keeps_the_existing_cached_digest_path_for_model_listing() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {}
+    runtime.model_digest = Mock(return_value="c" * 64)
+
+    assert runtime.model_listing_digest("listed-model") == "c" * 64
+    runtime.model_digest.assert_called_once_with("listed-model")
+
+
+def test_model_listing_inventory_distinguishes_empty_from_unavailable() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.request = lambda *_args, **_kwargs: {"models": []}
+    runtime._online_llama_cpp_models = lambda: None
+
+    empty = runtime.model_listing_inventory()
+
+    assert empty == {"complete": True, "models": []}
+
+    runtime._meta_cache.clear()
+    runtime._meta_cache_at.clear()
+    runtime.request = lambda *_args, **_kwargs: {"error": "synthetic offline"}
+    unavailable = runtime.model_listing_inventory()
+
+    assert unavailable == {"complete": False, "models": []}
+
+
+def test_model_listing_inventory_keeps_digest_in_the_source_snapshot() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.request = lambda *_args, **_kwargs: {
+        "models": [{
+            "name": "snapshot-model:latest",
+            "digest": "sha256:" + "a" * 64,
+            "size": 4096,
+            "context_length": 8192,
+        }],
+    }
+    runtime._online_llama_cpp_models = lambda: None
+
+    inventory = runtime.model_listing_inventory()
+
+    assert inventory == {
+        "complete": True,
+        "models": [{
+            "name": "snapshot-model:latest",
+            "installed": True,
+            "backend": "ollama",
+            "size_bytes": 4096,
+            "context_length": 8192,
+            "digest": "a" * 64,
+        }],
+    }
+
+
+def test_model_listing_inventory_uses_one_snapshot_when_legacy_caches_diverge() -> None:
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = {"_execution_manifest": {}}
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.request = lambda *_args, **_kwargs: {
+        "models": [{"name": "snapshot-model", "digest": "a" * 64, "size": 4096}],
+    }
+    runtime._online_llama_cpp_models = lambda: None
+
+    assert runtime.model_listing_inventory() == {
+        "complete": True,
+        "models": [{
+            "name": "snapshot-model", "installed": True, "backend": "ollama",
+            "size_bytes": 4096, "context_length": None, "digest": "a" * 64,
+        }],
+    }
+    runtime._meta_cache["installed"] = ["snapshot-model"]
+    runtime._meta_cache["model_listing_details"] = {
+        "snapshot-model": {"size_bytes": 9999, "digest": "b" * 64},
+    }
+    runtime._meta_cache["model_listing_digests"] = {"snapshot-model": "b" * 64}
+
+    inventory = runtime.model_listing_inventory()
+
+    assert inventory["models"][0]["size_bytes"] == 4096
+    assert inventory["models"][0]["digest"] == "a" * 64
+    assert runtime.model_listing_digest("snapshot-model") == "a" * 64
+
+
+def test_tiered_model_listing_reads_optional_digest_from_inventory_tier() -> None:
+    runtime = TieredOllamaRuntime.__new__(TieredOllamaRuntime)
+    runtime.policy = SimpleNamespace(tier_for=lambda _model: "fast")
+    reader = Mock(return_value="b" * 64)
+    runtime.fast = SimpleNamespace(model_listing_digest=reader)
+    runtime.smart = SimpleNamespace(model_listing_digest=Mock(side_effect=AssertionError()))
+
+    assert runtime.model_listing_digest("listed-model") == "b" * 64
+    reader.assert_called_once_with("listed-model")
+    runtime.smart.model_listing_digest.assert_not_called()

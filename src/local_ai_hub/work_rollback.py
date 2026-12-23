@@ -21,6 +21,7 @@ from .work_contracts import (
     _safe_work_target,
     _write_windows_rollback_file,
 )
+from .command_patch_paths import _patch_relative_parts
 from .work_fencing import (
     FencingLease,
     LeaseLostError,
@@ -368,7 +369,9 @@ class WorkRollbackMixin:
                     raise PermissionError("unsupported git metadata in bounded patch")
         paths, creates, deletes = _patch_changes(patch)
         if not paths or len(paths)>self.max_patch_files: raise ValueError("patch changes no files or exceeds file limit")
-        if allowed_paths is not None and any(path.replace("\\", "/") not in allowed_paths for path in paths):
+        for path in paths:
+            _patch_relative_parts(path.replace("\\", "/"))
+        if allowed_paths and any(path.replace("\\", "/") not in allowed_paths for path in paths):
             raise PermissionError("patch exceeds bounded work scope")
         scope_paths = normalize_paths(paths, root=root)
         coordination_id = self._coordination_id(root)

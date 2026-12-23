@@ -200,6 +200,27 @@ def resolve_runtime_trained_model(
     if revision and not _pinned_revision(revision):
         raise ValueError("trained model revision must be a pinned Hugging Face commit")
     if revision and expected_sha256:
+        if allow_download is True and repo_id in {
+            "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
+            "Harfusha/local-ai-hub-bge-reranker-v2-m3-code",
+        }:
+            # CUDA workers receive a local directory. A cached weights file
+            # alone does not guarantee that the tokenizer and modules exist.
+            required = ["config.json", "modules.json", "tokenizer.json", "tokenizer_config.json"]
+            if repo_id == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
+                required.append("1_Pooling/config.json")
+            for online in (False, True):
+                try:
+                    snapshot = download_trained_model(
+                        repo_id, revision, expected_sha256, allow_download=online,
+                    )
+                    for filename in required:
+                        if not (snapshot / filename).is_file():
+                            raise FileNotFoundError(f"missing trained model file: {filename}")
+                    return snapshot
+                except FileNotFoundError:
+                    if online:
+                        raise
         return download_trained_model(repo_id, revision, expected_sha256, allow_download=allow_download)
     from huggingface_hub import snapshot_download
 
@@ -215,7 +236,7 @@ def resolve_runtime_trained_model(
 
 
 def laya_downloads_allowed(models_cfg: Mapping[str, object]) -> bool:
-    return models_cfg.get("allow_laya_downloads", models_cfg.get("allow_hf_downloads")) is True
+    return models_cfg.get("allow_laya_downloads") is True
 
 
 def resolve_laya_checkpoint(
@@ -232,7 +253,11 @@ def resolve_laya_checkpoint(
         hashes = cast(dict[str, str], runtime_cfg.get("expected_sha256", {}))
         if not hashes:
             hashes = _observe_local_laya_hashes(path)
-        return str(path), cast(str, runtime_cfg.get("revision") or path.name), hashes
+        return (
+            str(path),
+            cast(str, runtime_cfg.get("revision") or path.name),
+            hashes,
+        )
 
     repo_id = cast(str, runtime_cfg["hf_repo_id"])
     hf_revision = cast(str, runtime_cfg.get("hf_revision", ""))

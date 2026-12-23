@@ -206,8 +206,11 @@ def test_installer_can_finish_after_observation_timeout_without_replaying(tmp_pa
         tools.mkdir(parents=True)
         (tools / "update_install.py").write_text(
             "from pathlib import Path\nimport sys, time\n"
-            "time.sleep(0.3)\n"
             "report = Path(sys.argv[-1])\n"
+            "deadline = time.monotonic() + 30\n"
+            "while not (report.parent / 'release').exists():\n"
+            "    if time.monotonic() > deadline: raise TimeoutError('fixture release')\n"
+            "    time.sleep(0.01)\n"
             "temporary = report.with_suffix('.tmp')\n"
             "temporary.write_text('{\"success\": true}', encoding='utf-8')\n"
             "temporary.replace(report)\n",
@@ -227,12 +230,13 @@ def test_installer_can_finish_after_observation_timeout_without_replaying(tmp_pa
 
     monkeypatch.setattr(auto_update.subprocess, "Popen", spawn)
     result = auto_update.apply_update(release, "6.1.1", target)
+    installer, = installers
+    (Path(installer.args[-1]).parent / "release").touch()
     assert result["success"] is False and result["outcome_unknown"] is True
     assert result["retryable"] is False
     stage = Path(result["attempt_directory"])
     assert (stage / release.wheel_name).read_bytes() == wheel
     report = stage / "result.json"
-    installer, = installers
     assert installer.wait(timeout=15) == 0
     assert json.loads(report.read_text(encoding="utf-8")) == {"success": True}
     with pytest.raises(ValueError, match="previous update attempt"):

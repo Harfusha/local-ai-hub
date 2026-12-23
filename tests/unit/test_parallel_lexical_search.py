@@ -91,7 +91,7 @@ def test_search_reads_candidate_files_concurrently_and_keeps_results(
             ),
         )
         if fallback:
-            monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args: (None, False))
+            monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args, **_kwargs: (None, False))
             monkeypatch.setattr(
                 tools, "iter_files", lambda _root, max_files: [tmp_path / name for name in names]
             )

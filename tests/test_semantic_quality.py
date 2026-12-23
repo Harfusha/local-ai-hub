@@ -1,5 +1,4 @@
 from local_ai_hub.semantic_quality import assess_semantic_result
-from local_ai_hub.services import LocalAIServices
 
 
 def test_unrelated_paths_are_rejected_as_advisory_only():
@@ -140,14 +139,7 @@ def test_pathless_analysis_is_usable():
     assert result["advisory_only"] is True
 
 
-def test_service_quality_gate_keeps_unrelated_model_result_visible_as_advisory():
-    result = LocalAIServices._apply_semantic_quality(
-        {"success": True, "text": "Fix src/Calculator.java"},
-        task="diagnose src/auth.py",
-        evidence_paths=["src/auth.py"],
-    )
-    assert result["success"] is True
-    assert result["advisory_only"] is True
+def test_explicit_semantic_assessment_reports_unrelated_output():
+    result = assess_semantic_result("diagnose src/auth.py", ["src/auth.py"], "Fix src/Calculator.java")
+    assert result["usable"] is False
     assert result["bypass_reason"] == "unrelated_output"
-    assert result["semantic_quality"]["usable"] is False
-    assert "quality_warning" in result

@@ -1,6 +1,55 @@
 use super::*;
 
 #[test]
+fn endpoint_overview_distinguishes_loading_error_unknown_and_missing_counts() {
+    assert_eq!(
+        endpoint_counts_status(None),
+        "Endpoint counts are loading."
+    );
+    assert_eq!(
+        endpoint_counts_status(Some(&json!({"overview_endpoint_stats":{"success":false}}))),
+        "Endpoint counts could not be loaded."
+    );
+    assert_eq!(
+        endpoint_counts_status(Some(&json!({"overview_endpoint_stats":{"available":false}}))),
+        "Endpoint counts are unavailable."
+    );
+    assert_eq!(
+        endpoint_counts_status(Some(&json!({"overview_endpoint_stats":{"success":true,"outcome_unknown":true}}))),
+        "Endpoint counts are unavailable."
+    );
+    assert_eq!(
+        endpoint_counts_status(Some(&json!({}))),
+        "Endpoint summary was not included in this snapshot."
+    );
+    assert_eq!(
+        endpoint_counts_status(Some(&json!({"overview_endpoint_stats":{"success":true}}))),
+        "Endpoint counts were not reported."
+    );
+    for (english, czech) in [
+        ("Endpoint counts are loading.", "Počty endpointů se načítají."),
+        (
+            "Endpoint summary was not included in this snapshot.",
+            "Souhrn endpointů není součástí tohoto přehledu.",
+        ),
+        (
+            "Endpoint counts could not be loaded.",
+            "Počty endpointů se nepodařilo načíst.",
+        ),
+        (
+            "Endpoint counts were not reported.",
+            "Počty endpointů nebyly nahlášeny.",
+        ),
+        (
+            "Historical route counts do not verify current endpoint availability.",
+            "Historické počty volání neověřují aktuální dostupnost endpointů.",
+        ),
+    ] {
+        assert_eq!(translations::text(settings::Locale::Czech, english), czech);
+    }
+}
+
+#[test]
 fn overview_warming_refresh_guard_survives_a_missing_snapshot() {
     let (attempted, refresh_due) = overview_warming_refresh_state(Some(true), false);
     assert!(!attempted);
@@ -81,7 +130,7 @@ fn overview_back_restore_matches_only_original_request_link() {
 fn overview_endpoint_links_open_exact_groups_and_clear_stale_filters() {
     let stats = json!({
         "window":"stored_since_reset", "total_items":4, "unused_count":1,
-        "slow_count":2, "failing_count":1,
+        "slow_count":2, "failing_count":1, "unknown_outcomes":7,
         "items":[
             {"type":"endpoint","name":"unused","calls":0,"issues":[]},
             {"type":"endpoint","name":"fast","calls":300,"p95_ms":10,"fail_calls":1,"issues":[]},
@@ -121,6 +170,7 @@ fn overview_endpoint_links_open_exact_groups_and_clear_stale_filters() {
             )
         };
         let tree = frame(vec![]).platform_output.accesskit_update.unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| node.label().or_else(|| node.value()) == Some("Requests with an unknown outcome: 7")));
         let b = tree.nodes.iter().find(|(_, n)| n.label() == Some(label))
             .and_then(|(_, n)| n.bounds()).unwrap_or_else(|| panic!("Missing {label}"));
         let pos = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
@@ -129,7 +179,7 @@ fn overview_endpoint_links_open_exact_groups_and_clear_stale_filters() {
                 pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
             }]);
         }
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.filter = "old".into();
         app.endpoint_type = "mcp".into();
         app.select_endpoint_group(action.unwrap());
@@ -1440,7 +1490,27 @@ fn recent_requests_without_roots_align_the_row_at_535pt_and_keep_missing_root_in
     };
     let identity = nearest("Repository tools");
     let status = nearest("Succeeded · HTTP 200");
-    let age = nearest("Just now");
+    let trace_center = (trace.y0 + trace.y1) / 2.0;
+    let age = output
+        .platform_output
+        .accesskit_update
+        .as_ref()
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| {
+            let label = node.label().or_else(|| node.value())?;
+            (label == "Just now" || label.ends_with(" ago") || label.starts_with("In "))
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .min_by(|left, right| {
+            let center = |rect: egui::accesskit::Rect| (rect.y0 + rect.y1) / 2.0;
+            (center(*left) - trace_center)
+                .abs()
+                .total_cmp(&(center(*right) - trace_center).abs())
+        })
+        .unwrap_or_else(|| panic!("Missing recent request age"));
     let details = bounds("Technical details");
     let identity_center_y = (identity.y0 + identity.y1) / 2.0;
     for (name, rect) in [("status", status), ("age", age), ("trace", trace), ("details", details)] {
@@ -1612,7 +1682,7 @@ fn recent_request_row_keys_follow_request_identity_and_disambiguate_duplicates()
 }
 
 fn app(snapshot: Value) -> Desktop {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = "/nonexistent-home-ui-test-installation".into();
     app.install.python = "/nonexistent-home-ui-test-python".into();
@@ -2498,7 +2568,9 @@ fn global_home_labels_missing_status_without_root_availability() {
     let projects = snapshot["preprocessing"]["projects"]
         .as_array_mut()
         .unwrap();
-    projects[0] = json!({"root":"/projects/gone", "project":"Gone", "status":"missing"});
+    projects[0] = json!({
+        "root":"/projects/gone", "project":"Gone", "status":"running", "root_available":false
+    });
     projects[1] = json!({"root":"/projects/unknown", "project":"Unknown", "status":"future"});
     let mut app = app(snapshot);
     let ctx = context();
@@ -2522,6 +2594,10 @@ fn global_home_localizes_degraded_and_unavailable_project_states() {
         ("Indexing unavailable", "warning")
     );
     assert_eq!(
+        project_status(&json!({"status":"running", "root_available":false}), false),
+        ("Folder unavailable", "warning")
+    );
+    assert_eq!(
         translations::text(crate::settings::Locale::Czech, "Indexing degraded"),
         "Indexování je omezené"
     );
@@ -2529,6 +2605,14 @@ fn global_home_localizes_degraded_and_unavailable_project_states() {
         translations::text(crate::settings::Locale::Czech, "Indexing unavailable"),
         "Indexování není dostupné"
     );
+}
+
+#[test]
+fn unavailable_project_is_not_prioritized_as_active() {
+    let unavailable = json!({"status":"running", "root_available":false, "is_worktree":true});
+    let available = json!({"status":"running", "root_available":true, "is_worktree":true});
+    assert!(project_priority(&unavailable).0);
+    assert!(!project_priority(&available).0);
 }
 
 #[test]
@@ -2835,7 +2919,7 @@ fn recent_request_actions_use_czech_human_labels_and_unknown_fallback() {
 }
 
 #[test]
-fn overview_uses_both_prices_of_selected_profile_and_keeps_channel_signs() {
+fn overview_prices_recorded_and_modeled_tokens_using_the_same_selected_profile() {
     let mut data = observed();
     let obs = &mut data["observability"];
     obs["active_pricing_profile"] = json!("active");
@@ -2844,21 +2928,25 @@ fn overview_uses_both_prices_of_selected_profile_and_keeps_channel_signs() {
         "selected": {"name": "Selected profile", "input": 10.0, "output": 20.0, "cache_read": 30.0}
     });
     obs["estimated_savings_usd"] = json!(999.0);
-    obs["estimated_savings_pricing_mode"] = json!("input_output");
-    obs["estimated_savings_by_pricing_profile"] = json!({
-        "active": {"strict_min_usd": 13.0, "realistic_usd": 19.0},
-        "selected": {"strict_min_usd": -0.5, "realistic_usd": 1.25}
+    obs["cloud_usage_scenario"] = json!({
+        "kind": "discovery_heuristic_v1",
+        "interpretation": "modeled_not_measured",
+        "estimated_tokens": {"agent_output": 500, "cache_read": 2000, "repository_slice": 1200, "net_cloud_delta": 1234},
+        "status": "available",
+        "estimated_cost_delta_usd": {"total": 0.5, "agent_output": 0.1, "cache_read": 0.2, "repository_input": 0.2},
+        "recorded_accounting": {
+            "status": "available",
+            "estimated_tokens": {"input": -300, "output": 65},
+            "estimated_cost_delta_usd": {"total": -0.1, "input": -0.3, "output": 0.2}
+        },
+        "delta_convention": "positive_is_modeled_savings",
+        "assumptions": {"agent_output_tokens_per_event": 250, "repository_slice_tokens_per_event": 600}
     });
     obs["net_cloud_token_delta_est"] = json!(35);
-    obs["realistic_net_cloud_token_delta_est"] = json!(1735);
     obs["gross_input_cloud_tokens_avoided_est"] = json!(20);
     obs["agent_tool_response_tokens_est"] = json!(50);
     obs["gross_output_cloud_tokens_avoided_est"] = json!(80);
     obs["agent_tool_request_tokens_est"] = json!(15);
-    obs["realistic_savings_breakdown"] = json!({
-        "avoided_turns": 2,
-        "dynamic_depth_tokens": 1000
-    });
     let mut app = app(data);
     app.selected_pricing_profile = "selected".into();
     let ctx = context();
@@ -2867,14 +2955,30 @@ fn overview_uses_both_prices_of_selected_profile_and_keeps_channel_signs() {
         let output = frame(&mut app, &ctx, size, vec![], false);
         let labels = labels(&output);
         for expected in [
-            "-$0.5000 / +$1.2500",
-            "+35 / +1735",
-            "Input tokens: -30",
-            "Output tokens: +65",
-            "Realistic net tokens:",
-            "Input tokens: +1170",
-            "Output tokens: +565",
-            "Realistic modeled cache read: +2000 tokens · +$0.0600",
+            "Estimated savings range (USD)",
+            "Recorded net token savings (est.)",
+            "-$0.0017 – +$0.0803",
+            "+35",
+            "Token delta breakdown",
+            "Conservative",
+            "Modeled",
+            "Total",
+            "Conservative total is input/output only; cache is unknown.",
+            "-235",
+            "+3465",
+            "Input",
+            "-300",
+            "+900",
+            "Output",
+            "+65",
+            "+565",
+            "Cache",
+            "Not reported",
+            "+2000",
+            "Scenario assumptions:",
+            "Input tokens per event: 600",
+            "Output tokens per event: 250",
+            "Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings.",
         ] {
             assert!(
                 labels.contains(&expected),
@@ -2886,14 +2990,13 @@ fn overview_uses_both_prices_of_selected_profile_and_keeps_channel_signs() {
 }
 
 #[test]
-fn overview_keeps_tokens_but_hides_prices_when_pricing_data_is_incomplete() {
+fn overview_keeps_token_scenario_when_scenario_cost_is_unavailable() {
     let mut data = observed();
     let obs = &mut data["observability"];
     obs["active_pricing_profile"] = json!("selected");
     obs["pricing_profiles"] = json!({
         "selected": {"name": "Selected profile", "input": null, "output": null, "cache_read": 0.25}
     });
-    obs["estimated_savings_pricing_mode"] = json!("incomplete");
     obs["scope"] = json!("window");
     obs["window_days"] = json!(7);
     obs["metrics_period"] = json!("stale process period");
@@ -2901,46 +3004,45 @@ fn overview_keeps_tokens_but_hides_prices_when_pricing_data_is_incomplete() {
     obs["token_accounting_storage"] = json!("daily_rollups_and_boundary_events");
     obs["accounting_boundary_incomplete"] = json!(true);
     obs["net_cloud_token_delta_est"] = json!(35);
-    obs["realistic_net_cloud_token_delta_est"] = json!(1735);
     obs["estimated_savings_usd"] = Value::Null;
-    obs["estimated_savings_by_pricing_profile"] = json!({
-        "selected": {"strict_min_usd": null, "realistic_usd": null}
+    obs["cloud_usage_scenario"] = json!({
+        "kind": "discovery_heuristic_v1",
+        "interpretation": "modeled_not_measured",
+        "estimated_tokens": {"agent_output": 2_364_928_000_i64, "cache_read": 9_459_712_000_i64, "repository_slice": 5_675_827_200_i64, "net_cloud_delta": 1234},
+        "status": "incomplete",
+        "estimated_cost_delta_usd": {"total": 999.0},
+        "recorded_accounting": { "status": "unavailable", "estimated_cost_delta_usd": {"total": null} },
+        "delta_convention": "positive_is_modeled_savings",
+        "assumptions": {"agent_output_tokens_per_event": 250}
     });
     obs["gross_input_cloud_tokens_avoided_est"] = json!(20);
     obs["agent_tool_response_tokens_est"] = json!(5);
     obs["gross_output_cloud_tokens_avoided_est"] = json!(80);
     obs["agent_tool_request_tokens_est"] = json!(15);
-    obs["realistic_savings_breakdown"] = json!({
-        "avoided_turns": 9_459_712,
-        "dynamic_depth_tokens": 1_000
-    });
-
-    for (locale, expected, event_summary, balance, conservative_prefix, conservative_input, conservative_output, net_prefix, realistic_input, realistic_output, cache_prefix) in [
+    for (locale, expected, event_summary, balance, conservative_prefix, conservative_input, conservative_output, conservative_cache, scenario_prefix, scenario_tokens) in [
         (
             settings::Locale::English,
-            "Estimated cost unavailable: incomplete data",
+            "Not reported",
             "Last 7 days · 107446 tool accounting records · Some tool accounting records may be missing at the start of the selected period",
-            "+35 / +1735",
-            "Conservative net tokens:",
-            "Input tokens: +15",
-            "Output tokens: +65",
-            "Realistic net tokens:",
-            "Input tokens: +5675827215",
-            "Output tokens: +2364928065",
-            "Realistic modeled cache read:",
+            "+35",
+            "Conservative",
+            "Not reported",
+            "Not reported",
+            "Not reported",
+            "Token delta breakdown",
+            "+9459712000",
         ),
         (
             settings::Locale::Czech,
-            "Odhad ceny není dostupný: neúplná data",
+            "Bez údajů",
             "Za posledních 7 dní · 107446 záznamů o účtování nástrojů · Na začátku vybraného období mohou chybět některé záznamy o účtování nástrojů",
-            "+35 / +1735",
-            "Konzervativní čisté tokeny:",
-            "Vstupní tokeny: +15",
-            "Výstupní tokeny: +65",
-            "Realistické čisté tokeny:",
-            "Vstupní tokeny: +5675827215",
-            "Výstupní tokeny: +2364928065",
-            "Realisticky modelované čtení z cache:",
+            "+35",
+            "Konzervativní",
+            "Bez údajů",
+            "Bez údajů",
+            "Bez údajů",
+            "Rozpis změny tokenů",
+            "+9459712000",
         ),
     ] {
         let mut app = app(data.clone());
@@ -2959,19 +3061,18 @@ fn overview_keeps_tokens_but_hides_prices_when_pricing_data_is_incomplete() {
                 labels.contains(&event_summary),
                 "{event_summary} at {size:?}: {labels:?}"
             );
-            for token_detail in [balance, conservative_prefix, conservative_input, conservative_output,
-                net_prefix, realistic_input, realistic_output] {
+            for token_detail in [balance, conservative_prefix, conservative_input, conservative_output, conservative_cache,
+                scenario_prefix, scenario_tokens] {
                 assert!(
                     labels.iter().any(|label| label.contains(token_detail)),
                     "Missing token detail {token_detail} while pricing is incomplete: {labels:?}"
                 );
             }
-            let cache = labels
-                .iter()
-                .find(|label| label.starts_with(cache_prefix))
-                .expect("cache token estimate remains visible");
-            assert!(cache.contains("+9459712000 tokens"), "{cache}");
-            assert!(!cache.contains('$'), "cache price must be hidden: {cache}");
+            let assumptions_label = match locale {
+                settings::Locale::English => "Scenario assumptions:",
+                settings::Locale::Czech => "Předpoklady scénáře:",
+            };
+            assert!(labels.iter().any(|label| label.contains(assumptions_label)));
             assert!(
                 labels.iter().all(|label| !label.contains('$')),
                 "USD must stay hidden while pricing is incomplete: {labels:?}"
@@ -3033,13 +3134,8 @@ fn savings_period_warns_only_for_an_explicit_incomplete_accounting_boundary() {
 }
 
 #[test]
-fn overview_pricing_summary_actions_stay_inside_wide_and_narrow_viewports() {
-    let mut data = observed();
-    data["observability"]["estimated_savings_pricing_mode"] = json!("incomplete");
-    data["observability"]["estimated_savings_usd"] = Value::Null;
-    data["observability"]["estimated_savings_by_pricing_profile"] = json!({
-        "default": {"strict_min_usd": null, "realistic_usd": null}
-    });
+fn overview_scenario_summary_actions_stay_inside_wide_and_narrow_viewports() {
+    let data = observed();
     let mut app = app(data);
     let ctx = context();
     open_panel(&mut app, &ctx, "Usage & estimates");
@@ -3049,7 +3145,7 @@ fn overview_pricing_summary_actions_stay_inside_wide_and_narrow_viewports() {
         let update = output.platform_output.accesskit_update.unwrap();
         let cost_action = update.nodes.iter().find(|(_, node)| {
             node.role() == egui::accesskit::Role::Button
-                && node.label() == Some("Estimated cost unavailable: incomplete data")
+                && node.label() == Some("Not reported")
         });
         let bounds = cost_action
             .and_then(|(_, node)| node.bounds())
@@ -3077,7 +3173,7 @@ fn overview_pricing_summary_actions_stay_inside_wide_and_narrow_viewports() {
     click(
         &mut app,
         &ctx,
-        "Estimated cost unavailable: incomplete data",
+        "Not reported",
         0,
     );
     assert_eq!(app.current(), "Telemetry report");
@@ -4075,11 +4171,16 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         };
         let requests = metric_bounds("Queued jobs · 0");
         let models = metric_bounds("Loaded model · resident-qwen");
-        // After the sidebar both windows have less than 1000 points for content.
         let active = metric_bounds("Active requests · 0");
-        assert!(models.y0 >= requests.y1 && models.y0 - requests.y1 <= 10.0,
-            "Model group belongs immediately below counters: {requests:?}, {models:?}");
-        assert!((active.x0 - models.x0).abs() <= 1.0 && active.x1 < requests.x0);
+        assert!(active.x1 < requests.x0);
+        if size.x >= 1200.0 {
+            assert!((models.y0 - requests.y0).abs() <= 1.0 && models.x0 >= requests.x1);
+            let usage = metric_bounds("Models used · calls in period · used-llama · 7 · Last 7 days");
+            assert!(usage.y0 >= models.y1 && (usage.x0 - models.x0).abs() <= 1.0);
+        } else {
+            assert!(models.y0 >= requests.y1 && models.y0 - requests.y1 <= 10.0);
+            assert!((active.x0 - models.x0).abs() <= 1.0);
+        }
         let section_bounds = |label: &str| {
             update
                 .nodes

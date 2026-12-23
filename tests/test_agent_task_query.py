@@ -109,7 +109,8 @@ def test_client_list_tasks_sends_query_to_agent_state_route() -> None:
     client = object.__new__(HubClient)
     captured: dict[str, object] = {}
 
-    def post(path: str, payload: dict[str, object]) -> dict[str, object]:
+    def post(path: str, payload: dict[str, object], **kwargs) -> dict[str, object]:
+        assert kwargs == {"timeout": 15.0}
         captured.update(path=path, payload=payload)
         return {"success": True, "tasks": []}
 

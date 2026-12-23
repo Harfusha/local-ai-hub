@@ -1,0 +1,358 @@
+"""Bind blind business-logic review and scoring to a specific candidate."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+from .business_logic_evaluation import score_business_logic_cases
+from .reviewer_signatures import authenticate_reviewer_signature
+
+
+def digest(value: Any) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _signature_payload(domain: str, values: dict[str, Any]) -> bytes:
+    payload = {"domain": domain, "schema": 1, **values}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+                      allow_nan=False).encode("utf-8")
+
+
+def review_signature_payloads(candidate: dict[str, Any], gold: dict[str, Any],
+                              mapping: dict[str, Any]) -> dict[str, str]:
+    """Return canonical bytes to sign; private reviewer keys stay external."""
+    packet = blind_packet(candidate)
+    if not isinstance(gold, dict) or not isinstance(mapping, dict):
+        raise ValueError("review envelopes required")
+    if gold.get("packet_sha256") != digest(packet):
+        raise ValueError("gold source packet mismatch")
+    if mapping.get("candidate_sha256") != digest(candidate) or mapping.get("gold_sha256") != digest(gold):
+        raise ValueError("mapping candidate or gold mismatch")
+    gold_reviewer = _text(gold.get("reviewer_id"))
+    mapping_reviewer = _text(mapping.get("reviewer_id"))
+    if gold_reviewer.strip().casefold() == mapping_reviewer.strip().casefold():
+        raise ValueError("label and mapping reviewers must be distinct")
+    gold_payload = _signature_payload("local-ai-hub.business-logic-gold-review.v1", {
+        "candidate_sha256": digest(candidate), "packet_sha256": digest(packet),
+        "gold_sha256": digest(gold), "reviewer_id": gold_reviewer, "blind_reviewed": True,
+    })
+    mapping_payload = _signature_payload("local-ai-hub.business-logic-mapping-review.v1", {
+        "candidate_sha256": digest(candidate), "gold_sha256": digest(gold),
+        "mapping_sha256": digest(mapping), "reviewer_id": mapping_reviewer, "blind_reviewed": True,
+    })
+    return {"gold": gold_payload.decode("utf-8"), "mapping": mapping_payload.decode("utf-8")}
+
+
+def _text(value: Any) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("nonempty text required")
+    return value
+
+
+def _cases(value: Any) -> dict[str, dict[str, Any]]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("nonempty cases required")
+    result = {}
+    for case in value:
+        if not isinstance(case, dict):
+            raise ValueError("invalid case")
+        key = _text(case.get("case_id"))
+        if key in result:
+            raise ValueError("duplicate case ID")
+        result[key] = case
+    return result
+
+
+def _claims(value: Any) -> dict[str, str]:
+    if not isinstance(value, list):
+        raise ValueError("claim list required")
+    result = {}
+    for claim in value:
+        if not isinstance(claim, dict):
+            raise ValueError("invalid claim")
+        key, statement = _text(claim.get("id")), _text(claim.get("statement"))
+        if key in result:
+            raise ValueError("duplicate claim ID")
+        result[key] = statement
+    return result
+
+
+def collect_sources(bundle: dict[str, Any], root: Path) -> dict[str, Any]:
+    """Read explicitly selected review files, preserving their original bytes."""
+    if not root.is_absolute() or not root.is_dir() or not isinstance(bundle, dict):
+        raise ValueError("absolute source root and draft bundle required")
+    root = root.resolve()
+    collected = []
+    total_bytes = 0
+    for entry in _cases(bundle.get("drafts")).values():
+        paths = entry.get("source_paths")
+        if not isinstance(paths, list) or not paths or "source_files" in entry:
+            raise ValueError("explicit source paths required")
+        files = {}
+        for path in paths:
+            if (not isinstance(path, str) or not path or "\\" in path or ":" in path
+                    or any(ord(char) < 32 for char in path)
+                    or any(part in ("", ".", "..") for part in path.split("/"))):
+                raise ValueError("invalid source file")
+            if path in files:
+                raise ValueError("duplicate source file")
+            resolved = (root / path).resolve()
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                raise ValueError("source file outside root or unavailable")
+            with resolved.open("rb") as stream:
+                data = stream.read(2 * 1024 * 1024 + 1)
+            total_bytes += len(data)
+            if len(data) > 2 * 1024 * 1024 or total_bytes > 16 * 1024 * 1024:
+                raise ValueError("source bundle exceeds size limit")
+            files[path] = data.decode("utf-8")
+        collected.append({**entry, "source_files": files})
+    return {**bundle, "drafts": collected}
+
+
+def blind_packet(candidate: dict[str, Any]) -> dict[str, Any]:
+    """Expose source cases to labelers without model predictions."""
+    if not isinstance(candidate, dict) or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", _text(candidate.get("revision"))):
+        raise ValueError("candidate revision must be a Git or source digest")
+    cases = _cases(candidate.get("cases"))
+    packet = []
+    seen_sources = set()
+    for key, case in cases.items():
+        source, language = _text(case.get("source")), _text(case.get("language"))
+        source_id = (language, digest(source))
+        if source_id in seen_sources:
+            raise ValueError("duplicate source case")
+        seen_sources.add(source_id)
+        _claims(case.get("predictions"))
+        packet.append({"case_id": key, "language": language, "source": source, "source_sha256": source_id[1]})
+    return {"schema": 1, "cases": packet}
+
+
+def extract_candidate(value: dict[str, Any]) -> dict[str, Any]:
+    """Prepare review cases from source-refreshed business drafts."""
+    if not isinstance(value, dict):
+        raise ValueError("draft bundle required")
+    drafts = _cases(value.get("drafts"))
+    cases = []
+    for key, entry in drafts.items():
+        draft = entry.get("business_logic")
+        if not isinstance(draft, dict) or draft.get("epistemic_class") != "llm_draft":
+            raise ValueError("business draft required")
+        # The review scope must be supplied independently of the model's citations.
+        # Otherwise omitted source rules disappear from the recall denominator.
+        source_files = entry.get("source_files")
+        if not isinstance(source_files, dict) or not source_files:
+            raise ValueError("independently scoped source files required")
+        file_digests = {}
+        for path, content in source_files.items():
+            if (not isinstance(path, str) or not path or "\\" in path or ":" in path
+                    or any(ord(char) < 32 for char in path)
+                    or any(part in ("", ".", "..") for part in path.split("/"))
+                    or not isinstance(content, str)):
+                raise ValueError("invalid source file")
+            file_digests[path] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        evidence = draft.get("evidence")
+        if not isinstance(evidence, list):
+            raise ValueError("source evidence required")
+        sources = {}
+        for item in evidence:
+            if not isinstance(item, dict) or item.get("freshness") != "matching_source":
+                raise ValueError("current source evidence required")
+            eid, source = _text(item.get("id")), item.get("source")
+            if eid in sources or not isinstance(source, dict):
+                raise ValueError("invalid source evidence")
+            if not re.fullmatch(r"[a-f0-9]{64}", _text(source.get("content_digest"))):
+                raise ValueError("source content digest required")
+            path, quote = _text(source.get("path")), _text(source.get("quote"))
+            start, end = source.get("start_line"), source.get("end_line")
+            if file_digests.get(path) != source["content_digest"]:
+                raise ValueError("source file digest mismatch")
+            lines = source_files[path].splitlines()
+            if (type(start) is not int or type(end) is not int or not 1 <= start <= end <= len(lines)
+                    or "\n".join(quote.splitlines()) not in "\n".join(lines[start - 1:end])):
+                raise ValueError("source quote does not match scoped lines")
+            sources[eid] = {"path": path, "quote": quote,
+                            "content_digest": source["content_digest"],
+                            "start_line": start, "end_line": end}
+        predictions = {}
+
+        def add(kind: str, statement: Any, refs: Any, details: Any = None) -> None:
+            statement = _text(statement)
+            if (not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or ref not in sources for ref in refs)):
+                raise ValueError("claim must reference current evidence")
+            claim = {"kind": kind, "statement": statement, "evidence_ids": refs, "details": details}
+            identity = digest(claim)
+            predictions[identity] = {"id": identity, **claim}
+
+        if draft.get("summary"):
+            add("summary", draft["summary"], draft.get("summary_evidence_ids"))
+        for group in ("rules", "processes", "entities", "relationships"):
+            items = draft.get(group, [])
+            if not isinstance(items, list):
+                raise ValueError("invalid claim group")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError("invalid claim")
+                details = {k: v for k, v in item.items() if k not in ("statement", "evidence_ids")}
+                add(group, item.get("statement"), item.get("evidence_ids"), details)
+        source_packet = "\n\n".join(
+            f"--- {path} (sha256 {file_digests[path]}, {len(content)} characters) ---\n{content}"
+            for path, content in sorted(source_files.items())
+        )
+        cases.append({"case_id": key, "language": _text(entry.get("language")),
+                      "source": source_packet,
+                      "predictions": list(predictions.values()), "coverage": draft.get("coverage", {})})
+    candidate = {"revision": value.get("revision"), "cases": cases}
+    blind_packet(candidate)
+    return candidate
+
+
+def _policy(value: Any) -> dict[str, Any]:
+    fields = {"languages", "min_cases_per_language", "min_no_match_cases_per_language",
+              "min_precision", "min_recall", "min_no_match_accuracy"}
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ValueError("explicit evaluation policy required")
+    languages = value["languages"]
+    if (not isinstance(languages, list) or not languages or any(not isinstance(x, str) or not x.strip() for x in languages)
+            or len(set(languages)) != len(languages)):
+        raise ValueError("invalid policy languages")
+    for key in ("min_cases_per_language", "min_no_match_cases_per_language"):
+        if type(value[key]) is not int or value[key] < 1:
+            raise ValueError("invalid minimum case count")
+    for key in ("min_precision", "min_recall", "min_no_match_accuracy"):
+        if type(value[key]) not in (int, float) or not math.isfinite(value[key]) or not 0 <= value[key] <= 1:
+            raise ValueError("invalid evaluation threshold")
+    return value
+
+
+def assess(candidate: dict[str, Any], gold: dict[str, Any], mapping: dict[str, Any],
+           policy: dict[str, Any], expected_policy_sha256: str,
+           review_signatures: dict[str, Any] | None = None,
+           reviewer_config_path: str | None = None) -> dict[str, Any]:
+    """Assess candidate-bound reviews using server-configured reviewer keys."""
+    packet = blind_packet(candidate)
+    policy = _policy(policy)
+    if digest(policy) != expected_policy_sha256:
+        raise ValueError("policy digest mismatch")
+    if not isinstance(gold, dict) or not isinstance(mapping, dict):
+        raise ValueError("review envelopes required")
+    if gold.get("reviewed") is not True or mapping.get("reviewed") is not True:
+        raise ValueError("independent reviewed labels and mappings required")
+    if _text(gold.get("reviewer_id")).strip().casefold() == _text(mapping.get("reviewer_id")).strip().casefold():
+        raise ValueError("label and mapping reviewers must be distinct")
+    if gold.get("packet_sha256") != digest(packet):
+        raise ValueError("gold source packet mismatch")
+    if mapping.get("candidate_sha256") != digest(candidate) or mapping.get("gold_sha256") != digest(gold):
+        raise ValueError("mapping candidate or gold mismatch")
+    authenticated_reviews = None
+    if review_signatures is not None:
+        if not isinstance(review_signatures, dict) or not reviewer_config_path:
+            raise ValueError("review signatures and reviewer configuration required")
+        from .config import load_config
+
+        configured = load_config(reviewer_config_path, probe_hardware=False,
+                                 include_capability_evidence=False)
+        reviewer_public_keys = configured.get("agent_state", {}).get("problem_reviewers", {})
+        if not isinstance(reviewer_public_keys, dict):
+            raise ValueError("configured reviewer keys are invalid")
+        signature_payloads = review_signature_payloads(candidate, gold, mapping)
+        verified = {}
+        for kind, review, expected_reviewer in (
+            ("gold", gold, _text(gold.get("reviewer_id"))),
+            ("mapping", mapping, _text(mapping.get("reviewer_id"))),
+        ):
+            envelope = review_signatures.get(kind)
+            if not isinstance(envelope, dict) or envelope.get("reviewer_id") != expected_reviewer:
+                raise ValueError("signed reviewer identity mismatch")
+            verified[kind] = authenticate_reviewer_signature(
+                payload=signature_payloads[kind].encode("utf-8"),
+                reviewer_id=expected_reviewer,
+                signature_text=envelope.get("signature"),
+                reviewer_public_keys=reviewer_public_keys,
+            )
+        if verified["gold"]["public_key_sha256"] == verified["mapping"]["public_key_sha256"]:
+            raise ValueError("label and mapping reviewers must use distinct configured keys")
+        authenticated_reviews = verified
+    candidates, labels, pairs = (_cases(x.get("cases")) for x in (candidate, gold, mapping))
+    if candidates.keys() != labels.keys() or candidates.keys() != pairs.keys():
+        raise ValueError("review case coverage mismatch")
+    scored = []
+    for key, case in candidates.items():
+        gold_claims = _claims(labels[key].get("claims"))
+        predictions = _claims(case.get("predictions"))
+        scored.append({"case_id": key, "language": case["language"], "label_reviewed": True,
+                       "mapping_reviewed": True, "gold_ids": list(gold_claims),
+                       "prediction_ids": list(predictions), "matches": pairs[key].get("matches")})
+    result = score_business_logic_cases(scored)
+    reasons = []
+    if set(result["by_language"]) != set(policy["languages"]):
+        reasons.append("language_coverage_mismatch")
+    for language in policy["languages"]:
+        row = result["by_language"].get(language)
+        if not row:
+            reasons.append(f"{language}:missing")
+            continue
+        if row["cases"] < policy["min_cases_per_language"]:
+            reasons.append(f"{language}:insufficient_cases")
+        if row["no_match_cases"] < policy["min_no_match_cases_per_language"]:
+            reasons.append(f"{language}:insufficient_no_match_cases")
+        no_match_accuracy = row["correct_no_match"] / row["no_match_cases"] if row["no_match_cases"] else None
+        for metric, actual, threshold in (("precision", row["precision"], policy["min_precision"]),
+                                          ("recall", row["recall"], policy["min_recall"]),
+                                          ("no_match_accuracy", no_match_accuracy, policy["min_no_match_accuracy"])):
+            if actual is None or actual < threshold:
+                reasons.append(f"{language}:{metric}")
+    metric_status = "failed" if reasons else "passed"
+    # Reviewer signatures authenticate configured keys and bind each review to
+    # this exact candidate. The offline evaluator never authorizes promotion.
+    authentication_verified = authenticated_reviews is not None
+    status = "failed" if reasons else ("passed" if authentication_verified else "unverified")
+    acceptance_reasons = [] if authentication_verified else ["reviewer_authentication_unverified"]
+    return {"status": status, "metric_status": metric_status,
+            "reasons": reasons, "acceptance_reasons": acceptance_reasons, "score": result,
+            "candidate_sha256": digest(candidate), "packet_sha256": digest(packet),
+            "gold_sha256": digest(gold), "mapping_sha256": digest(mapping), "policy_sha256": digest(policy),
+            "reviewer_authentication_verified": authentication_verified,
+            "authenticated_reviewers": authenticated_reviews, "promotion_authorized": False,
+            "promotion_reason": "offline_evaluator_does_not_authorize_promotion"}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("extract", "prepare", "digest", "assess", "signature-payloads"))
+    parser.add_argument("--policy-sha256")
+    parser.add_argument("--config")
+    parser.add_argument("--source-root", type=Path)
+    args = parser.parse_args()
+    try:
+        data = json.load(sys.stdin)
+        if args.source_root is not None and args.action != "extract":
+            raise ValueError("source root is only valid for extraction")
+        if args.action == "digest":
+            result = {"sha256": digest(data)}
+        elif args.action == "extract":
+            if args.source_root is not None:
+                data = collect_sources(data, args.source_root)
+            result = extract_candidate(data)
+        elif args.action == "prepare":
+            result = blind_packet(data)
+        elif args.action == "signature-payloads":
+            result = review_signature_payloads(data["candidate"], data["gold"], data["mapping"])
+        else:
+            result = assess(data["candidate"], data["gold"], data["mapping"], data["policy"],
+                            args.policy_sha256, data.get("review_signatures"), args.config)
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+        return {"failed": 1, "unverified": 3}.get(result.get("status"), 0)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        print(json.dumps({"status": "invalid", "error": str(exc)}, separators=(",", ":")))
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

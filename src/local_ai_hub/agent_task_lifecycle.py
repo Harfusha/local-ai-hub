@@ -38,6 +38,14 @@ _PLAN_RECONCILIATION_AUTHORITY = object()
 TaskStore = None
 
 
+def _task_transition_allowed(source: TaskStatus, target: TaskStatus, contract: GoalContract) -> bool:
+    """Routine completion needs no artificial active or verification states."""
+    if (target is TaskStatus.COMPLETED and source in (TaskStatus.PLANNED, TaskStatus.ACTIVE)
+            and "verified_execution" not in contract.slo_profile):
+        return True
+    return target in VALID_TRANSITIONS.get(source, set())
+
+
 class TaskLifecycleMixin:
     def _run_ordered_task_write(
         self,
@@ -163,164 +171,216 @@ class TaskLifecycleMixin:
         self._verify_completion(task)
         return task
 
-    def _verify_completion(self, task: TaskState, *, current_revision: str = "", _waive_receipts: bool = False) -> None:
+    def _verify_completion(
+        self,
+        task: TaskState,
+        *,
+        current_revision: str = "",
+        _operator_waiver: Mapping[str, Any] | None = None,
+    ) -> Any:
         completion_started_at = time.monotonic()
-        migration_state = task.checkpoint.state_data.get("vee_migration")
+        state_data = task.checkpoint.state_data
+        if "_pending_fenced_work" in task.checkpoint.state_data:
+            raise CompletionGateError("Cannot transition to COMPLETED: fenced work mutation is pending")
+        migration_state = state_data.get("vee_migration")
         if isinstance(migration_state, Mapping) and migration_state.get("requires_recontract") is True:
             raise CompletionGateError(
                 "Cannot transition to COMPLETED: migrated task requires explicit evidence-type recontracting"
             )
-        if "_pending_fenced_work" in task.checkpoint.state_data:
-            raise CompletionGateError("Cannot transition to COMPLETED: fenced work mutation is pending")
         from .verified_execution import EXECUTION_KEY
 
-        if EXECUTION_KEY in task.contract.slo_profile and task.checkpoint.blockers:
-            raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved checkpoint blockers")
+        slo_profile = getattr(task.contract, "slo_profile", None)
         memory_audit_validator = getattr(self, "_validate_memory_audit", None)
-        if callable(memory_audit_validator):
+        if callable(memory_audit_validator) and isinstance(slo_profile, Mapping) and EXECUTION_KEY in slo_profile:
             memory_audit_validator(task)
+        if not isinstance(slo_profile, Mapping) or EXECUTION_KEY not in slo_profile:
+            if _operator_waiver is not None:
+                raise CompletionGateError("Cannot transition to COMPLETED: operator waiver requires verified execution receipts")
+            return
+        execution_contract = slo_profile[EXECUTION_KEY]
+        if not isinstance(execution_contract, Mapping):
+            raise CompletionGateError("Cannot transition to COMPLETED: verified_execution contract is invalid")
         if not task.contract.acceptance_criteria:
             raise CompletionGateError("Cannot transition to COMPLETED: acceptance criteria are required")
-        if EXECUTION_KEY not in task.contract.slo_profile:
-            raise CompletionGateError("Cannot transition to COMPLETED: verified_execution contract is required")
-
-        state_data = task.checkpoint.state_data
-        try:
-            from .verification_rules import _task_execution_root, project_command_environment_sha256
-
-            repo_root = _task_execution_root(self, task)
-        except Exception as exc:
-            raise CompletionGateError(
-                "Cannot transition to COMPLETED: trusted task project root is unavailable"
-            ) from exc
-        has_repo_root = isinstance(repo_root, (str, Path)) and bool(str(repo_root).strip())
-        repository_revision = str(
-            current_revision or state_data.get("repository_revision", "") or ""
-        ).strip()
+        if task.checkpoint.blockers:
+            raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved checkpoint blockers")
         mutation_generation = state_data.get("mutation_generation", 0)
         if isinstance(mutation_generation, bool) or not isinstance(mutation_generation, int) or mutation_generation < 0:
-            raise CompletionGateError(
-                "Cannot transition to COMPLETED: task mutation_generation is invalid"
-            )
+            raise CompletionGateError("Cannot transition to COMPLETED: task mutation_generation is invalid")
+        try:
+            from .verification_rules import _task_execution_root
 
-        configured_commands: Mapping[str, Any] = {}
-        configured_environment_sha256: Mapping[str, str] = {}
-        project_config_digest = ""
-        if has_repo_root:
+            repository_root = _task_execution_root(self, task)
+        except Exception as exc:
+            raise CompletionGateError("Cannot transition to COMPLETED: trusted task project root is unavailable") from exc
+        if not repository_root:
+            raise CompletionGateError("Cannot transition to COMPLETED: trusted task project root is unavailable")
+        revision = str(current_revision or "").strip()
+        if not revision:
+            repo_state = getattr(self, "repo_state", None)
+            revision_reader = getattr(repo_state, "fingerprint", None)
+            if callable(revision_reader):
+                try:
+                    snapshot = revision_reader(str(repository_root), force=True)
+                except Exception:
+                    snapshot = None
+                if (
+                    isinstance(snapshot, Mapping)
+                    and snapshot.get("success") is True
+                    and snapshot.get("kind") in {"git", "filesystem"}
+                    and snapshot.get("degraded") is not True
+                    and snapshot.get("stale") is not True
+                    and snapshot.get("truncated") is not True
+                    and isinstance(snapshot.get("fingerprint"), str)
+                    and snapshot["fingerprint"]
+                ):
+                    revision = snapshot["fingerprint"]
+        if not revision and _operator_waiver is None:
+            raise CompletionGateError("trusted repository_revision is unavailable for verified execution completion")
+        verification_store = self.verification_store
+        if verification_store is None:
             try:
-                from .project_config import resolve_project_context
+                from .agent_verification import VerificationStore
 
-                project = resolve_project_context(repo_root, Path(self.state_store.db_path).parent)
-                settings = project.settings
-                verification_rules = settings.verification_rules
-                configured_criteria = tuple(settings.commands)
-                configured_commands = settings.commands
-                configured_environment_sha256 = {
-                    name: project_command_environment_sha256(settings, name)
-                    for name in settings.commands
-                }
-                project_config_digest = project.config_digest
-                if not isinstance(verification_rules, Mapping) or not isinstance(settings.commands, Mapping):
-                    raise ValueError("project verification settings are invalid")
+                verification_store = VerificationStore(self.state_store, task_store=self)
+                self.verification_store = verification_store
             except Exception as exc:
-                raise CompletionGateError(
-                    "Cannot transition to COMPLETED: project verification config could not be resolved"
-                ) from exc
-        else:
-            verification_rules = {}
-            configured_criteria = ()
-        acceptance = set(task.contract.acceptance_criteria)
-        active_rules = any(str(key).strip() in acceptance for key in verification_rules)
-
-        verifier = getattr(self, "verification_store", None)
+                raise CompletionGateError("Cannot transition to COMPLETED: verification evaluator is unavailable") from exc
         from .agent_verification import VerificationStore
 
-        if verifier is None:
+        if not isinstance(verification_store, VerificationStore):
+            raise CompletionGateError("Cannot transition to COMPLETED: verification evaluator is unsupported")
+        if getattr(verification_store, "task_store", None) is not self:
+            raise CompletionGateError("Cannot transition to COMPLETED: verification task store is unavailable or mismatched")
+        if not verification_store._same_task_database():
+            raise CompletionGateError("Cannot transition to COMPLETED: verification database does not match task database")
+        if not callable(getattr(verification_store, "completion", None)):
+            raise CompletionGateError("Cannot transition to COMPLETED: verification evaluator has no completion method")
+        waiver_capability = None
+        if _operator_waiver is not None:
+            live_task = self.get(task.task_id)
+            if live_task is None:
+                raise CompletionGateError("Cannot transition to COMPLETED: live task snapshot is unavailable for operator waiver")
             try:
-                verifier = VerificationStore(self.state_store, task_store=self)
-                self.verification_store = verifier
+                from .agent_verification import _issue_completion_waiver_capability
+
+                waiver_capability = _issue_completion_waiver_capability(
+                    self,
+                    task.task_id,
+                    owner=live_task.owner,
+                    repository_root=repository_root,
+                    repository_revision=revision,
+                    reason=_operator_waiver["reason"].strip(),
+                )
             except Exception as exc:
                 raise CompletionGateError(
-                    "Cannot transition to COMPLETED: verification evaluator is unavailable"
+                    "Cannot transition to COMPLETED: operator waiver snapshot validation failed"
                 ) from exc
-        if not isinstance(verifier, VerificationStore):
-            raise CompletionGateError(
-                "Cannot transition to COMPLETED: verification evaluator is unsupported"
-            )
-
-        completion = getattr(verifier, "completion", None)
-        if not callable(completion):
-            raise CompletionGateError(
-                "Cannot transition to COMPLETED: verification evaluator has no completion method"
-            )
         try:
-            if active_rules and not repository_revision:
-                raise CompletionGateError(
-                    "Cannot transition to COMPLETED: trusted repository_revision is unavailable"
-                )
-            result = completion(
+            from .verification_rules import evaluate_project_completion
+
+            result = evaluate_project_completion(
+                verification_store,
                 task.task_id,
-                current_revision=repository_revision,
-                current_mutation_generation=mutation_generation,
-                verification_rules=verification_rules,
-                configured_criteria=configured_criteria,
-                configured_commands=configured_commands,
-                project_config_digest=project_config_digest,
-                configured_environment_sha256=configured_environment_sha256,
-                project_root=repo_root or "",
+                current_revision=revision,
+                state_dir=self.state_store.db_path.parent,
+                _waiver_capability=waiver_capability,
             )
-        except CompletionGateError:
-            raise
         except Exception as exc:
-            raise CompletionGateError(
-                "Cannot transition to COMPLETED: verification completion evaluation failed"
-            ) from exc
-
+            raise CompletionGateError("verification completion evaluation failed") from exc
         complete = result.get("complete", False) if isinstance(result, Mapping) else getattr(result, "complete", False)
-        if EXECUTION_KEY in task.contract.slo_profile:
-            execution = result.get("execution", {}) if isinstance(result, Mapping) else getattr(result, "execution", {})
-            scope_check = execution.get("scope_check", {})
-            if scope_check and scope_check.get("complete") is not True:
-                raise CompletionGateError("Cannot transition to COMPLETED: repository inventory scope changed or is unavailable")
-            if (task.contract.slo_profile[EXECUTION_KEY].get("knowledge_guard")
-                    and execution.get("knowledge_check", {}).get("complete") is not True):
+        unsatisfied_raw = (
+            result.get("unsatisfied_criteria", ())
+            if isinstance(result, Mapping)
+            else getattr(result, "unsatisfied_criteria", ())
+        )
+        unsatisfied = (
+            tuple(unsatisfied_raw)
+            if isinstance(unsatisfied_raw, Sequence) and not isinstance(unsatisfied_raw, (str, bytes))
+            else ()
+        )
+        if "project_configuration" in unsatisfied:
+            raise CompletionGateError("Cannot transition to COMPLETED: project verification config could not be resolved")
+        if "trusted_project_root" in unsatisfied:
+            raise CompletionGateError("Cannot transition to COMPLETED: trusted task project root is unavailable")
+        if "trusted_task_context" in unsatisfied:
+            raise CompletionGateError("Cannot transition to COMPLETED: trusted task context is unavailable")
+        execution = result.get("execution", {}) if isinstance(result, Mapping) else getattr(result, "execution", {})
+        if not isinstance(execution, Mapping):
+            raise CompletionGateError("Cannot transition to COMPLETED: verification execution result is unavailable")
+        migration_recovery = execution.get("migration_recovery", {})
+        if isinstance(migration_recovery, Mapping) and migration_recovery.get("required") is True:
+            raise CompletionGateError("Cannot transition to COMPLETED: migrated task requires explicit evidence-type recontracting")
+        scope_check = execution.get("scope_check", {})
+        if scope_check and (not isinstance(scope_check, Mapping) or scope_check.get("complete") is not True):
+            raise CompletionGateError("Cannot transition to COMPLETED: repository inventory scope changed or is unavailable")
+        if execution_contract.get("knowledge_guard"):
+            knowledge_check = execution.get("knowledge_check", {})
+            if not isinstance(knowledge_check, Mapping) or knowledge_check.get("complete") is not True:
                 raise CompletionGateError("Cannot transition to COMPLETED: required repository knowledge consistency check failed")
-            if task.contract.slo_profile[EXECUTION_KEY].get("require_independent_critic"):
-                from .execution_critic import critic_review_gate
+        if execution_contract.get("require_independent_critic"):
+            from .execution_critic import critic_review_gate
 
-                critic_ready, _ = critic_review_gate(True, execution.get("critic_review"))
-                if not critic_ready:
-                    raise CompletionGateError(
-                        "Cannot transition to COMPLETED: required independent critic review is missing, stale, or unverified"
-                    )
-            problems = execution.get("problems", {})
-            if problems.get("blocking_open", 0):
-                raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved blocking problems")
-        if complete is not True:
-            if _waive_receipts and complete is False:
+            critic_ready, _ = critic_review_gate(True, execution.get("critic_review"))
+            if not critic_ready:
+                raise CompletionGateError(
+                    "Cannot transition to COMPLETED: required independent critic review is missing, stale, or unverified"
+                )
+        problems = execution.get("problems", {})
+        if isinstance(problems, Mapping) and problems.get("blocking_open", 0):
+            raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved blocking problems")
+
+        if _operator_waiver is not None:
+            from .agent_verification import CompletionResult
+
+            if not isinstance(result, CompletionResult):
+                raise CompletionGateError("Cannot transition to COMPLETED: typed operator waiver assessment is unavailable")
+            waiver_state = result.get("waiver_state", "") if isinstance(result, Mapping) else getattr(result, "waiver_state", "")
+            unverified = result.get("unverified_criteria", ()) if isinstance(result, Mapping) else getattr(result, "unverified_criteria", ())
+            hard_blockers = result.get("hard_blockers", ()) if isinstance(result, Mapping) else getattr(result, "hard_blockers", ())
+            if complete is False and waiver_state != "waived":
                 self._observe_laya_completion(
                     task,
-                    repository_root=repo_root,
+                    repository_root=repository_root,
+                    status="rejected",
+                    reason_code="operator_waiver_assessment_blocked",
+                    started_at=completion_started_at,
+                    repository_revision=revision,
+                    mutation_generation=mutation_generation,
+                )
+                raise CompletionGateError(
+                    "Cannot transition to COMPLETED: operator waiver is blocked by the typed completion assessment"
+                )
+            if complete is False and (
+                not isinstance(unverified, (tuple, list))
+                or not unverified
+                or hard_blockers
+            ):
+                raise CompletionGateError("Cannot transition to COMPLETED: operator waiver has hard completion blockers")
+            if complete is True and (waiver_state != "not_requested" or unverified or hard_blockers):
+                raise CompletionGateError("Cannot transition to COMPLETED: verified result conflicts with operator waiver assessment")
+            if complete is not True and complete is not False:
+                raise CompletionGateError("Cannot transition to COMPLETED: operator waiver assessment is invalid")
+            if complete is False:
+                self._observe_laya_completion(
+                    task,
+                    repository_root=repository_root,
                     status="waived",
                     reason_code="operator_waiver",
                     started_at=completion_started_at,
-                    repository_revision=repository_revision,
+                    repository_revision=revision,
                     mutation_generation=mutation_generation,
                 )
-                return
+                return result
+        if complete is not True:
             self._observe_laya_completion(
                 task,
-                repository_root=repo_root,
+                repository_root=repository_root,
                 status="rejected",
                 reason_code="completion_gate_rejected",
                 started_at=completion_started_at,
-                repository_revision=repository_revision,
+                repository_revision=revision,
                 mutation_generation=mutation_generation,
-            )
-            unsatisfied = (
-                result.get("unsatisfied_criteria", ())
-                if isinstance(result, Mapping)
-                else getattr(result, "unsatisfied_criteria", ())
             )
             stale = result.get("stale_criteria", ()) if isinstance(result, Mapping) else getattr(result, "stale_criteria", ())
             details = []
@@ -342,13 +402,41 @@ class TaskLifecycleMixin:
             )
         self._observe_laya_completion(
             task,
-            repository_root=repo_root,
+            repository_root=repository_root,
             status="passed",
             reason_code="completion_gate_passed",
             started_at=completion_started_at,
-            repository_revision=repository_revision,
+            repository_revision=revision,
             mutation_generation=mutation_generation,
         )
+        return result
+
+    @staticmethod
+    def _completion_waiver_checkpoint(
+        checkpoint: TaskCheckpoint,
+        result: Any,
+        operator_waiver: Mapping[str, Any] | None,
+    ) -> TaskCheckpoint:
+        if operator_waiver is None:
+            return checkpoint
+        state_data = dict(checkpoint.state_data)
+        waiver_record = state_data.get("completion_waiver")
+        if not isinstance(waiver_record, Mapping) or waiver_record.get("reason") != operator_waiver["reason"].strip():
+            raise CompletionGateError("Cannot transition to COMPLETED: operator waiver checkpoint is invalid")
+        complete = result.get("complete", False) if isinstance(result, Mapping) else getattr(result, "complete", False)
+        if complete is True:
+            updated_record = dict(waiver_record)
+            updated_record["unverified_criteria"] = []
+            state_data["completion_waiver"] = updated_record
+        else:
+            waiver_state = result.get("waiver_state", "") if isinstance(result, Mapping) else getattr(result, "waiver_state", "")
+            unverified = result.get("unverified_criteria", ()) if isinstance(result, Mapping) else getattr(result, "unverified_criteria", ())
+            if waiver_state != "waived" or not isinstance(unverified, (tuple, list)) or not unverified:
+                raise CompletionGateError("Cannot transition to COMPLETED: operator waiver assessment is invalid")
+            updated_record = dict(waiver_record)
+            updated_record["unverified_criteria"] = list(unverified)
+            state_data["completion_waiver"] = updated_record
+        return replace(checkpoint, state_data=state_data)
 
     def transition(
         self,
@@ -369,6 +457,7 @@ class TaskLifecycleMixin:
         _prepared_updated_at: float | None = None,
         _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
         _operator_waiver: Mapping[str, Any] | None = None,
+        _trusted_current_revision: str = "",
     ) -> TaskState:
         if expected_binding is not None:
             if (
@@ -440,7 +529,10 @@ class TaskLifecycleMixin:
         if _expected_reap is not None:
             expected_root, expected_status, expected_expiry, deadline = _expected_reap
             if (
-                not _task_matches_scope(current, expected_root, task_id)
+                not _task_matches_scope(
+                    current, expected_root, task_id,
+                    require_current_snapshot="verified_execution" in current.contract.slo_profile,
+                )
                 or current.status is not expected_status
                 or current.heartbeat_expires_at != expected_expiry
                 or expected_expiry <= 0
@@ -456,12 +548,22 @@ class TaskLifecycleMixin:
                 checkpoint,
                 allow_server_memory_refresh=_allow_server_memory_refresh,
             )
-
-        if target is TaskStatus.COMPLETED:
-            from .verified_execution import EXECUTION_KEY
-
-            if EXECUTION_KEY in current.contract.slo_profile and current.checkpoint.blockers:
-                raise CompletionGateError("Cannot complete with unresolved checkpoint blockers; record their resolution first")
+        if target is TaskStatus.COMPLETED and _operator_waiver is not None:
+            waiver_checkpoint = checkpoint or current.checkpoint
+            waiver_state_data = dict(waiver_checkpoint.state_data)
+            recorded_waiver = waiver_state_data.get("completion_waiver")
+            if recorded_waiver is not None and (
+                not isinstance(recorded_waiver, Mapping)
+                or recorded_waiver.get("reason") != _operator_waiver["reason"].strip()
+            ):
+                raise ValueError("operator waiver does not match completion checkpoint")
+            if recorded_waiver is None:
+                waiver_state_data["completion_waiver"] = {
+                    "reason": _operator_waiver["reason"].strip(),
+                    "unverified_criteria": list(current.contract.acceptance_criteria),
+                }
+                waiver_checkpoint = replace(waiver_checkpoint, state_data=waiver_state_data)
+            checkpoint = waiver_checkpoint if waiver_checkpoint != current.checkpoint else None
 
         if target == current.status:
             if target == TaskStatus.COMPLETED:
@@ -490,12 +592,26 @@ class TaskLifecycleMixin:
                     self._preflight_response_budget(candidate, response_budget_tokens)
                 # No-op retries must not trust an old terminal projection alone.
                 if _operator_waiver is not None:
-                    recorded = current.checkpoint.state_data.get("completion_waiver")
+                    recorded = (checkpoint or current.checkpoint).state_data.get("completion_waiver")
                     if not isinstance(recorded, Mapping) or recorded.get("reason") != _operator_waiver["reason"].strip():
                         raise ValueError("operator waiver does not match completed task")
-                self._verify_completion(current, _waive_receipts=_operator_waiver is not None)
+                self._verify_completion(
+                    current,
+                    current_revision=_trusted_current_revision,
+                    _operator_waiver=_operator_waiver,
+                )
                 if checkpoint is not None:
-                    self._verify_completion(replace(current, checkpoint=checkpoint), _waive_receipts=_operator_waiver is not None)
+                    result = self._verify_completion(
+                        replace(current, checkpoint=checkpoint),
+                        current_revision=_trusted_current_revision,
+                        _operator_waiver=_operator_waiver,
+                    )
+                    if _operator_waiver is not None:
+                        checkpoint = self._completion_waiver_checkpoint(checkpoint, result, _operator_waiver)
+                        candidate = replace(candidate, checkpoint=checkpoint)
+                        self._preflight_response_budget(candidate, response_budget_tokens)
+                        if checkpoint == current.checkpoint:
+                            checkpoint = None
             if checkpoint is not None:
                 return self.checkpoint(
                     task_id,
@@ -518,70 +634,18 @@ class TaskLifecycleMixin:
                 idempotency_key=idempotency_key,
                 response_budget_tokens=response_budget_tokens,
                 _operator_waiver=_operator_waiver,
+                _trusted_current_revision=_trusted_current_revision,
                 expected_binding=expected_binding,
                 expected_root=expected_root,
                 expected_criteria=expected_criteria,
                 expected_binding_revision=expected_binding_revision,
             )
 
-        allowed = VALID_TRANSITIONS.get(current.status, set())
-        if target not in allowed:
+        if not _task_transition_allowed(current.status, target, current.contract):
             raise InvalidTransitionError(
                 f"Cannot transition task {task_id} from {current.status.value} to {target.value}"
             )
 
-        if target == TaskStatus.COMPLETED and _operator_waiver is None:
-            now_check = time.time()
-            for criterion in current.contract.acceptance_criteria:
-                if criterion not in current.verification_receipts:
-                    raise CompletionGateError(
-                        f"Cannot transition to COMPLETED: criterion '{criterion}' has no verified receipt"
-                    )
-                rcpt_id = current.verification_receipts[criterion]
-                if not self.state_store.enabled or not self.state_store.db_path.exists():
-                    raise CompletionGateError(
-                        f"Cannot transition to COMPLETED: receipt '{rcpt_id}' for criterion '{criterion}' cannot be validated because verification storage is unavailable"
-                    )
-                try:
-                    with closing(connect_sqlite(self.state_store.db_path)) as con:
-                        row = con.execute(
-                            """
-                            SELECT task_id, criterion, evidence_id, passed, expires_at
-                            FROM agent_verification_receipts WHERE receipt_id = ?
-                            """,
-                            (rcpt_id,),
-                        ).fetchone()
-                    if row is None:
-                        raise CompletionGateError(
-                            f"Cannot transition to COMPLETED: receipt '{rcpt_id}' for criterion '{criterion}' is missing from verification storage"
-                        )
-                    receipt_task_id, receipt_criterion, evidence_id, passed, expires_at = row
-                    if receipt_task_id != task_id:
-                        raise CompletionGateError(
-                            f"Cannot transition to COMPLETED: receipt '{rcpt_id}' belongs to task '{receipt_task_id}', expected '{task_id}'"
-                        )
-                    if receipt_criterion != criterion:
-                        raise CompletionGateError(
-                            f"Cannot transition to COMPLETED: receipt '{rcpt_id}' belongs to criterion '{receipt_criterion}', expected '{criterion}'"
-                        )
-                    if not str(evidence_id or "").strip():
-                        raise CompletionGateError(
-                            f"Cannot transition to COMPLETED: receipt '{rcpt_id}' for criterion '{criterion}' has no evidence_id"
-                        )
-                    if not bool(passed):
-                        raise CompletionGateError(
-                            f"Cannot transition to COMPLETED: receipt '{rcpt_id}' for criterion '{criterion}' is marked failed"
-                        )
-                    if expires_at is not None and float(expires_at) < now_check:
-                        raise CompletionGateError(
-                            f"Cannot transition to COMPLETED: receipt '{rcpt_id}' for criterion '{criterion}' is expired (stale)"
-                        )
-                except CompletionGateError:
-                    raise
-                except Exception as exc:
-                    raise CompletionGateError(
-                        f"Cannot transition to COMPLETED: could not validate receipt '{rcpt_id}' for criterion '{criterion}': {exc}"
-                    ) from exc
 
         now = _prepared_updated_at if _prepared_updated_at is not None else time.time()
         heartbeat = (
@@ -609,8 +673,43 @@ class TaskLifecycleMixin:
         )
 
         self._preflight_response_budget(updated, response_budget_tokens)
+        receipt_snapshot = None
         if target == TaskStatus.COMPLETED:
-            self._verify_completion(updated, _waive_receipts=_operator_waiver is not None)
+            if "verified_execution" in current.contract.slo_profile and current.checkpoint.blockers:
+                raise CompletionGateError("Cannot transition to COMPLETED: verified execution has unresolved checkpoint blockers")
+            if "verified_execution" in current.contract.slo_profile:
+                # Bind the receipt rows observed before evaluation to the task
+                # transaction, including failed receipts omitted from projection.
+                try:
+                    with closing(connect_sqlite(self.state_store.db_path)) as con:
+                        table_exists = con.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                            ("agent_verification_receipts",),
+                        ).fetchone()
+                        receipt_snapshot = tuple(
+                            tuple(row)
+                            for row in con.execute(
+                                """SELECT receipt_id, task_id, criterion, change_intent_id, evidence_id,
+                                          command_id, repository_revision, observed_at, expires_at, passed, details
+                                   FROM agent_verification_receipts
+                                   WHERE task_id = ? ORDER BY receipt_id""",
+                                (task_id,),
+                            ).fetchall()
+                        ) if table_exists else ()
+                except Exception as exc:
+                    raise CompletionGateError(f"Cannot transition to COMPLETED: receipt snapshot unavailable for {task_id}") from exc
+            result = self._verify_completion(
+                updated,
+                current_revision=_trusted_current_revision,
+                _operator_waiver=_operator_waiver,
+            )
+            if _operator_waiver is not None:
+                waiver_checkpoint = self._completion_waiver_checkpoint(
+                    updated.checkpoint, result, _operator_waiver
+                )
+                if waiver_checkpoint != updated.checkpoint:
+                    updated = replace(updated, checkpoint=waiver_checkpoint)
+                    self._preflight_response_budget(updated, response_budget_tokens)
 
         event = AgentEvent.create(
             stream_id=f"task:{task_id}",
@@ -622,7 +721,12 @@ class TaskLifecycleMixin:
         )
         if _allow_server_memory_refresh:
             return self._commit_update(
-                current, updated, event, allow_server_memory_refresh=True
+                current, updated, event, allow_server_memory_refresh=True,
+                _expected_verification_receipts=receipt_snapshot,
+            )
+        if receipt_snapshot is not None:
+            return self._commit_update(
+                current, updated, event, _expected_verification_receipts=receipt_snapshot
             )
         return self._commit_update(current, updated, event)
 
@@ -636,6 +740,7 @@ class TaskLifecycleMixin:
         idempotency_key: str,
         response_budget_tokens: int | None = None,
         _operator_waiver: Mapping[str, Any] | None = None,
+        _trusted_current_revision: str = "",
         expected_binding: Any = None,
         expected_root: Any = None,
         expected_criteria: Any = None,
@@ -681,7 +786,7 @@ class TaskLifecycleMixin:
                         payload = dict(event.payload)
                         try:
                             source_status = TaskStatus(payload.get("from_status"))
-                            valid_transition = target in VALID_TRANSITIONS.get(source_status, set())
+                            valid_transition = _task_transition_allowed(source_status, target, persisted.contract)
                         except (TypeError, ValueError):
                             valid_transition = False
                         if (
@@ -696,7 +801,11 @@ class TaskLifecycleMixin:
                             raise ValueError("idempotency key was already used")
                     if target == TaskStatus.COMPLETED:
                         # Recheck the serialized projection/receipts, not the earlier read.
-                        self._verify_completion(persisted, _waive_receipts=_operator_waiver is not None)
+                        self._verify_completion(
+                            persisted,
+                            current_revision=_trusted_current_revision,
+                            _operator_waiver=_operator_waiver,
+                        )
                     return persisted
             finally:
                 con.close()
@@ -716,6 +825,7 @@ class TaskLifecycleMixin:
         _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
         operator_waiver: Mapping[str, Any] | None = None,
         expected_binding_revision: str | None = None,
+        _trusted_current_revision: str = "",
     ) -> TaskState:
         if operator_waiver is not None:
             if (not isinstance(operator_waiver, Mapping)
@@ -746,10 +856,6 @@ class TaskLifecycleMixin:
             or current.owner not in (_expected_completion_content[6], actor)
         ):
             raise ConcurrentTaskUpdateError("task completion content changed after response preflight")
-        from .verified_execution import EXECUTION_KEY
-
-        if EXECUTION_KEY in current.contract.slo_profile and current.checkpoint.blockers:
-            raise CompletionGateError("Cannot complete with unresolved checkpoint blockers; record their resolution first")
         requested_checkpoint = current.checkpoint
         if checkpoint is not None:
             requested_checkpoint = _preserve_checkpoint_memory_state(current.checkpoint.state_data, checkpoint)
@@ -775,6 +881,7 @@ class TaskLifecycleMixin:
                 _expected_completion_content=expected_completion_content,
                 _operator_waiver=operator_waiver,
                 expected_binding_revision=expected_binding_revision,
+                _trusted_current_revision=_trusted_current_revision,
             )
         completion_updated_at = _prepared_completion_updated_at
         if completion_updated_at is None:
@@ -795,15 +902,30 @@ class TaskLifecycleMixin:
                 response_budget_tokens=response_budget_tokens,
                 _prepared_updated_at=completion_updated_at,
                 _expected_completion_content=expected_completion_content,
+                _operator_waiver=operator_waiver,
                 expected_binding_revision=expected_binding_revision,
+                _trusted_current_revision=_trusted_current_revision,
             )
             return completed
         if current.status not in (TaskStatus.PLANNED, TaskStatus.ACTIVE, TaskStatus.VERIFYING):
             raise CompletionGateError(f"Cannot transition to COMPLETED from {current.status.value}")
-        self.preflight_completion_response_budget(
-            task_id, response_budget_tokens, actor=actor, checkpoint=completion_checkpoint,
-            completion_updated_at=completion_updated_at,
-        )
+        if _prepared_completion_updated_at is not None:
+            # A caller-supplied timestamp still needs validation. The normal
+            # path already checked the same projection before any writes.
+            self.preflight_completion_response_budget(
+                task_id, response_budget_tokens, actor=actor, checkpoint=completion_checkpoint,
+                completion_updated_at=completion_updated_at,
+            )
+        if "verified_execution" not in current.contract.slo_profile and operator_waiver is None:
+            return self.transition(
+                task_id, TaskStatus.COMPLETED, reason=reason, actor=actor,
+                idempotency_key=idempotency_key, checkpoint=completion_checkpoint,
+                response_budget_tokens=response_budget_tokens,
+                _prepared_updated_at=completion_updated_at,
+                _expected_completion_content=expected_completion_content,
+                expected_binding_revision=expected_binding_revision,
+                _trusted_current_revision=_trusted_current_revision,
+            )
         if current.status == TaskStatus.PLANNED:
             current = self.transition(
                 task_id,
@@ -842,6 +964,7 @@ class TaskLifecycleMixin:
             _expected_completion_content=expected_completion_content,
             _operator_waiver=operator_waiver,
             expected_binding_revision=expected_binding_revision,
+            _trusted_current_revision=_trusted_current_revision,
         )
         return completed
 
@@ -858,8 +981,28 @@ class TaskLifecycleMixin:
         _expected_completion_content: tuple[Any, Any, str, float, TaskCheckpoint, dict[str, str], str] | None = None,
         operator_waiver: Mapping[str, Any] | None = None,
         expected_binding_revision: str | None = None,
+        _trusted_current_revision: str = "",
     ) -> TaskState:
-        """Complete a task under a shared, task-scoped cross-process fence."""
+        """Fence formal completion; ordinary tasks use the task store's atomic CAS."""
+        current = self._task_for_mutation(task_id)
+        if current is not None and "verified_execution" not in current.contract.slo_profile and operator_waiver is None:
+            from .agent_task_binding import task_binding_revision, validate_task_binding_revision
+
+            validate_task_binding_revision(current, expected_binding_revision)
+            # Bind the fast path to the observed contract. A concurrent change
+            # to a formal contract must return through the fenced path.
+            return self._complete(
+                task_id,
+                reason=reason,
+                actor=actor,
+                idempotency_key=idempotency_key,
+                response_budget_tokens=response_budget_tokens,
+                checkpoint=checkpoint,
+                _prepared_completion_updated_at=_prepared_completion_updated_at,
+                _expected_completion_content=_expected_completion_content,
+                expected_binding_revision=task_binding_revision(current),
+                _trusted_current_revision=_trusted_current_revision,
+            )
         state_dir = self.state_store.db_path.parent
         fencing_store = FencingLeaseStore(state_dir / "work_fencing.sqlite3")
         resource = state_dir.resolve()
@@ -893,6 +1036,7 @@ class TaskLifecycleMixin:
                     _expected_completion_content=_expected_completion_content,
                     operator_waiver=operator_waiver,
                     expected_binding_revision=expected_binding_revision,
+                    _trusted_current_revision=_trusted_current_revision,
                 )
         finally:
             try:
@@ -1217,6 +1361,21 @@ class TaskLifecycleMixin:
         revision = state_data.get("contract_revision", 1)
         if type(revision) is not int or revision != expected_revision:
             raise ConcurrentTaskUpdateError("contract revision changed; reload and retry")
+        scope = state_data.get("_agent_task_scope")
+        if (
+            _plan_reconciliation_authority is _PLAN_RECONCILIATION_AUTHORITY
+            and isinstance(scope, dict)
+            and "verified_execution" in current.contract.slo_profile
+        ):
+            from .agent_task_models import _task_scope_root
+            from .project_identity import repository_snapshot_id
+
+            scope_root = _task_scope_root(current)
+            if scope_root:
+                state_data["_agent_task_scope"] = {
+                    **scope,
+                    "snapshot_id": repository_snapshot_id(scope_root),
+                }
         context = replace(current.context, session_id=session_id) if session_id is not None else current.context
         if candidate_contract is None:
             candidate_contract = replace(current.contract, acceptance_criteria=acceptance_criteria)
@@ -1316,4 +1475,11 @@ class TaskLifecycleMixin:
             idempotency_key=f"contract_revision_{task_id}_{revision + 1}",
             actor=actor,
         )
-        return self._commit_update(current, updated, event)
+        return self._commit_update(
+            current,
+            updated,
+            event,
+            allow_server_scope_snapshot_update=(
+                _plan_reconciliation_authority is _PLAN_RECONCILIATION_AUTHORITY
+            ),
+        )

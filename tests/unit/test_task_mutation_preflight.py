@@ -50,6 +50,14 @@ def _contract() -> GoalContract:
     )
 
 
+def _cleanup_contract() -> GoalContract:
+    return GoalContract(
+        goal="worktree cleanup task",
+        acceptance_criteria=("preserve cleanup scheduling",),
+        scope=AgentScope.TASK,
+    )
+
+
 def _memory(*, task_id: str = "", root: str = "", coordination_id: str = "") -> dict[str, object]:
     return {
         "schema_version": 2,
@@ -441,17 +449,19 @@ def test_auto_worktree_git_failure_keeps_started_operation_unknown(tmp_path, mon
 
 
 def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(tmp_path, monkeypatch):
+    from local_ai_hub.agent_verification import VerificationStore
+
     store = _store(tmp_path)
+    store.verification_store = VerificationStore(store.state_store, task_store=store)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
-        _contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
+        _cleanup_contract(), ScopeContext(repository_id="complete-cleanup-coordination"),
         task_id="complete-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
     cleanup_calls = []
     monkeypatch.setattr(store, "cleanup_worktree", lambda *args, **kwargs: cleanup_calls.append(args))
 
-    completed = store.complete(created.task_id, actor=created.owner, operator_waiver=_CLEANUP_WAIVER)
+    completed = store.complete(created.task_id, actor=created.owner)
 
     assert completed.status is TaskStatus.COMPLETED
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
@@ -460,11 +470,13 @@ def test_completion_returns_scheduled_worktree_cleanup_without_postcommit_write(
 
 
 def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_path, monkeypatch):
+    from local_ai_hub.agent_verification import VerificationStore
+
     store = _store(tmp_path)
+    store.verification_store = VerificationStore(store.state_store, task_store=store)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
-        _contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
+        _cleanup_contract(), ScopeContext(repository_id="transition-cleanup-coordination"),
         task_id="transition-scheduled-cleanup", auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
     active = store.transition(
@@ -479,12 +491,6 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
     completed = store.transition(
         created.task_id, TaskStatus.COMPLETED, reason="complete", actor=created.owner,
         idempotency_key="complete-transition-cleanup",
-        checkpoint=replace(verifying.checkpoint, state_data={
-            **verifying.checkpoint.state_data,
-            "completion_waiver": {"reason": _CLEANUP_WAIVER["reason"],
-                                  "unverified_criteria": list(created.contract.acceptance_criteria)},
-        }),
-        _operator_waiver=_CLEANUP_WAIVER,
     )
 
     assert active.status is TaskStatus.ACTIVE
@@ -496,15 +502,16 @@ def test_direct_completed_transition_schedules_existing_worktree_cleanup(tmp_pat
 
 def test_idle_reaper_accepts_scheduled_worktree_before_expiry(tmp_path, monkeypatch):
     from local_ai_hub import git_worktrees, process_utils, worktrees
+    from local_ai_hub.agent_verification import VerificationStore
 
     store = _store(tmp_path)
+    store.verification_store = VerificationStore(store.state_store, task_store=store)
     _mock_auto_worktree(monkeypatch, tmp_path)
-    monkeypatch.setattr(store, "_verify_completion", lambda _task, *, _waive_receipts=False: None)
     created = store.create(
-        _contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
+        _cleanup_contract(), ScopeContext(repository_id="scheduled-reaper-coordination"), task_id="scheduled-reaper",
         auto_worktree=True, repo_root=str(tmp_path.resolve()),
     )
-    completed = store.complete(created.task_id, actor=created.owner, operator_waiver=_CLEANUP_WAIVER)
+    completed = store.complete(created.task_id, actor=created.owner)
     monkeypatch.setattr(
         process_utils,
         "process_owner_state",
@@ -598,10 +605,10 @@ def test_unsupported_completion_evaluator_fails_closed_without_project_rules(
     )
     store.verification_store = verifier
     monkeypatch.setattr(verification_rules, "_task_created_state_data", lambda *_: {})
-    monkeypatch.setattr(verification_rules, "_task_project_root", lambda *_: None)
+    monkeypatch.setattr(verification_rules, "_task_project_root", lambda *_: str(tmp_path.resolve()))
 
     with pytest.raises(CompletionGateError, match="verification completion evaluation failed"):
-        store._verify_completion(task)
+        store._verify_completion(task, current_revision="revision-current")
 
 
 def test_completion_evaluator_receives_full_current_contract_without_project_rules(
@@ -634,19 +641,24 @@ def test_completion_evaluator_receives_full_current_contract_without_project_rul
     monkeypatch.setattr(verifier, "completion", current_completion)
     store.verification_store = verifier
     monkeypatch.setattr(verification_rules, "_task_created_state_data", lambda *_: {})
-    monkeypatch.setattr(verification_rules, "_task_project_root", lambda *_: None)
+    monkeypatch.setattr(verification_rules, "_task_project_root", lambda *_: str(tmp_path.resolve()))
 
     store._verify_completion(task, current_revision="revision-current")
 
+    from local_ai_hub.project_config import resolve_project_context
+    project = resolve_project_context(tmp_path, store.state_store.db_path.parent)
     assert received == {
         "current_revision": "revision-current",
         "current_mutation_generation": 0,
         "verification_rules": {},
         "configured_criteria": (),
         "configured_commands": {},
-        "project_config_digest": "",
+        "project_config_digest": project.config_digest,
         "configured_environment_sha256": {},
-        "project_root": "",
+        "project_root": str(tmp_path.resolve()),
+        "now": None,
+        "obligation_limit": 12,
+        "obligation_offset": 0,
     }
 
 
@@ -1371,11 +1383,15 @@ def test_http_task_create_rejects_conflicting_goal_sources():
         _task_create_contract({"contract": {"goal": "A"}, "objective": "B"})
 
 
-def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path):
+@pytest.mark.parametrize("context", [
+    {"session_id": "session-2"}, {"repository_id": "repo"},
+    {"repository_id": "repo", "session_id": "session-2"}, {"repository_id": "other"},
+])
+def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatch, tmp_path, context):
     from local_ai_hub import http_server
     from local_ai_hub.http_post_tasks import handle_agent_state_tasks
 
-    current = SimpleNamespace(owner="agent")
+    current = SimpleNamespace(owner="agent", context=SimpleNamespace(repository_id="repo"))
     updated = SimpleNamespace(task_id="task-revise", to_dict=lambda: {"task_id": "task-revise"})
     calls = []
     task_store = SimpleNamespace(
@@ -1395,14 +1411,17 @@ def test_http_task_contract_revision_uses_authenticated_owner_and_cas(monkeypatc
             "goal": "Updated", "description": "", "acceptance_criteria": ["criterion"],
             "scope": "task", "non_goals": [], "constraints": [],
             "risk_profile": "normal", "slo_profile": {},
-        }, "context": {"session_id": "session-2"},
+        }, "context": context,
         "reason": "requirements clarified", "expected_revision": 3,
     })
 
+    if context.get("repository_id") == "other":
+        assert len(calls) == 1 and calls[0][0] == 403
+        return
     assert calls[0][0] == ("task-revise", GoalContract(goal="Updated", acceptance_criteria=("criterion",)))
     assert calls[0][1] == {
         "actor": "agent", "reason": "requirements clarified", "expected_revision": 3,
-        "session_id": "session-2",
+        "session_id": context.get("session_id"),
     }
     assert calls[1][0] == 200
     assert calls[1][1]["task"]["task_id"] == "task-revise"

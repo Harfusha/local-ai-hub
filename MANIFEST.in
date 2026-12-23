@@ -57,3 +57,4 @@ exclude docs/integration-*.md
 prune docs/integration
 exclude docs/*SYNC*.md docs/*STASH*.md docs/*WORKTREE*.md docs/PRIORITY_STASH*.md
 exclude docs/T*SYNC*.md docs/T*HANDOFF*.md docs/T*FILES*.txt
+exclude docs/REPO_WIDE_END_TO_END_AUDIT_*.md docs/PLAN_TASK_RECONCILIATION_*.md

@@ -1,4 +1,5 @@
 from local_ai_hub.services import ServiceDelegationMixin
+from local_ai_hub.router import ModelRouter
 
 
 def test_installed_route_can_run_explicit_cascade(tmp_path):
@@ -7,6 +8,7 @@ def test_installed_route_can_run_explicit_cascade(tmp_path):
             '_execution_manifest': {},
             'models': {'fast_code': 'final-model', 'draft_code': 'draft-model'},
         }
+        router = ModelRouter(config)
 
         def _generate(self, model, *args, **kwargs):
             calls.append((model, kwargs))

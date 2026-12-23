@@ -3,7 +3,30 @@ from __future__ import annotations
 from pathlib import Path
 import pytest
 
-from local_ai_hub.leases import ScopeLeaseStore
+from local_ai_hub.leases import ScopeLeaseStore, _find_lease_conflicts, _overlap
+
+
+@pytest.mark.parametrize("case_insensitive", [False, True])
+def test_indexed_lease_conflicts_preserve_component_overlap(case_insensitive: bool):
+    existing = [
+        ("1", "owner-a", "src", "parent", 100.0),
+        ("2", "owner-b", "src/cache/item.bin", "child", 100.0),
+        ("3", "owner-c", "src/other.py", "sibling", 100.0),
+        ("4", "owner-d", "docs/readme.md", "other", 100.0),
+    ]
+    requested = ["src/cache", "src/other.py", "docs", "unrelated", "SRC/Cache", "."]
+
+    indexed = _find_lease_conflicts(
+        requested, existing, case_insensitive=case_insensitive,
+    )
+    expected = [
+        (path, row)
+        for path in requested
+        for row in existing
+        if _overlap(path, row[2], case_insensitive=case_insensitive)
+    ]
+
+    assert indexed == expected
 
 
 def test_lease_claim_batch_atomic_rollback(tmp_path: Path):

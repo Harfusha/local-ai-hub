@@ -1,0 +1,75 @@
+from contextlib import closing
+import sqlite3
+import threading
+
+from local_ai_hub.preprocess_registry import PreprocessRegistryMixin
+
+
+class Registry(PreprocessRegistryMixin):
+    enabled = True
+
+    def __init__(self, path):
+        self.path = path
+        self.pause_marker = path.with_suffix(".pause")
+        self.battery_pause_marker = path.with_suffix(".battery")
+        self._paused = threading.Event()
+        self.writes = self.reads = self.wakes = self.rebalances = 0
+
+    def _write_retry(self, fn, **kwargs):
+        self.writes += 1
+        with closing(sqlite3.connect(self.path)) as con, con:
+            fn(con)
+
+    def _retry_exhausted_card_failures(self, con, now, root=None):
+        pass
+
+    def _rebalance_processing_slots(self, con):
+        self.rebalances += 1
+
+    def _wake_all(self):
+        self.wakes += 1
+
+    def status(self):
+        self.reads += 1
+        return {"success": True}
+
+
+def test_exclusive_resume_requeues_completed_in_one_transaction(tmp_path):
+    registry = Registry(tmp_path / "queue.sqlite")
+    registry._paused.set()
+    registry.pause_marker.touch()
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute("""CREATE TABLE projects (
+            root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL,
+            next_check_at REAL, updated_at REAL
+        )""")
+        con.executemany("INSERT INTO projects VALUES (?, 1, ?, ?, 9, 9, 9)",
+                        [("done", "complete", "complete"), ("active", "paused", "rag")])
+    assert registry.start_exclusive()["success"]
+    assert (registry.writes, registry.reads, registry.wakes, registry.rebalances) == (1, 1, 1, 1)
+    assert not registry._paused.is_set()
+    assert not registry.pause_marker.exists()
+    with closing(sqlite3.connect(registry.path)) as con:
+        rows = con.execute("SELECT root, paused, status, phase FROM projects ORDER BY root").fetchall()
+    assert rows == [("active", 0, "queued", "rag"), ("done", 0, "waiting", "inventory")]
+
+def test_battery_resume_does_not_override_manual_pause(tmp_path):
+    registry = Registry(tmp_path / "queue.sqlite")
+    registry._paused.set()
+    registry.pause_marker.touch()
+    registry.battery_pause_marker.touch()
+    assert registry.resume(source="battery")["success"]
+    assert registry._paused.is_set()
+    assert registry.pause_marker.exists()
+    assert not registry.battery_pause_marker.exists()
+    assert registry.writes == 0
+
+
+def test_regular_resume_does_not_reindex_completed_projects(tmp_path):
+    registry = Registry(tmp_path / "queue.sqlite")
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute("CREATE TABLE projects (root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL, next_check_at REAL, updated_at REAL)")
+        con.execute("INSERT INTO projects VALUES ('done', 0, 'complete', 'complete', 0, 0, 0)")
+    registry.resume()
+    with closing(sqlite3.connect(registry.path)) as con:
+        assert con.execute("SELECT status, phase FROM projects").fetchone() == ("complete", "complete")

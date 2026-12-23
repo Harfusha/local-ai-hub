@@ -14,6 +14,7 @@ import pytest
 
 from command_module_patch import patch_split_command_module
 from local_ai_hub import command_broker as commands_module
+from local_ai_hub import command_run as command_run_module
 from local_ai_hub.command_broker import CommandBroker, _get_windows_dacl, _windows_dacl_bytes
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
@@ -331,6 +332,7 @@ def test_failed_mutating_run_discards_private_transaction_without_source_changes
     write_kwargs = {write_scope: ["owned.txt"]}
     result = broker.run(
         command, str(repo), force=True, task_id="task-owned", rollback_on_failure=True,
+        record_verification=True, criterion="failed private command leaves source unchanged",
         **write_kwargs,
     )
 
@@ -991,7 +993,9 @@ def test_patch_rollback_conflict_uses_snapshot_and_never_overwrites_foreign_stat
     monkeypatch.setattr(broker, "_transaction_docker_ready", lambda: (True, ""))
     apply_check_calls: list[str] = []
     reverse_check_failed = False
-    original_run = commands_module.subprocess.run
+    from local_ai_hub import command_patch as patch_module
+
+    original_run = patch_module.run_hidden
 
     def concurrent_apply_checks(*args: object, **kwargs: object):
         nonlocal reverse_check_failed
@@ -1070,7 +1074,9 @@ def test_patch_apply_timeout_returns_unknown_and_invalidates_caches(
 
         monkeypatch.setattr(cache, "delete", record_delete)
 
-    original_run = commands_module.subprocess.run
+    from local_ai_hub import command_patch as patch_module
+
+    original_run = patch_module.run_hidden
 
     def timeout_during_patch_apply(*args: object, **kwargs: object):
         argv = args[0] if args else kwargs.get("args")
@@ -1079,7 +1085,7 @@ def test_patch_apply_timeout_returns_unknown_and_invalidates_caches(
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
         return original_run(*args, **kwargs)
 
-    monkeypatch.setattr(commands_module.subprocess, "run", timeout_during_patch_apply)
+    monkeypatch.setattr(patch_module, "run_hidden", timeout_during_patch_apply)
     result = broker.patch_and_verify(
         "--- a/owned.txt\n+++ b/owned.txt\n@@ -1 +1 @@\n-before\n+after\n",
         str(tmp_path), command="verify", task_id="task-owned", auto_rollback=True,
@@ -2333,7 +2339,8 @@ def test_command_snapshot_on_success(tmp_path: Path) -> None:
     assert result.get("rolled_back") is None
 
 
-def test_snapshot_git_operations_use_configured_timeout(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("untracked_truncated", [False, True])
+def test_snapshot_git_operations_use_configured_timeout(tmp_path: Path, monkeypatch, untracked_truncated: bool) -> None:
     class _RepoState:
         @staticmethod
         def fingerprint(_cwd: str) -> dict[str, str]:
@@ -2349,23 +2356,30 @@ def test_snapshot_git_operations_use_configured_timeout(tmp_path: Path, monkeypa
     calls = []
 
     def fake_run(argv, **kwargs):
-        calls.append((tuple(argv), kwargs.get("timeout")))
-        return subprocess.CompletedProcess(argv, 0, "", "")
+        calls.append((tuple(argv), kwargs.get("timeout"), kwargs.get("max_output_bytes")))
+        stdout = "true" if tuple(argv) == ("git", "rev-parse", "--is-inside-work-tree") else (
+            ".git" if tuple(argv) == ("git", "rev-parse", "--git-common-dir") else ""
+        )
+        result = subprocess.CompletedProcess(argv, 0, stdout, "")
+        result.stdout_truncated = untracked_truncated and tuple(argv) == (
+            "git", "ls-files", "--others", "--exclude-standard",
+        )
+        return result
 
-    monkeypatch.setattr(commands_module.subprocess, "run", fake_run)
+    monkeypatch.setattr(command_run_module, "run_hidden", fake_run)
     monkeypatch.setattr(broker, "_execute", lambda *_args, **_kwargs: {"success": True, "exit_code": 0, "stdout": "", "stderr": ""})
 
-    result = broker.run("python -c \"print('ok')\"", str(tmp_path), force=True, snapshot=True)
+    result = broker.run("python -c \"print('ok')\"", str(tmp_path), force=True, snapshot=True, record_incident=True)
 
     assert result["success"] is True
-    assert result["snapshot_taken"] is True
-    # Canonical incident lookup also probes Git, with its own bounded timeout.
-    # Assert both exact snapshot operations, their order and their timeouts.
+    assert result["snapshot_taken"] is (not untracked_truncated)
+    assert result.get("snapshot_incomplete", False) is untracked_truncated
+    # Snapshot enumeration is bounded and does not probe unrelated Git metadata.
     assert calls[:2] == [
-        (("git", "rev-parse", "--is-inside-work-tree"), 0.7),
-        (("git", "ls-files", "--others", "--exclude-standard"), 0.7),
+        (("git", "rev-parse", "--is-inside-work-tree"), 0.7, 8_000),
+        (("git", "ls-files", "--others", "--exclude-standard"), 0.7, 1_000_000),
     ]
-    assert calls[2:] == [(("git", "rev-parse", "--git-common-dir"), 1.5)]
+    assert len(calls) == 2
 
 
 def test_successful_short_command_creates_auditable_verification_evidence(tmp_path: Path) -> None:

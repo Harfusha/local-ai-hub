@@ -17,6 +17,13 @@ impl Desktop {
         if self.current() == "Activity" {
             return activity_page_request(self.activity_after);
         }
+        if self.current() == "Search workspaces" {
+            return workspace_page_request(
+                view_request("Search workspaces", &self.repo, ""),
+                self.workspace_page_offset,
+                &self.filter,
+            );
+        }
         let mut payload = view_request(self.current(), &self.repo, &self.entity);
         payload["args"]["period"] = json!(self.metrics_period);
         if self.current() == "Active requests" {
@@ -186,6 +193,7 @@ mod tests {
     #[test]
     fn f5_during_read_dispatches_exactly_one_followup_after_completion() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         let ctx = egui::Context::default();
         let sender = running_read(&mut app);
         let original_key = app.operations[0].key.clone();

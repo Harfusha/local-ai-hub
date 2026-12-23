@@ -75,7 +75,7 @@ def test_private_index_validates_all_staged_objects_in_one_batch(
             stderr="",
         )
 
-    monkeypatch.setattr(command_transactions.subprocess, "run", fake_run)
+    monkeypatch.setattr(command_transactions, "run_hidden", fake_run)
 
     command_transactions._validate_index_objects(tmp_path, object_ids)
 
@@ -93,7 +93,7 @@ def test_private_index_batch_rejects_missing_or_non_blob_objects(
     def fake_run(command, **kwargs):
         return subprocess.CompletedProcess(command, 0, stdout=result_line + "\n", stderr="")
 
-    monkeypatch.setattr(command_transactions.subprocess, "run", fake_run)
+    monkeypatch.setattr(command_transactions, "run_hidden", fake_run)
 
     with pytest.raises(OSError, match="staged Git index object"):
         command_transactions._validate_index_objects(tmp_path, {"a" * 40})
@@ -105,13 +105,20 @@ def test_private_snapshot_hashes_copy_without_second_destination_tree_scan(
     source = tmp_path / "source"
     _make_source_repo(source)
     original_manifest = command_transactions._tree_manifest
+    original_run_hidden = command_transactions.run_hidden
     manifest_roots: list[Path] = []
+    output_caps: list[int] = []
+
+    def observe_run_hidden(argv, **kwargs):
+        output_caps.append(kwargs["max_output_bytes"])
+        return original_run_hidden(argv, **kwargs)
 
     def count_manifest(root: Path, max_depth: int = 64):
         manifest_roots.append(root)
         return original_manifest(root, max_depth=max_depth)
 
     monkeypatch.setattr(command_transactions, "_tree_manifest", count_manifest)
+    monkeypatch.setattr(command_transactions, "run_hidden", observe_run_hidden)
 
     snapshot, baseline = create_private_transaction_snapshot_with_manifest(
         source, tmp_path / "transaction"
@@ -119,6 +126,10 @@ def test_private_snapshot_hashes_copy_without_second_destination_tree_scan(
 
     assert manifest_roots == [source.resolve()]
     assert original_manifest(snapshot) == baseline
+    assert output_caps.count(1_000_000) == 1  # Git clone progress/errors
+    assert 4_000_000 in output_caps  # bounded private index snapshot
+    assert 64_000 in output_caps  # bounded staged-object validation
+    assert all(cap in {8_000, 64_000, 4_000_000} for cap in output_caps if cap != 1_000_000)
 
 
 def test_private_snapshot_can_run_full_destination_verification(
@@ -194,18 +205,19 @@ def test_private_snapshot_rejects_source_index_change_during_copy(
     (source / "tracked.txt").write_text("staged before race\n", encoding="utf-8")
     _git(source, "add", "tracked.txt")
     real_run = subprocess.run
+    real_run_hidden = command_transactions.run_hidden
     injected = False
 
     def race_index(argv, *args, **kwargs):
         nonlocal injected
-        result = real_run(argv, *args, **kwargs)
+        result = real_run_hidden(argv, *args, **kwargs)
         if not injected and "ls-files" in argv and "--stage" in argv:
             injected = True
             (source / "tracked.txt").write_text("staged during race\n", encoding="utf-8")
             real_run(["git", "add", "tracked.txt"], cwd=source, check=True)
         return result
 
-    monkeypatch.setattr(command_transactions.subprocess, "run", race_index)
+    monkeypatch.setattr(command_transactions, "run_hidden", race_index)
 
     with pytest.raises(OSError, match="source Git index changed"):
         create_private_transaction_snapshot(source, tmp_path / "transaction")

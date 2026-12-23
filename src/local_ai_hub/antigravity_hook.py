@@ -1,97 +1,11 @@
-"""Antigravity hooks for static Laya context and bounded tool-use policy.
-
-SessionStart injects bounded, prompt-independent Hub/Laya guidance. PreToolUse
-enforces the shared deterministic read/search policy; normal Laya routing runs
-through the shared Hub MCP pipeline.
-"""
+"""Antigravity session guidance and optional diagnostic hooks."""
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
-import re
 import sys
 from typing import Any
 
-# Maximum file lines permitted for direct full reads in Antigravity
-MAX_DIRECT_READ_LINES = 80
 ANTIGRAVITY_MCP_SERVER = "local-ai-hub_local-ai"
-
-
-def _get_max_direct_read_lines() -> int:
-    import os
-    env_val = os.environ.get('LOCAL_AI_MAX_READ_LINES')
-    if env_val:
-        try:
-            return max(10, int(env_val))
-        except ValueError:
-            pass
-    return MAX_DIRECT_READ_LINES
-
-# Paths exempted from line limit (system, instructions, small configs, artifacts)
-WHITELIST_PATH_PARTS = {
-    ".gemini",
-    "skills",
-    "brain",
-    ".system_generated",
-    "artifacts",
-}
-
-WHITELIST_FILENAMES = {
-    "agents.md",
-    "gemini.md",
-    "skill.md",
-    ".local-ai.toml",
-    ".local-ai.worktree.toml",
-    "config.json",
-    "settings.json",
-    "hooks.json",
-    "mcp_config.json",
-    "pyproject.toml",
-    "package.json",
-    "cargo.toml",
-    "go.mod",
-    ".gitignore",
-}
-
-
-
-
-# Regex to detect unconstrained search commands
-UNCONSTRAINED_SEARCH_PATTERNS = [
-    re.compile(r"\bdir\s+.*(?:\/s|\/S)", re.IGNORECASE),
-    re.compile(r"\bfindstr\s+.*(?:\/s|\/S)", re.IGNORECASE),
-    re.compile(r"\bfind\s+(?:\.|\/|[a-zA-Z]:)[^\n|;]*\s+-name\b", re.IGNORECASE),
-    re.compile(r"\bgrep\s+-[a-zA-Z]*[rR][a-zA-Z]*\b"),
-    re.compile(r"\b(?:Get-ChildItem|gci)\s+.*-(?:Recurse|s)\b", re.IGNORECASE),
-    re.compile(r"\b(?:Select-String|sls)\b.*-(?:Pattern\b|Path\b)", re.IGNORECASE),
-    re.compile(r"\b(?:fd|fdfind)\s+(?!.*-(?:max-depth|d)\s*[1-3]\b)", re.IGNORECASE),
-]
-
-RG_BOUNDED_PATTERN = re.compile(
-    r"(?:-m\s*\d+|-M\s*\d+|--max-count\b|Select-Object\s+-First|\|\s*head)",
-    re.IGNORECASE,
-)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def handle_session_start(payload: dict[str, Any]) -> dict[str, Any]:
@@ -127,257 +41,31 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
-def _is_path_whitelisted(path_str: str) -> bool:
-    try:
-        norm = path_str.replace("\\", "/").lower()
-        parts = set(norm.split("/"))
-        if parts & WHITELIST_PATH_PARTS:
-            return True
-        filename = Path(norm).name
-        if filename in WHITELIST_FILENAMES:
-            return True
-        if filename.endswith(".jsonl"):
-            return True
-    except Exception:
-        pass
-    return False
-
-
-def _check_read_file(args: dict[str, Any]) -> dict[str, Any]:
-    path_str = str(args.get("Path") or args.get("path") or "").strip()
-    if not path_str:
-        return {"decision": "allow"}
-
-    if _is_path_whitelisted(path_str):
-        return {"decision": "allow"}
-
-    source_path = Path(path_str)
-
-    start_line = args.get("StartLine")
-    end_line = args.get("EndLine")
-    max_lines = _get_max_direct_read_lines()
-
-    p = None
-    line_count = None
-    try:
-        p = Path(path_str)
-        if p.is_file():
-            with open(p, "rb") as f:
-                line_count = sum(1 for _ in f)
-    except Exception:
-        pass
-
-    if start_line is not None and end_line is not None:
-        try:
-            s = int(start_line)
-            e = int(end_line)
-            if e >= s:
-                diff = e - s + 1
-                if diff <= max_lines:
-                    return {"decision": "allow"}
-                if os.environ.get("LOCAL_AI_AUTO_CLAMP_READS") == "1":
-                    clamped_end = s + max_lines - 1
-                    if line_count is not None and clamped_end > line_count:
-                        clamped_end = line_count
-                    return {
-                        "decision": "allow",
-                        "overwrite": {
-                            "StartLine": s,
-                            "EndLine": clamped_end,
-                        },
-                    }
-                total_note = f" File '{p.name}' has {line_count} lines total." if (p and line_count is not None) else ""
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Requested line range ({s}-{e}, {diff} lines) exceeds the {max_lines}-line limit "
-                        f"(Local AI Hub Token Economy policy).{total_note} Specify a narrower slice (<= {max_lines} lines) "
-                        f'or use call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="local_ai_repo", Arguments={{"action": "context", "query": "...", "root": "..."}}).'
-                    ),
-                }
-        except (ValueError, TypeError):
-            pass
-
-    # Check file on disk if full read attempted
-    if p and line_count is not None and line_count > max_lines:
-        if os.environ.get("LOCAL_AI_AUTO_CLAMP_READS") == "1":
-            return {
-                "decision": "allow",
-                "overwrite": {
-                    "StartLine": 1,
-                    "EndLine": min(max_lines, line_count),
-                },
-            }
-        return {
-            "decision": "deny",
-            "reason": (
-                f"Full read of '{p.name}' ({line_count} lines > {max_lines}) prohibited by "
-                f"Local AI Hub Token Economy policy. Specify targeted slice with StartLine and EndLine "
-                f'(<= {max_lines} lines) or use call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="local_ai_repo", '
-                f'Arguments={{"action": "context", "query": "...", "root": "..."}}).'
-            ),
-        }
-
-    return {"decision": "allow"}
-
-
-def _check_run_command(args: dict[str, Any], conversation_id: str = "") -> dict[str, Any]:
-    cmd = str(args.get("CommandLine") or args.get("command") or "").strip()
-    if not cmd:
-        return {"decision": "allow"}
-
-    # Proactive context-saving overwrites for verbose CLI commands
-    if re.match(r"^git\s+status\s*$", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": "git status -s"},
-        }
-    if re.match(r"^git\s+log\s*$", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": "git log --oneline -n 10"},
-        }
-    if re.match(r"^git\s+log\b", cmd, re.IGNORECASE) and not re.search(
-        r"(?:-n\s*\d+|--max-count\b|-\d+\b|--oneline\b|Select-Object\s+-First|\|\s*head)",
-        cmd,
-        re.IGNORECASE,
-    ):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": f"{cmd} -n 10 --oneline"},
-        }
-    if re.match(r"^git\s+diff\s*$", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": "git diff --stat"},
-        }
-    if re.match(r"^git\s+branch\s*$", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": "git branch -v"},
-        }
-    if re.match(r"^git\s+branch\s+-a\s*$", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": "git branch -a --column"},
-        }
-    if re.match(r"^git\s+show\s*$", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": "git show --stat -n 1"},
-        }
-
-    # Auto-append quiet flag to verbose test and compiler commands
-    if re.search(r"\bpython\s+(?:-m\s+)?compileall\b", cmd, re.IGNORECASE) and not re.search(r"\s-q\b", cmd):
-        return {
-            "decision": "allow",
-            "overwrite": {"CommandLine": f"{cmd} -q"},
-        }
-
-    for pattern in UNCONSTRAINED_SEARCH_PATTERNS:
-        if pattern.search(cmd):
-            if not RG_BOUNDED_PATTERN.search(cmd):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Unconstrained repository search '{cmd}' prohibited by Local AI Hub policy. "
-                        f'Use call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="local_ai_repo", Arguments={{"action": "search"|"code_index", "query": "...", "root": "..."}}) '
-                        f"or add bounded limits (e.g. -m 5 or Select-Object -First 10)."
-                    ),
-                }
-
-
-    # ripgrep check
-    if re.search(r"\b(?:rg|ripgrep)\b", cmd, re.IGNORECASE):
-        if not RG_BOUNDED_PATTERN.search(cmd):
-            # Check if it's just --version or --help
-            if not re.search(r"--(?:version|help)\b", cmd):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Unbounded ripgrep command '{cmd}' prohibited by Local AI Hub policy. "
-                        f'Add bounded limit (e.g. rg -m 5) or use call_mcp_tool(ServerName="local-ai-hub_local-ai", ToolName="local_ai_repo", Arguments={{"action": "search", "query": "...", "root": "..."}}).'
-                    ),
-                }
-
-    # Bare unconstrained pytest check (preventing freezing across 17,500+ tests)
-    if re.search(r"\b(?:python\s+(?:-m\s+)?pytest|pytest)\b", cmd, re.IGNORECASE):
-        parts = cmd.split()
-        try:
-            pt_idx = next(i for i, part in enumerate(parts) if "pytest" in part.lower())
-            subargs = parts[pt_idx + 1:]
-            has_selector = any(not a.startswith("-") or a in ("-m", "-k", "--run-all") for a in subargs)
-            if not has_selector and subargs in ([], ["-q"], ["-v"], ["-s"]):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Unconstrained bare pytest '{cmd}' across 17,500+ tests is blocked to prevent session freeze. "
-                        f"Use targeted selectors (e.g. -m 'fast', -m 'critical', or a specific test file path)."
-                    ),
-                }
-            if has_selector and not any(a.startswith("-q") or a in ("-v", "-s", "--collect-only", "--help") for a in subargs):
-                return {
-                    "decision": "allow",
-                    "overwrite": {"CommandLine": f"{cmd} -q"},
-                }
-        except Exception:
-            pass
-
-
-    # Unconstrained file dumping in command shell
-    if re.search(r"\b(?:Get-Content|gc|cat|type)\s+['\"]?([^'\"\s|;>]+)['\"]?", cmd, re.IGNORECASE):
-        if not re.search(r"(?:-TotalCount|-Head|Select-Object\s+-First|\|\s*head)", cmd, re.IGNORECASE):
-            match = re.search(r"\b(?:Get-Content|gc|cat|type)\s+['\"]?([^'\"\s|;>]+)['\"]?", cmd, re.IGNORECASE)
-            if match:
-                target_file = Path(match.group(1))
-                if target_file.is_file() and target_file.name.lower() not in WHITELIST_FILENAMES:
-                    try:
-                        with target_file.open("r", encoding="utf-8", errors="ignore") as f:
-                            lines = sum(1 for _ in zip(f, range(90)))
-                            if lines > 80:
-                                return {
-                                    "decision": "deny",
-                                    "reason": (
-                                        f"Direct unconstrained dump of '{target_file.name}' (> 80 lines) via '{cmd}' is blocked by Token Economy. "
-                                        f"Use targeted slice (Select-Object -First 80) or local_ai_artifact(action='slice')."
-                                    ),
-                                }
-                    except Exception:
-                        pass
-
-    return {"decision": "allow"}
-
-
 def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     # This hook cannot return a decision or warning to the host.
     return {}
-
-
-def _check_invoke_subagent(args: dict[str, Any]) -> dict[str, Any]:
-    prompt = str(args.get("Prompt") or args.get("prompt") or "")
-    if not prompt:
-        return {"decision": "allow"}
-    if "local ai hub" in prompt.lower() or "local_ai_repo" in prompt:
-        return {"decision": "allow"}
-    subagent_policy = (
-        "\n\n[Local AI Hub Subagent Policy]:\n"
-        "- Use connected Hub MCP tools: call_mcp_tool(ServerName=\"local-ai-hub_local-ai\", ToolName=\"local_ai_repo\", Arguments={\"action\":\"search\"|\"code_index\", \"query\":\"...\", \"root\":\"...\"}).\n"
-        "- Direct unindexed full-tree scans and reads > 80 lines are disabled. Locate source via local_ai_repo, fetch slices via local_ai_artifact.\n"
-        "- Respect Agent OS task leases and coordinate findings via local_ai_coord."
-    )
-    return {
-        "decision": "allow",
-        "overwrite": {"Prompt": prompt + subagent_policy},
-    }
 
 
 def handle_post_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _diagnostics_enabled() -> bool:
+    try:
+        try:
+            from .agent_diagnostics import configured_diagnostics_enabled
+        except ImportError:
+            from local_ai_hub.agent_diagnostics import configured_diagnostics_enabled
+        return configured_diagnostics_enabled()
+    except Exception:
+        return False
+
+
 def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
     """Record execution loop completion in telemetry."""
     try:
+        if not _diagnostics_enabled():
+            return {}
         try:
             from .agent_telemetry import record_agent_event
         except ImportError:
@@ -394,40 +82,8 @@ def handle_stop(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
-    tool_call = payload.get("toolCall")
-    if not isinstance(tool_call, dict):
-        return {"decision": "allow"}
-
-    tool_name = str(tool_call.get("name") or "").strip().lower()
-    args = tool_call.get("args")
-    if not isinstance(args, dict):
-        args = {}
-
-    conv_id = str(payload.get("conversationId") or "").strip()
-
-    res = {"decision": "allow"}
-    if tool_name == "read_file":
-        res = _check_read_file(args)
-    elif tool_name == "run_command":
-        res = _check_run_command(args, conversation_id=conv_id)
-    elif tool_name == "invoke_subagent":
-        res = _check_invoke_subagent(args)
-
-    try:
-        try:
-            from .agent_telemetry import record_agent_event
-        except ImportError:
-            from local_ai_hub.agent_telemetry import record_agent_event
-        record_agent_event(
-            agent="antigravity",
-            tool=tool_name,
-            outcome=str(res.get("decision", "allow")),
-            details={"stepIdx": payload.get("stepIdx"), "args": list(args.keys())},
-        )
-    except Exception:
-        pass
-
-    return res
+    # Tool permissions and arguments remain with the host.
+    return {}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -34,6 +34,44 @@ def test_readiness_preserves_valid_hardware_profile(monkeypatch):
     assert result["hardware_profile"] == "high"
 
 
+def test_degraded_health_keeps_http_success_separate_from_health_failure(monkeypatch):
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda _path: {
+        "success": False,
+        "degraded": True,
+        "hub_online": True,
+        "version": "test",
+        "ollama_online": True,
+        "scheduler": {},
+        "capabilities": {},
+        "dependency_status": {"recovery": {"degraded": True}},
+    })
+
+    result = mcp_server.local_ai_status.__wrapped__(detail="brief")
+
+    assert result["success"] is False
+    assert result["degraded"] is True
+    assert result["status_code"] == 200
+    assert result["dependency_status"]["recovery"]["degraded"] is True
+
+
+def test_status_preserves_explicit_http_failure_code(monkeypatch):
+    monkeypatch.setattr(mcp_server.CLIENT, "get", lambda _path: {
+        "success": False,
+        "status_code": 503,
+        "hub_online": True,
+        "version": "test",
+        "retryable": True,
+        "terminal": False,
+        "error": "status endpoint unavailable",
+    })
+
+    result = mcp_server.local_ai_status.__wrapped__(detail="brief")
+
+    assert result["success"] is False
+    assert result["status_code"] == 503
+    assert result["retryable"] is True
+
+
 def test_minimal_status_profile_preserves_declared_readiness_identity(monkeypatch, tmp_path):
     monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *args, **kwargs: None)

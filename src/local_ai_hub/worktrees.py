@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .process_utils import hidden_run_kwargs, pid_alive
+from .process_utils import hidden_run_kwargs, pid_alive, run_hidden
 
 
 def parse_worktree_porcelain(payload: str) -> list[str]:
@@ -21,8 +21,8 @@ def parse_worktree_porcelain(payload: str) -> list[str]:
     return roots
 
 
-def discover_worktree_roots(root: str | Path, timeout_seconds: float = 5.0) -> list[str]:
-    """Discover existing sibling worktrees without reading repository content."""
+def discover_worktree_roots(root: str | Path, timeout_seconds: float = 5.0) -> list[str] | None:
+    """Discover worktrees; return None when Git inventory is unavailable or incomplete."""
     if not isinstance(root, (str, Path)) or isinstance(root, bool) or not str(root).strip() or "\x00" in str(root):
         return []
     timeout = 5.0 if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not math.isfinite(timeout_seconds) else timeout_seconds
@@ -33,20 +33,21 @@ def discover_worktree_roots(root: str | Path, timeout_seconds: float = 5.0) -> l
     except (TypeError, ValueError, OSError):
         return []
     try:
-        result = subprocess.run(
+        result = run_hidden(
             ["git", "-C", str(root_path), "worktree", "list", "--porcelain"],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            capture_output=True,
             text=True,
             timeout=max(0.5, float(timeout)),
             check=False,
+            max_output_bytes=1_000_000,
             **hidden_run_kwargs(),
         )
     except (OSError, subprocess.SubprocessError):
-        return []
-    if result.returncode != 0:
-        return []
+        return None
+    if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+            or getattr(result, "stderr_truncated", False)):
+        return None
     roots: list[str] = []
     seen: set[str] = set()
     for raw in parse_worktree_porcelain(result.stdout):
@@ -111,12 +112,16 @@ def worktree_is_clean_ancestor(
                 if remaining <= 0:
                     return None
                 timeout = min(timeout, remaining)
-            return subprocess.run(
+            result = run_hidden(
                 ["git", "-C", str(path), *args], stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                capture_output=True, text=True,
                 timeout=timeout, check=False,
+                max_output_bytes=1_000_000 if args and args[0] == "status" else 8_000,
                 **hidden_run_kwargs(),
             )
+            if getattr(result, "stdout_truncated", False) or getattr(result, "stderr_truncated", False):
+                return None
+            return result
         except (OSError, subprocess.SubprocessError, ValueError):
             return None
 
@@ -145,16 +150,18 @@ def is_worktree_locked(
     try:
         repo = Path(repo_root).resolve(strict=True)
         target = Path(worktree).resolve(strict=False)
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
+            max_output_bytes=1_000_000,
             **hidden_run_kwargs(),
         )
-        if proc.returncode != 0:
+        if (proc.returncode != 0 or getattr(proc, "stdout_truncated", False)
+                or getattr(proc, "stderr_truncated", False)):
             return None, "worktree lock status unavailable"
 
         current_wt: Path | None = None
@@ -195,17 +202,18 @@ def check_worktree_uncommitted_changes(
         target = Path(worktree_path).resolve(strict=False)
         if not target.is_dir():
             return False, "worktree_not_found"
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(target), "status", "--porcelain", "--untracked-files=all"],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             timeout=max(0.5, float(timeout_seconds)),
             check=False,
+            max_output_bytes=1_000_000,
             **hidden_run_kwargs(),
         )
-        if proc.returncode != 0:
+        if (proc.returncode != 0 or getattr(proc, "stdout_truncated", False)
+                or getattr(proc, "stderr_truncated", False)):
             return False, "status_failed"
 
         output = proc.stdout.strip()
@@ -229,12 +237,13 @@ def lock_worktree(
     target_pid = int(pid if pid is not None else os.getpid())
     full_reason = f"pid: {target_pid}; {reason}" if reason else f"pid: {target_pid}"
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(repo), "worktree", "lock", "--reason", full_reason, str(target)],
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
+            max_output_bytes=8_000,
             **hidden_run_kwargs(),
         )
         return proc.returncode == 0
@@ -247,16 +256,18 @@ def _worktree_git_metadata(
 ) -> tuple[Path, Path] | None:
     """Return common and per-worktree Git dirs only when their backlinks agree."""
     def git_value(cwd: Path, *args: str) -> str | None:
-        result = subprocess.run(
+        result = run_hidden(
             ["git", "-C", str(cwd), *args],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
+            max_output_bytes=8_000,
             **hidden_run_kwargs(),
         )
-        if result.returncode != 0:
+        if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+                or getattr(result, "stderr_truncated", False)):
             return None
         return result.stdout.strip()
 
@@ -322,13 +333,14 @@ def unlock_worktree(
         return False
 
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(repo), "worktree", "unlock", str(target)],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
+            max_output_bytes=8_000,
             **hidden_run_kwargs(),
         )
         if proc.returncode == 0:
@@ -363,15 +375,17 @@ def unlock_zombie_worktrees(
     repo = Path(repo_root).resolve(strict=True)
     unlocked_list: list[dict[str, Any]] = []
     try:
-        cmn_proc = subprocess.run(
+        cmn_proc = run_hidden(
             ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
             capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
+            max_output_bytes=8_000,
             **hidden_run_kwargs(),
         )
-        if cmn_proc.returncode != 0:
+        if (cmn_proc.returncode != 0 or getattr(cmn_proc, "stdout_truncated", False)
+                or getattr(cmn_proc, "stderr_truncated", False)):
             return []
         raw_cmn = cmn_proc.stdout.strip()
         cmn_dir = Path(raw_cmn) if Path(raw_cmn).is_absolute() else (repo / raw_cmn).resolve()
@@ -438,14 +452,14 @@ def switch_worktree_branch(
         if force:
             cmd.append("--discard-changes")
         cmd.append(str(target_branch))
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             timeout=max(0.5, float(timeout_seconds)),
             check=False,
+            max_output_bytes=1_000_000,
             **hidden_run_kwargs(),
         )
         if proc.returncode != 0:
@@ -453,14 +467,14 @@ def switch_worktree_branch(
             if force:
                 checkout_cmd.append("-f")
             checkout_cmd.append(str(target_branch))
-            proc = subprocess.run(
+            proc = run_hidden(
                 checkout_cmd,
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 timeout=max(0.5, float(timeout_seconds)),
                 check=False,
+                max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
             )
         if proc.returncode != 0:
@@ -486,14 +500,14 @@ def remove_worktree_safe(
         if force:
             cmd.append("--force")
         cmd.append(str(worktree_path))
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             timeout=max(0.5, float(timeout_seconds)),
             check=False,
+            max_output_bytes=8_000,
             **hidden_run_kwargs(),
         )
         if proc.returncode != 0:
@@ -531,6 +545,7 @@ def get_worktree_status(
         return {
             "exists": False,
             "clean": False,
+            "status_complete": False,
             "uncommitted_files": [],
             "branch": None,
             "locked": None,
@@ -543,6 +558,7 @@ def get_worktree_status(
         return {
             "exists": False,
             "clean": False,
+            "status_complete": False,
             "uncommitted_files": [],
             "branch": None,
             "locked": None,
@@ -553,6 +569,7 @@ def get_worktree_status(
         return {
             "exists": False,
             "clean": False,
+            "status_complete": False,
             "uncommitted_files": [],
             "branch": None,
             "locked": None,
@@ -562,15 +579,17 @@ def get_worktree_status(
 
     branch: str | None = None
     try:
-        proc_br = subprocess.run(
+        proc_br = run_hidden(
             ["git", "-C", str(target), "branch", "--show-current"],
             capture_output=True,
             text=True,
             timeout=max(0.5, float(timeout_seconds)),
             check=False,
+            max_output_bytes=8_000,
             **hidden_run_kwargs(),
         )
-        if proc_br.returncode == 0 and proc_br.stdout.strip():
+        if (proc_br.returncode == 0 and proc_br.stdout.strip()
+                and not getattr(proc_br, "stdout_truncated", False)):
             branch = proc_br.stdout.strip()
     except Exception:
         pass
@@ -578,15 +597,17 @@ def get_worktree_status(
     uncommitted_files: list[str] = []
     clean = False
     try:
-        proc_st = subprocess.run(
+        proc_st = run_hidden(
             ["git", "-C", str(target), "status", "--porcelain", "--untracked-files=all"],
             capture_output=True,
             text=True,
             timeout=max(0.5, float(timeout_seconds)),
             check=False,
+            max_output_bytes=1_000_000,
             **hidden_run_kwargs(),
         )
-        if proc_st.returncode == 0:
+        if (proc_st.returncode == 0 and not getattr(proc_st, "stdout_truncated", False)
+                and not getattr(proc_st, "stderr_truncated", False)):
             lines = [line.strip() for line in proc_st.stdout.splitlines() if line.strip()]
             uncommitted_files = lines
             clean = len(lines) == 0
@@ -598,10 +619,12 @@ def get_worktree_status(
     )
     lock_status = "unknown" if locked is None else "locked" if locked else "unlocked"
 
+    status_complete = clean or bool(uncommitted_files)
     return {
         "exists": True,
-        "clean": clean,
-        "uncommitted_files": uncommitted_files,
+        "clean": clean if status_complete else None,
+        "status_complete": status_complete,
+        "uncommitted_files": uncommitted_files if status_complete else [],
         "branch": branch,
         "locked": locked,
         "lock_status": lock_status,
@@ -623,12 +646,12 @@ def is_valid_worktree_name(name: Any) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9_./-]+", clean))
 
 
-def active_worktree_count(repo_root: str | Path, timeout_seconds: float = 5.0) -> int:
-    """Return count of active sibling worktrees for repository."""
+def active_worktree_count(repo_root: str | Path, timeout_seconds: float = 5.0) -> int | None:
+    """Return active worktree count, or None when Git inventory is unavailable/incomplete."""
     try:
         roots = discover_worktree_roots(repo_root, timeout_seconds=timeout_seconds)
-        return len(roots)
+        return len(roots) if roots is not None else None
     except Exception:
-        return 0
+        return None
 
 

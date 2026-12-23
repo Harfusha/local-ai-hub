@@ -46,6 +46,25 @@ def _redirecting_component(path: Path) -> Path | None:
     return None
 
 
+def _first_junction_in_tree(root: Path) -> Path | None:
+    """Find a physical junction without following it into its target."""
+    if _is_junction(root):
+        return root
+    if not root.is_dir():
+        return None
+    pending = [root]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current) as entries:
+            for entry in entries:
+                child = Path(entry.path)
+                if _is_junction(child):
+                    return child
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append(child)
+    return None
+
+
 def _validate_coverage(values: Iterable[str]) -> list[str]:
     coverage = list(values)
     required = {"code", "config", "state"}
@@ -94,6 +113,9 @@ def _digest(path: Path, kind: str) -> str:
                 digest.update(block)
         return digest.hexdigest()
 
+    junction = _first_junction_in_tree(path)
+    if junction is not None:
+        raise SnapshotError(f"directory payload cannot contain junctions: {junction}")
     digest.update(b"directory\0")
     for child in sorted(path.rglob("*"), key=lambda item: item.relative_to(path).as_posix()):
         relative = child.relative_to(path).as_posix().encode("utf-8", "surrogateescape")
@@ -112,6 +134,9 @@ def _digest(path: Path, kind: str) -> str:
 
 def _copy(source: Path, destination: Path, kind: str) -> None:
     if kind == "directory":
+        junction = _first_junction_in_tree(source)
+        if junction is not None:
+            raise SnapshotError(f"directory copy source cannot contain junctions: {junction}")
         shutil.copytree(source, destination, symlinks=True)
     else:
         shutil.copy2(source, destination, follow_symlinks=False)
@@ -163,7 +188,7 @@ def create_snapshot(
         temporary_manifest = output / "manifest.json.tmp"
         temporary_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         os.replace(temporary_manifest, manifest_path)
-    except Exception:
+    except BaseException:
         _remove(output)
         raise
     return output
@@ -211,6 +236,15 @@ def _load_manifest(snapshot: Path, roots: dict[str, Path], coverage: Iterable[st
         if kind not in {"file", "directory"} or target_kind not in {"missing", kind}:
             raise SnapshotError(f"restore root type changed for {name!r}")
         payload = snapshot / expected_payload
+        redirected_payload = _redirecting_component(payload)
+        if redirected_payload is not None:
+            raise SnapshotError(
+                f"snapshot payload cannot pass through symlinks or junctions for {name!r}: {redirected_payload}"
+            )
+        if kind == "directory":
+            junction = _first_junction_in_tree(payload)
+            if junction is not None:
+                raise SnapshotError(f"snapshot payload cannot contain junctions for {name!r}: {junction}")
         if payload.is_symlink() or _root_kind(payload) != kind:
             raise SnapshotError(f"snapshot payload is missing or has the wrong type for {name!r}")
         if _digest(payload, kind) != entry.get("sha256"):

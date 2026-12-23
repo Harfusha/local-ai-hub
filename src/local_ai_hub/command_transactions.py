@@ -5,14 +5,13 @@ import ntpath
 import os
 import shutil
 import stat
-import subprocess
 from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
 
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
 
 
 @dataclass(frozen=True)
@@ -219,16 +218,18 @@ _clean_git_env = clean_git_env
 
 
 def _git_output(root: Path, *args: str) -> str:
-    result = subprocess.run(
+    result = run_hidden(
         ["git", "-C", str(root), *args],
         capture_output=True,
         text=True,
         check=False,
         timeout=15,
+        max_output_bytes=8_000,
         env=_clean_git_env(),
         **hidden_run_kwargs(),
     )
-    if result.returncode != 0:
+    if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+            or getattr(result, "stderr_truncated", False)):
         raise OSError(f"git {' '.join(args)} failed: {result.stderr[-512:]}")
     return result.stdout.strip()
 
@@ -481,25 +482,31 @@ def _validate_index_objects(destination: Path, object_ids: set[str]) -> None:
     if not object_ids:
         return
     ordered_ids = sorted(object_ids)
-    result = subprocess.run(
-        ["git", "-C", str(destination), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-        input="".join(f"{object_id}\n" for object_id in ordered_ids),
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=15,
-        env=_clean_git_env(),
-        **hidden_run_kwargs(),
-    )
-    if result.returncode != 0:
-        raise OSError(f"cannot validate staged Git index objects: {result.stderr[-512:]}")
-    records = result.stdout.splitlines()
-    if len(records) != len(ordered_ids):
-        raise OSError("cannot validate staged Git index objects: incomplete batch response")
-    for expected, record in zip(ordered_ids, records):
-        parts = record.split(" ", 1)
-        if len(parts) != 2 or parts[0].casefold() != expected.casefold() or parts[1] != "blob":
-            raise OSError(f"cannot validate staged Git index object: {expected}")
+    # Keep both the request and response bounded even for very large staged
+    # indexes. A truncated validation response must never authorize copying.
+    for offset in range(0, len(ordered_ids), 128):
+        batch = ordered_ids[offset : offset + 128]
+        result = run_hidden(
+            ["git", "-C", str(destination), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+            input="".join(f"{object_id}\n" for object_id in batch),
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+            max_output_bytes=64_000,
+            env=_clean_git_env(),
+            **hidden_run_kwargs(),
+        )
+        if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+                or getattr(result, "stderr_truncated", False)):
+            raise OSError(f"cannot validate staged Git index objects: {result.stderr[-512:]}")
+        records = result.stdout.splitlines()
+        if len(records) != len(batch):
+            raise OSError("cannot validate staged Git index objects: incomplete batch response")
+        for expected, record in zip(batch, records):
+            parts = record.split(" ", 1)
+            if len(parts) != 2 or parts[0].casefold() != expected.casefold() or parts[1] != "blob":
+                raise OSError(f"cannot validate staged Git index object: {expected}")
 
 
 def _copy_private_index(source: Path, destination: Path) -> None:
@@ -510,15 +517,17 @@ def _copy_private_index(source: Path, destination: Path) -> None:
         if _stable_file_digest(destination_index.parent / name)[-1] != source_state[name][-1]:
             raise OSError(f"private Git index metadata copy failed: {name}")
 
-    staged = subprocess.run(
+    staged = run_hidden(
         ["git", "-C", str(source), "ls-files", "--stage", "-z"],
         capture_output=True,
         check=False,
         timeout=15,
+        max_output_bytes=4_000_000,
         env=_clean_git_env(),
         **hidden_run_kwargs(),
     )
-    if staged.returncode != 0:
+    if (staged.returncode != 0 or getattr(staged, "stdout_truncated", False)
+            or getattr(staged, "stderr_truncated", False)):
         raise OSError(f"cannot inspect source Git index: {staged.stderr[-512:].decode(errors='replace')}")
     object_ids = {
         record.split(b" ", 2)[1].decode("ascii")
@@ -556,12 +565,13 @@ def create_private_transaction_snapshot_with_manifest(
         raise ValueError("transaction source must be a Git worktree root")
 
     try:
-        clone = subprocess.run(
+        clone = run_hidden(
             ["git", "clone", "--no-hardlinks", "--no-checkout", "--", str(source_root), str(destination_root)],
             capture_output=True,
             text=True,
             check=False,
             timeout=120,
+            max_output_bytes=1_000_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
@@ -632,16 +642,18 @@ class TransactionStashHook:
         return self._stashed
 
     def _is_dirty(self) -> bool:
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(self.root), "status", "--porcelain"],
             capture_output=True,
             text=True,
             check=False,
             timeout=15,
+            max_output_bytes=1_000_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
-        if proc.returncode != 0:
+        if (proc.returncode != 0 or getattr(proc, "stdout_truncated", False)
+                or getattr(proc, "stderr_truncated", False)):
             raise OSError(f"cannot inspect git status: {proc.stderr[-512:]}")
         return bool(proc.stdout.strip())
 
@@ -649,44 +661,51 @@ class TransactionStashHook:
         if not self._is_dirty():
             return False
         msg = f"lah-transaction: {self.message}"
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(self.root), "stash", "push", "--include-untracked", "-m", msg],
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            max_output_bytes=1_000_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
         if proc.returncode != 0:
             raise OSError(f"cannot stash changes: {proc.stderr[-512:]}")
-        rev_proc = subprocess.run(
+        rev_proc = run_hidden(
             ["git", "-C", str(self.root), "rev-parse", "-q", "--verify", "refs/stash"],
             capture_output=True,
             text=True,
             check=False,
             timeout=15,
+            max_output_bytes=8_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
-        if rev_proc.returncode == 0:
+        if (rev_proc.returncode == 0 and not getattr(rev_proc, "stdout_truncated", False)
+                and not getattr(rev_proc, "stderr_truncated", False) and rev_proc.stdout.strip()):
             self._stash_sha = rev_proc.stdout.strip()
+        else:
+            raise OSError("cannot identify newly created transaction stash")
         self._stashed = True
         return True
 
     def _find_stash_ref(self) -> str | None:
         if not self._stash_sha:
             return None
-        proc = subprocess.run(
+        proc = run_hidden(
             ["git", "-C", str(self.root), "stash", "list", "--format=%gd %H"],
             capture_output=True,
             text=True,
             check=False,
             timeout=15,
+            max_output_bytes=1_000_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
-        if proc.returncode == 0:
+        if (proc.returncode == 0 and not getattr(proc, "stdout_truncated", False)
+                and not getattr(proc, "stderr_truncated", False)):
             for line in proc.stdout.splitlines():
                 parts = line.strip().split()
                 if len(parts) >= 2 and parts[1] == self._stash_sha:
@@ -698,16 +717,19 @@ class TransactionStashHook:
             target = self._find_stash_ref()
             if not target:
                 return None
-            proc = subprocess.run(
+            proc = run_hidden(
                 ["git", "-C", str(self.root), "rev-parse", "--verify", f"{target}^{{commit}}"],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=15,
+                max_output_bytes=8_000,
                 env=_clean_git_env(),
                 **hidden_run_kwargs(),
             )
-            if proc.returncode == 0 and proc.stdout.strip() == self._stash_sha:
+            if (proc.returncode == 0 and not getattr(proc, "stdout_truncated", False)
+                    and not getattr(proc, "stderr_truncated", False)
+                    and proc.stdout.strip() == self._stash_sha):
                 return target
         return None
 
@@ -721,15 +743,18 @@ class TransactionStashHook:
             raise OSError(f"cannot find own stash with sha {self._stash_sha}")
         cmd = ["git", "-C", str(self.root), "stash", "pop"]
         cmd.append(target)
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            max_output_bytes=1_000_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
+        # The exit code is the operation result; stdout/stderr are diagnostics
+        # only and may be truncated without invalidating a successful restore.
         if proc.returncode != 0:
             raise OSError(f"cannot restore stash: {proc.stderr[-512:]}")
         self._stashed = False
@@ -749,15 +774,17 @@ class TransactionStashHook:
             raise OSError(f"cannot find own stash with sha {self._stash_sha}")
         cmd = ["git", "-C", str(self.root), "stash", "drop"]
         cmd.append(target)
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             capture_output=True,
             text=True,
             check=False,
             timeout=30,
+            max_output_bytes=1_000_000,
             env=_clean_git_env(),
             **hidden_run_kwargs(),
         )
+        # A capped diagnostic stream does not undo a successful drop.
         if proc.returncode != 0:
             raise OSError(f"cannot drop stash: {proc.stderr[-512:]}")
         self._stashed = False

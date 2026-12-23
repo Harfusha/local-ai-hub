@@ -63,12 +63,12 @@ def test_stage_rejects_missing_versions_and_headings(tmp_path: Path):
 def test_semantic_review_failure_keeps_backup_but_never_returns_candidate(tmp_path: Path):
     source = tmp_path / "agent" / "AGENTS.md"
     source.parent.mkdir()
-    original = "Always keep the source read-only.\n"
+    original = "Always keep the source read-only.\n\nAdditional explanation.\n"
     source.write_text(original, encoding="utf-8")
     def failed_review(*_):
         return {"equivalent": False, "missing": ["read-only"], "weakened": [], "changed": [], "uncertain": []}
     with pytest.raises(ValueError, match="missing"):
-        _stage(source, tmp_path / "stage", lambda _: "Keep source.\n", failed_review)
+        _stage(source, tmp_path / "stage", lambda _: "Always keep the source read-only.\n", failed_review)
     backups = list((tmp_path / "stage").glob("instruction-*/original.md"))
     assert len(backups) == 1
     assert backups[0].read_text(encoding="utf-8") == original
@@ -128,18 +128,23 @@ def test_compressor_failure_reports_safe_reason_without_model_output(tmp_path: P
     skill = tmp_path / "skill"
     (skill / "scripts").mkdir(parents=True)
     (skill / "scripts" / "__main__.py").write_text("", encoding="utf-8")
-    monkeypatch.setattr(
-        caveman.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(
+    calls = []
+
+    def fake_run_hidden(*args, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
             returncode=2,
             stdout=f"Compression aborted: {upstream_reason}.\nsecret instruction text",
             stderr="",
-        ),
-    )
+            stdout_truncated=False,
+            stderr_truncated=False,
+        )
+
+    monkeypatch.setattr(caveman, "run_hidden", fake_run_hidden)
     with pytest.raises(RuntimeError, match="no useful reduction") as exc:
         caveman.compress_with_caveman("secret instruction text", skill_dir=skill, model="local", endpoint="http://127.0.0.1:11434")
     assert "secret instruction text" not in str(exc.value)
+    assert calls[0]["max_output_bytes"] == 16_384
 
 
 def test_apply_refuses_source_modified_after_staging(tmp_path: Path):

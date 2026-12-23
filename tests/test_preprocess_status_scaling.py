@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 import time
 from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.preprocess_status import format_global_diagnostic
@@ -253,6 +256,28 @@ def test_status_batches_registered_project_counts_and_reuses_index_connections(t
         assert "group by root" in file_queries[0].lower()
 
 
+def test_status_redacts_nested_external_index_error_from_detail_and_payload(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    secret = "synthetic-token C:\\private\\project\\secret.txt"
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='running', phase='serena' WHERE root=?", (roots[1],))
+        con.execute(
+            "UPDATE external_index_state SET status='degraded', error=?, updated_at=? WHERE root=? AND backend='serena'",
+            (secret, time.time() - 12, roots[1]),
+        )
+        con.commit()
+
+    project = pre.status(root=roots[1])["projects"][0]
+    external = project["external_indexes"]["serena"]
+    encoded = json.dumps(project)
+
+    assert project["active_detail"] == "Serena LSP project indexing (degraded)"
+    assert external["error_class"] is None
+    assert 11.0 <= external["error_age_seconds"] <= 13.0
+    assert "error" not in external
+    assert secret not in encoded
+
+
 def test_status_keeps_missing_folders_registered(tmp_path: Path) -> None:
     pre, roots, _ = _status_preprocessor(tmp_path)
     with closing(pre._connect()) as con:
@@ -276,10 +301,11 @@ def test_status_keeps_missing_folders_registered(tmp_path: Path) -> None:
 def test_paused_rag_error_explains_why_preprocessing_stopped(tmp_path: Path) -> None:
     pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
     reason = "semantic embedding evidence is unavailable; existing vector index was preserved"
+    error_at = time.time() - 30
     with closing(pre._connect()) as con:
         con.execute(
-            "UPDATE projects SET status='error', phase='rag', paused=1, last_error=? WHERE root=?",
-            (reason, roots[1]),
+            "UPDATE projects SET status='error', phase='rag', paused=1, last_error=?, stats_json=? WHERE root=?",
+            (reason, json.dumps({"last_error_class": "OSError", "last_error_at": error_at}), roots[1]),
         )
         con.commit()
 
@@ -287,8 +313,12 @@ def test_paused_rag_error_explains_why_preprocessing_stopped(tmp_path: Path) -> 
 
     assert project["paused"] is True
     assert project["status"] == "error"
-    assert reason in project["waiting_reason"]
-    assert reason in project["active_detail"]
+    assert project["waiting_reason"] == "Project encountered an error"
+    assert project["active_detail"] == "Project encountered an error"
+    assert project["error_class"] == "OSError"
+    assert 29.0 <= project["error_age_seconds"] <= 31.0
+    assert "last_error" not in project and "last_error_short" not in project
+    assert reason not in json.dumps(project)
 
 
 def test_waiting_rag_project_reports_retry_reason(tmp_path: Path) -> None:
@@ -306,11 +336,58 @@ def test_waiting_rag_project_reports_retry_reason(tmp_path: Path) -> None:
     by_root = {row["root"]: row for row in status["projects"]}
     blocked = by_root[roots[1]]
     assert blocked["waiting"] is True
-    assert blocked["waiting_reason"] == reason
-    assert blocked["active_detail"] == reason
+    assert blocked["waiting_reason"] == "Waiting for preprocessing retry"
+    assert blocked["active_detail"] == "Waiting for preprocessing retry"
+    assert blocked["error_class"] is None
+    assert blocked["error_age_seconds"] is None
+    assert "last_error" not in blocked and "last_error_short" not in blocked
+    assert reason not in json.dumps(blocked)
     assert by_root[roots[0]]["waiting_reason"].startswith("Waiting for preprocessing slot")
     assert status["global_diagnostic"] == "Background preprocessing is waiting for worker or model resources."
-    assert pre.status(root=roots[1])["global_diagnostic"] == reason
+    assert pre.status(root=roots[1])["global_diagnostic"] == "Waiting for preprocessing retry"
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_preprocess_failure_persists_safe_error_class_and_timestamp(deferred: bool) -> None:
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker.cfg = {"max_error_backoff_seconds": 20}
+    worker._stats_lock = threading.Lock()
+    worker._stats = {"errors": 0, "yields": 0}
+    worker._project_row = lambda _root: {"stats_json": json.dumps({"existing_counter": 3})}
+    worker._record_failure_telemetry = lambda *_args: None
+    written = {}
+    worker._set_project = lambda _root, **kwargs: written.update(kwargs)
+
+    error = RuntimeError("synthetic path C:\\private\\project must not reach status")
+    if deferred:
+        error.retry_after_seconds = 2
+        worker._defer_project_step("fixture", error, 0.1)
+    else:
+        worker._record_project_step_failure("fixture", error, 0.1)
+
+    stats = json.loads(written["stats_json"])
+    assert stats["existing_counter"] == 3
+    assert stats["last_error_class"] == "RuntimeError"
+    assert time.time() - stats["last_error_at"] < 1.0
+    assert "C:\\private\\project" not in written["stats_json"]
+
+
+def test_deferred_failure_still_records_retry_when_diagnostic_stats_cannot_be_read() -> None:
+    worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    worker.cfg = {"max_error_backoff_seconds": 20}
+    worker._stats_lock = threading.Lock()
+    worker._stats = {"errors": 0, "yields": 0}
+    worker._project_row = lambda _root: (_ for _ in ()).throw(OSError("synthetic DB read failure"))
+    written = {}
+    worker._set_project = lambda _root, **kwargs: written.update(kwargs)
+    error = RuntimeError("synthetic provider failure")
+    error.retry_after_seconds = 2
+
+    worker._defer_project_step("fixture", error, 0.1)
+
+    assert written["status"] == "waiting"
+    assert "synthetic provider failure" in written["last_error"]
+    assert "stats_json" not in written
 
 
 def test_status_snapshot_cache_avoids_reopening_large_indexes_for_three_seconds(tmp_path: Path) -> None:
@@ -423,9 +500,15 @@ def test_file_card_generation_respects_configured_batch_limit():
     preprocessor = ProjectPreprocessor.__new__(ProjectPreprocessor)
     preprocessor.config = {"background_gpu": {"file_batch_size": 8}}
     preprocessor.cfg = {"exclusive": {"enrich_stub_cards": False}}
+    preprocessor._db_lock = threading.RLock()
+    def connect():
+        con = sqlite3.connect(":memory:")
+        con.execute("CREATE TABLE file_refs(root TEXT, needs_hash INTEGER)")
+        return con
+    preprocessor._connect = connect
     observed: list[int] = []
 
-    def observe(_root: str, batch_size: int):
+    def observe(_root: str, batch_size: int, **_kwargs):
         observed.append(batch_size)
         raise _ObservedBatch
 
@@ -436,3 +519,70 @@ def test_file_card_generation_respects_configured_batch_limit():
         pass
 
     assert observed == [8]
+
+
+def test_metadata_only_worktree_alias_is_not_content_ready(tmp_path: Path) -> None:
+    worktrees = tmp_path / ".codex" / "worktrees"
+    worktrees.mkdir(parents=True)
+    pre, roots, _ = _status_preprocessor(worktrees, project_count=2)
+    (Path(roots[0]) / ".serena").mkdir()
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE projects SET status='complete',phase='complete' WHERE root=?", (roots[1],))
+        con.execute("DELETE FROM file_refs WHERE root=?", (roots[1],))
+        con.commit()
+
+    snapshot = pre.status()
+    projects = {item["root"]: item for item in snapshot["projects"]}
+    alias, empty = projects[roots[0]], projects[roots[1]]
+    assert alias["status"] == "stale"
+    assert alias["overall_progress_pct"] == 0.0
+    assert alias["phase_progress_measured"] is False
+    assert alias["is_worktree"] is False
+    assert alias["content_state"] == "metadata_only_alias"
+    assert alias["content_ready"] is False
+    assert empty["status"] == "complete"
+    assert empty["overall_progress_pct"] == 100.0
+    assert empty["content_state"] == "empty"
+    assert empty["content_ready"] is False
+    assert snapshot["content_ready_projects"] == 0
+    assert snapshot["empty_projects"] == 1
+    assert snapshot["metadata_only_aliases"] == 1
+    assert snapshot["status_counts"] == {"stale": 1, "complete": 1}
+    assert "metadata" in snapshot["global_diagnostic"]
+
+
+def test_serena_metadata_outside_worktrees_does_not_invalidate_project(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=1)
+    (Path(roots[0]) / ".serena").mkdir()
+    assert pre.status()["projects"][0]["status"] == "complete"
+
+
+def test_content_ready_requires_completed_hashed_inventory(tmp_path: Path) -> None:
+    pre, roots, _ = _status_preprocessor(tmp_path, project_count=2)
+    with closing(pre._connect()) as con:
+        con.execute("UPDATE file_refs SET needs_hash=0,content_hash='hash-2',card_key='card-2' WHERE root=? AND path='two.py'", (roots[0],))
+        con.commit()
+    snapshot = pre.status()
+    projects = {item["root"]: item for item in snapshot["projects"]}
+    assert projects[roots[0]]["content_state"] == "indexed"
+    assert projects[roots[0]]["content_ready"] is True
+    assert projects[roots[1]]["content_state"] == "pending"
+    assert snapshot["content_ready_projects"] == 1
+
+
+def test_uninspectable_worktree_does_not_report_ready(tmp_path: Path, monkeypatch) -> None:
+    worktrees = tmp_path / ".codex" / "worktrees"
+    worktrees.mkdir(parents=True)
+    pre, roots, _ = _status_preprocessor(worktrees, project_count=1)
+    original_iterdir = Path.iterdir
+
+    def inspect(path):
+        if str(path) == roots[0]:
+            raise PermissionError("inspection denied")
+        return original_iterdir(path)
+
+    monkeypatch.setattr(Path, "iterdir", inspect)
+    project = pre.status()["projects"][0]
+    assert project["status"] == "unavailable"
+    assert project["overall_progress_pct"] == 0.0
+    assert "could not be inspected" in project["active_detail"]

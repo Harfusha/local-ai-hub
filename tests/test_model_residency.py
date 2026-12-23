@@ -40,18 +40,20 @@ def _fast_route() -> dict:
     return {"task_type": "code", "complexity_score": 0, "model": "qwen2.5-coder:7b"}
 
 
-def test_resident_router_keeps_requested_fast_model_until_calibrated():
-    route = _service(_Tuner(ready=False, prefer_resident=True))._resident_optimize(_fast_route(), "auto", "auto")
+def test_resident_router_does_not_require_timing_calibration():
+    service = _service(_Tuner(ready=False, prefer_resident=False))
+    service.config["_execution_manifest"] = {}
+    route = service._resident_optimize(_fast_route(), "auto", "auto")
 
-    assert route["model"] == "qwen2.5-coder:7b"
-    assert "resident_optimization" not in route
+    assert route["model"] == "qwen3.5:9b"
+    assert route["resident_optimization"] == "resident-heavy-substitutes-fast"
 
 
 def test_resident_router_reuses_model_with_declared_task_scope_after_timing_calibration():
     route = _service(_Tuner(ready=True, prefer_resident=True))._resident_optimize(_fast_route(), "auto", "auto")
 
     assert route["model"] == "qwen3.5:9b"
-    assert route["resident_optimization"] == "resident-heavy-substitutes-fast-autotuned"
+    assert route["resident_optimization"] == "resident-heavy-substitutes-fast"
 
 
 def test_resident_router_never_promotes_general_work_to_smart_model():
@@ -103,32 +105,34 @@ def test_residency_preserves_an_explicit_model_override():
     "qwen2.5-coder:0.5b", "qwen2.5-coder:3b", "qwen2.5-coder-prep-v4:3b",
     "unknown:14b", "qwen3-vl:4b",
 ])
-def test_residency_cannot_downgrade_task_scope_using_a_fast_role_label(task_type, resident_model):
+def test_residency_uses_configured_fast_role_without_name_qualification(task_type, resident_model):
     service = _service(_Tuner(ready=True, prefer_resident=True))
     service.config["routing"]["reasoning_resident_fallback"] = True
     service.config["models"]["fast_code"] = resident_model
     service.scheduler = _Scheduler(resident_model)
     original = {"task_type": task_type, "complexity_score": 3, "model": "qwen3.5:9b"}
 
-    assert service._resident_optimize(original, "auto", "auto") is original
+    result = service._resident_optimize(original, "auto", "auto")
+    assert result["model"] == resident_model
+    assert result["original_model"] == original["model"]
 
 
 @pytest.mark.parametrize("unknown_model", ["unknown:7b", "custom-vl:14b", "qwen2.5-coder:7b-finetuned"])
-def test_residency_does_not_infer_original_scope_from_an_unknown_model(unknown_model):
+def test_residency_accepts_configured_custom_fast_role(unknown_model):
     service = _service(_Tuner(ready=True, prefer_resident=True))
     service.config["models"]["fast_code"] = unknown_model
     original = {**_fast_route(), "model": unknown_model}
 
-    assert service._resident_optimize(original, "auto", "auto") is original
+    assert service._resident_optimize(original, "auto", "auto")["model"] == "qwen3.5:9b"
 
 
-def test_residency_cannot_promote_unknown_model_with_a_heavy_role_label():
+def test_residency_accepts_configured_custom_heavy_role():
     service = _service(_Tuner(ready=True, prefer_resident=True))
     service.config["models"]["heavy_code"] = "custom:70b"
     service.scheduler = _Scheduler("custom:70b")
     original = _fast_route()
 
-    assert service._resident_optimize(original, "auto", "auto") is original
+    assert service._resident_optimize(original, "auto", "auto")["model"] == "custom:70b"
 
 
 def test_residency_can_reuse_a_declared_patch_model_for_simple_patch_scope():

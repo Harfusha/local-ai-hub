@@ -103,6 +103,7 @@ def test_watcher_edit_uses_incremental_inventory_and_invalidates_fast_fingerprin
             con.execute("UPDATE projects SET phase='complete',status='complete',last_complete_at=?,next_check_at=? WHERE root=?", (time.time(), time.time()+1800, str(repo)))
             con.commit()
         pre._watcher_active = True
+        pre._watched_roots = {str(repo)}
         before = pre.cache_fingerprint(str(repo))["fingerprint"]
         source.write_text("x=2\n", encoding="utf-8")
         assert pre.notify_path_changed(str(source)) is True

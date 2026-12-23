@@ -61,9 +61,9 @@ def test_exact_products_preserve_evidence_and_ignore_unrelated_model_or_file_cha
 
 @pytest.mark.parametrize("change", [
     {"model_digest": "e" * 64}, {"prompt_contract": "different-prompt"},
-    {"qualification_id": "revoked-and-requalified"}, {"execution_settings_hash": "f" * 64},
+    {"execution_settings_hash": "f" * 64},
 ])
-def test_semantic_products_require_current_independent_execution_and_qualification_identity(tmp_path, change):
+def test_semantic_products_require_current_execution_identity(tmp_path, change):
     store, source = _store(tmp_path), _memory()
     product = _publish(store, [source], kind="semantic", semantic_identity=_semantic())
     assert product["success"], product
@@ -73,6 +73,17 @@ def test_semantic_products_require_current_independent_execution_and_qualificati
     lookup = store.lookup(purpose="source facts", contract="facts-v1", output_type="object",
                           sources=[source], kind="semantic", semantic_identity=_semantic(**change))
     assert lookup["error_code"] == "product_not_found"
+
+
+def test_semantic_products_do_not_require_a_qualification_receipt(tmp_path):
+    store, source = _store(tmp_path), _memory()
+    identity = _semantic()
+    identity.pop("qualification_id")
+    product = _publish(store, [source], kind="semantic", semantic_identity=identity)
+    assert product["success"], product
+    assert store.reuse(product["reference"], live_sources=[source], semantic_identity=identity)["success"]
+    assert store.reuse(product["reference"], live_sources=[source],
+                       semantic_identity=_semantic(qualification_id="unrelated"))["success"]
 
 
 def test_memory_source_text_hash_and_file_revision_are_rechecked_on_reuse(tmp_path):
@@ -100,7 +111,7 @@ def test_dependent_synthesis_rechecks_independent_semantic_child_identity(tmp_pa
     assert synthesis["success"] and not synthesis["goal_complete"]
     assert store.reuse(synthesis["reference"], live_sources=[source], dependencies=[leaf["reference"]],
                        dependency_semantic_identities=identities)["success"]
-    changed = {leaf["reference"]["product_id"]: _semantic(qualification_id="new-reviewed-receipt")}
+    changed = {leaf["reference"]["product_id"]: _semantic(model_digest="e" * 64)}
     reused = store.reuse(synthesis["reference"], live_sources=[source], dependencies=[leaf["reference"]],
                          dependency_semantic_identities=changed)
     assert not reused["success"] and reused["error_code"] == "dependency_identity_changed"
@@ -212,7 +223,7 @@ def test_named_gap_reads_preserve_exact_text_evidence_and_missing_scope_without_
 
 @pytest.mark.parametrize("path", ["../outside", "/outside", r"C:\outside", r"\\server\outside", "./file", "*.py", "file:stream"])
 def test_named_gap_scope_errors_stop_before_file_read_or_root_widening(tmp_path, monkeypatch, path):
-    monkeypatch.setattr("local_ai_hub.task_products.read_source_slice",
+    monkeypatch.setattr("local_ai_hub.task_products.read_source_document",
                         lambda *_args, **_kwargs: pytest.fail("invalid scope performed a read"))
     result = lookup_named_gaps(RepositoryTools({}), root=str(tmp_path), gaps=[{"name": "exact", "path": path}])
     assert not result["success"] and result["state"] == "rejected"
@@ -258,7 +269,7 @@ def test_named_gap_old_hash_never_returns_stale_text(tmp_path):
 @pytest.mark.parametrize("stop", ["deadline", "cancel"])
 def test_named_gap_respects_request_deadline_and_cancellation_before_source_read(tmp_path, monkeypatch, stop):
     _source(tmp_path)
-    monkeypatch.setattr("local_ai_hub.task_products.read_source_slice",
+    monkeypatch.setattr("local_ai_hub.task_products.read_source_document",
                         lambda *_args, **_kwargs: pytest.fail("stopped request performed a read"))
     cancel = threading.Event()
     if stop == "cancel":
@@ -289,3 +300,52 @@ def test_named_gap_normalizer_is_pure_bounded_and_rejects_ambiguous_fields():
         normalize_named_gaps([{"name": str(index), "path": "src/file.py"} for index in range(9)])
     with pytest.raises(ValueError):
         normalize_named_gaps([{"name": "slice", "path": "src/file.py", "end_line": 201}])
+
+
+def test_named_ranges_share_one_verified_file_read(tmp_path, monkeypatch):
+    from local_ai_hub import task_products
+
+    source = tmp_path / "module.py"
+    source.write_text("a = 1\nb = 2\nc = 3\nd = 4\ne = 5\n" + "#" * 1_100_000, encoding="utf-8")
+    original = task_products.read_source_document
+    reads = []
+
+    def read(*args, **kwargs):
+        reads.append(args)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(task_products, "read_source_document", read)
+    gaps = [{"name": str(line), "path": "module.py", "start_line": line, "end_line": line}
+            for line in range(1, 6)]
+    result = lookup_named_gaps(RepositoryTools({}), root=str(tmp_path), gaps=gaps)
+    assert result["complete"] and len(result["sources"]) == 5
+    assert len(reads) == 1
+    assert [row["text"].strip() for row in result["sources"]] == ["a = 1", "b = 2", "c = 3", "d = 4", "e = 5"]
+
+
+def test_named_snapshot_rejects_changed_file_or_mismatched_pin(tmp_path, monkeypatch):
+    from local_ai_hub import task_products
+
+    source = tmp_path / "module.py"
+    source.write_text("a = 1\nb = 2\n", encoding="utf-8")
+    original = task_products.slice_source_document
+
+    def slice_then_change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        source.write_text("a = 100\nb = 200\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(task_products, "slice_source_document", slice_then_change)
+    result = lookup_named_gaps(RepositoryTools({}), root=str(tmp_path), gaps=[
+        {"name": "first", "path": "module.py", "start_line": 1, "end_line": 1},
+        {"name": "second", "path": "module.py", "start_line": 2, "end_line": 2},
+    ])
+    assert not result["complete"] and len(result["sources"]) == 1
+    assert result["unresolved"] == [{"name": "second", "path": "module.py",
+                                      "reason": "source_revision_changed_or_unavailable"}]
+    monkeypatch.setattr(task_products, "slice_source_document", original)
+    result = lookup_named_gaps(RepositoryTools({}), root=str(tmp_path), gaps=[
+        {"name": "current", "path": "module.py", "start_line": 1, "end_line": 1},
+        {"name": "old", "path": "module.py", "expected_file_sha256": "f" * 64},
+    ])
+    assert len(result["sources"]) == 1 and result["unresolved"][0]["name"] == "old"

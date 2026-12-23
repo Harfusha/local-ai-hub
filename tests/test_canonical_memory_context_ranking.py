@@ -168,7 +168,10 @@ def test_canonical_rules_and_task_state_survive_final_snapshot_scoring(project, 
         memory.state_store, task_store=tasks, memory_store=memory,
     ))
     snapshot = tasks._task_memory_context(
-        "current-task", GoalContract(goal="Fix renderer cache"),
+        "current-task", GoalContract(goal="Fix renderer cache", acceptance_criteria=("verified",),
+                                     slo_profile={"verified_execution": {"version": 1, "units": {
+                                         "verified": {"evidence_type": "test"},
+                                     }}}),
         ScopeContext(repository_id=project_id, task_id="current-task"), root_override=str(root),
     )
     assert snapshot is not None
@@ -183,3 +186,23 @@ def test_oversized_canonical_candidate_is_rejected_before_decode(project):
     path.write_text(path.read_text(encoding="utf-8") + " " * 10001, encoding="utf-8")
     with pytest.raises(RepoPlanValidationError):
         _canonical_project_memory_records(ContextRequest(task_id="task", root=str(root)), memory_store=memory)
+
+
+def test_branch_lookup_is_only_needed_for_branch_scoped_memory(project, monkeypatch):
+    from local_ai_hub.repo_plan import storage
+
+    root, project_id, memory, publish = project
+    publish("mem-project", "Project cache convention")
+    calls = []
+    def branch(root_path):
+        calls.append(root_path)
+        return "feature", "commit"
+    monkeypatch.setattr(storage, "get_git_context", branch)
+    request = ContextRequest(task_id="", root=str(root), coordination_id=project_id)
+    assert _canonical_project_memory_records(request, memory_store=memory)
+    assert calls == []
+    publish("mem-branch-one", "Branch cache one", scope="branch", scope_id="feature")
+    publish("mem-branch-two", "Branch cache two", scope="branch", scope_id="other")
+    found = {record.record_id for record in _canonical_project_memory_records(request, memory_store=memory)}
+    assert "mem-branch-one" in found and "mem-branch-two" not in found
+    assert calls == [root]

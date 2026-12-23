@@ -25,22 +25,40 @@ def _run(cmd: list[str], timeout: float = 2.5) -> subprocess.CompletedProcess[st
         return None
 
 
+class _MemoryStatusEx(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+    ]
+
+
+def _windows_memory_status() -> _MemoryStatusEx:
+    stat = _MemoryStatusEx()
+    stat.dwLength = ctypes.sizeof(stat)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+        raise OSError("Windows memory status unavailable")
+    return stat
+
+
+def _windows_commit_available_bytes() -> int | None:
+    """Available page-file commit, bounded by the system or process commit limit."""
+    if os.name != "nt":
+        return None
+    status = _windows_memory_status()
+    if not 0 <= status.ullAvailPageFile <= status.ullTotalPageFile or status.ullTotalPageFile == 0:
+        raise ValueError("invalid Windows commit telemetry")
+    return int(status.ullAvailPageFile)
+
+
 def _memory_bytes() -> tuple[int, int]:
     """Return total/available physical memory without mandatory dependencies."""
     if os.name == "nt":
-        class MEMORYSTATUSEX(ctypes.Structure):
-            _fields_ = [
-                ("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-            ]
         try:
-            stat = MEMORYSTATUSEX()
-            stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
-                return int(stat.ullTotalPhys), int(stat.ullAvailPhys)
+            stat = _windows_memory_status()
+            return int(stat.ullTotalPhys), int(stat.ullAvailPhys)
         except Exception:
             pass
     if sys_platform() == "darwin":
@@ -435,7 +453,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "general": "qwen2.5-coder:7b",
             "vision": "qwen3-vl:4b",
         },
-        "features": {"reranker": True, "search_summaries": False, "vision": True},
+        "features": {"reranker": True, "vision": True},
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
         "ollama": {
             "num_parallel": 1,
@@ -449,7 +467,6 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "deterministic": {"context_raw_evidence": 3, "context_max_chars": 3600},
         "search": {"context_top_k": 8, "max_snippets_per_file": 2},
         "rag": {"rerank_candidates": 8},
-        "execution_planner": {"direct_confidence": 0.85, "worker_below_confidence": 0.72},
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 8192, "max_context_tokens": 16384, "max_prompt_tokens": 7000},
             "fast": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
@@ -457,7 +474,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
         "preprocessing": {
             "model": "qwen2.5-coder-prep-v3:1.5b",
-            "draft_model": "qwen2.5-coder-prep-v3:0.5b",
+            "draft_model": "",
             "refiner_model": "",
             "cascade_enabled": True,
             "cpu_workers": 2,
@@ -502,7 +519,6 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         "deterministic": {"context_raw_evidence": 3, "context_max_chars": 3600},
         "search": {"context_top_k": 8, "max_snippets_per_file": 2},
         "rag": {"rerank_candidates": 8},
-        "execution_planner": {"direct_confidence": 0.85, "worker_below_confidence": 0.72},
         "local_pipeline": {
             "same_model_worker_passes": 1,
         },
@@ -519,10 +535,10 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
                 "qwen-critic": {"model": "qwen2.5-coder:7b"},
             }
         },
-        "features": {"reranker": True, "search_summaries": False, "vision": True},
+        "features": {"reranker": True, "vision": True},
         "preprocessing": {
             "model": "qwen2.5-coder-prep-v3:1.5b",
-            "draft_model": "qwen2.5-coder-prep-v3:0.5b",
+            "draft_model": "",
             "refiner_model": "",
             "cascade_enabled": True,
             "idle_grace_seconds": 30.0,
@@ -543,8 +559,8 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
     },
     "low": {
-        "features": {"reranker": True, "search_summaries": False, "vision": True},
-        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "qwen2.5-coder-prep-v3:0.5b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
+        "features": {"reranker": True, "vision": True},
+        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
         "models": {
             "background_code": "qwen2.5-coder:3b",
             "draft_code": "qwen2.5-coder:0.5b",
@@ -571,8 +587,8 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         }},
     },
     "balanced": {
-        "features": {"reranker": True, "search_summaries": True, "vision": True},
-        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "qwen2.5-coder-prep-v3:0.5b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
+        "features": {"reranker": True, "vision": True},
+        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
         "models": {
             "background_code": "qwen2.5-coder:3b",
             "draft_code": "qwen2.5-coder:0.5b",
@@ -605,16 +621,9 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
         "features": {
             "reranker": True,
-            "search_summaries": True,
             "vision": True,
-            "local_semantic_analysis": True,
-            "cross_file_design": True,
-            "local_reranking": True,
-            "local_vision": True,
-            "local_code_generation": True,
-            "local_automation": True,
         },
-        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "qwen2.5-coder-prep-v3:0.5b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
+        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
         "scheduler": {"max_parallel": 2},
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
@@ -665,16 +674,9 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
         "features": {
             "reranker": True,
-            "search_summaries": True,
             "vision": True,
-            "local_semantic_analysis": True,
-            "cross_file_design": True,
-            "local_reranking": True,
-            "local_vision": True,
-            "local_code_generation": True,
-            "local_automation": True,
         },
-        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "qwen2.5-coder-prep-v3:0.5b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
+        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
         "scheduler": {"max_parallel": 2},
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
@@ -725,18 +727,9 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
         "features": {
             "reranker": True,
-            "search_summaries": True,
             "vision": True,
-            "local_semantic_analysis": True,
-            "cross_file_design": True,
-            "code_generation": True,
-            "local_code_generation": True,
-            "automation": True,
-            "local_automation": True,
-            "local_reranking": True,
-            "local_vision": True,
         },
-        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "qwen2.5-coder-prep-v3:0.5b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
+        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "draft_model": "", "refiner_model": "qwen2.5-coder-prep-v3:1.5b", "cascade_enabled": True},
         "scheduler": {"max_parallel": 2},
         "ollama": {"num_parallel": 2, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
@@ -861,7 +854,6 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
             "features": {"reranker": True},
             "openvino": {"enabled": True},
         })
-    result = _deep_merge_dict(result, {"features": {"local_reranking": True}})
     fp4_routes = detected.get("fp4_model_routes")
     if isinstance(fp4_routes, dict) and fp4_routes:
         def apply_variant(value: Any) -> Any:

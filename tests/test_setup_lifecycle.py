@@ -32,7 +32,11 @@ def lifecycle(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(setup._setup_wizard_module, "preferences_path", lambda: preferences)
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
-    monkeypatch.setattr(setup, "load_hub_config", lambda path: load_config(path, probe_hardware=False))
+    monkeypatch.setattr(
+        setup,
+        "load_hub_config",
+        lambda path, **_kwargs: load_config(path, probe_hardware=False),
+    )
     for name in ("src", "skills", "tools", "plugins"):
         for root, label in ((source, "candidate"), (install, "previous")):
             (root / name).mkdir()
@@ -80,6 +84,30 @@ def lifecycle(tmp_path: Path, monkeypatch):
         encoding="utf-8",
     )
     (runtime / "dependency.py").write_text("previous dependency\n", encoding="utf-8")
+    def ensure_candidate_venv(venv):
+        candidate_python = setup.venv_python(venv)
+        candidate_python.parent.mkdir(parents=True, exist_ok=True)
+        candidate_python.write_text("candidate interpreter\n", encoding="utf-8")
+        (venv / "pyvenv.cfg").write_text(
+            f"version = {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}\n",
+            encoding="utf-8",
+        )
+        site_packages = (
+            venv / "Lib" / "site-packages" if sys.platform == "win32"
+            else venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+        )
+        site_packages.mkdir(parents=True, exist_ok=True)
+        return candidate_python
+
+    monkeypatch.setattr(setup, "ensure_venv", ensure_candidate_venv)
+    setup.write_install_manifest(install)
+    with setup.state_directory_lease(state) as lease:
+        setup.transfer_state_owner(
+            lease,
+            expected_owner=None,
+            new_owner=setup.read_install_identity(install),
+            legacy_adoption_owner=setup.read_install_identity(install),
+        )
     commands, migrations, provisions, installed_configs, service_starts = [], [], [], [], []
     faults: dict[str, BaseException] = {}
 
@@ -109,7 +137,10 @@ def lifecycle(tmp_path: Path, monkeypatch):
         migrations.append(kwargs["config"])
         if "migration" in faults:
             raise faults["migration"]
-        return {"status": "current", "version": 23, "backups": []}
+        backups = []
+        if kwargs.get("create_backup"):
+            backups.append(str(setup._state_migrations_module._make_backup(Path(state_dir), 23)))
+        return {"status": "current", "version": 23, "backups": backups}
 
     def ensure_ollama(*args, **kwargs):
         provisions.append("ollama")
@@ -117,6 +148,11 @@ def lifecycle(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(setup, "run", run)
     monkeypatch.setattr(setup, "install_requirements", install_requirements)
+    # This fixture uses a text file as its interpreter.
+    monkeypatch.setattr(setup, "verify_installed_runtime", lambda *_args: None)
+    # This fixture has a stub service and a text interpreter. Readiness identity
+    # is covered by the dedicated service readiness tests.
+    monkeypatch.setattr(setup, "verify_service_ready", lambda _install: None)
     # Migration schema acceptance has its own database suites; this fixture
     # models an accepted current store while keeping its files real for rollback.
     monkeypatch.setattr(setup, "inspect_state_migration_path", lambda state: {"status": "current", "version": 23, "backups": []})
@@ -131,9 +167,11 @@ def lifecycle(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(trained_models, "download_trained_model", lambda *args, **kwargs: None)
     snapshot_paths = [
         config, runtime_config, runtime / "dependency.py", runtime / "pyvenv.cfg", python,
+        install / setup.INSTALL_MANIFEST_NAME,
         install / "pyproject.toml", install / "requirements-core.txt", install / "tools/service.py",
         *(install / name / "payload.txt" for name in ("src", "skills", "tools", "plugins")),
         state / "state_version.json", state / "user-data.txt",
+        state / setup._install_ownership_module.STATE_OWNER_MANIFEST_NAME,
     ]
     original = {path: path.read_bytes() for path in snapshot_paths}
     default_flags = [
@@ -188,7 +226,29 @@ def test_core_install_failure_restores_payload_config_and_environment_before_sta
     assert report["state_dir"] == str(lifecycle.state)
 
 
+@pytest.mark.parametrize("stage", ["requirements", "pip_check"])
+def test_core_failure_without_backups_restores_unchanged_state_and_runtime(lifecycle, stage):
+    lifecycle.faults[stage] = subprocess.CalledProcessError(1, ["pip", stage])
+
+    assert lifecycle.invoke("--no-backup-existing-state") == 1
+
+    assert_previous_install_restored(lifecycle)
+    assert lifecycle.migrations == []
+    assert lifecycle.provisions == []
+    report = json.loads((lifecycle.install / "setup-report.json").read_text(encoding="utf-8"))
+    assert report["failure"]["stage"] == "core_runtime"
+
+
 def test_rejected_state_migration_restores_the_pre_upgrade_environment(lifecycle):
+    config_text = lifecycle.config.read_text(encoding="utf-8")
+    lifecycle.config.write_text(
+        config_text.replace(
+            "install_companion_skills = true\n",
+            "install_companion_skills = true\nbackup_existing_configs = true\n",
+        ),
+        encoding="utf-8",
+    )
+    lifecycle.original[lifecycle.config] = lifecycle.config.read_bytes()
     lifecycle.faults["migration"] = RuntimeError("unsupported state history")
 
     assert lifecycle.invoke() == 1
@@ -216,7 +276,7 @@ def test_state_migration_imports_dependencies_installed_only_in_candidate_runtim
 
     def install_candidate_dependency(python, requirement, **kwargs):
         result = install_requirements(python, requirement, **kwargs)
-        site_packages.mkdir(parents=True)
+        site_packages.mkdir(parents=True, exist_ok=True)
         dependency_file.write_text('MIGRATION_VALUE = "candidate dependency available"\n', encoding="utf-8")
         assert importlib.util.find_spec(dependency_name) is None
         return result
@@ -236,6 +296,53 @@ def test_state_migration_imports_dependencies_installed_only_in_candidate_runtim
         assert not update_recovery_path(lifecycle.install).exists()
     finally:
         sys.modules.pop(dependency_name, None)
+
+
+def test_no_backup_opt_out_upgrades_existing_owned_state_without_state_backup(
+    lifecycle, monkeypatch, capsys,
+):
+    owner = setup.read_install_identity(lifecycle.install)
+
+    migration_options = []
+    migrate = setup.migrate_release_state
+
+    def observe_migration(state_dir, **kwargs):
+        migration_options.append(kwargs)
+        return migrate(state_dir, **kwargs)
+
+    monkeypatch.setattr(setup, "migrate_release_state", observe_migration)
+
+    assert lifecycle.invoke("--no-backup-existing-state") == 0
+
+    assert migration_options
+    assert migration_options[0]["create_backup"] is False
+    assert setup.read_install_identity(lifecycle.install) == owner
+    assert setup.read_state_owner_identity(lifecycle.state) == owner
+    assert not list(lifecycle.state.parent.glob("state.backup-*"))
+    assert load_config(lifecycle.config, probe_hardware=False)["setup"]["backup_existing_configs"] is False
+    assert "rollback of existing state is not guaranteed" in capsys.readouterr().out
+
+
+def test_no_backup_migration_failure_reports_unverified_state_rollback(lifecycle, monkeypatch):
+    owner = setup.read_install_identity(lifecycle.install)
+    lifecycle.faults["migration"] = RuntimeError("injected partial migration")
+    migrate = setup.migrate_release_state
+
+    def mutate_then_fail(state_dir, **kwargs):
+        (Path(state_dir) / "user-data.txt").write_text("partially migrated\n", encoding="utf-8")
+        return migrate(state_dir, **kwargs)
+
+    monkeypatch.setattr(setup, "migrate_release_state", mutate_then_fail)
+
+    assert lifecycle.invoke("--no-backup-existing-state") == 1
+
+    assert (lifecycle.state / "user-data.txt").read_text(encoding="utf-8") == "partially migrated\n"
+    assert setup.read_state_owner_identity(lifecycle.state) == owner
+    assert not list(lifecycle.state.parent.glob("state.backup-*"))
+    report = json.loads((lifecycle.install / "setup-report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "requires_manual_migration"
+    assert "existing state rollback is not guaranteed because backups were disabled" in report["migration"]["error"]
+    assert "injected partial migration" in report["migration"]["error"]
 
 
 @pytest.mark.parametrize("backup_exists", [True, False])
@@ -276,11 +383,12 @@ def test_unconfirmed_same_version_state_restore_retains_all_recovery_and_does_no
     assert expected_error in report["migration"]["error"]
 
 
-def test_existing_service_restarts_only_after_its_original_payload_and_runtime_are_restored(lifecycle):
+@pytest.mark.parametrize("backup_flags", [(), ("--no-backup-existing-state",)])
+def test_existing_service_restarts_only_after_its_original_payload_and_runtime_are_restored(lifecycle, backup_flags):
     (lifecycle.state / "service.managed").write_text("managed", encoding="utf-8")
     lifecycle.faults["requirements"] = RuntimeError("dependency failure")
 
-    assert lifecycle.invoke("--profile", "cpu", omit=("--skip-service",)) == 1
+    assert lifecycle.invoke("--profile", "cpu", *backup_flags, omit=("--skip-service",)) == 1
 
     assert_previous_install_restored(lifecycle)
     assert lifecycle.service_starts == [{

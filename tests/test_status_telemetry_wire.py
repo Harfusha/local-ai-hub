@@ -61,6 +61,21 @@ def _telemetry_report() -> dict:
     }
 
 
+def test_status_projection_preserves_retry_measurement_state() -> None:
+    result = mcp_server._telemetry_status_projection({
+        "success": True,
+        "report": {"success": True, "summary": {
+            "retry_count": None,
+            "retry_count_observed_events": 0,
+            "retry_count_unknown_events": 3,
+        }},
+    })
+
+    assert result["summary"]["retry_count"] is None
+    assert result["summary"]["retry_count_observed_events"] == 0
+    assert result["summary"]["retry_count_unknown_events"] == 3
+
+
 def _wire_measure(result: object) -> tuple[int, dict, dict | None]:
     assert isinstance(result, tuple)
     contents, structured = result
@@ -110,6 +125,46 @@ def test_readiness_wire_omits_backend_telemetry_and_respects_budget(
         assert not {"report", "summary", "hotspots", "error_fingerprints"}.intersection(payload)
 
 
+def test_degraded_health_wire_keeps_http_success_separate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        mcp_server,
+        "load_operational_mode",
+        lambda _state_dir: OperationalModeSnapshot("active", 0, None),
+    )
+    monkeypatch.setattr(mcp_server.FEATURES, "status", True)
+    monkeypatch.setattr(
+        mcp_server.CLIENT,
+        "get",
+        lambda _path, timeout=None: {
+            "hub_online": True,
+            "version": "test",
+            "ollama_online": True,
+            "success": False,
+            "degraded": True,
+            "journal_available": False,
+            "error": "private backend detail",
+        },
+    )
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
+    monkeypatch.setattr(mcp_server.CONTEXT_LEDGER, "record", lambda **_kwargs: None)
+
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {
+        "detail": "brief",
+        "response_profile": "minimal",
+        "max_response_tokens": 1800,
+    }))
+    wire_tokens, decoded_text, structured = _wire_measure(result)
+
+    assert structured is not None
+    assert decoded_text == structured
+    assert wire_tokens < 1800
+    assert structured["success"] is False
+    assert structured["degraded"] is True
+    assert structured["status_code"] == 200
+    assert "private backend detail" not in decoded_text
+    assert validate_operation_output("local_ai_status", "brief", structured) is None
+
+
 def test_http_aggregate_wire_preserves_metric_types_without_private_detail(monkeypatch):
     import io
     from types import SimpleNamespace
@@ -129,6 +184,79 @@ def test_http_aggregate_wire_preserves_metric_types_without_private_detail(monke
     assert report["summary"]["cache_hits"] == 30
     assert "hotspots" not in report
     assert "error_fingerprints" not in report
+
+
+@pytest.mark.parametrize("diagnostics_enabled", [False, True])
+def test_live_status_wire_gates_last_attempt_detail_but_preserves_counts(monkeypatch, diagnostics_enabled):
+    import io
+    from types import SimpleNamespace
+    from local_ai_hub import http_server
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(
+        config={}, debug_traces=SimpleNamespace(enabled=diagnostics_enabled),
+    ))
+    handler = http_server.Handler.__new__(http_server.Handler)
+    handler.path = "/api/live/status?scope=process"
+    handler.headers = {}
+    handler.wfile = io.BytesIO()
+    handler._telemetry_finished = handler._debug_trace_finished = True
+    handler.send_response = handler.send_header = lambda *args: None
+    handler.end_headers = handler._common_headers = lambda: None
+    handler._finish_debug_trace = lambda *args: None
+
+    payload = {
+        "success": True,
+        "observability": {
+            "by_model_page": {"limit": 100, "returned_count": 1, "total": 101, "truncated": True},
+            "auxiliary_by_model_page": {"limit": 100, "returned_count": 1, "total": 1, "truncated": False},
+            "auxiliary_attempts_status": "observed",
+            "auxiliary_by_model": [{
+                "operation": "auxiliary.embedding",
+                "model": "synthetic-embedding",
+                "attempts": 3,
+                "last_attempt_at": 124.0,
+                "last_attempt_status": "success",
+                "last_attempt_error_type": None,
+            }],
+            "by_model": [{
+            "model": "synthetic-model",
+            "calls": 4,
+            "inference_attempts": 2,
+            "cache_or_coalesced_calls": 1,
+            "inference_attempts_status": "observed",
+            "last_attempt_at": 123.0,
+            "last_attempt_status": "failure",
+            "last_attempt_success": False,
+            "last_attempt_error_type": "http_503",
+            }],
+        },
+    }
+    handler._send(200, payload)
+
+    response = json.loads(handler.wfile.getvalue())
+    assert response["observability"]["by_model_page"] == payload["observability"]["by_model_page"]
+    assert response["observability"]["auxiliary_by_model_page"] == payload["observability"]["auxiliary_by_model_page"]
+    assert response["observability"]["auxiliary_attempts_status"] == "observed"
+    auxiliary_row = response["observability"]["auxiliary_by_model"][0]
+    assert auxiliary_row["operation"] == "auxiliary.embedding"
+    assert auxiliary_row["attempts"] == 3
+    row = response["observability"]["by_model"][0]
+    assert row["calls"] == 4
+    assert row["inference_attempts"] == 2
+    assert row["cache_or_coalesced_calls"] == 1
+    assert row["inference_attempts_status"] == "observed"
+    detail_fields = {
+        "last_attempt_at", "last_attempt_status", "last_attempt_success", "last_attempt_error_type",
+    }
+    if diagnostics_enabled:
+        assert auxiliary_row["last_attempt_status"] == "success"
+        assert auxiliary_row["last_attempt_error_type"] is None
+        assert {field: payload["observability"]["by_model"][0][field] for field in detail_fields} == {
+            field: row[field] for field in detail_fields
+        }
+    else:
+        assert not {"last_attempt_at", "last_attempt_status", "last_attempt_error_type"}.intersection(auxiliary_row)
+        assert not detail_fields.intersection(row)
 
 
 @pytest.mark.parametrize("profile", ["", "compact", "minimal"])

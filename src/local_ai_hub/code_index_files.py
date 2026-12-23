@@ -3,7 +3,6 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from contextlib import closing
-import json
 from pathlib import Path
 import re
 import sqlite3
@@ -29,7 +28,9 @@ from .code_index_locks import (
     _code_index_initialization_lock,
     _query_cache_generation,
 )
-from .code_index_parse_blobs import load_parse_blobs
+from .code_index_compact_graph import CompactCodeGraph
+from .code_index_parse_blobs import decode_parse_blob, encode_parse_blob, load_parse_blobs
+from .code_index_search import symbol_search_text
 from .code_index_scoring import _resolve_code_index_path_policy
 from .code_index_spans import (
     _arrow_expression_end_line,
@@ -57,6 +58,7 @@ CodeIndex = None
 
 
 class CodeIndexFileMixin:
+    MIN_FILE_GROWTH_BYTES = 65536
     def _write_budget_roots(self, root: str, protected_roots: Iterable[str] = ()) -> tuple[str, ...] | None:
         roots = {canonical_root(root)}
         if isinstance(protected_roots, (str, bytes)):
@@ -106,6 +108,8 @@ class CodeIndexFileMixin:
         """Make room before a write; refuse indexing when the bounded eviction pass cannot."""
         if type(expected_growth_bytes) is not int or expected_growth_bytes < 0:
             return {"success": False, "budget_limited": True, "error": "invalid growth estimate"}
+        if expected_growth_bytes == 0:
+            expected_growth_bytes = self.MIN_FILE_GROWTH_BYTES
         physical_bytes = self._physical_storage_bytes()
         if physical_bytes + expected_growth_bytes <= self.max_index_bytes:
             return {
@@ -167,10 +171,32 @@ class CodeIndexFileMixin:
                         "after": before, "evicted_paths": [], "missing_paths": [],
                         "reason": "active_roots_unavailable"}
 
-        eviction = self.enforce_size_limit(
-            max_bytes=self.max_index_bytes, max_files=512, protected_roots=protected_roots,
-        )
-        after = self.measure_storage()
+        eviction: dict[str, Any] = {}
+        evicted_paths: list[tuple[str, str]] = []
+        after = before
+        remaining_file_budget = 512
+        # A conservative row estimate can still miss SQLite page/WAL growth.
+        # Reclaim in bounded batches until the physical cap is met or no more
+        # eligible rows exist; one pass can underestimate reclaimed pages too.
+        for _round in range(8):
+            if after["physical_bytes"] <= self.max_index_bytes or remaining_file_budget <= 0:
+                break
+            eviction = self.enforce_size_limit(
+                max_bytes=self.max_index_bytes, max_files=remaining_file_budget,
+                protected_roots=protected_roots, allow_overshoot_recovery=True,
+            )
+            round_paths = [
+                (str(item[0]), str(item[1]))
+                for item in eviction.get("evicted_paths", [])
+                if isinstance(item, (tuple, list)) and len(item) == 2
+            ]
+            after = self.measure_storage()
+            if not round_paths:
+                break
+            evicted_paths.extend(round_paths)
+            remaining_file_budget -= len(round_paths)
+        if evicted_paths:
+            eviction = {**eviction, "evicted_paths": evicted_paths}
         recovery_vacuum: dict[str, Any] | None = None
         # The regular maintenance path deliberately avoids VACUUM on oversized
         # legacy databases. A single write can cross the cap after WAL/page
@@ -194,14 +220,38 @@ class CodeIndexFileMixin:
                 rows = con.execute("SELECT path FROM files WHERE root=?", (root,)).fetchall()
             surviving.update((root, str(row[0])) for row in rows)
         missing = [item for item in requested if item not in surviving]
+        evicted_paths = [
+            (str(item[0]), str(item[1]))
+            for item in eviction.get("evicted_paths", [])
+            if isinstance(item, (tuple, list)) and len(item) == 2
+        ]
         within_budget = after["physical_bytes"] <= self.max_index_bytes
         return {
             "success": bool(within_budget and not missing),
             "within_budget": within_budget, "before": before, "after": after,
-            "evicted_paths": eviction.get("evicted_paths", []), "missing_paths": missing,
+            "evicted_paths": evicted_paths, "missing_paths": missing,
             "eviction_success": eviction.get("success") is True,
             "eviction": eviction, "recovery_vacuum": recovery_vacuum,
         }
+
+    def _notify_code_index_evictions(self, budget_result: dict[str, Any]) -> None:
+        """Notify preprocessing after releasing the code-index writer lock."""
+        paths = budget_result.get("evicted_paths") if isinstance(budget_result, dict) else None
+        callback = getattr(self, "_eviction_callback", None)
+        if not isinstance(paths, list) or not paths or not callable(callback):
+            return
+        try:
+            callback(paths)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).debug(
+                "Code-index eviction coverage notification failed (%s)", type(exc).__name__,
+            )
+
+    def reserve_minimum_write_budget(self, root: str) -> dict[str, Any]:
+        """Check the minimum per-file write budget before starting a parser."""
+        with self._write_lock, self._lock:
+            return self._reserve_write_budget(root, self.MIN_FILE_GROWTH_BYTES)
 
     @staticmethod
     def _estimate_write_growth(
@@ -211,32 +261,21 @@ class CodeIndexFileMixin:
         """Conservative page-growth estimate for serialized rows and SQLite indexes."""
         if file_count <= 0:
             return 0
-        payload_bytes = sum(len(str(row[3]).encode("utf-8")) for row in parse_blob_rows)
+        payload_bytes = sum(
+            len(row[3]) if isinstance(row[3], bytes) else len(str(row[3]).encode("utf-8"))
+            for row in parse_blob_rows
+        )
         row_bytes = 0
-        trigram_rows = 0
         for row in symbols:
             row_bytes += sum(len(str(value).encode("utf-8")) + 32 for value in row[2:])
-            # symbol_trigrams is a table plus a multi-column index. Text bytes
-            # alone badly understate its growth for code with many long names,
-            # paths, containers, or docstrings. Match _replace_symbol_trigrams.
-            if len(row) >= 11:
-                for value in (row[2], row[7], row[6], row[1], row[10]):
-                    text_value = str(value or "").lower()
-                    if len(text_value) >= 3:
-                        trigram_rows += len({
-                            text_value[offset:offset + 3]
-                            for offset in range(len(text_value) - 2)
-                        })
         row_bytes += sum(
             len(str(value).encode("utf-8")) + 32
             for rows in (refs, edges) for row in rows for value in row[2:]
         )
-        # Each distinct trigram is stored in both the table and its lookup
-        # index, with root/path/field and SQLite page overhead. The 384-byte
-        # allowance stayed above measured growth in the trigram-heavy fixture.
+        # Include FTS text, postings, page splits and WAL overhead.
         return max(
-            65536 * file_count,
-            (payload_bytes + row_bytes) * 2 + trigram_rows * 384 + 32768 * file_count,
+            CodeIndexFileMixin.MIN_FILE_GROWTH_BYTES * file_count,
+            (payload_bytes + row_bytes) * 4 + 32768 * file_count,
         )
 
     def _cache_generation(self) -> int:
@@ -279,6 +318,7 @@ class CodeIndexFileMixin:
         else:
             con = connect_sqlite(self.db_path, timeout_seconds=5.0, row_factory=sqlite3.Row, wal=wal)
         try:
+            CompactCodeGraph(con).register_functions()
             con.execute("PRAGMA recursive_triggers=ON")
             if register_archive_function:
                 con.create_function("hub_root_archive_path", 1, is_root_archive_path, deterministic=True)
@@ -301,39 +341,28 @@ class CodeIndexFileMixin:
             pass
 
     def _schema(self, con: sqlite3.Connection) -> None:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('refs','edges') LIMIT 1").fetchone():
+            raise RuntimeError("code-index requires offline compact-graph migration")
         existing_symbols = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='symbols'"
         ).fetchone()
         existing_trigrams = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='symbol_trigrams'"
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='symbol_trigram_postings'"
         ).fetchone()
         if existing_symbols and not existing_trigrams:
             # The index is derived state; old databases are rebuilt, never migrated.
             raise sqlite3.DatabaseError("stale derived code-index trigram schema; rebuild this cache")
-        for table, required_columns in (
-            ("files", {"analyzer_version", "mtime_ns", "size_bytes"}),
-            ("edges", {"src_name", "dst_name"}),
+        exists = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='files'").fetchone()
+        if exists and not {"analyzer_version", "mtime_ns", "size_bytes"}.issubset(
+            {str(row["name"]) for row in con.execute("PRAGMA table_info(files)")}
         ):
-            exists = con.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,),
-            ).fetchone()
-            if exists:
-                columns = {
-                    str(row["name"])
-                    for row in con.execute(f"PRAGMA table_info({table})").fetchall()
-                }
-                if not required_columns.issubset(columns):
-                    # Check before CREATE INDEX references new columns, so the
-                    # disposable-cache recovery path gets the stable diagnosis.
-                    raise sqlite3.DatabaseError(
-                        "stale derived code-index schema; rebuild this cache"
-                    )
+            raise RuntimeError("code-index requires offline migration")
         if existing_trigrams:
             trigram_columns = {
                 str(row["name"])
-                for row in con.execute("PRAGMA table_info(symbol_trigrams)").fetchall()
+                for row in con.execute("PRAGMA table_info(symbol_trigram_postings)").fetchall()
             }
-            if not {"root", "path", "symbol_rowid", "field", "gram"}.issubset(trigram_columns):
+            if not {"path_id", "symbol_rowid", "field", "gram"}.issubset(trigram_columns):
                 raise sqlite3.DatabaseError("invalid derived code-index trigram schema; rebuild this cache")
         con.executescript("""
         CREATE TABLE IF NOT EXISTS files(
@@ -372,49 +401,40 @@ class CodeIndexFileMixin:
         );
         CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(root, name);
         CREATE INDEX IF NOT EXISTS idx_symbols_name_lc ON symbols(root, lower(name));
-        CREATE INDEX IF NOT EXISTS idx_symbols_name_path ON symbols(root, name_path);
-        CREATE INDEX IF NOT EXISTS idx_symbols_name_path_lc ON symbols(root, lower(name_path));
-        CREATE INDEX IF NOT EXISTS idx_symbols_path ON symbols(root, path);
-        CREATE INDEX IF NOT EXISTS idx_symbols_container ON symbols(root, container);
+        -- Path lookups use the (root, path, name_path, line) PK prefix. Secondary
+        -- path/name_path/container indexes duplicate that key or do not serve the
+        -- ordered symbol queries below.
+        DROP INDEX IF EXISTS idx_symbols_path;
+        DROP INDEX IF EXISTS idx_symbols_name_path;
+        DROP INDEX IF EXISTS idx_symbols_name_path_lc;
+        DROP INDEX IF EXISTS idx_symbols_container;
 
-        CREATE TABLE IF NOT EXISTS symbol_trigrams(
+        CREATE TABLE IF NOT EXISTS symbol_trigram_paths(
+            id INTEGER PRIMARY KEY,
             root TEXT NOT NULL,
             path TEXT NOT NULL,
+            path_grams_shared INTEGER NOT NULL DEFAULT 0,
+            redundant_grams_compacted INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(root,path)
+        );
+        CREATE TABLE IF NOT EXISTS symbol_trigram_postings(
+            path_id INTEGER NOT NULL,
             symbol_rowid INTEGER NOT NULL,
             field TEXT NOT NULL,
             gram TEXT NOT NULL,
-            PRIMARY KEY(root, path, symbol_rowid, field, gram)
+            PRIMARY KEY(path_id, gram, symbol_rowid, field)
         ) WITHOUT ROWID;
-        CREATE INDEX IF NOT EXISTS idx_symbol_trigrams_root_gram_symbol
-            ON symbol_trigrams(root, gram, symbol_rowid, field);
-
-        CREATE TABLE IF NOT EXISTS refs(
-            root TEXT,
-            path TEXT,
-            name TEXT,
-            line INTEGER,
-            kind TEXT
+        CREATE TRIGGER IF NOT EXISTS prune_path_postings AFTER DELETE ON symbol_trigram_paths
+        BEGIN
+            DELETE FROM symbol_trigram_postings WHERE path_id=OLD.id;
+        END;
+        CREATE VIRTUAL TABLE IF NOT EXISTS symbol_search USING fts5(
+            body, tokenize='trigram case_sensitive 1'
         );
-        CREATE INDEX IF NOT EXISTS idx_refs_name ON refs(root, name);
-        CREATE INDEX IF NOT EXISTS idx_refs_name_path ON refs(root, name, path);
-        CREATE INDEX IF NOT EXISTS idx_refs_name_lc ON refs(root, lower(name));
-        CREATE INDEX IF NOT EXISTS idx_refs_path ON refs(root, path);
-
-        CREATE TABLE IF NOT EXISTS edges(
-            root TEXT,
-            src TEXT,
-            dst TEXT,
-            src_name TEXT,
-            dst_name TEXT,
-            kind TEXT,
-            path TEXT,
-            line INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(root, src);
-        CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(root, dst);
-        CREATE INDEX IF NOT EXISTS idx_edges_dst_path ON edges(root, dst, path);
-        CREATE INDEX IF NOT EXISTS idx_edges_path ON edges(root, path);
-
+        CREATE TRIGGER IF NOT EXISTS prune_symbol_search AFTER DELETE ON symbols
+        BEGIN
+            DELETE FROM symbol_search WHERE rowid=OLD.rowid;
+        END;
         CREATE TABLE IF NOT EXISTS parse_blobs(
             content_hash TEXT,
             analyzer_version TEXT,
@@ -425,22 +445,37 @@ class CodeIndexFileMixin:
         );
         CREATE INDEX IF NOT EXISTS idx_parse_blobs_updated ON parse_blobs(updated_at);
         """)
-        edge_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(edges)").fetchall()}
-        file_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(files)").fetchall()}
-        if not {"src_name", "dst_name"}.issubset(edge_columns) or not {
-            "analyzer_version", "mtime_ns", "size_bytes"
-        }.issubset(file_columns):
-            # Derived state is disposable: let the existing initialization
-            # recovery archive and rebuild it instead of migrating old rows.
-            raise sqlite3.DatabaseError("stale derived code-index schema; rebuild this cache")
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_edges_root_kind_dst_name ON edges(root, kind, dst_name)"
-        )
-        con.execute("CREATE INDEX IF NOT EXISTS idx_edges_dst_name ON edges(root, dst_name)")
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_edges_root_kind_src_name ON edges(root, kind, src_name)"
-        )
-        initialize_row_counts(con, ("files", "symbols", "refs", "edges"))
+        path_columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(symbol_trigram_paths)")}
+        if "path_grams_shared" not in path_columns:
+            con.execute("ALTER TABLE symbol_trigram_paths ADD COLUMN path_grams_shared INTEGER NOT NULL DEFAULT 0")
+        if "redundant_grams_compacted" not in path_columns:
+            con.execute("ALTER TABLE symbol_trigram_paths ADD COLUMN redundant_grams_compacted INTEGER NOT NULL DEFAULT 0")
+        view = con.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='symbol_trigrams'").fetchone()
+        if not view or "shared path grams" not in str(view[0]):
+            with write_transaction(con, rollback_label="shared path gram schema"):
+                con.execute("DROP TRIGGER IF EXISTS prune_single_posting")
+                con.execute("DROP VIEW IF EXISTS symbol_trigrams")
+                con.execute("""CREATE VIEW symbol_trigrams AS
+                    SELECT p.root,p.path,t.symbol_rowid,t.field,t.gram
+                    FROM symbol_trigram_paths p JOIN symbol_trigram_postings t ON t.path_id=p.id
+                    WHERE t.symbol_rowid != -1
+                    UNION ALL
+                    SELECT p.root,p.path,s.rowid,t.field,t.gram
+                    FROM symbol_trigram_paths p JOIN symbol_trigram_postings t ON t.path_id=p.id
+                    JOIN symbols s ON s.root=p.root AND s.path=p.path
+                    WHERE t.symbol_rowid=-1 AND t.field='path' AND p.path_grams_shared=1 /* shared path grams */""")
+                con.execute("""CREATE TRIGGER prune_single_posting INSTEAD OF DELETE ON symbol_trigrams
+                    BEGIN
+                        DELETE FROM symbol_trigram_postings
+                        WHERE path_id=(SELECT id FROM symbol_trigram_paths WHERE root=OLD.root AND path=OLD.path)
+                          AND gram=OLD.gram AND symbol_rowid=OLD.symbol_rowid AND field=OLD.field;
+                    END""")
+        graph = CompactCodeGraph(con)
+        graph.initialize()
+        graph.install_read_views(temporary=False)
+        con.execute("CREATE VIEW IF NOT EXISTS refs AS SELECT * FROM compact_graph_refs")
+        con.execute("CREATE VIEW IF NOT EXISTS edges AS SELECT * FROM compact_graph_edges")
+        initialize_row_counts(con, ("files", "symbols"))
 
     def _init_db(self) -> None:
         with _code_index_initialization_lock(self.db_path):
@@ -457,7 +492,21 @@ class CodeIndexFileMixin:
         except sqlite3.DatabaseError as exc:
             if is_busy_error(exc):
                 return
-            stamp = int(time.time())
+            if any(message in str(exc).lower() for message in (
+                "no such module", "error in tokenizer constructor", "no such tokenizer",
+            )):
+                # Missing SQLite FTS support must never archive a valid index.
+                raise
+            # A schema replacement must not split an old index from a live
+            # writer or its uncheckpointed pages. SQLite removes these files
+            # on a normal final close. Retry initialization only after quiescence.
+            if "derived code-index" in str(exc) and any(
+                Path(str(self.db_path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")
+            ):
+                raise sqlite3.DatabaseError("derived code-index rebuild requires an offline cache") from exc
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+                raise
+            stamp = time.time_ns()
             try:
                 if self.db_path.exists():
                     self.db_path.replace(self.db_path.with_name(self.db_path.name + f".corrupt-{stamp}"))
@@ -532,8 +581,9 @@ class CodeIndexFileMixin:
             con, rollback_label="code index remove paths"
         ):
             for path in paths:
-                con.execute("DELETE FROM symbol_trigrams WHERE root=? AND path=?", (c_root, path))
-                for table in ("files", "symbols", "refs", "edges", "file_usage"):
+                con.execute("DELETE FROM symbol_trigram_paths WHERE root=? AND path=?", (c_root, path))
+                CompactCodeGraph(con).remove_file(c_root, path)
+                for table in ("files", "symbols", "file_usage"):
                     con.execute(f"DELETE FROM {table} WHERE root=? AND path=?", (c_root, path))
         self._status_cache.pop(c_root, None)
         self._advance_query_cache_generation()
@@ -960,6 +1010,18 @@ class CodeIndexFileMixin:
                             "path": path, "analyzer": _PARSER_ANALYZER_VERSION})
 
     @staticmethod
+    def _relation_update(graph: CompactCodeGraph, root: str, path: str,
+                         refs: list[tuple[Any, ...]], edges: list[tuple[Any, ...]]) -> dict[str, Any]:
+        previous = graph.file_relations(root, path) or ([], [])
+        result = {}
+        for name, old, new in zip(("refs", "edges"), previous, (refs, edges)):
+            before, after = Counter(old), Counter(new)
+            result[name] = {"retained": sum((before & after).values()),
+                            "deleted": sum((before - after).values()),
+                            "inserted": sum((after - before).values())}
+        return result
+
+    @staticmethod
     def _sync_file_rows(con: sqlite3.Connection, table: str, root: str, path: str,
                         rows: list[tuple[Any, ...]]) -> dict[str, int]:
         """Retain identical metadata rows, including duplicate reference occurrences."""
@@ -989,9 +1051,9 @@ class CodeIndexFileMixin:
 
     @staticmethod
     def _replace_symbol_trigrams(con: sqlite3.Connection, root: str, paths: list[str]) -> None:
-        """Rebuild searchable trigrams from the symbol rows in the current transaction."""
+        """Store compact FTS search text and registration evidence for each path."""
         for path in dict.fromkeys(paths):
-            con.execute("DELETE FROM symbol_trigrams WHERE root=? AND path=?", (root, path))
+            con.execute("DELETE FROM symbol_trigram_paths WHERE root=? AND path=?", (root, path))
             tool_symbols: set[tuple[str, int]] = set()
             cached = con.execute(
                 "SELECT p.payload_json FROM files f JOIN parse_blobs p "
@@ -1001,38 +1063,33 @@ class CodeIndexFileMixin:
             ).fetchone()
             if cached:
                 try:
-                    payload = json.loads(cached[0])
+                    payload = decode_parse_blob(cached[0])
                     tool_symbols = {(item["name"], item["line"]) for item in payload.get("symbols", [])
                                     if item.get("tool_entrypoint") is True}
                 except (ValueError, TypeError, AttributeError, KeyError):
                     # Missing or malformed optional parse evidence cannot assert registration.
                     tool_symbols = set()
-            additions: list[tuple[str, str, int, str, str]] = []
+            path_id = None
             rows = con.execute(
                 "SELECT rowid,name,name_path,container,path,docstring,line FROM symbols WHERE root=? AND path=?",
                 (root, path),
             )
             for row in rows:
+                if path_id is None:
+                    path_id = con.execute(
+                        "INSERT INTO symbol_trigram_paths(root,path,path_grams_shared,redundant_grams_compacted) "
+                        "VALUES(?,?,2,1)", (root, path)
+                    ).lastrowid
                 symbol_rowid = int(row[0])
-                if (str(row[1]), row[6]) in tool_symbols:
-                    additions.append((root, path, symbol_rowid, "tool_entrypoint", "too"))
-                for field, raw in zip(("name", "name_path", "container", "path", "docstring"), row[1:6]):
-                    value = str(raw or "").lower()
-                    if len(value) < 3:
-                        continue
-                    for offset in range(len(value) - 2):
-                        additions.append((root, path, symbol_rowid, field, value[offset:offset + 3]))
-                        if len(additions) == 2048:
-                            con.executemany(
-                                "INSERT OR IGNORE INTO symbol_trigrams(root,path,symbol_rowid,field,gram) VALUES(?,?,?,?,?)",
-                                additions,
-                            )
-                            additions.clear()
-            if additions:
-                con.executemany(
-                    "INSERT OR IGNORE INTO symbol_trigrams(root,path,symbol_rowid,field,gram) VALUES(?,?,?,?,?)",
-                    additions,
+                con.execute(
+                    "INSERT OR REPLACE INTO symbol_search(rowid,body) VALUES(?,?)",
+                    (symbol_rowid, symbol_search_text(row[1:6])),
                 )
+                if (str(row[1]), row[6]) in tool_symbols:
+                    con.execute(
+                        "INSERT OR IGNORE INTO symbol_trigram_postings(path_id,symbol_rowid,field,gram) "
+                        "VALUES(?,?,'tool_entrypoint','too')", (path_id, symbol_rowid),
+                    )
 
     def _parse_file_content_report(
         self, text: str, lang: str, *, source_key: str | None = None
@@ -1127,7 +1184,7 @@ class CodeIndexFileMixin:
             with self._lock, closing(self._connect()) as con:
                 row = con.execute("SELECT payload_json FROM parse_blobs WHERE content_hash=? AND analyzer_version=? AND language=?", (content_hash, _PARSER_ANALYZER_VERSION, language)).fetchone()
             if row:
-                data = json.loads(str(row[0]))
+                data = decode_parse_blob(row[0])
                 if isinstance(data, dict):
                     res = (list(data.get("symbols", [])), list(data.get("refs", [])), list(data.get("edges", [])))
                     diagnostic = data.get("parse_outcome")
@@ -1150,7 +1207,7 @@ class CodeIndexFileMixin:
         try:
             payload = json_dumps({"symbols": syms, "refs": refs, "edges": edges, "parse_outcome": diagnostic}, ensure_ascii=False, separators=(",", ":"))
             with self._lock, closing(self._connect()) as con:
-                con.execute("INSERT OR REPLACE INTO parse_blobs(content_hash, analyzer_version, language, payload_json, updated_at) VALUES(?,?,?,?,?)", (content_hash, _PARSER_ANALYZER_VERSION, language, payload, time.time()))
+                con.execute("INSERT OR REPLACE INTO parse_blobs(content_hash, analyzer_version, language, payload_json, updated_at) VALUES(?,?,?,?,?)", (content_hash, _PARSER_ANALYZER_VERSION, language, encode_parse_blob(payload), time.time()))
                 count = int(con.execute("SELECT COUNT(*) FROM parse_blobs").fetchone()[0])
                 if count > self.parse_blob_max:
                     con.execute("DELETE FROM parse_blobs WHERE rowid IN (SELECT rowid FROM parse_blobs ORDER BY updated_at ASC LIMIT ?)", (max(100, count - self.parse_blob_max),))
@@ -1252,9 +1309,9 @@ class CodeIndexFileMixin:
                 with write_transaction(
                     con, max_duration_seconds=5.0, rollback_label="code index unindexable file"
                 ):
-                    con.execute("DELETE FROM symbol_trigrams WHERE root=? AND path=?", (root, path))
-                    for table in ("symbols", "refs", "edges"):
-                        con.execute(f"DELETE FROM {table} WHERE root=? AND path=?", (root, path))
+                    con.execute("DELETE FROM symbol_trigram_paths WHERE root=? AND path=?", (root, path))
+                    CompactCodeGraph(con).remove_file(root, path)
+                    con.execute("DELETE FROM symbols WHERE root=? AND path=?", (root, path))
                     con.execute(
                         "INSERT INTO files(root,path,content_hash,analyzer_version,language,updated_at,mtime_ns,size_bytes) "
                         "VALUES(?,?,NULL,NULL,?,?,NULL,NULL) "
@@ -1302,8 +1359,9 @@ class CodeIndexFileMixin:
                 return {"success": True, "skipped": True, "path": path, "reason": "project path excluded"}
         if not target.is_file():
             with self._lock, closing(self._connect()) as con:
-                con.execute("DELETE FROM symbol_trigrams WHERE root=? AND path=?", (str(base), path))
-                for t in ("files", "symbols", "refs", "edges", "file_usage"):
+                con.execute("DELETE FROM symbol_trigram_paths WHERE root=? AND path=?", (str(base), path))
+                CompactCodeGraph(con).remove_file(str(base), path)
+                for t in ("files", "symbols", "file_usage"):
                     con.execute(f"DELETE FROM {t} WHERE root=? AND path=?", (str(base), path))
                 con.commit()
             self._advance_query_cache_generation()
@@ -1404,15 +1462,17 @@ class CodeIndexFileMixin:
                             (x["name"], x["kind"], x["line"], x["end_line"], x.get("container", ""),
                              x.get("name_path", x["name"]), x.get("signature", ""), x.get("access", "public"),
                              x.get("docstring", "")) for x in syms]),
-                        "refs": self._sync_file_rows(con, "refs", str(base), path, [
-                            (x["name"], x["line"], x.get("kind", "call")) for x in refs]),
-                        "edges": self._sync_file_rows(con, "edges", str(base), path, [
-                            (x["src"], x["dst"], _edge_endpoint_name(x["src"]), _edge_endpoint_name(x["dst"]),
-                             x.get("kind", "reference"), x["line"]) for x in edges]),
                     }
+                    graph = CompactCodeGraph(con)
+                    relation_refs = [tuple(row[2:]) for row in budget_refs]
+                    relation_edges = [(r[1], r[2], r[3], r[4], r[5], r[7]) for r in budget_edges]
+                    metadata_update.update(self._relation_update(graph, str(base), path, relation_refs, relation_edges))
+                    graph.put_file(str(base), path, content_hash, _PARSER_ANALYZER_VERSION, lang,
+                                   relation_refs, relation_edges)
                     self._replace_symbol_trigrams(con, str(base), [path])
             post_write_budget = self._reconcile_post_write_budget([(str(base), path)])
 
+        self._notify_code_index_evictions(post_write_budget)
         self._advance_query_cache_generation()
         self._status_cache.pop(str(base), None)
         return {
@@ -1579,6 +1639,12 @@ class CodeIndexFileMixin:
 
         single_delta = len(files_to_insert) == 1 and not deleted_paths
         metadata_update: dict[str, Any] = {}
+        post_write_budget: dict[str, Any] = {
+            "success": True,
+            "within_budget": True,
+            "evicted_paths": [],
+            "missing_paths": [],
+        }
         if files_to_insert or deleted_paths:
             growth = self._estimate_write_growth(
                 len(files_to_insert), parse_blob_rows, syms_to_insert, refs_to_insert, edges_to_insert,
@@ -1592,6 +1658,7 @@ class CodeIndexFileMixin:
                         "success": False, "budget_limited": True, "coverage_complete": False,
                         "files_processed": 0, "cached": cached, "reason": "code index size limit",
                         "budget": budget,
+                        "budget_limited_paths": [str(item[1]) for item in files_to_insert],
                     }
                 with closing(self._connect()) as con:
                     with write_transaction(
@@ -1599,40 +1666,35 @@ class CodeIndexFileMixin:
                     ):
                         if parse_blob_rows:
                             con.executemany("INSERT OR REPLACE INTO parse_blobs(content_hash,analyzer_version,language,payload_json,updated_at) VALUES(?,?,?,?,?)", parse_blob_rows)
-                        _IDX_TABLES = frozenset({"symbols", "refs", "edges"})
+                        graph = CompactCodeGraph(con)
+                        for root, path in deleted_paths:
+                            graph.remove_file(root, path)
                         if deleted_paths:
                             con.executemany("DELETE FROM files WHERE root=? AND path=?", deleted_paths)
-                            con.executemany("DELETE FROM symbol_trigrams WHERE root=? AND path=?", deleted_paths)
-                            for table in ("symbols", "refs", "edges"):
-                                assert table in _IDX_TABLES
-                                con.executemany(f"DELETE FROM {table} WHERE root=? AND path=?", deleted_paths)  # noqa: S608
+                            con.executemany("DELETE FROM symbol_trigram_paths WHERE root=? AND path=?", deleted_paths)
+                            con.executemany("DELETE FROM symbols WHERE root=? AND path=?", deleted_paths)
                         if not single_delta:
-                            for table in ("symbols", "refs", "edges"):
-                                assert table in _IDX_TABLES
-                                con.executemany(f"DELETE FROM {table} WHERE root=? AND path=?", paths_to_clean)
+                            con.executemany("DELETE FROM symbols WHERE root=? AND path=?", paths_to_clean)
                         con.executemany(
                             "INSERT OR REPLACE INTO files(root,path,content_hash,analyzer_version,language,updated_at,mtime_ns,size_bytes) "
-                            "VALUES(?,?,?,?,?,?,?,?)",
-                            files_to_insert,
+                            "VALUES(?,?,?,?,?,?,?,?)", files_to_insert,
                         )
                         if single_delta:
                             changed_path = str(files_to_insert[0][1])
-                            metadata_update = {
-                                "symbols": self._sync_file_rows(con, "symbols", c_root, changed_path,
-                                                                [tuple(row[2:]) for row in syms_to_insert]),
-                                "refs": self._sync_file_rows(con, "refs", c_root, changed_path,
-                                                             [tuple(row[2:]) for row in refs_to_insert]),
-                                "edges": self._sync_file_rows(con, "edges", c_root, changed_path,
-                                                              [(row[1], row[2], row[3], row[4], row[5], row[7])
-                                                       for row in edges_to_insert]),
-                            }
+                            metadata_update = {"symbols": self._sync_file_rows(
+                                con, "symbols", c_root, changed_path, [tuple(row[2:]) for row in syms_to_insert],
+                            )}
                         else:
                             con.executemany("INSERT OR REPLACE INTO symbols(root,path,name,kind,line,end_line,container,name_path,signature,access,docstring) VALUES(?,?,?,?,?,?,?,?,?,?,?)", syms_to_insert)
-                            con.executemany("INSERT INTO refs(root,path,name,line,kind) VALUES(?,?,?,?,?)", refs_to_insert)
-                            con.executemany(
-                                "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
-                                edges_to_insert,
-                            )
+                        for path, digest, language, _syms, refs, edges, _blob in parsed_candidates:
+                            relation_refs = [(x["name"], x["line"], x.get("kind", "call")) for x in refs]
+                            relation_edges = [(x["src"], x["dst"], _edge_endpoint_name(x["src"]),
+                                               _edge_endpoint_name(x["dst"]), x.get("kind", "reference"), x["line"])
+                                              for x in edges]
+                            if single_delta:
+                                metadata_update.update(self._relation_update(graph, c_root, path, relation_refs, relation_edges))
+                            graph.put_file(c_root, path, digest, _PARSER_ANALYZER_VERSION, language,
+                                           relation_refs, relation_edges)
                         self._replace_symbol_trigrams(
                             con,
                             c_root,
@@ -1642,6 +1704,7 @@ class CodeIndexFileMixin:
                     [(c_root, str(item[1])) for item in files_to_insert],
                 )
             self._advance_query_cache_generation()
+        self._notify_code_index_evictions(post_write_budget)
         self._status_cache.pop(c_root, None)
         indexed_paths = [str(item[1]) for item in files_to_insert]
         if files_to_insert and not post_write_budget["success"]:

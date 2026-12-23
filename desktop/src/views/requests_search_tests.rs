@@ -1,11 +1,15 @@
 use super::super::super::*;
-use super::{trace_content_label, TRACE_SEARCH_SCOPE_NOTICE};
+use super::{trace_content_label, TRACE_ACTION_FILTER_HELP, TRACE_SEARCH_SCOPE_NOTICE};
 
 #[test]
 fn trace_filter_scope_notice_is_compact_and_precedes_paging() {
     assert!(TRACE_SEARCH_SCOPE_NOTICE.contains("selected request ID"));
     assert!(TRACE_SEARCH_SCOPE_NOTICE.contains("before paging"));
     assert!(!TRACE_SEARCH_SCOPE_NOTICE.contains("full retained set"));
+    assert_eq!(
+        super::translations::text(crate::settings::Locale::Czech, TRACE_ACTION_FILTER_HELP),
+        "Akce se porovnává přesně; HTTP stopy používají cestu požadavku."
+    );
 }
 
 #[test]
@@ -41,7 +45,7 @@ fn choosing_trace_output_resets_only_content_offset() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (page, view) = view_destination("Trace index").unwrap();
     assert!(app.navigate(page, view));
@@ -107,7 +111,7 @@ fn choosing_trace_output_resets_only_content_offset() {
 fn trace_inventory_keeps_common_actions_visible_and_technical_tools_in_the_workspace() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     (app.page, app.view) = view_destination("Trace index").unwrap();
     let frame = |app: &mut Desktop, events| {
@@ -224,7 +228,7 @@ fn active_request_records_keep_exact_identity_and_report_age_instead_of_latency(
 fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (page, view) = view_destination("Requests").unwrap();
     assert!(app.navigate(page, view));
@@ -288,7 +292,7 @@ fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
     }));
     let summary_ctx = egui::Context::default();
     summary_ctx.enable_accesskit();
-    let mut summary_app = Desktop::new();
+    let mut summary_app = Desktop::ready_for_test();
     summary_app.auto_probe = false;
     let (page, view) = view_destination("Requests").unwrap();
     assert!(summary_app.navigate(page, view));
@@ -345,7 +349,7 @@ fn request_filters_have_no_duplicate_apply_action_beside_request_identity() {
 
 #[test]
 fn request_field_filters_intersect_and_reset_to_newest() {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.request_fields.model = " QWEN ".into();
     app.request_fields.project = "alpha".into();
     app.request_fields.agent = "editor".into();
@@ -379,10 +383,310 @@ fn request_field_filters_intersect_and_reset_to_newest() {
 }
 
 #[test]
+fn clearing_request_search_on_first_page_reloads_unfiltered_history() {
+    let ctx = egui::Context::default();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.filter = "older-request".into();
+    app.snapshot_view = "Requests".into();
+    app.snapshot = Some(json!({
+        "success": true,
+        "enabled": true,
+        "timeline": [{"request_id":"older-request", "action":"/api/run"}],
+        "has_more": false
+    }));
+
+    app.reset_request_history_controls(&ctx);
+
+    assert!(app.filter.is_empty());
+    assert_eq!(app.operations.len(), 1, "reset must fetch newest unfiltered history");
+    assert!(app.latest_view_read.is_some());
+}
+
+#[test]
+fn request_search_explains_history_and_page_filter_scopes() {
+    for (locale, expected) in [
+        (
+            crate::settings::Locale::English,
+            "Search covers retained history; other filters apply to the loaded page.",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Hledání prochází uchovanou historií; ostatní filtry platí pro načtenou stránku.",
+        ),
+    ] {
+        for view_name in ["Requests", "Telemetry history"] {
+            for size in [egui::vec2(535.0, 900.0), egui::vec2(1200.0, 900.0)] {
+                let ctx = egui::Context::default();
+                ctx.enable_accesskit();
+                let mut app = Desktop::ready_for_test();
+                app.locale = locale;
+                let (page, view) = view_destination(view_name).unwrap();
+                assert!(app.navigate(page, view));
+                app.snapshot_view = view_name.into();
+                app.snapshot = Some(json!({
+                    "success": true,
+                    "enabled": true,
+                    "timeline": [],
+                    "has_more": false
+                }));
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.requests(ui, &ctx),
+                );
+                let labels: Vec<_> = output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| {
+                        node.label()
+                            .or_else(|| node.value())
+                            .map(str::to_owned)
+                    })
+                    .collect();
+                assert!(
+                    labels.iter().any(|label| label == expected),
+                    "missing scope note on {view_name} at {size:?}: {labels:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn request_search_debounce_coalesces_typing_and_keeps_scope() {
+    let start = std::time::Instant::now();
+    let mut pending = None;
+    super::schedule_request_search(&mut pending, 7, "q", start);
+    assert!(!super::request_search_dispatch_due(
+        &mut pending,
+        7,
+        "q",
+        start + std::time::Duration::from_millis(249),
+    ));
+
+    let changed = start + std::time::Duration::from_millis(249);
+    super::schedule_request_search(&mut pending, 7, "qwen", changed);
+    assert!(!super::request_search_dispatch_due(
+        &mut pending,
+        7,
+        "qwen",
+        start + std::time::Duration::from_millis(498),
+    ));
+    assert!(super::request_search_dispatch_due(
+        &mut pending,
+        7,
+        "qwen",
+        start + std::time::Duration::from_millis(499),
+    ));
+    assert!(!super::request_search_dispatch_due(
+        &mut pending,
+        7,
+        "qwen",
+        start + std::time::Duration::from_millis(600),
+    ));
+    assert!(!super::request_search_dispatch_due(
+        &mut pending,
+        8,
+        "qwen",
+        start + std::time::Duration::from_secs(2),
+    ));
+    assert!(pending.is_none(), "pending search must not cross repository scopes");
+}
+
+#[test]
+fn request_search_loading_copy_is_localized() {
+    assert_eq!(
+        super::translations::text(
+            crate::settings::Locale::English,
+            "Updating search across retained history…",
+        ),
+        "Updating search across retained history…"
+    );
+    assert_eq!(
+        super::translations::text(
+            crate::settings::Locale::Czech,
+            "Updating search across retained history…",
+        ),
+        "Aktualizuji hledání v uchované historii…"
+    );
+}
+
+#[test]
+fn due_request_search_dispatches_once_and_shows_waiting_state() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.filter = "qwen".into();
+    app.snapshot_view = "Requests".into();
+    app.snapshot = Some(json!({
+        "success": true,
+        "enabled": true,
+        "timeline": [{"request_id":"qwen-request", "action":"/api/run"}],
+        "has_more": false
+    }));
+    let pending_id = egui::Id::unique(("request_history_search_debounce", app.scope_id));
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            pending_id,
+            super::PendingRequestSearch {
+                scope_id: app.scope_id,
+                query: "qwen".into(),
+                changed_at: std::time::Instant::now() - std::time::Duration::from_millis(300),
+                dispatched: false,
+            },
+        );
+    });
+
+    let first = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    let labels: Vec<_> = first
+        .platform_output
+        .accesskit_update
+        .unwrap()
+        .nodes
+        .iter()
+        .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+        .collect();
+    assert_eq!(app.operations.len(), 1);
+    assert!(labels.iter().any(|label| label == "Updating search across retained history…"));
+
+    let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| app.requests(ui, &ctx));
+    assert_eq!(app.operations.len(), 1, "same query must not dispatch twice");
+}
+
+#[test]
+fn request_search_change_rejects_late_response_for_previous_query() {
+    let mut app = Desktop::ready_for_test();
+    let (page, view) = view_destination("Requests").unwrap();
+    assert!(app.navigate(page, view));
+    app.snapshot_view = "Requests".into();
+    app.snapshot = Some(json!({
+        "success": true,
+        "timeline": [{"request_id":"current-results"}],
+        "has_more": false
+    }));
+    let old_request_id = 41;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.operations.push(crate::RunningOperation {
+        request_id: old_request_id,
+        scope_id: app.scope_id,
+        key: "read:timeline_page".into(),
+        conflict_scope: "read:timeline_page".into(),
+        label: "Requests".into(),
+        mutating: false,
+        lifecycle_restart: false,
+        receiver,
+    });
+    app.next_request_id = old_request_id;
+    app.operation_views.insert(old_request_id, app.view_id);
+    app.latest_view_read = Some((app.scope_id, app.view_id, old_request_id));
+
+    app.fence_request_search_read();
+    sender
+        .send(crate::Completed {
+            request_id: old_request_id,
+            scope_id: app.scope_id,
+            view_id: app.view_id,
+            label: "Requests".into(),
+            result: Ok(json!({
+                "success": true,
+                "timeline": [{"request_id":"stale-results"}],
+                "has_more": false
+            })),
+            probe: false,
+            live: false,
+        })
+        .unwrap();
+
+    app.receive();
+
+    assert_eq!(
+        app.snapshot.as_ref().unwrap()["timeline"][0]["request_id"],
+        "current-results"
+    );
+    assert_eq!(app.background_results.len(), 1, "stale receipt remains inspectable");
+}
+
+#[test]
+fn async_job_error_state_refresh_button_reloads_inventory() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    ctx.enable_accesskit();
+    let mut app = Desktop::ready_for_test();
+    app.service = Some(true);
+    app.repo = "/repo".into();
+    let (page, view) = view_destination("Async jobs").unwrap();
+    assert!(app.navigate(page, view));
+    app.snapshot_view = "Async jobs".into();
+    app.snapshot = Some(json!({"success": false, "error": "synthetic inventory failure"}));
+    let render = |app: &mut Desktop, events| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.render_ui(ui),
+        )
+    };
+    let output = render(&mut app, vec![]);
+    let tree = output.platform_output.accesskit_update.unwrap();
+    let refresh = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == egui::accesskit::Role::Button && node.label() == Some("Refresh")
+        })
+        .and_then(|(_, node)| node.bounds())
+        .expect("error state exposes a refresh action");
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label()
+            .or_else(|| node.value())
+            .is_some_and(|text| text.contains("Inventory unavailable"))
+    }), "error state should be visible in AccessKit: {:?}", tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect::<Vec<_>>());
+    let pos = egui::pos2(
+        ((refresh.x0 + refresh.x1) / 2.0) as f32,
+        ((refresh.y0 + refresh.y1) / 2.0) as f32,
+    );
+
+    for pressed in [true, false] {
+        let _ = render(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+
+    assert_eq!(app.operations.len(), 1);
+    assert_eq!(app.operations[0].label, "Async jobs");
+    assert_eq!(app.latest_view_read.map(|(_, _, id)| id), Some(app.operations[0].request_id));
+}
+
+#[test]
 fn request_history_keeps_advanced_fields_out_of_the_default_view() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (page, view) = view_destination("Requests").unwrap();
     assert!(app.navigate(page, view));
@@ -418,7 +722,7 @@ fn request_history_keeps_advanced_fields_out_of_the_default_view() {
 fn request_history_off_without_rows_prioritizes_privacy_and_settings() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (page, view) = view_destination("Requests").unwrap();
     assert!(app.navigate(page, view));
@@ -448,7 +752,7 @@ fn request_time_filter_distinguishes_supported_and_unknown_periods_in_both_local
     ] {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.locale = locale;
         let (page, view) = view_destination("Requests").unwrap();
         assert!(app.navigate(page, view));
@@ -470,7 +774,7 @@ fn active_and_historical_request_details_open_exact_traces_despite_previous_filt
     for source in ["Active requests", "Requests"] {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_open = false;
         app.installation_error = None;
@@ -584,7 +888,7 @@ fn reading_stored_trace_content_still_requires_explicit_confirmation() {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     let (page, view) = view_destination("Trace index").unwrap();
     assert!(app.navigate(page, view));
@@ -662,4 +966,67 @@ fn request_action_choices_count_exact_actions_on_the_current_records_page() {
     assert_eq!(counts.get("/api/reason"), Some(&2));
     assert_eq!(counts.get("/api/status"), Some(&1));
     assert!(!counts.contains_key("/api/ignored"));
+}
+
+#[test]
+fn next_trace_page_advances_offset_and_dispatches_trace_page_read() {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+    let mut app = Desktop::ready_for_test();
+    app.auto_probe = false;
+    let (page, view) = view_destination("Trace index").unwrap();
+    assert!(app.navigate(page, view));
+    app.snapshot_view = "Trace index".into();
+    app.snapshot = Some(json!({"total": 250, "traces": []}));
+    let frame = |app: &mut Desktop, events| {
+        crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1800.0, 1800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| app.requests(ui, &ctx),
+        )
+    };
+    let find = |output: &egui::FullOutput, name: &str| {
+        let update = output.platform_output.accesskit_update.as_ref().unwrap();
+        let node = update
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+            .and_then(|(_, node)| node.bounds())
+            .unwrap_or_else(|| panic!("missing {name}"));
+        egui::pos2(
+            ((node.x0 + node.x1) / 2.0) as f32,
+            ((node.y0 + node.y1) / 2.0) as f32,
+        )
+    };
+    let _ = frame(&mut app, vec![]);
+    let initial = frame(&mut app, vec![]);
+    let pos = find(&initial, "Next trace page");
+    for pressed in [true, false] {
+        let _ = frame(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+
+    assert_eq!(app.trace_offset, 100);
+    let key = app.operations.last().map(|operation| operation.key.as_str()).unwrap();
+    assert!(key.starts_with("trace_page:"));
+    assert!(key.contains("\"offset\":100"));
+    assert_eq!(app.test_transport.as_ref().unwrap().len(), 1);
 }

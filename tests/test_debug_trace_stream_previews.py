@@ -199,7 +199,8 @@ def test_desktop_detail_requests_preview_metadata_without_autostart(monkeypatch)
         "op": "trace_detail", "args": {"id": "trace_exact", "after": 17},
     })
     assert returned == result
-    route = urlsplit(client.get.call_args.args[0])
+    route = next(urlsplit(call.args[0]) for call in client.get.call_args_list
+                 if urlsplit(call.args[0]).path == "/api/debug-traces/trace_exact")
     assert route.path == "/api/debug-traces/trace_exact"
     assert parse_qs(route.query) == {
         "since_seq": ["17"], "before_seq": ["0"], "limit": ["100"],

@@ -19,6 +19,7 @@ pub const RESUMED_TASK_LABEL: &str = "Handoff resumed task";
 pub enum Section {
     #[default]
     Explore,
+    Chat,
     Indexed,
     Handoffs,
     Records,
@@ -99,6 +100,15 @@ pub struct Workflow {
     pub editor: editor::Editor,
     pub search_result: Option<Value>,
     pub browse_error: Option<String>,
+    pub chat_list: Option<Value>,
+    pub chat_current: Option<Value>,
+    pub chat_id: String,
+    pub chat_draft: String,
+    pub chat_follow_up: bool,
+    pub chat_notice: Option<String>,
+    pub test_task_id: String,
+    pub test_command_id: String,
+    pub test_receipt: Option<Value>,
     pub tasks: Vec<Choice>,
     pub handoffs: Vec<Choice>,
     pub tasks_loaded: bool,
@@ -151,6 +161,9 @@ fn identifier(prefix: &str) -> String {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )
 }
+
+pub fn private_chat_id() -> String { identifier("chat") }
+pub fn private_chat_operation_id() -> String { identifier("chat-op") }
 
 /// CLI operator responses are wrapped; a report is never proof of success by itself.
 fn report(value: &Value) -> (&Value, bool) {
@@ -288,6 +301,35 @@ impl Workflow {
         self.editor.observe(label, value);
         let (body, successful) = report(value);
         match label {
+            "Inspect business test receipt" => {
+                self.test_receipt = successful.then(|| body.clone());
+            }
+            "Private chat list" | "Private chat get" | "Private chat ask" | "Private chat delete" => {
+                if !successful {
+                    self.chat_notice = Some(explanation(body, "Private conversation unavailable"));
+                } else {
+                    self.chat_notice = None;
+                    match label {
+                        "Private chat list" => self.chat_list = Some(body["chats"].clone()),
+                        "Private chat get" => {
+                            self.chat_current = body.get("chat").filter(|v| v.is_object()).cloned();
+                            self.chat_id = self.chat_current.as_ref()
+                                .and_then(|chat| chat["id"].as_str()).unwrap_or_default().into();
+                        }
+                        "Private chat ask" => {
+                            self.chat_current = body.get("chat").filter(|v| v.is_object()).cloned();
+                            self.chat_draft.clear();
+                            self.chat_list = None;
+                        }
+                        "Private chat delete" => {
+                            self.chat_current = None;
+                            self.chat_id.clear();
+                            self.chat_list = None;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             "Knowledge query" => {
                 if body["success"] == false || !body["records"].is_array() {
                     self.fail_browse(

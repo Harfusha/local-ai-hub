@@ -350,8 +350,11 @@ fn tray_tooltip_keeps_counts_and_metrics_visible_with_long_values_in_both_langua
             .iter()
             .any(|line| line.contains("37 of 400")));
         assert!(tooltip.contains(activity), "{tooltip}");
-        for field in ["CPU cpu-1…", "RAM ram-1…", "VRAM vram-…"] {
+        for field in ["CPU cpu-123456", "RAM ram-123456"] {
             assert!(tooltip.contains(field), "missing {field}: {tooltip}");
+        }
+        for (prefix, whole) in [("VRAM ", "VRAM vram-123456"), ("GPU ", "GPU gpu-123456")] {
+            assert!(!tooltip.contains(prefix) || tooltip.contains(whole), "{tooltip}");
         }
     }
     let details = snapshot.menu_lines();

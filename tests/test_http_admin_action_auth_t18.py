@@ -21,7 +21,7 @@ class AuditTelemetry:
         self.events.append({"action": action, **event})
 
 
-def test_admin_authorization_rejects_explicit_audit_queue_rejection(monkeypatch):
+def test_admin_authorization_does_not_gate_on_audit_queue_rejection(monkeypatch):
     app = SimpleNamespace(
         config={"security": {}},
         telemetry=SimpleNamespace(record_system=lambda *_args, **_kwargs: False),
@@ -30,17 +30,17 @@ def test_admin_authorization_rejects_explicit_audit_queue_rejection(monkeypatch)
     handler = _handler("/api/config/update", "")
     handler.client_address = ("127.0.0.1", 32100)
 
-    assert handler._require_authorized() is False
-    assert handler.responses == [(503, {"success": False, "error": "admin audit unavailable", "retryable": True})]
+    assert handler._require_authorized() is True
+    assert handler.responses == []
 
 
 @pytest.mark.parametrize(("mode", "rejected_action", "expected_status", "mutated"), [
     ("off", None, 200, True),
     ("full", None, 200, True),
-    ("full", "admin.authorization", 503, False),
-    ("full", "admin.action.result", 503, True),
+    ("full", "admin.authorization", 200, True),
+    ("full", "admin.action.result", 200, True),
 ])
-def test_real_admin_http_distinguishes_telemetry_opt_out_from_active_sink_failure(
+def test_real_admin_http_does_not_gate_operation_on_audit_sink_failure(
     tmp_path, monkeypatch, mode, rejected_action, expected_status, mutated,
 ):
     import http.client
@@ -96,9 +96,12 @@ def test_real_admin_http_distinguishes_telemetry_opt_out_from_active_sink_failur
             assert audit_results == [(True, False, True)]
             assert "audit_accepted" not in payload
         elif rejected_action == "admin.action.result":
-            assert payload["outcome_unknown"] is True
-            assert payload["retryable"] is False and payload["terminal"] is True
+            assert "outcome_unknown" not in payload
             assert audit_results == [(False, False, False)]
+        elif rejected_action == "admin.authorization":
+            assert payload["success"] is True
+            assert attempted == ["admin.authorization", "admin.action.result"]
+            assert audit_results == [(True, True, False)]
         elif rejected_action is None:
             assert attempted == ["admin.authorization", "admin.action.result"]
             assert audit_results == [(True, True, False)]
@@ -205,7 +208,7 @@ def test_admin_result_retains_failed_audit_outcome_without_duplicate_enqueue(mon
     assert len(calls) == 1
 
 
-def test_admin_response_reports_unknown_outcome_after_result_audit_rejection(monkeypatch):
+def test_admin_response_preserves_known_outcome_after_result_audit_rejection(monkeypatch):
     import io
     import json
 
@@ -228,12 +231,10 @@ def test_admin_response_reports_unknown_outcome_after_result_audit_rejection(mon
     http_server.Handler._send(handler, 200, {"success": True, "updated": True})
 
     payload = json.loads(handler.wfile.getvalue())
-    assert statuses == [503]
+    assert statuses == [200]
     assert payload["updated"] is True
-    assert payload["success"] is False
-    assert payload["outcome_unknown"] is True
-    assert payload["retryable"] is False
-    assert payload["terminal"] is True
+    assert payload["success"] is True
+    assert "outcome_unknown" not in payload
 
 
 def _handler(path, token):

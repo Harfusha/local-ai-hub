@@ -1,9 +1,39 @@
 import threading
 import time
+import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
 from local_ai_hub.search_modes import rag_search_deadlines, run_rag_search_with_fallback
+from local_ai_hub.rag_search import RAGSearchMixin
+
+
+def test_fts_query_is_interrupted_when_its_deadline_expires():
+    class Connection:
+        progress = None
+
+        def set_progress_handler(self, callback, interval):
+            assert interval == 1000
+            self.progress = callback
+
+        def execute(self, *_args):
+            assert self.progress is not None
+            assert self.progress() == 1
+            raise sqlite3.OperationalError("interrupted")
+
+        def close(self):
+            pass
+
+    store = SimpleNamespace(
+        _connect=Connection,
+        _search_path_exclusion=lambda *_args: "",
+        _fts_error_status=lambda _exc: "SQL_ERROR",
+    )
+    with pytest.raises(TimeoutError, match="FTS5"):
+        RAGSearchMixin._search_fts_candidates(
+            store, "indexed term", "workspace", deadline=0.0,
+        )
 
 
 def test_semantic_deadline_leaves_time_for_lexical_fallback():
@@ -43,6 +73,24 @@ def test_uncertain_semantic_search_is_never_repeated(flag):
 
     assert run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10) is value
     assert len(calls) == 1
+
+
+def test_lexical_hits_preserve_embedding_failure_metadata_only():
+    def search(query, **options):
+        if options.get("lexical_only"):
+            return {"success": True, "results": [{"path": "example.py"}]}
+        return {
+            "success": True, "fallback": "embedding_backend", "reason": "gpu_reserved",
+            "embedding_error_code": "gpu_reserved", "embedding_retryable": True,
+            "embedding_failure_kind": "QueueFullError", "error": "internal details",
+        }
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    assert result["results"] == [{"path": "example.py"}]
+    assert result["embedding_error_code"] == "gpu_reserved"
+    assert result["embedding_retryable"] is True
+    assert result["embedding_failure_kind"] == "QueueFullError"
+    assert "error" not in result and "retryable" not in result
 
 
 def test_cancelled_search_does_not_start_lexical_fallback():
@@ -86,5 +134,101 @@ def test_lexical_unknown_outcome_is_preserved():
 
     result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
     assert result["outcome_unknown"] is True
+    assert result["results"] == []
     assert result["success"] is False
     assert "semantic_fallback_used" not in result
+
+
+@pytest.mark.parametrize("refusal", [
+    {"terminal": True}, {"retryable": False}, {"status_code": 403},
+    {"status_code": 401}, {"status_code": 409, "error_code": "index_changed_during_search"},
+])
+def test_refusal_with_embedding_hint_does_not_dispatch_lexical(refusal):
+    calls = []
+    denied = {"success": False, "degraded": True, "fallback": "embedding_backend", **refusal}
+
+    def search(query, **options):
+        calls.append(options)
+        return denied
+
+    assert run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10) is denied
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("failure", [
+    {"status_code": 403, "terminal": True, "retryable": False},
+    {"status_code": 409, "retryable": True, "error_code": "index_changed_during_search"},
+    {"timed_out": True, "error_code": "deadline_exceeded"},
+])
+def test_lexical_failure_is_not_replaced_with_semantic_acknowledgement(failure):
+    def search(query, **options):
+        if options.get("lexical_only"):
+            return {"success": False, "results": [], **failure}
+        return {"success": True, "degraded": True, "fallback": "embedding_backend", "results": []}
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    assert result["success"] is False
+    assert all(result[k] == v for k, v in failure.items())
+    assert "semantic_fallback_used" not in result
+
+
+@pytest.mark.parametrize("outcome", [{"status_code": 403}, {"status_code": 409}, {"waiting": True}])
+def test_stopped_semantic_result_discards_unverified_hits(outcome):
+    raw = {"success": True, "fallback": "embedding_backend", "results": [{"path": "partial.py"}],
+           "fully_indexed": True, **outcome}
+    result = run_rag_search_with_fallback(lambda *_a, **_kw: raw, "query", {}, time.perf_counter() + 10)
+    assert result["success"] is False and result["results"] == []
+    assert result.get("fully_indexed") is not True
+    assert raw["results"] == [{"path": "partial.py"}]
+
+
+def test_exhausted_total_search_budget_starts_no_work():
+    result = run_rag_search_with_fallback(
+        lambda *_a, **_kw: pytest.fail("unexpected search"), "query", {}, time.perf_counter() - 1,
+    )
+    assert result["success"] is False and result["timed_out"] is True
+    assert result["error_code"] == "deadline_exceeded"
+
+
+@pytest.mark.parametrize("outcome", [
+    {"success": False}, {"success": False, "timed_out": True}, {"success": True},
+])
+def test_empty_lexical_page_keeps_only_completed_semantic_matches(outcome):
+    semantic = {"degraded": True, "fallback": "deadline_exceeded", "results": [{"path": "match.py"}],
+                **outcome}
+
+    def search(query, **options):
+        return {"success": True, "results": []} if options.get("lexical_only") else semantic
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    if outcome["success"]:
+        assert result == semantic
+    else:
+        assert result["success"] is True and result["results"] == []
+        assert result["semantic_fallback_used"] is True
+
+
+def test_empty_lexical_page_reports_completed_fallback_without_claiming_semantic_coverage():
+    def search(query, **options):
+        if options.get("lexical_only"):
+            return {"success": True, "retrieval_mode": "lexical", "results": [], "fully_indexed": True}
+        return {"success": False, "degraded": True, "fallback": "embedding_backend",
+                "embedding_error_code": "embedding_disabled", "results": []}
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    assert result["success"] is True and result["results"] == []
+    assert result["degraded"] is True and result["fully_indexed"] is False
+    assert result["semantic_fallback_used"] is True and result["retrieval_mode"] == "lexical"
+    assert result["embedding_error_code"] == "embedding_disabled"
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"success": True}, {"success": True, "results": "bad"}])
+def test_invalid_lexical_page_cannot_claim_success(reply):
+    def search(query, **options):
+        if options.get("lexical_only"):
+            return reply
+        return {"success": True, "degraded": True, "fallback": "embedding_backend", "results": []}
+
+    result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
+    assert result["success"] is False and result["results"] == []
+    assert result["error_code"] == "invalid_lexical_response"

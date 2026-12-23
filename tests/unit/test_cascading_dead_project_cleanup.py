@@ -23,9 +23,19 @@ class _StubEmbeddings:
     def embed(self, texts, *_args, **_kwargs):
         return {
             "success": True,
+            "model": "fixture-embed",
+            "backend": "fixture",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embedding_space_id": self.space_id,
             "embeddings": [[0.1, 0.2] for _ in texts],
         }
+
+
+class _FixtureRAGStore(RAGStore):
+    def _embedding_retrieval_route(self, operation, *, language=None):
+        return {"operation": operation, "language": language, "model": "fixture-embed",
+                "backend": "fixture", "device": "cpu", "model_digest": "a" * 64}
 
 
 def _idle_scheduler():
@@ -46,7 +56,7 @@ def test_deleted_project_cleanup_prunes_only_its_rag_paths(
         "preprocessing": {"enabled": False},
         "rag": {},
     }
-    rag = RAGStore(config, _StubEmbeddings())
+    rag = _FixtureRAGStore(config, _StubEmbeddings())
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
@@ -244,7 +254,7 @@ def test_startup_repair_keeps_failed_cleanup_discoverable_after_restart(
         "preprocessing": {"enabled": False, "startup_delay_seconds": 0},
         "rag": {},
     }
-    rag = RAGStore(config, _StubEmbeddings())
+    rag = _FixtureRAGStore(config, _StubEmbeddings())
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
@@ -372,7 +382,7 @@ def test_unregister_purge_failure_retains_retry_marker_and_retries(tmp_path: Pat
         "preprocessing": {"enabled": False},
         "rag": {},
     }
-    rag = RAGStore(config, _StubEmbeddings())
+    rag = _FixtureRAGStore(config, _StubEmbeddings())
     code_index = CodeIndex(config, None)
     deterministic = DeterministicEngine(config, code_index=code_index)
     preprocessor = ProjectPreprocessor(
@@ -601,7 +611,7 @@ def test_workspace_cleanup_removes_orphan_rag_paths_and_preserves_unrelated_path
         "preprocessing": {"enabled": False},
         "rag": {},
     }
-    rag = RAGStore(config, _StubEmbeddings())
+    rag = _FixtureRAGStore(config, _StubEmbeddings())
     preprocessor = ProjectPreprocessor(config, None, rag, None, None, None)
     dead_root = tmp_path / "removed-project"
     dead_root.mkdir()

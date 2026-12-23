@@ -30,7 +30,7 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
     if "max_response_tokens" not in arguments:
         return None
     requested = arguments["max_response_tokens"]
-    if requested is None or (type(requested) is int and requested == 0):
+    if requested is None:
         return None
     if type(requested) is not int or requested < 128:
         return {
@@ -38,11 +38,33 @@ def _explicit_budget_rejection(arguments: dict[str, Any], tool_name: str = "") -
             "status_code": 400,
             "terminal": True,
             "retryable": False,
+            "operation_not_started": True,
+            "mutation_applied": False,
             "error": "max_response_tokens must be an integer of at least 128",
         }
     contract = get_mcp_server_module().operation_contract(tool_name) if tool_name else None
     actions = contract.get("actions", {}) if isinstance(contract, dict) else {}
     effect = actions.get(arguments.get("action"), {}).get("side_effects", "read_only")
+    # A caller-supplied work ID must fit its acknowledgement before dispatch.
+    if tool_name == "local_ai_work" and arguments.get("action") == "submit" and requested < 512:
+        work_id = arguments.get("work_id") or ("wo_" + "0" * 20)
+        if isinstance(work_id, str) and len(work_id) <= 128 and work_id.isprintable():
+            services_module = get_mcp_server_module()
+            acknowledgement = {"success": False, "work_id": work_id, "status": "outcome_unknown",
+                               "projection_incomplete": True}
+            wire = services_module._mcp_wire_view(acknowledgement, structured=True)
+            wire["content"] = [{"type": "text", "text": "Work result; see structuredContent."}]
+            if services_module.json_tokens(wire) > requested:
+                return {"success": False, "status_code": 413, "terminal": True, "retryable": False,
+                        "operation_not_started": True, "mutation_applied": False,
+                        "error": "Response budget cannot hold the work acknowledgement"}
+    # Job submission and cancellation have compact identity/outcome projections.
+    if (tool_name == "local_ai_coord" and arguments.get("action") == "plan_task_edit") or (
+        tool_name in {"local_ai_task", "local_ai_work"} and arguments.get("action") == "cancel"
+    ) or (
+        tool_name in {"local_ai_task", "local_ai_work"} and arguments.get("action") == "submit"
+    ):
+        return None
     if effect not in {"read_only", "local_model_execution"} and requested < 512:
         return {
             "success": False,
@@ -87,7 +109,8 @@ def _response_budget(task_kind: str, options: dict[str, Any]) -> tuple[int, str,
         requested = max(requested, services_module.RESPONSE_DEFAULT_TOKENS)
     elif profile == "debug" and not explicit_budget:
         requested = max(requested, int(services_module.RESPONSE_DEFAULT_TOKENS * 2))
-    return max(128, requested), profile, str(options.get("reuse_key") or "")[:160], services_module.RESPONSE_BUDGET_ENABLED
+    # Disabling automatic compaction does not discard an explicit caller limit.
+    return max(128, requested), profile, str(options.get("reuse_key") or "")[:160], (services_module.RESPONSE_BUDGET_ENABLED or explicit_budget)
 
 
 def _reuse_state(key: str, value: Any) -> tuple[bool, Any]:
@@ -247,11 +270,12 @@ def _code_index_prefix_fitting(
         for symbol in symbols
     ]
     symbol_shapes = (
-        (symbols, False, False),
-        (minimal_symbols, True, False),
-        (essential_symbols, True, True),
+        (symbols, False, False, False),
+        (minimal_symbols, True, False, False),
+        (essential_symbols, True, True, False),
+        (essential_symbols, True, True, True),
     )
-    for source_symbols, reduced, compact_metadata in symbol_shapes:
+    for source_symbols, reduced, compact_metadata, omit_coverage in symbol_shapes:
         if reduced and source_symbols == symbols and not compact_metadata:
             continue
         min_count = 1 if source_symbols else 0
@@ -277,7 +301,7 @@ def _code_index_prefix_fitting(
                     "success", "root", "query", "request_id", "context_id",
                     "evidence_id", "evidence_ids", "offset", "limit",
                     "returned_count", "total_matches", "has_more", "next_offset",
-                    "symbols", "response_budget", "omitted_fields", "truncated",
+                    "symbols", "coverage", "response_budget", "omitted_fields", "truncated",
                     "partial", "stale", "budget_limited", "status_code",
                 }
                 omitted = [key for key in candidate if key not in retained]
@@ -287,6 +311,11 @@ def _code_index_prefix_fitting(
                         *(candidate.get("omitted_fields") if isinstance(candidate.get("omitted_fields"), list) else []),
                         *omitted,
                     ]))
+            if omit_coverage and "coverage" in candidate:
+                candidate.pop("coverage")
+                candidate["omitted_fields"] = list(dict.fromkeys([
+                    *candidate.get("omitted_fields", []), "coverage",
+                ]))
             if reduced or compact_metadata or count < len(symbols):
                 candidate["partial"] = True
             candidate = services_module._normalize_deterministic(services_module.account_projection(raw, candidate))
@@ -441,8 +470,10 @@ def _search_prefix_fitting(
             continue
         projected = services_module.PROJECTOR.project(item, services_module.AGENT_NAME, "search", extra_fields=extra_fields)
         if isinstance(projected, dict):
-            for exact_field in ("text", "raw"):
+            for exact_field in ("text", "raw", "evidence_id", "start_line", "end_line"):
                 if isinstance(item.get(exact_field), str):
+                    projected[exact_field] = item[exact_field]
+                elif exact_field in ("start_line", "end_line") and type(item.get(exact_field)) is int:
                     projected[exact_field] = item[exact_field]
         projected_results.append(projected)
     minimal_results = [

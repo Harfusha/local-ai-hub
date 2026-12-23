@@ -8,6 +8,14 @@ description: >
   "find bloat", "what can I delete", /ponytail-audit.
 ---
 
+## Quick start
+
+- Trigger: User asks for a quality audit of a repository or named area.
+- Skip: Single-change review; use `ponytail-review` instead.
+- Example: `Audit the named package for correctness, security, and risky gaps.`
+- Expected: Ranked findings with evidence, scope, and no edits.
+- On failure: Name inaccessible paths and narrow conclusions to inspected evidence.
+
 Audit the whole repo like the senior developer who just inherited it and
 will be paged when it breaks. Order of importance: correct, safe, holds under
 load, tested, fast, lean. Lean still matters: every extra line must be read,

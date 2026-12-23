@@ -39,7 +39,7 @@ def memory_transport(monkeypatch):
     calls = []
     client = HubClient.__new__(HubClient)
 
-    def post(path, payload):
+    def post(path, payload, **kwargs):
         calls.append((path, payload))
         return {"success": True, "records": []}
 

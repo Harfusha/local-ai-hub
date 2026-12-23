@@ -54,7 +54,8 @@ impl Filter {
 
 fn state_color(ui: &egui::Ui, state: State) -> egui::Color32 {
     match state {
-        State::InProgress | State::Ready => theme::accent(ui),
+        State::InProgress => theme::series_color(ui, 2),
+        State::Ready => theme::accent(ui),
         State::Blocked => ui.visuals().warn_fg_color,
         State::Completed => theme::status_color(ui, Some(true)),
         State::SourceReady => theme::accent(ui),
@@ -471,10 +472,14 @@ fn render_card(
             egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), false, card.title())
         });
         let active = response.hovered() || response.has_focus();
+        let (surface, border) = theme::card_colors(ui);
         let fill = if active {
             ui.visuals().widgets.hovered.bg_fill
+        } else if card.state == State::Blocked {
+            if ui.visuals().dark_mode { egui::Color32::from_rgb(70, 53, 38) }
+            else { egui::Color32::from_rgb(255, 242, 213) }
         } else {
-            ui.visuals().window_fill
+            surface
         };
         ui.painter().set(
             background,
@@ -488,10 +493,16 @@ fn render_card(
                 if active {
                     theme::accent(ui)
                 } else {
-                    ui.visuals().window_stroke.color
+                    border
                 },
             ),
             egui::StrokeKind::Inside,
+        );
+        let rect = response.rect;
+        ui.painter().line_segment(
+            [egui::pos2(rect.left() + 2.0, rect.top() + 10.0),
+             egui::pos2(rect.left() + 2.0, rect.bottom() - 10.0)],
+            egui::Stroke::new(3.0, state_color(ui, card.state)),
         );
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -515,29 +526,43 @@ fn render_lane(
     } else {
         board_density(compact).2 + 8.0
     };
-    ui.horizontal(|ui| {
-        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-        ui.painter()
-            .circle_filled(dot.center(), 3.5, state_color(ui, column.state));
-        ui.label(theme::title(
-            translations::text(locale, column.state.label()),
-            14.0,
-        ));
-        let shown = column.indices.len().min(MAX_SHOWN_PER_COLUMN);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(if shown == column.loaded {
-                    shown.to_string()
-                } else {
-                    format!("{shown}/{}", column.loaded)
-                })
-                .size(12.0)
-                .color(theme::muted(ui)),
-            )
-            .on_hover_text(translations::text(locale, "Shown / loaded in this state"));
-        });
+    let lane_color = state_color(ui, column.state);
+    let lane_fill = egui::Color32::from_rgba_unmultiplied(
+        lane_color.r(), lane_color.g(), lane_color.b(),
+        if ui.visuals().dark_mode { 30 } else { 22 },
+    );
+    egui::Frame::new()
+        .fill(lane_fill)
+        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(
+            lane_color.r(), lane_color.g(), lane_color.b(), 80,
+        )))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(10, if short { 4 } else { 8 }))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot.center(), 3.5, state_color(ui, column.state));
+                ui.label(theme::title(
+                    translations::text(locale, column.state.label()),
+                    14.0,
+                ));
+                let shown = column.indices.len().min(MAX_SHOWN_PER_COLUMN);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(if shown == column.loaded {
+                            shown.to_string()
+                        } else {
+                            format!("{shown}/{}", column.loaded)
+                        })
+                        .size(12.0)
+                        .color(theme::muted(ui)),
+                    )
+                    .on_hover_text(translations::text(locale, "Shown / loaded in this state"));
+                });
+            });
     });
-    ui.separator();
     if column.indices.is_empty() {
         ui.add_space(20.0);
         let (title, detail) = column.state.empty_message();
@@ -598,11 +623,9 @@ fn render_counts(
     );
     if let Some((total, declared, verified)) = records::progress(snapshot) {
         if show_selected_plan_progress(snapshot, total) {
-            ui.add(
-                egui::ProgressBar::new(verified as f32 / total as f32)
-                    .desired_width(if short { 112.0 } else { 150.0 })
-                    .text(format!("{} {verified}/{total}", translations::text(locale, "Verified"))),
-            )
+            theme::meter(ui, verified as f32 / total as f32,
+                Some(&format!("{} {verified}/{total}", translations::text(locale, "Verified"))),
+                if short { 112.0 } else { 150.0 }, theme::accent(ui))
             .on_hover_text(
                 translations::text(locale, "{declared} marked complete. {} awaiting verification. Counts cover loaded tasks.")
                     .replace("{declared}", &declared.to_string())
@@ -679,41 +702,54 @@ fn render_contents(
         selected: None,
         query_changed: false,
     };
-    ui.push_id("work_board_filters", |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for choice in [
-                Filter::All,
-                Filter::Open,
-                Filter::Blocked,
-                Filter::Completed,
-            ] {
-                if theme::tab(
-                    ui,
-                    translations::text(locale, choice.label()),
-                    *filter == choice,
-                )
-                .on_hover_text(translations::text(locale, choice.explanation()))
-                .clicked()
-                {
-                    *filter = choice;
-                }
-            }
-            ui.checkbox(compact, translations::text(locale, "Compact cards"));
-            if (*filter != Filter::All || !query.trim().is_empty())
-                && ui
-                    .small_button(translations::text(locale, "Clear filters"))
+    theme::card(ui).inner_margin(if short { 6 } else { 10 }).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.push_id("work_board_filters", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for choice in [
+                    Filter::All,
+                    Filter::Open,
+                    Filter::Blocked,
+                    Filter::Completed,
+                ] {
+                    if theme::tab(
+                        ui,
+                        translations::text(locale, choice.label()),
+                        *filter == choice,
+                    )
+                    .on_hover_text(translations::text(locale, choice.explanation()))
                     .clicked()
-            {
-                *filter = Filter::All;
-                response.query_changed = !query.is_empty();
-                query.clear();
-            }
+                    {
+                        *filter = choice;
+                    }
+                }
+                ui.checkbox(compact, translations::text(locale, "Compact cards"));
+                if (*filter != Filter::All || !query.trim().is_empty())
+                    && ui
+                        .small_button(translations::text(locale, "Clear filters"))
+                        .clicked()
+                {
+                    *filter = Filter::All;
+                    response.query_changed = !query.is_empty();
+                    query.clear();
+                }
+            });
         });
     });
     let projection = board.project(*filter, query);
     let counts_rendered = projection.loaded > 0 && (!short || projection.matching == 0);
     if counts_rendered {
         ui.horizontal_wrapped(|ui| render_counts(ui, snapshot, &projection, locale, short));
+    }
+    let mut chart_target = None;
+    if !short && projection.columns.len() > 1 {
+        let parts = projection.columns.iter().map(|column| (
+            translations::text(locale, column.state.label()),
+            column.indices.len() as u64,
+            state_color(ui, column.state),
+        )).collect::<Vec<_>>();
+        let visible = visible_lane_count((ui.available_width() - 16.0).max(1.0), parts.len());
+        chart_target = theme::distribution(ui, &parts, visible < parts.len() && visible > 1);
     }
     if projection.shown < projection.matching {
         ui.small(format!(
@@ -726,34 +762,6 @@ fn render_contents(
                 "per column. Narrow the search to find another task."
             ),
         ));
-    }
-    // A distribution of observed states, not a claim of verified completion.
-    if projection.loaded > 0 && !short {
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), 5.0), egui::Sense::hover());
-        let mut x = rect.left();
-        for state in State::ORDER {
-            let count = board
-                .cards
-                .iter()
-                .filter(|card| card.state == state)
-                .count();
-            if count == 0 {
-                continue;
-            }
-            let width = rect.width() * count as f32 / projection.loaded as f32;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(
-                    egui::pos2(x, rect.top()),
-                    egui::vec2(width, rect.height()),
-                ),
-                2,
-                state_color(ui, state),
-            );
-            x += width;
-        }
-        response.on_hover_text(translations::text(locale, "Distribution of reported states across all loaded tasks. Verification is shown separately on each completed task."));
-        ui.add_space(10.0);
     }
     if projection.matching == 0 {
         ui.add_space(8.0);
@@ -796,7 +804,7 @@ fn render_contents(
     let last = lanes.len().saturating_sub(1) / visible * visible;
     // Keep the first visible lane as the anchor when the window changes size,
     // then snap to the corresponding group for the new page width.
-    viewport.first = aligned_lane_start(viewport.first, lanes.len(), visible);
+    viewport.first = aligned_lane_start(chart_target.unwrap_or(viewport.first), lanes.len(), visible);
     if visible == 1 && lanes.len() > 1 {
         ui.horizontal_wrapped(|ui| {
             if !counts_rendered {

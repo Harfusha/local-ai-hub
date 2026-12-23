@@ -113,13 +113,29 @@ def test_native_settings_form_matches_the_server_override_allowlist():
     assert settings == _BOOLEAN_SETTINGS
 
 
-def test_read_never_autostarts_or_calls_offline_hub():
+def test_read_only_probes_health_when_hub_is_offline():
     with patch.object(desktop, "HubClient") as factory:
         factory.return_value._online.return_value = False
+        factory.return_value._readiness_local.retryable = True
+        factory.return_value.get.return_value = {"success": False, "hub_online": False}
         control = desktop.HubControl("config.toml")
         with pytest.raises(RuntimeError, match="not reachable"):
             control.read("Overview")
         factory.assert_called_once_with(config_path="config.toml", auto_start=False)
+        factory.return_value.get.assert_called_once_with(
+            "/health", timeout=2.0, requires_heavy_work=False, startup_preflight_complete=True,
+        )
+        factory.return_value.close.assert_called_once()
+
+
+@pytest.mark.parametrize("retryable", [None, False])
+def test_read_only_does_not_probe_health_without_retryable_readiness(retryable):
+    with patch.object(desktop, "HubClient") as factory:
+        factory.return_value._online.return_value = False
+        factory.return_value._readiness_local.retryable = retryable
+        control = desktop.HubControl("config.toml")
+        with pytest.raises(RuntimeError, match="not reachable"):
+            control.read("Overview")
         factory.return_value.get.assert_not_called()
         factory.return_value.close.assert_called_once()
 
@@ -566,11 +582,14 @@ def test_worktree_release_requires_exact_confirmed_path(tmp_path):
     with pytest.raises(ValueError, match="confirmation"):
         desktop.dispatch(control, {"op": "worktree_release", "args": {
             "root": str(tmp_path), "id": str(worktree)}})
-    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+    with pytest.raises(ValueError):
         desktop.dispatch(control, {"op": "worktree_release", "args": {
             "root": str(tmp_path), "id": str(worktree), "confirmed": True}})
+    with patch.object(desktop, "checked_post", return_value={"success": True}) as post:
+        desktop.dispatch(control, {"op": "worktree_release", "args": {
+            "root": str(tmp_path), "id": str(worktree), "worktree_id": "worktree_fixture", "confirmed": True}})
     post.assert_called_once_with(control, "/api/coord/worktree_release", {
-        "root": str(tmp_path.resolve()), "worktree_path": str(worktree.resolve())})
+        "root": str(tmp_path.resolve()), "worktree_path": str(worktree.resolve()), "worktree_id": "worktree_fixture"})
 
 
 def test_cleanup_missing_projects_requires_confirmation_and_uses_canonical_action():
@@ -882,6 +901,29 @@ def test_knowledge_sync_status_distinguishes_local_changes_from_errors(tmp_path,
     assert result["exit_code"] == 1
 
 
+def test_knowledge_query_uses_live_projection_instead_of_offline_cli(tmp_path):
+    from tools.desktop_dispatch import dispatch
+
+    bridge, control = MagicMock(), MagicMock()
+    bridge.checked_post.return_value = {
+        "success": True, "records": [], "business_logic_draft": {"status": "generated_draft"},
+    }
+    request = {"op": "operator_run", "args": {
+        "name": "Knowledge query", "root": str(tmp_path),
+        "fields": {"query": "business logic", "limit": "8"},
+    }}
+    result = dispatch(bridge, control, request)
+    bridge.checked_post.assert_called_once_with(control, "/api/repo/knowledge/query", {
+        "root": str(tmp_path.resolve()), "query": "business logic", "limit": 8,
+    }, timeout=60)
+    control._cli.assert_not_called()
+    assert result["business_logic_draft"]["status"] == "generated_draft"
+    request["args"]["fields"]["limit"] = "9"
+    with pytest.raises(ValueError):
+        dispatch(bridge, control, request)
+    assert bridge.checked_post.call_count == 1
+
+
 def test_retired_operator_names_are_rejected(tmp_path):
     from tools.desktop_operator import build_argv
     with pytest.raises(ValueError, match="Unsupported operator command"):
@@ -891,7 +933,7 @@ def test_retired_operator_names_are_rejected(tmp_path):
 def test_operator_fields_cannot_inject_cli_flags(tmp_path):
     from tools.desktop_operator import build_argv
     argv, _ = build_argv({"name": "Knowledge query", "root": str(tmp_path),
-                          "fields": {"query": "--apply", "limit": "12"}})
+                          "fields": {"query": "--apply", "limit": "8"}})
     assert "--query=--apply" in argv
     assert "--apply" not in argv
     assert "--no-auto-start" in argv
@@ -913,7 +955,9 @@ def test_native_knowledge_view_maps_every_fixed_knowledge_operation():
         if name.startswith(("Knowledge ", "Handoff "))
         or name in {
             "Initialize knowledge", "Save knowledge record", "Review knowledge finding",
-            "Rebuild knowledge projection", "List task handoffs",
+                "Rebuild knowledge projection", "List task handoffs", "Refresh project business logic",
+                "Private chat list", "Private chat get", "Private chat ask", "Private chat delete",
+                "Inspect business test receipt", "Export project business logic",
         }
     }
     assert actual == expected
@@ -1443,7 +1487,7 @@ def test_request_history_page_filters_http_events():
         client.get.return_value = page
         result = desktop.dispatch(
             desktop.HubControl(),
-            {"op": "timeline_page", "args": {"before": 13, "limit": 50, "event_type": "http"}},
+            {"op": "timeline_page", "args": {"before": 13, "limit": 50, "event_type": "http", "search": "  model x  "}},
         )
         assert result == page
         route = urlsplit(client.get.call_args.args[0])
@@ -1451,8 +1495,17 @@ def test_request_history_page_filters_http_events():
             "limit": ["50"],
             "before_id": ["13"],
             "event_type": ["http"],
+            "search": ["model x"],
         }
         client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("search", [True, "x" * 201])
+def test_request_history_page_rejects_invalid_search(search):
+    control = MagicMock()
+    with pytest.raises(ValueError, match="Invalid telemetry search"):
+        desktop.dispatch(control, {"op": "timeline_page", "args": {"event_type": "http", "search": search}})
+    control._client.assert_not_called()
 
 
 @pytest.mark.parametrize("rows,more,cursor", [
@@ -1828,15 +1881,48 @@ def test_search_workspace_read_forwards_a_bounded_page_to_http():
             "workspaces": [{"workspace": "private-id", "root": "/repo", "registration_status": "registered"}],
         }
 
-        page = desktop.HubControl().read("Search workspaces", limit=100, offset=200)
+        page = desktop.HubControl().read("Search workspaces", limit=100, offset=0, query="Scan2Cad")
 
         client.get.assert_called_once_with(
-            "/api/rag/workspaces?limit=100&offset=200",
+            "/api/rag/workspaces?limit=100&offset=0&query=Scan2Cad",
             timeout=15.0,
             requires_heavy_work=False,
         )
         assert page["workspaces"] == [{"root": "/repo", "registration_status": "registered"}]
         client.close.assert_called_once()
+
+
+def test_desktop_dispatch_forwards_workspace_query():
+    from tools.desktop_dispatch import dispatch as dispatch_bridge
+
+    bridge = MagicMock()
+    bridge.text_field.return_value = "Search workspaces"
+    control = MagicMock()
+    dispatch_bridge(bridge, control, {"op": "read", "args": {
+        "view": "Search workspaces", "limit": 100, "offset": 0, "query": "Scan2Cad",
+    }})
+    control.read.assert_called_once_with(
+        "Search workspaces", "", "process", after=0,
+        limit=100, offset=0, query="Scan2Cad",
+    )
+
+
+def test_search_workspace_read_keeps_unfiltered_page_url_compatible():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = True
+        client.get.return_value = {"success": True, "total": 0, "workspaces": []}
+
+        desktop.HubControl().read("Search workspaces", limit=100, offset=0)
+
+        assert client.get.call_args.args[0] == "/api/rag/workspaces?limit=100&offset=0"
+
+
+def test_search_workspace_read_rejects_unbounded_query_before_transport():
+    with patch.object(desktop, "HubClient") as factory:
+        with pytest.raises(ValueError, match="Invalid Search workspaces page"):
+            desktop.HubControl().read("Search workspaces", limit=100, offset=0, query="x" * 257)
+        factory.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -3107,6 +3193,32 @@ def test_native_setting_rejects_retired_web_flags():
         desktop.dispatch(control, {"op": "setting", "args": {
             "key": "features.dashboard", "value": True, "confirmed": True}})
     control._client.assert_not_called()
+
+def test_quick_changes_reads_names_and_states_only(tmp_path):
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    tracked = tmp_path / "space name.txt"
+    tracked.write_text("staged content")
+    git("add", "--", tracked.name)
+    tracked.write_text("private worktree content")
+    (tmp_path / "příloha.md").write_text("private text")
+    args = {"root": str(tmp_path), "mode": "quick"}
+    control = desktop.HubControl()
+    with patch("local_ai_hub.repository_scope.authorized_repository_root", return_value=tmp_path) as authorize:
+        result = desktop.dispatch(control, {"op": "change_plan", "args": args})
+        authorize.assert_called_once()
+    assert result["total_files"] == 2 and result["quick_status"] and not result["truncated"]
+    assert {row["path"]: row["status"] for row in result["clusters"][0]["changes"]} == {
+        "space name.txt": "AM", "příloha.md": "??",
+    }
+    assert "private" not in repr(result) and "observed_change_set_id" not in result
+    with pytest.raises(ValueError, match="unscoped"):
+        desktop.dispatch(control, {"op": "change_plan", "args": dict(args, path="sub")})
+
 
 def test_change_plan_bridge_is_read_only_and_scoped(tmp_path):
     control = MagicMock()

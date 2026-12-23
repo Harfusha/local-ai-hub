@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 import pytest
 
 from local_ai_hub.agent_identity import ScopeContext
@@ -163,7 +164,7 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
         if no_handoff_artifact:
             original_put = app.artifacts.put
             def no_partial_artifact(text, *, kind, **kwargs):
-                if kind in {"work-partial", "work-needs-agent"}:
+                if kind in {"work-partial", "work-needs-agent", "work-handoff"}:
                     return "   " if blank_handoff_artifact else None
                 return original_put(text, kind=kind, **kwargs)
             monkeypatch.setattr(app.artifacts, "put", no_partial_artifact)
@@ -188,9 +189,15 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
             original_terminal = app.work_orchestrator._set_terminal_if_not_cancelled
             original_rollback = app.work_orchestrator._rollback_transaction
             def cancel_before_terminal(work_id, state, result, **kwargs):
-                if state == ("partial" if ending == "cancel_after_budget_rollback" else "needs_agent"):
+                if state == "partial" and ending == "cancel_after_budget_rollback":
                     assert app.work_orchestrator.cancel(work_id)["success"] is True
                 return original_terminal(work_id, state, result, **kwargs)
+            if ending == "cancel_after_rollback":
+                original_fail = app.work_orchestrator._fail_if_not_cancelled
+                def cancel_before_failure(work_id, result, **kwargs):
+                    assert app.work_orchestrator.cancel(work_id)["success"] is True
+                    return original_fail(work_id, result, **kwargs)
+                monkeypatch.setattr(app.work_orchestrator, "_fail_if_not_cancelled", cancel_before_failure)
             def count_rollback(*args, **kwargs):
                 rollback_calls.append(1)
                 return original_rollback(*args, **kwargs)
@@ -230,6 +237,8 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
                     {"id": "validate", "kind": "validate", "task": "pytest tests pass", "depends_on": ["edit"]},
                     {"id": "review", "kind": "review", "task": "review", "depends_on": ["validate"]}]
                 if ending in {"budget", "cancel_after_budget_rollback"}:
+                    steps.insert(2, {"id": "edit2", "kind": "edit", "task": "change again", "depends_on": ["validate"]})
+                    steps[3]["depends_on"] = ["edit2"]
                     steps.append({"id": "integrate", "kind": "integrate", "task": "integrate", "depends_on": ["review"]})
                 return {"success": True, "text": json.dumps({"summary": "change", "steps": steps})}
             return {"success": True, "text": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new" + ("x" * 40000 if large_patch else "") + "\n"}
@@ -251,9 +260,22 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
             return {"success": True, "text": json.dumps({
                 "passed": False, "needs_agent": True, "summary": "needs a decision", "question": "Which?", "risks": []})}
         monkeypatch.setattr(app.services, "second_opinion", review)
+        if ending not in {"needs_agent", "budget", "cancel_after_budget_rollback", "final_handoff_no_artifact"}:
+            # Bounded work leaves review to the primary agent. Inject faults
+            # after validation to exercise rollback at the verification boundary.
+            from local_ai_hub.work_orchestrator import _WORK_CANCEL_EVENT
+            original_state = app.work_orchestrator._set_state
+            def state_with_review_fault(work_id, state, *args, **kwargs):
+                if state == "verifying":
+                    response = review(cancel_event=_WORK_CANCEL_EVENT.get())
+                    if response.get("cancelled"):
+                        raise InterruptedError("cancelled during verification")
+                    raise RuntimeError("verification unavailable")
+                return original_state(work_id, state, *args, **kwargs)
+            monkeypatch.setattr(app.work_orchestrator, "_set_state", state_with_review_fault)
         budget = {"max_steps": 8, "max_seconds": 90}
         if ending in {"budget", "cancel_after_budget_rollback"}:
-            budget["max_llm_calls"] = 3
+            budget["max_llm_calls"] = 2
         submitted = app.work_orchestrator.submit({"root": str(root), "task": "change", "task_id": task.task_id,
             "mode": "bounded", "acceptance_criteria": ["pytest tests pass"], "allowed_paths": ["a.txt"],
             "approved_commands": [subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])], "budget": budget,
@@ -311,7 +333,7 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
             assert "_pending_fenced_work" not in store.get(task.task_id).checkpoint.state_data
             assert store.get(task.task_id).verification_receipts == {}
             return
-        assert handoff["status"] == {"needs_agent": "needs_agent", "failure": "failed", "cancel": "cancelled", "budget": "partial", "conflict": "failed", "conflict_unknown": "failed", "cancel_conflict": "cancelled", "cancel_conflict_unknown": "cancelled", "cancel_conflict_no_artifact": "cancelled", "cancel_after_rollback": "cancelled", "cancel_after_budget_rollback": "cancelled", "cancel_during_failure_conflict": "cancelled"}[ending], handoff
+        assert handoff["status"] == {"needs_agent": "failed" if no_handoff_artifact else "needs_agent", "failure": "failed", "cancel": "cancelled", "budget": "partial", "conflict": "failed", "conflict_unknown": "failed", "cancel_conflict": "cancelled", "cancel_conflict_unknown": "cancelled", "cancel_conflict_no_artifact": "cancelled", "cancel_after_rollback": "cancelled", "cancel_after_budget_rollback": "cancelled", "cancel_during_failure_conflict": "cancelled"}[ending], handoff
         if no_failure_artifact and ending == "failure":
             assert "failure artifact unavailable" in handoff["error"]
             minimal = app.work_orchestrator.get(submitted["work_id"], profile="minimal", max_output_tokens=128)
@@ -355,9 +377,17 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
             assert "_pending_fenced_work" in store.get(task.task_id).checkpoint.state_data
             return
         if no_handoff_artifact:
-            assert handoff["error"] == "work handoff artifact unavailable"
-            assert not handoff.get("artifact_id")
-            assert handoff["rolled_back"] is True
+            assert "handoff artifact unavailable" in handoff["error"]
+            if ending == "budget":
+                assert handoff["status"] == "partial"
+                assert handoff["rolled_back"] is True
+                assert not handoff.get("artifact_id")
+                assert (root / "a.txt").read_text(encoding="utf-8").strip() == "old"
+                assert store.get(task.task_id).verification_receipts == {}
+                return
+            failure_artifact = app.artifacts.get(handoff["artifact_id"], max_chars=30000)
+            assert failure_artifact["kind"] == "work-failure"
+            assert json.loads(failure_artifact["text"])["rolled_back"] is True
             assert (root / "a.txt").read_text(encoding="utf-8").strip() == "old"
             assert store.get(task.task_id).verification_receipts == {}
             return
@@ -370,7 +400,19 @@ def test_review_rollback_marks_real_broker_receipt_stale(tmp_path, monkeypatch, 
             assert "_pending_fenced_work" in store.get(task.task_id).checkpoint.state_data
             assert (root / "a.txt").read_text(encoding="utf-8").strip() == "foreign change"
             return
-        report = handoff if ending in {"needs_agent", "budget"} else json.loads(app.artifacts.get(handoff["artifact_id"], max_chars=30000)["text"])
+        if ending == "needs_agent":
+            # Bounded work leaves a validated patch for primary review.
+            assert handoff["requires_primary_review"] is True
+            assert handoff["changed_files"] == ["a.txt"]
+            assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("new" + ("x" * 40000 if large_patch else ""))
+            assert "_pending_fenced_work" not in store.get(task.task_id).checkpoint.state_data
+            # The durable handoff is visible before journal cleanup finishes.
+            deadline = time.monotonic() + 5
+            while app.work_orchestrator._load_journal(submitted["work_id"]) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert app.work_orchestrator._load_journal(submitted["work_id"]) == []
+            return
+        report = handoff if ending == "budget" else json.loads(app.artifacts.get(handoff["artifact_id"], max_chars=30000)["text"])
         assert report["rolled_back"] is (ending not in {"conflict", "conflict_unknown", "cancel_conflict", "cancel_conflict_unknown"})
         assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("foreign change" if ending in {"conflict", "conflict_unknown", "cancel_conflict", "cancel_conflict_unknown"} else "old")
         if ending in {"needs_agent", "budget"}:

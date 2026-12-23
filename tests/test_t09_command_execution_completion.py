@@ -79,6 +79,7 @@ def _actual_broker_task(tmp_path: Path):
         artifacts=artifacts,
     )
     broker.set_task_store(tasks)
+    tasks.repo_state = broker.repo_state
     broker.set_verification_store(verifier)
     verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
     command = subprocess.list2cmdline(

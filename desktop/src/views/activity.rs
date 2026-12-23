@@ -603,7 +603,8 @@ impl Desktop {
             } else {
                 "Paused"
             };
-            ui.small(translations::text(self.locale, state));
+            let tint = if state == "Following" { theme::accent(ui) } else { theme::muted(ui) };
+            theme::badge(ui, translations::text(self.locale, state), tint);
             if self
                 .snapshot
                 .as_ref()
@@ -806,19 +807,14 @@ impl Desktop {
                     .pending
                     .as_ref()
                     .is_some_and(|pending| pending.label == "Activity");
-                ui.label(translations::text(
-                    self.locale,
-                    if loading {
-                        "Loading recent activity…"
-                    } else {
-                        "Recent activity has not been loaded."
-                    },
-                ));
-                if !loading {
-                    ui.small(translations::text(
-                        self.locale,
-                        "Refresh to load Hub status and recent events.",
-                    ));
+                if loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(translations::text(self.locale, "Loading recent activity…"));
+                    });
+                } else {
+                    theme::empty_state(ui, translations::text(self.locale, "Recent activity has not been loaded."),
+                        translations::text(self.locale, "Refresh to load Hub status and recent events."));
                 }
             }
             if let Some(snapshot) = self
@@ -935,16 +931,13 @@ impl Desktop {
                     return;
                 }
             } else {
-                let choose_task = ui
-                    .add_enabled(
-                        !project_root.trim().is_empty() && self.can_navigate(),
-                        egui::Button::new(translations::text(self.locale, "Choose a task")),
-                    )
-                    .clicked();
                 ui.label(translations::text(
                     self.locale,
                     "Choose a task, then open its run history or live events.",
                 ));
+                let choose_task = ui.add_enabled_ui(!project_root.trim().is_empty() && self.can_navigate(),
+                    |ui| theme::primary_button(ui, translations::text(self.locale, "Choose a task")))
+                    .inner.clicked();
                 if project_root.trim().is_empty() {
                     ui.small(translations::text(self.locale, "Select a project to browse task events."));
                 } else {
@@ -1194,7 +1187,7 @@ mod tests {
         let context = egui::Context::default();
         theme::install(&context);
         context.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.event_severity_filter = "failure".into();
         app.recent_activity_period = "hour".into();
@@ -1245,7 +1238,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
 
@@ -1335,7 +1328,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.repo = "/repo".into();
@@ -1406,7 +1399,7 @@ mod tests {
 
     #[test]
     fn activity_pause_keeps_late_response_out_of_history_until_next_read() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
         app.activity_follow = true;
@@ -1457,7 +1450,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = crate::settings::Locale::English;
             (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
@@ -1526,7 +1519,7 @@ mod tests {
 
     #[test]
     fn activity_event_identity_does_not_restore_focus_across_server_sequence_reset() {
-        let app = Desktop::new();
+        let app = Desktop::ready_for_test();
         let before = json!({"seq":9,"created_at":100.5,"action":"request"});
         let same_event_at_new_position = json!({"seq":9,"created_at":100.5,"action":"request"});
         let after_reset = json!({"seq":9,"created_at":200.5,"action":"request"});
@@ -1539,7 +1532,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
         (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
@@ -1614,7 +1607,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             (app.page, app.view) = crate::navigation::view_destination("Activity").unwrap();
@@ -1661,7 +1654,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
         (app.page, app.view) = crate::navigation::view_destination("Agent event stream").unwrap();
@@ -1728,7 +1721,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
         app.repo = "C:/projects/verified-task-root".into();
@@ -1795,7 +1788,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
         app.repo = "C:/projects/beta".into();
@@ -1862,7 +1855,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.activity_events = events.clone();
             let snapshot = json!({"success":true,"events":events});
@@ -1934,7 +1927,7 @@ mod tests {
                     }
                 });
             }
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = crate::settings::Locale::English;
             let now = std::time::SystemTime::now()
@@ -2086,7 +2079,7 @@ mod tests {
                 let ctx = egui::Context::default();
                 theme::install(&ctx);
                 ctx.enable_accesskit();
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 app.activity_events = snapshot["events"].as_array().unwrap().clone();
@@ -2126,7 +2119,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::Czech;
         let now = std::time::SystemTime::now()
@@ -2166,7 +2159,7 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::Czech;
         app.activity_older_locally_limited = true;
@@ -2220,7 +2213,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::install(&ctx);
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.activity_events = (1..=500).map(|seq| json!({"seq":seq})).collect();

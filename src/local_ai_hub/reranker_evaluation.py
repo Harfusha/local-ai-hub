@@ -1,6 +1,8 @@
 """Explicit offline-only reranker for source-anchored evaluation tools.
 
-The server runtime uses configured routes. This type forces local-only model loading and disables configured downloads for evaluation.
+This separate type forces local-only model loading and disables every
+configured download path. The server's configured reranker also runs without
+an evaluation receipt; it uses the normal runtime and resource checks.
 """
 from __future__ import annotations
 

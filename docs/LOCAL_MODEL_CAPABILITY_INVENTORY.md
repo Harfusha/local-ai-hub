@@ -2,21 +2,22 @@
 
 This is a source map of inference and model-adjacent surfaces. It is not an
 installed-model inventory or a hardware qualification. For current profile
-thresholds, defaults and route targets, use [Model capabilities](MODEL_CAPABILITIES.md).
-The connected MCP schema projects the canonical qualification manifest.
-[Qualified execution](EXECUTION_POLICY.md) describes exact task/host identities,
-request budgets and the distinction between evidence and live resource admission.
+defaults and route targets, use [Model capabilities](MODEL_CAPABILITIES.md).
+The connected MCP schema reflects current action configuration and profile;
+optional evaluation evidence does not gate ordinary dispatch.
+[Execution policy](EXECUTION_POLICY.md) describes request budgets, runtime
+availability and resource admission.
 
 ## Surface ownership
 
 | Surface | Model involvement | Contract |
 | --- | --- | --- |
 | `local_ai_status` | Readiness/configuration diagnostics; do not treat a capability list as inference. | Compact `brief` schema; provider readiness can be `not_checked`. |
-| `local_ai_task` | Compression, review/reasoning, optional vision/code proposals and model evaluation; job recovery itself need not run a model. | Per-action profile, feature, provider and quality gates. |
+| `local_ai_task` | Compression, review/reasoning, optional vision/code proposals and model evaluation; job recovery itself need not run a model. | Action configuration, provider availability, request limits and runtime resources; evaluation evidence is informational outside explicit evaluation/promotion. |
 | `local_ai_repo` | Exact search/source/index/diff/impact are deterministic or indexed. `solve`, model review/delegation and opted-in summaries may invoke models. | Source evidence and coverage remain authoritative. |
-| `local_ai_rag` | Embeddings and optional cross-encoder reranking; retrieval alone is not LLM answer synthesis. | Root/workspace binding, provider/device configuration and the reranker gate. |
+| `local_ai_rag` | Embeddings and optional cross-encoder reranking; retrieval alone is not LLM answer synthesis. | Root/workspace binding, configured provider/device, vector identity and runtime availability. |
 | `local_ai_coord` | Plans, tasks, memory, leases and verification are deterministic state operations. `laya_decision` and explicit critic/model-review workflows can invoke their configured models. | Typed Laya/critic contracts do not grant mutation or completion authority. |
-| `local_ai_work` | Explicitly admitted bounded work can run models and scoped edits. Status/wait/get/cancel are recovery controls. | High-profile submission ceiling, bounded permissions, current task-quality evidence and primary-agent review. |
+| `local_ai_work` | Bounded work runs with exact repository file scope. Command execution uses an exact allowlist when supplied; acceptance and time/step limits have defaults. Status/wait/get/cancel manage existing work. | Feature opt-out, root/path containment, command authorization, journaled edits, cancellation/fencing and primary-agent diff review. Hardware tier and model benchmark do not gate submission. |
 | `local_ai_artifact` | Exact persisted source/evidence/artifact retrieval; no inference is implied. | Scope, freshness and bounded paging. |
 
 ## Source and route map
@@ -44,17 +45,18 @@ must be interpreted with those limits.
 1. Inspect the installation's actual configuration and live tool schema.
 2. Check the selected provider and installed model identity without triggering an
    unrequested model download or changing another process's GPU reservation.
-3. Run the applicable bounded role evaluation with real source evidence and
-   explicit operation scope. Record failed, queued, cancelled and unknown
-   outcomes as such.
-4. Review task-quality results separately from latency, throughput and device
-   measurements. Do not promote a role from a successful smoke response alone.
+3. Make the requested operation. The Hub checks the actual provider/model,
+   request shape and resource limits at dispatch; do not run a qualification
+   suite as a precondition for ordinary work.
+4. For an explicit model comparison or promotion, review task-quality results
+   separately from latency, throughput and device measurements. A smoke response
+   alone is not a quality comparison.
 
 Model flags are not universal opt-ins: shipped reranking and bounded-work flags
 are true, and hardware overlays enable more roles at `medium` and above. Backend,
-profile, explicit scope and quality gates remain independent. Ordinary context
-retrieval does not automatically launch Laya; explicit typed advice and critic
-workflows have their own contracts.
+profile, explicit scope and resource admission remain independent. Ordinary
+context retrieval does not automatically launch Laya; explicit typed advice and
+critic workflows have their own contracts.
 
 ## Historical observations
 

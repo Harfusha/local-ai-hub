@@ -145,6 +145,123 @@ def test_laya_hash_manifest_must_cover_weights_and_tokenizer():
     assert missing == ("hf_sha256",)
 
 
+def test_local_laya_checkpoint_needs_no_manual_hash_or_revision(tmp_path):
+    checkpoint = tmp_path / "local-snapshot"
+    (checkpoint / "tokenizer").mkdir(parents=True)
+    for name in ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"):
+        (checkpoint / name).write_bytes(name.encode())
+    config = {"checkpoint_path": str(checkpoint)}
+    assert trained_models.laya_checkpoint_configuration(config) == ("local", ())
+    path, revision, hashes = trained_models.resolve_laya_checkpoint(config, {})
+    assert (path, revision) == (str(checkpoint), checkpoint.name)
+    assert hashes == {
+        name: _digest(name.encode())
+        for name in ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json")
+    }
+    (checkpoint / "model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        trained_models.verify_hash_manifest(checkpoint, hashes)
+
+
+def test_local_laya_checkpoint_rejects_incomplete_or_invalid_explicit_identity(tmp_path):
+    checkpoint = tmp_path / "local-snapshot"
+    checkpoint.mkdir()
+    config = {"checkpoint_path": str(checkpoint)}
+    with pytest.raises(FileNotFoundError, match="incomplete"):
+        trained_models.resolve_laya_checkpoint(config, {})
+    source, missing = trained_models.laya_checkpoint_configuration({
+        **config, "revision": "different", "expected_sha256": {"model.safetensors": "0" * 64},
+    })
+    assert source == "local"
+    assert set(missing) == {"revision", "expected_sha256"}
+
+
+def test_local_laya_identity_is_observed_once_per_host(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
+
+    checkpoint = tmp_path / "snapshot"
+    (checkpoint / "tokenizer").mkdir(parents=True)
+    for name in ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json"):
+        (checkpoint / name).write_bytes(name.encode())
+    calls = []
+    original = trained_models.resolve_laya_checkpoint
+
+    def resolve(*args):
+        calls.append(True)
+        return original(*args)
+
+    monkeypatch.setattr(trained_models, "resolve_laya_checkpoint", resolve)
+    host = SimpleNamespace(config={}, _laya_runtime_adapter_lock=threading.Lock())
+    config = {"checkpoint_path": str(checkpoint)}
+    first = AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    first[2].clear()
+    second = AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    assert len(calls) == 1
+    assert "model.safetensors" in second[2]
+    (checkpoint / "model.safetensors").write_bytes(b"changed after observation")
+    _, _, cached_hashes = AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        trained_models.verify_hash_manifest(checkpoint, cached_hashes)
+    assert len(calls) == 1
+
+
+def test_hf_laya_resolution_is_reused_until_configuration_changes(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
+
+    calls = []
+
+    def resolve(config, models):
+        calls.append((config["hf_revision"], models["allow_laya_downloads"]))
+        return str(tmp_path), config["hf_revision"], {"model.safetensors": "a" * 64}
+
+    monkeypatch.setattr(trained_models, "resolve_laya_checkpoint", resolve)
+    host = SimpleNamespace(config={"models": {}}, _laya_runtime_adapter_lock=threading.Lock())
+    config = {"hf_repo_id": _LAYA_MODEL, "hf_revision": _REVISION, "hf_sha256": {}}
+    for _ in range(2):
+        AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, {**config, "hf_revision": "b" * 40})
+    host.config["models"]["allow_laya_downloads"] = True
+    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    assert calls == [(_REVISION, False), ("b" * 40, False), (_REVISION, True)]
+
+
+def test_hf_laya_resolution_inherits_shared_download_opt_in_and_honors_override(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from local_ai_hub.app_laya_runtime import AppLayaRuntimeMixin
+
+    calls = []
+
+    def resolve(config, models):
+        calls.append(models["allow_laya_downloads"])
+        return str(tmp_path), config["hf_revision"], {"model.safetensors": "a" * 64}
+
+    monkeypatch.setattr(trained_models, "resolve_laya_checkpoint", resolve)
+    host = SimpleNamespace(
+        config={"models": {"allow_hf_downloads": True}},
+        _laya_runtime_adapter_lock=threading.Lock(),
+    )
+    config = {"hf_repo_id": _LAYA_MODEL, "hf_revision": _REVISION, "hf_sha256": {}}
+
+    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    host.config["models"]["allow_laya_downloads"] = False
+    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+    host.config["models"] = {}
+    default_config = {**config, "hf_revision": "b" * 40}
+    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, default_config)
+    host.config["models"]["allow_laya_downloads"] = True
+    AppLayaRuntimeMixin._resolve_laya_request_checkpoint(host, config)
+
+    assert calls == [True, False, False, True]
+
+
 def test_resolve_laya_checkpoint_passes_configured_pin_hashes_and_download_opt_in(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -168,3 +285,62 @@ def test_resolve_laya_checkpoint_passes_configured_pin_hashes_and_download_opt_i
 
     assert result == (str(checkpoint), _REVISION, hashes)
     assert calls == [(_LAYA_MODEL, _REVISION, hashes, True)]
+
+
+
+@pytest.mark.parametrize("embedding", [True, False])
+def test_pinned_bge_runtime_prefers_complete_verified_cache(tmp_path, monkeypatch, embedding):
+    repo = ("Harfusha/local-ai-hub-bge-small-en-v1-5-code" if embedding
+            else "Harfusha/local-ai-hub-bge-reranker-v2-m3-code")
+    calls = []
+
+    def snapshot_download(**options):
+        calls.append(options["local_files_only"])
+        return str(tmp_path)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+    weight = tmp_path / "model.safetensors"
+    weight.write_bytes(b"weights")
+    for filename in ("config.json", "modules.json", "tokenizer.json", "tokenizer_config.json",
+                     "config_sentence_transformers.json", "sentence_bert_config.json"):
+        (tmp_path / filename).write_text("{}")
+    if embedding:
+        (tmp_path / "1_Pooling").mkdir()
+        (tmp_path / "1_Pooling/config.json").write_text("{}")
+
+    def resolve():
+        return trained_models.resolve_runtime_trained_model(
+            repo, _REVISION, _digest(b"weights"), allow_download=True,
+        )
+
+    assert resolve() == tmp_path
+    assert calls == [True]
+    calls.clear()
+    weight.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        resolve()
+    assert calls == [True]
+    calls.clear()
+    weight.write_bytes(b"weights")
+    (tmp_path / "tokenizer.json").unlink()
+    with pytest.raises(FileNotFoundError, match="tokenizer.json"):
+        resolve()
+    assert calls == [True, False]
+
+
+def test_pinned_runtime_rechecks_local_bytes_on_reload(tmp_path, monkeypatch):
+    import hashlib
+    import os
+    import huggingface_hub
+
+    model = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+    weight = tmp_path / "model.safetensors"
+    weight.write_bytes(b"original")
+    expected = hashlib.sha256(weight.read_bytes()).hexdigest()
+    before = weight.stat()
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda **kwargs: str(tmp_path))
+    assert trained_models.resolve_runtime_trained_model(model, "a" * 40, expected) == tmp_path
+    weight.write_bytes(b"modified")
+    os.utime(weight, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        trained_models.resolve_runtime_trained_model(model, "a" * 40, expected)

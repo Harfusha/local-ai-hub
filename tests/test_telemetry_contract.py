@@ -7,6 +7,8 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from local_ai_hub.http_route_registry import (
     GET_ROUTE_HANDLER_BOUNDARIES,
     POST_ROUTE_REGISTRY,
@@ -14,6 +16,128 @@ from local_ai_hub.http_route_registry import (
 )
 from local_ai_hub.telemetry import TelemetryStore, _safe_metadata
 from tools.surface_inventory import _extract_http
+
+
+def test_cached_telemetry_snapshots_are_isolated_from_callers(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        summary = store.summary(scope="process", _flush=False)
+        summary["cloud_usage_scenario"]["pricing"]["profile"] = "caller mutation"
+        second = store.summary(scope="process", _flush=False)
+        assert second["cloud_usage_scenario"]["pricing"]["profile"] != "caller mutation"
+        second["cloud_usage_scenario"]["pricing"]["profile"] = "second mutation"
+        assert store.summary(scope="process", _flush=False)["cloud_usage_scenario"]["pricing"]["profile"] != "second mutation"
+
+        report = store.telemetry_report(scope="process")
+        report["summary"]["cloud_usage_scenario"]["pricing"]["profile"] = "report mutation"
+        assert store.telemetry_report(scope="process")["summary"]["cloud_usage_scenario"]["pricing"]["profile"] != "report mutation"
+    finally:
+        store.close()
+
+
+def test_summary_cache_respects_session_limit_and_bounded_window(tmp_path, monkeypatch):
+    from local_ai_hub.telemetry import _MAX_QUERY_WINDOW_DAYS
+
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    calls = []
+
+    def sessions(*, days, limit, scope):
+        calls.append((days, limit, scope))
+        return list(range(limit))
+
+    monkeypatch.setattr(store, "sessions", sessions)
+    try:
+        first = store.summary(days=_MAX_QUERY_WINDOW_DAYS + 10, session_limit=1, _flush=False)
+        second = store.summary(days=_MAX_QUERY_WINDOW_DAYS, session_limit=3, _flush=False)
+        again = store.summary(days=_MAX_QUERY_WINDOW_DAYS, session_limit=3, _flush=False)
+        assert first["window_days"] == second["window_days"] == _MAX_QUERY_WINDOW_DAYS
+        assert first["sessions"] == [0]
+        assert second["sessions"] == again["sessions"] == [0, 1, 2]
+        assert calls == [(_MAX_QUERY_WINDOW_DAYS, 1, "window"), (_MAX_QUERY_WINDOW_DAYS, 3, "window")]
+    finally:
+        store.close()
+
+
+def test_report_recent_http_respects_its_scope_and_window(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    now = time.time()
+    store.process_started_at = now - 3600
+    try:
+        for age, status in ((40 * 86400, 201), (2 * 86400, 202), (60, 203)):
+            store.record_http(action="/api/search", created_at=now - age, status_code=status, success=True)
+        assert store.flush(2)
+        process = store.telemetry_report(days=3, scope="process")
+        window = store.telemetry_report(days=3, scope="window")
+        assert [row["status_code"] for row in process["recent_http"]] == [203]
+        assert [row["status_code"] for row in window["recent_http"]] == [203, 202]
+        assert process["recent_http_status"] == window["recent_http_status"] == "available"
+    finally:
+        store.close()
+
+
+def test_summary_sessions_respect_process_boundary(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    now = time.time()
+    store.process_started_at = now - 60
+    try:
+        with closing(store._connect()) as con:
+            con.execute(
+                "INSERT INTO process_sessions(pid,version,started_at,last_heartbeat,exit_clean) VALUES(?,?,?,?,1)",
+                (123, "fixture", now - 3600, now - 3500),
+            )
+            con.commit()
+        process = store.summary(scope="process", _flush=False)
+        window = store.summary(scope="window", _flush=False)
+        assert all(row["pid"] != 123 for row in process["sessions"])
+        assert any(row["pid"] == 123 for row in window["sessions"])
+    finally:
+        store.close()
+
+
+def test_report_marks_unavailable_recent_http_without_discarding_summary(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+
+    def unavailable(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "recent_http", unavailable)
+    try:
+        report = store.telemetry_report(scope="process")
+        assert report["recent_http"] == []
+        assert report["recent_http_status"] == "unavailable"
+        assert report["summary"]["data_available"] is True
+        assert store.realtime_summary(scope="process")["recent_http_status"] == "unavailable"
+    finally:
+        store.close()
+
+
+def test_report_marks_cached_http_stale_after_refresh_failure(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        assert store.telemetry_report(scope="process")["recent_http_status"] == "available"
+        store._report_cache_at[(30, "process")] = 0
+
+        def unavailable(*args, **kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(store, "report", unavailable)
+        report = store.telemetry_report(scope="process")
+        assert report["recent_http_status"] == "stale"
+        assert report["summary"]["stale"] is True
+    finally:
+        store.close()
+
+
+def test_light_status_marks_old_http_snapshot_stale(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        store.telemetry_report(scope="process")
+        store._report_cache_at[(30, "process")] = time.monotonic() - 10
+        status = store.realtime_summary(scope="process", light=True)
+        assert status["recent_http_status"] == "stale"
+        assert status["summary_cache_stale"] is True
+    finally:
+        store.close()
 
 
 def test_summary_exposes_decision_grade_aggregates(tmp_path):
@@ -223,7 +347,8 @@ def test_unsupported_telemetry_schema_is_preserved_without_runtime_conversion(tm
 def test_realtime_summary_preserves_pricing_and_writer_health(tmp_path, monkeypatch):
     store = TelemetryStore(tmp_path, enabled=True)
     summary = {
-        "data_available": True, "estimated_savings_pricing_mode": "input_output",
+        "data_available": True, "window_days": 30,
+        "estimated_savings_pricing_mode": "input_output",
         "estimated_input_savings_usd": 0.0008, "estimated_output_savings_usd": 0.0012,
         "cloud_input_token_cost_usd_per_million": 2.0,
         "cloud_output_token_cost_usd_per_million": 8.0,
@@ -236,6 +361,30 @@ def test_realtime_summary_preserves_pricing_and_writer_health(tmp_path, monkeypa
         for key, value in summary.items():
             assert projected[key] == value
         assert projected["enabled"] is True
+    finally:
+        store.close()
+
+
+def test_light_status_distinguishes_unloaded_history_from_zero(tmp_path, monkeypatch):
+    store = TelemetryStore(tmp_path, enabled=True)
+    try:
+        monkeypatch.setattr(store, "cached_event_report", lambda *_a, **_kw: pytest.fail("unexpected scan"))
+        cold = store.realtime_summary(scope="process", light=True)
+        assert cold["data_available"] is False
+        assert cold["live_inference_events"] == 0
+        assert cold["inference_events"] is None
+        assert cold["cache_hits"] is None
+        assert cold["p95_duration_ms"] is None
+        store._report_cache[(30, "process")] = {"summary": {
+            "data_available": True, "events": 0, "cache_hits": 0, "p95_duration_ms": 0,
+        }}
+        warm = store.realtime_summary(scope="process", light=True)
+        assert warm["data_available"] is True
+        assert warm["inference_events"] == 0
+        assert warm["cache_hits"] == 0
+        assert warm["p95_duration_ms"] == 0
+        assert warm["generation_cache_hits"] == 0
+        assert warm["retry_count"] is None
     finally:
         store.close()
 

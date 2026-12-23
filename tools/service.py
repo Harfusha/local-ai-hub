@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+INSTALL_ROOT_ENV = "LOCAL_AI_INSTALL_ROOT"
+WINDOWS_RUN_COMMAND_MAX_UTF16_UNITS = 260
 sys.path.insert(0, str(ROOT / "src"))
 from local_ai_hub.config import load_config
 from local_ai_hub.client import HubClient
@@ -53,6 +55,62 @@ def run(cmd: list[object], timeout: float = 12.0) -> subprocess.CompletedProcess
     except (OSError, ValueError):
         return subprocess.CompletedProcess(argv, 127)
 
+
+def _windows_service_entry_args() -> list[str]:
+    """Run the selected install's entrypoint and preserve its active config."""
+    script_path = ROOT / "tools" / "service_entry.py"
+    args = ["-X", "utf8", str(script_path)]
+    if _ACTIVE_CONFIG_ARG:
+        active_config = Path(_ACTIVE_CONFIG_ARG).resolve()
+        if active_config == ROOT_CONFIG.resolve():
+            args.append("--config-from-root")
+        else:
+            args.extend(["--config", _ACTIVE_CONFIG_ARG])
+    else:
+        args.append("--config-from-root")
+    return args
+
+
+def _windows_service_command_line() -> str:
+    return subprocess.list2cmdline([str(PYWIN), *_windows_service_entry_args()])
+
+
+def _record_service_request(action: str) -> None:
+    """Keep control requests distinct from crashes without logging argv or environment."""
+    if action not in {"stop", "restart", "start", "uninstall", "install"}:
+        return
+    caller = "other"
+    try:
+        parent, pid = os.getppid(), os.getpid()
+    except (AttributeError, OSError):
+        return  # Diagnostics must never block service control.
+    try:
+        import psutil
+    except ImportError:
+        pass
+    else:
+        try:
+            argv = psutil.Process(parent).cmdline()
+            # Only classify known entry points. Never persist free-form arguments.
+            if len(argv) >= 2 and Path(argv[1]).name in {"hubctl.py", "desktop.py", "install.py"}:
+                caller = Path(argv[1]).name
+                if caller == "hubctl.py" and len(argv) > 2 and argv[2] in {"start", "stop", "restart"}:
+                    caller += "/" + argv[2]
+        except (OSError, ValueError, psutil.Error):
+            pass
+    try:
+        path = STATE / "supervisor.log"
+        if path.is_symlink() or (path.exists() and path.stat().st_size >= 1_000_000):
+            return
+        with path.open("a", encoding="utf-8") as log:
+            log.write(
+                f"{time.strftime('%Y-%m-%d %H:%M:%S')} service request action={action} "
+                f"pid={pid} parent_pid={parent} caller={caller}\n"
+            )
+    except OSError:
+        pass  # Diagnostics must not prevent an explicit stop or start.
+
+
 def mark_disabled(disabled: bool) -> None:
     if disabled:
         DISABLED.write_text(f"disabled {time.time()}\n", encoding="utf-8")
@@ -71,20 +129,17 @@ def spawn_detached() -> None:
         powershell = shutil.which("powershell") or shutil.which("pwsh")
         script_path = ROOT / "tools" / "service_entry.py"
         if powershell and script_path.exists():
-            def psq(val: object) -> str:
-                return "'" + str(val).replace("'", "''") + "'"
-            cmdline = f'"{PYWIN}" "{script_path}"'
-            if _ACTIVE_CONFIG_ARG:
-                cmdline += f' --config "{_ACTIVE_CONFIG_ARG}"'
+            cmdline = _windows_service_command_line()
             script = (
                 f"$proc = Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
-                f"-Arguments @{{CommandLine = {psq(cmdline)}; CurrentDirectory = {psq(str(ROOT))}}}; "
+                f"-Arguments @{{CommandLine = {_ps_quote(cmdline)}; CurrentDirectory = {_ps_quote(str(ROOT))}}}; "
                 f"exit [int]($proc.ReturnValue)"
             )
             cp = run([powershell, "-NoProfile", "-NonInteractive", "-Command", script], timeout=10.0)
             if cp.returncode == 0:
                 return
     env = os.environ.copy()
+    env[INSTALL_ROOT_ENV] = str(ROOT)
     if _ACTIVE_CONFIG_ARG:
         env["LOCAL_AI_CONFIG"] = _ACTIVE_CONFIG_ARG
     env["PYTHONPATH"] = str(ROOT / "src") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -327,8 +382,8 @@ def _windows_service_probe_script(
     scheduler_factory: str = "New-Object -ComObject Schedule.Service",
     startup_reader: str = "Get-LocalAIHubStartupCommand",
 ) -> str:
-    entrypoint = ROOT / "tools" / "service_entry.py"
-    startup_command = f'"{PYWIN}" "{entrypoint}"'
+    startup_arguments = subprocess.list2cmdline(_windows_service_entry_args())
+    startup_command = _windows_service_command_line()
     return "\n".join([
         "$ErrorActionPreference = 'Stop'",
         "$probePhase = 'activate_scheduler'",
@@ -366,7 +421,7 @@ def _windows_service_probe_script(
         "    if ($action.Type -eq 0) {",
         "      $executable = ([string]$action.Path).Trim() -replace '^\"(.*)\"$', '$1'",
         "      $argument = ([string]$action.Arguments).Trim() -replace '^\"(.*)\"$', '$1'",
-        f"      if ($executable -ieq {_ps_quote(PYWIN)} -and $argument -ieq {_ps_quote(entrypoint)}) {{ exit 0 }}",
+        f"      if ($executable -ieq {_ps_quote(PYWIN)} -and $argument -ieq {_ps_quote(startup_arguments)}) {{ exit 0 }}",
         "    }",
         "  }",
         "  $probePhase = 'inspect_startup_entry'",
@@ -421,6 +476,15 @@ def native_stop(*, force_managed_ollama: bool = False) -> dict[str, object]:
         mark_disabled(True)
     except OSError:
         errors.append("disable_marker_write_failed")
+    else:
+        if CFG.get("headless", {}).get("respect_disabled_marker", True):
+            # Give the managed child time to drain and release owned GPU fences.
+            # Existing owner-checked termination remains the bounded fallback.
+            deadline = time.monotonic() + 20.0
+            while time.monotonic() < deadline:
+                if _role_stopped("supervisor") and _role_stopped("hub"):
+                    break
+                time.sleep(0.1)
     if os.name == "nt":
         backend, returncode = _windows_service_manager()
         if backend == "schtasks" and returncode == 0:
@@ -528,17 +592,22 @@ def wait_for_hub(timeout: float | None = None) -> bool:
         if remaining <= 0:
             return False
         if client._online(timeout=min(1.0, remaining)):
-            return True
+            return time.monotonic() <= deadline
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
         time.sleep(min(0.25, remaining))
 
 
 def set_windows_user_startup(enabled: bool) -> bool:
     """Keep logon startup available when Task Scheduler requires elevation."""
+    command = _windows_service_command_line() if enabled else None
+    if command is not None and _utf16_units(command) > WINDOWS_RUN_COMMAND_MAX_UTF16_UNITS:
+        return False
     try:
         import winreg
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
             if enabled:
-                command = f'"{PYWIN}" "{ROOT / "tools" / "service_entry.py"}"'
                 winreg.SetValueEx(key, "LocalAIHubSupervisor", 0, winreg.REG_SZ, command)
             else:
                 try:
@@ -550,6 +619,11 @@ def set_windows_user_startup(enabled: bool) -> bool:
         return False
 
 
+def _utf16_units(value: str) -> int:
+    """Return the number of UTF-16 code units in a Windows command value."""
+    return len(value.encode("utf-16-le")) // 2
+
+
 def install_windows() -> str:
     if not _windows_uses_default_config():
         if not managed_service_running():
@@ -558,13 +632,13 @@ def install_windows() -> str:
     # Run one persistent supervisor at logon. Task Scheduler restarts the supervisor
     # after a crash; it does not launch a second singleton every minute.
     task = "LocalAIHubSupervisor"
-    script_path = ROOT / "tools" / "service_entry.py"
     powershell = shutil.which("powershell") or shutil.which("pwsh")
     if powershell:
         def psq(value: object) -> str:
             return "'" + str(value).replace("'", "''") + "'"
+        arguments = subprocess.list2cmdline(_windows_service_entry_args())
         script = "; ".join([
-            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(subprocess.list2cmdline([str(script_path)]))} -WorkingDirectory {psq(str(ROOT))}",
+            f"$a=New-ScheduledTaskAction -Execute {psq(PYWIN)} -Argument {psq(arguments)} -WorkingDirectory {psq(str(ROOT))}",
             "$t=New-ScheduledTaskTrigger -AtLogOn",
             "$s=New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable",
             f"Register-ScheduledTask -TaskName {psq(task)} -Action $a -Trigger $t -Settings $s -Force | Out-Null",
@@ -574,8 +648,7 @@ def install_windows() -> str:
             set_windows_user_startup(False)
             run(["schtasks", "/Run", "/TN", task])
             return "windows-logon-task"
-    command = f'"{PYWIN}" "{script_path}"'
-    cp = run(["schtasks", "/Create", "/TN", task, "/TR", command, "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
+    cp = run(["schtasks", "/Create", "/TN", task, "/TR", _windows_service_command_line(), "/SC", "ONLOGON", "/RL", "LIMITED", "/F"])
     if cp.returncode != 0:
         # Task registration can be denied by a policy while an older managed task
         # is already running. Do not turn that recoverable control-plane failure
@@ -595,7 +668,7 @@ def install_windows() -> str:
 def install_macos() -> str:
     dest = Path.home() / "Library/LaunchAgents/com.localai.hub.plist"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    service_env = {"PYTHONPATH": str(ROOT / "src")}
+    service_env = {"PYTHONPATH": str(ROOT / "src"), INSTALL_ROOT_ENV: str(ROOT)}
     if _ACTIVE_CONFIG_ARG:
         service_env["LOCAL_AI_CONFIG"] = _ACTIVE_CONFIG_ARG
     payload = {
@@ -622,6 +695,7 @@ def install_linux() -> str:
     def sdq(value: object) -> str:
         return '"' + str(value).replace('\\', '\\\\').replace('"', '\\"') + '"'
     environment_lines = [f"Environment={sdq('PYTHONPATH=' + str(ROOT / 'src'))}"]
+    environment_lines.append(f"Environment={sdq(INSTALL_ROOT_ENV + '=' + str(ROOT))}")
     if _ACTIVE_CONFIG_ARG:
         environment_lines.append(f"Environment={sdq('LOCAL_AI_CONFIG=' + _ACTIVE_CONFIG_ARG)}")
     unit = "\n".join([
@@ -724,6 +798,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Install/control Local AI Hub headless supervisor")
     parser.add_argument("action", choices=["install", "start", "stop", "restart", "status", "uninstall"])
     action = parser.parse_args().action
+    _record_service_request(action)
     if action == "install": print(install()); return 0
     if action == "uninstall":
         result = uninstall()
@@ -742,7 +817,10 @@ def main() -> int:
     if action == "start":
         native_start()
         if not wait_for_hub():
-            print(json.dumps({"success": False, "error": "hub endpoint unavailable after start"}, ensure_ascii=False))
+            print(json.dumps({
+                "success": False, "error": "hub endpoint unavailable after start",
+                "cleanup": {"status": "skipped", "reason": "start_attempt_ownership_unavailable"},
+            }, ensure_ascii=False))
             return 1
         print("started")
         return 0
@@ -754,7 +832,10 @@ def main() -> int:
         time.sleep(0.5)
         native_start()
         if not wait_for_hub():
-            print(json.dumps({"success": False, "error": "hub endpoint unavailable after restart"}, ensure_ascii=False))
+            print(json.dumps({
+                "success": False, "error": "hub endpoint unavailable after restart",
+                "cleanup": {"status": "skipped", "reason": "start_attempt_ownership_unavailable"},
+            }, ensure_ascii=False))
             return 1
         print("restarted")
         return 0

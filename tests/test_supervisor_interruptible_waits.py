@@ -3,6 +3,7 @@ from __future__ import annotations
 import signal
 import socket as _socket
 import threading
+import time
 
 from local_ai_hub import supervisor as supervisor_module
 
@@ -215,3 +216,166 @@ def test_disabled_marker_returns_without_creating_wakeup_resources(tmp_path, mon
     assert supervisor.run() == 0
     assert socket_pairs == []
     assert relay_threads == []
+
+
+def _run_supervisor_health_sequence(
+    tmp_path, monkeypatch, health_results, startup_waits_before_ready=0
+):
+    state_dir = tmp_path / "state"
+    config = tmp_path / "hub.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n\n'
+        f'[server]\nstate_dir = "{state_dir.as_posix()}"\nport = 11435\n'
+        '[headless]\nrespect_disabled_marker = false\nmanage_ollama = false\n'
+        'health_check_interval_seconds = 0.25\n'
+        'unhealthy_grace_seconds = 0.5\nstartup_grace_seconds = 1\n'
+        'restart_backoff_initial_seconds = 0.25\n'
+        'restart_backoff_max_seconds = 0.25\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(supervisor_module, "OllamaRuntime", lambda _config: _FakeRuntime())
+    supervisor = supervisor_module.Supervisor(str(config))
+
+    now = [100.0]
+    monkeypatch.setattr(
+        supervisor_module,
+        "time",
+        type(
+            "_Clock",
+            (),
+            {
+                "monotonic": staticmethod(lambda: now[0]),
+                "time": staticmethod(lambda: now[0]),
+                "strftime": staticmethod(time.strftime),
+            },
+        ),
+    )
+
+    children: list[_FakeChild] = []
+    terminations: list[_FakeChild] = []
+    status_history: list[str] = []
+    health_index = 0
+    health_observations: list[tuple[int, float, bool]] = []
+    running_waits = 0
+    readiness_checks = 0
+
+    def start_child() -> None:
+        child = _FakeChild()
+        children.append(child)
+        supervisor.child = child
+        supervisor.child_ready = False
+
+    def terminate_child() -> bool:
+        child = supervisor.child
+        if child is None:
+            return True
+        terminations.append(child)
+        child.returncode = 0
+        supervisor.child = None
+        supervisor.child_ready = False
+        return True
+
+    def hub_online() -> bool:
+        nonlocal health_index
+        result = health_results[min(health_index, len(health_results) - 1)]
+        health_observations.append((health_index, now[0], result))
+        health_index += 1
+        return result
+
+    def write_status(status: str, *_args, **_kwargs) -> None:
+        nonlocal running_waits
+        status_history.append(status)
+        if status == "running":
+            running_waits += 1
+
+    def wait_interruptibly(seconds: float) -> None:
+        nonlocal running_waits
+        now[0] += max(0.25, seconds)
+        # Stop only once the restarted or recovered child reaches a stable run.
+        if running_waits >= 1:
+            supervisor.stopping = True
+
+    def hub_ready() -> bool:
+        nonlocal readiness_checks
+        readiness_checks += 1
+        return readiness_checks > startup_waits_before_ready
+
+    supervisor._start_signal_wakeup = lambda: None
+    supervisor._stop_signal_wakeup = lambda: None
+    supervisor._start_mcp_http = lambda: None
+    supervisor._stop_mcp_http = lambda: None
+    supervisor._start_child = start_child
+    supervisor.terminate_child = terminate_child
+    supervisor.hub_ready = hub_ready
+    supervisor.hub_online = hub_online
+    supervisor.write_status = write_status
+    supervisor._wait_interruptibly = wait_interruptibly
+    return supervisor, children, terminations, status_history, health_observations
+
+
+def test_transient_runtime_health_failure_recovers_without_recycling(tmp_path, monkeypatch):
+    supervisor, children, terminations, statuses, _observations = _run_supervisor_health_sequence(
+        tmp_path, monkeypatch, [True, False, True]
+    )
+
+    assert supervisor.run() == 0
+    assert len(children) == 1
+    assert supervisor.restarts == 0
+    assert "starting" in statuses
+    assert "running" in statuses
+    # One termination is the normal shutdown cleanup after the test stops the loop.
+    assert terminations == [children[0]]
+
+
+def test_slow_successful_start_does_not_consume_runtime_health_grace(tmp_path, monkeypatch):
+    supervisor, children, terminations, statuses, observations = _run_supervisor_health_sequence(
+        tmp_path, monkeypatch, [True, False, True], startup_waits_before_ready=3
+    )
+
+    assert supervisor.run() == 0
+    assert len(children) == 1, (statuses, observations, supervisor.restarts)
+    assert supervisor.restarts == 0
+    assert [health for _index, _time, health in observations] == [True, False, True]
+    assert terminations == [children[0]]
+
+
+def test_ready_child_retries_transient_startup_health_failure(tmp_path, monkeypatch):
+    supervisor, children, terminations, statuses, observations = _run_supervisor_health_sequence(
+        tmp_path, monkeypatch, [False, True]
+    )
+
+    assert supervisor.run() == 0
+    assert len(children) == 1, (statuses, observations, supervisor.restarts)
+    assert supervisor.restarts == 0
+    assert [health for _index, _time, health in observations] == [False, True, True]
+    assert terminations == [children[0]]
+
+
+def test_persistent_startup_health_failure_waits_for_startup_grace(tmp_path, monkeypatch):
+    supervisor, children, terminations, statuses, observations = _run_supervisor_health_sequence(
+        tmp_path, monkeypatch, [False, False, False, False, True, True]
+    )
+
+    assert supervisor.run() == 0
+    assert len(children) == 2, (statuses, observations, supervisor.restarts)
+    assert supervisor.restarts == 1
+    assert [health for _index, _time, health in observations] == [
+        False, False, False, False, True, True
+    ]
+    assert terminations == children
+
+
+def test_persistent_runtime_health_failure_recycles_exactly_once(tmp_path, monkeypatch):
+    supervisor, children, terminations, statuses, observations = _run_supervisor_health_sequence(
+        tmp_path, monkeypatch, [True, False, False, False, True, True]
+    )
+
+    assert supervisor.run() == 0
+    assert len(children) == 2, (statuses, observations, supervisor.restarts)
+    assert supervisor.restarts == 1
+    assert [health for _index, _time, health in observations] == [True, False, False, False, True, True]
+    runtime_failures = [observed_at for _index, observed_at, health in observations[1:3] if not health]
+    assert runtime_failures == [100.0, 100.5]
+    assert observations[3][2] is False  # The recycled child has its own startup health check.
+    assert terminations == children
+    assert statuses.count("running") == 1

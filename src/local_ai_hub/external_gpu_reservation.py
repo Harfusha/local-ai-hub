@@ -16,8 +16,16 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from .file_locks import replace_with_windows_retry
+
 
 _DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+GPU_CAPACITY_SNAPSHOT_REASONS = frozenset({
+    "expired_internal_reservation", "internal_reservation_in_use",
+    "expired_reservation_cleanup_unconfirmed", "internal_reservation_mismatch",
+    "unowned_or_unreadable_reservation", "capacity_ledger_unreadable",
+    "capacity_lease_generation_mismatch", "capacity_store_error",
+})
 
 
 def conservative_gpu_capacity_budget_bytes() -> int | None:
@@ -87,8 +95,9 @@ class ExternalGpuReservationStore:
         """Observe reservation identity and capacity leases under one lock."""
         with self._locked():
             record = self._read_unlocked()
-            present = record is not None or self.path.exists() or self.path.is_symlink()
-            internal_digest = self._read_internal_digest_unlocked() if record is None else None
+            present = (record is not None or self.path.exists() or self.path.is_symlink()
+                       or self.metadata_path.exists() or self.metadata_path.is_symlink())
+            internal_digest = self._read_internal_digest_unlocked()
             capacity = self._read_capacity_leases_unlocked()
             leases = [dict(lease) for lease in capacity["leases"]] if capacity is not None else None
             reason_code = None
@@ -111,16 +120,20 @@ class ExternalGpuReservationStore:
         """Reap expired owned state and read scheduler metadata under one file lock."""
         with self._locked():
             record = self._read_unlocked()
-            owner_gone = (
-                record is not None
-                and self._external_owner_process_is_gone(record.get("owner"))
-            )
-            if (record is not None and (record["expires_at"] <= self._clock() or owner_gone)
-                  and not self._has_capacity_lease_for_generation_unlocked(record["generation"])):
+            # A dead Hub PID does not prove that its provider stopped an
+            # in-flight request. Keep active internal fences until the owner
+            # can release them or an operator explicitly resolves the orphan.
+            active_internal = self._is_internal_record(record)
+            if (record is not None and not active_internal
+                  and (record["expires_at"] <= self._clock() or
+                       self._reservation_owner_process_is_gone(record.get("owner")))
+                  and not self._has_capacity_lease_for_record_unlocked(record)):
                 reaped = self._remove_unlocked(record["generation"])
                 record = None if reaped else self._read_unlocked()
             else:
                 reaped = False
+            if record is None and not reaped:
+                reaped = self._reap_abandoned_preparation_unlocked()
             return reaped, record, self._operator_release_marker_unlocked()
 
     def _operator_release_marker_unlocked(self) -> str | None:
@@ -136,48 +149,76 @@ class ExternalGpuReservationStore:
         return marker if isinstance(marker, str) and re.fullmatch(r"[0-9a-f]{32}", marker) else None
 
     def owns_internal_fence(self, digest: str) -> bool:
-        """Verify a scheduler-owned digest-only fence without trusting metadata."""
+        """Observe a stable owned record without waiting on the mutation lock.
+
+        Admission and release still validate under the store lock. This
+        read-only check never creates a lock file or authorizes a digest alone.
+        """
         _validate_digest(digest)
-        with self._locked():
-            if (self.path.is_symlink() or self.metadata_path.is_symlink()
-                    or self.metadata_path.exists()):
-                return False
-            try:
-                with self.path.open("rb") as stream:
-                    info = os.fstat(stream.fileno())
-                    raw = stream.read(65)
-                    after = os.fstat(stream.fileno())
-                    current = self.path.stat(follow_symlinks=False)
-                return (stat.S_ISREG(info.st_mode) and info.st_size == 64
-                        and not self.path.is_symlink()
-                        and os.path.samestat(info, after) and os.path.samestat(after, current)
-                        and hmac.compare_digest(raw, digest.encode("ascii")))
-            except OSError:
-                return False
+        if self.path.is_symlink() or self.metadata_path.is_symlink():
+            return False
+        record = self._read_unlocked()
+        if (record is None or record.get("owner") != self._internal_owner()
+                or record.get("state") != "active"
+                or not hmac.compare_digest(record["token_digest"], digest)):
+            return False
+        current = self._read_metadata_unlocked()
+        return (current is not None and current.get("generation") == record["generation"]
+                and current.get("owner") == record["owner"] and current.get("state") == "active"
+                and hmac.compare_digest(current["token_digest"], digest))
 
     def reap_expired(self) -> bool:
         with self._locked():
             record = self._read_unlocked()
             if record is None:
                 return False
-            if record["expires_at"] > self._clock():
+            if not self._expired_record_is_reapable(record):
                 return False
             return self._remove_unlocked(record["generation"])
 
     def claim_internal(self, digest: str) -> bool:
         _validate_digest(digest)
         with self._locked():
+            self._recover_internal_release_unlocked()
             record = self._read_unlocked()
-            if record is not None and record["expires_at"] <= self._clock():
+            if record is not None and self._expired_record_is_reapable(record):
                 self._remove_unlocked(record["generation"])
             if (self.path.exists() or self.metadata_path.exists()
                     or self.capacity_leases_path.exists() or self.capacity_leases_path.is_symlink()):
                 return False
-            try:
-                self._write_digest_exclusive(digest)
-                return True
-            except OSError:
+            now = self._clock()
+            record = {
+                "schema_version": 1,
+                "generation": uuid.uuid4().hex,
+                "token_digest": digest,
+                "owner": self._internal_owner(),
+                "state": "preparing",
+                "created_at": now,
+                "updated_at": now,
+                "expires_at": now + self.ttl_seconds,
+            }
+            if not self._write_metadata(record):
                 return False
+            digest_stat = None
+            try:
+                digest_stat = self._write_digest_exclusive(digest)
+                record["state"] = "active"
+                record["updated_at"] = self._clock()
+                record["expires_at"] = self._clock() + self.ttl_seconds
+                if self._write_metadata(record):
+                    return True
+            except OSError:
+                pass
+            if digest_stat is not None:
+                self._remove_uncommitted_digest_unlocked(digest, expected_stat=digest_stat)
+            try:
+                self.path.lstat()
+            except FileNotFoundError:
+                self._remove_preparing_metadata_unlocked(record["generation"], digest)
+            except OSError:
+                # Keep the owner record when fence state cannot be inspected.
+                pass
+            return False
 
     def _record_internal_fence_failure(
         self, action: str, reason: str, *, attempt: int | None = None, error: OSError | None = None,
@@ -192,7 +233,7 @@ class ExternalGpuReservationStore:
             self._append_audit(event)
 
     def renew_internal(self, digest: str) -> bool:
-        """Refresh a live digest-only internal fence without changing ownership."""
+        """Refresh a live internal fence without changing its generation."""
         _validate_digest(digest)
         with self._locked():
             def failed(reason: str, *, attempt: int | None = None, error: OSError | None = None) -> bool:
@@ -200,40 +241,20 @@ class ExternalGpuReservationStore:
                 return False
 
             for attempt in range(6):
-                if self.metadata_path.exists():
-                    return failed("reservation_metadata_present", attempt=attempt)
-                if self.path.is_symlink():
-                    return failed("reservation_fence_symlink", attempt=attempt)
-                try:
-                    with self.path.open("rb") as stream:
-                        before = os.fstat(stream.fileno())
-                        if not stat.S_ISREG(before.st_mode) or before.st_size != 64:
-                            return failed("reservation_fence_not_regular_64_bytes", attempt=attempt)
-                        raw_digest = stream.read(65)
-                        after = os.fstat(stream.fileno())
-                        current = self.path.stat(follow_symlinks=False)
-                        if (not os.path.samestat(before, after)
-                                or not os.path.samestat(after, current)
-                                or raw_digest.decode("ascii") != digest):
-                            return failed("reservation_fence_identity_or_digest_changed", attempt=attempt)
-                        now = self._clock()
-                        os.utime(self.path, (now, now))
-                        renewed = os.fstat(stream.fileno())
-                        if self.path.is_symlink():
-                            return failed("reservation_fence_became_symlink", attempt=attempt)
-                        current = self.path.stat(follow_symlinks=False)
-                        if not (os.path.samestat(after, renewed) and os.path.samestat(renewed, current)):
-                            return failed("reservation_fence_identity_changed_after_renewal", attempt=attempt)
+                record = self._read_unlocked()
+                if record is not None:
+                    if (record.get("owner") != self._internal_owner()
+                            or record.get("state") != "active"
+                            or not hmac.compare_digest(record["token_digest"], digest)):
+                        return failed("reservation_metadata_present", attempt=attempt)
+                    now = self._clock()
+                    record["updated_at"] = now
+                    record["expires_at"] = now + self.ttl_seconds
+                    if self._write_metadata(record):
                         return True
-                except UnicodeDecodeError:
-                    return failed("reservation_fence_digest_not_ascii", attempt=attempt)
-                except OSError as exc:
-                    # Brief Windows sharing violations must not strand the scheduler
-                    # in outcome_unknown while the same internal fence is still valid.
-                    if getattr(exc, "winerror", None) != 32 or attempt == 5:
-                        return failed("reservation_fence_renew_os_error", attempt=attempt, error=exc)
-                    time.sleep(0.01)
-            return failed("reservation_fence_renew_retries_exhausted", attempt=5)
+                    return failed("reservation_metadata_renew_os_error", attempt=attempt)
+                return failed("reservation_fence_without_owner_metadata", attempt=attempt)
+            return False
 
     def release_internal(self, digest: str) -> bool:
         _validate_digest(digest)
@@ -243,33 +264,24 @@ class ExternalGpuReservationStore:
                 return False
 
             for attempt in range(6):
-                if self.metadata_path.exists():
+                record = self._read_unlocked()
+                if record is not None:
+                    if (record.get("owner") != self._internal_owner()
+                            or record.get("state") != "active"
+                            or not hmac.compare_digest(record["token_digest"], digest)):
+                        return failed("reservation_metadata_present", attempt=attempt)
+                    return self._remove_unlocked(record["generation"])
+                if self.metadata_path.exists() or self.metadata_path.is_symlink():
+                    pending = self._read_metadata_unlocked()
+                    if (pending is not None and pending.get("state") == "releasing"
+                            and pending.get("owner") == self._internal_owner()
+                            and hmac.compare_digest(pending["token_digest"], digest)):
+                        return self._finish_releasing_unlocked(pending)
                     return failed("reservation_metadata_present", attempt=attempt)
-                if self.path.is_symlink():
-                    return failed("reservation_fence_symlink", attempt=attempt)
-                try:
-                    current = self.path.read_text(encoding="ascii")
-                except FileNotFoundError:
+                if not self.path.exists() and not self.path.is_symlink():
                     return True
-                except OSError as exc:
-                    return failed("reservation_fence_read_os_error", attempt=attempt, error=exc)
-                if not hmac.compare_digest(current, digest):
-                    return failed("reservation_fence_digest_changed", attempt=attempt)
-                capacity = self._read_capacity_leases_unlocked()
-                if capacity is None:
-                    return failed("capacity_lease_state_unavailable", attempt=attempt)
-                if capacity["leases"]:
-                    return failed("capacity_leases_present", attempt=attempt)
-                try:
-                    self.path.unlink()
-                    return True
-                except FileNotFoundError:
-                    return True
-                except OSError as exc:
-                    if getattr(exc, "winerror", None) != 32 or attempt == 5:
-                        return failed("reservation_fence_unlink_os_error", attempt=attempt, error=exc)
-                    time.sleep(0.01)
-            return failed("reservation_fence_unlink_retries_exhausted", attempt=5)
+                return failed("reservation_fence_without_owner_metadata", attempt=attempt)
+            return False
 
     def reserve(
         self, token_digest: str, *, owner: str, owner_vram_budget_bytes: int,
@@ -282,9 +294,10 @@ class ExternalGpuReservationStore:
             capacity = self._read_capacity_leases_unlocked()
             if capacity is None or capacity["leases"]:
                 return None
+            self._recover_internal_release_unlocked()
             current = self._read_unlocked()
             if current is not None:
-                if current["expires_at"] > self._clock():
+                if not self._expired_record_is_reapable(current):
                     return None
                 if not self._remove_unlocked(current["generation"]):
                     return None
@@ -297,23 +310,28 @@ class ExternalGpuReservationStore:
                 "generation": uuid.uuid4().hex,
                 "token_digest": token_digest,
                 "owner": owner.strip(),
-                "state": "idle",
+                "state": "preparing",
                 "created_at": self._clock(),
                 "updated_at": self._clock(),
                 "expires_at": self._clock() + self.ttl_seconds,
             }
             record["owner_vram_budget_bytes"] = owner_vram_budget_bytes
             digest_file_stat = None
+            if not self._write_metadata(record):
+                return None
             try:
                 digest_file_stat = self._write_digest_exclusive(token_digest)
-                if not self._write_metadata(record):
-                    self._remove_uncommitted_digest_unlocked(token_digest, expected_stat=digest_file_stat)
-                    return None
+                record["state"] = "idle"
+                record["updated_at"] = self._clock()
+                record["expires_at"] = self._clock() + self.ttl_seconds
+                if self._write_metadata(record):
+                    return dict(record)
             except OSError:
-                if digest_file_stat is not None:
-                    self._remove_uncommitted_digest_unlocked(token_digest, expected_stat=digest_file_stat)
-                return None
-            return dict(record)
+                pass
+            if digest_file_stat is not None:
+                self._remove_uncommitted_digest_unlocked(token_digest, expected_stat=digest_file_stat)
+            self._remove_preparing_metadata_unlocked(record["generation"], token_digest)
+            return None
 
     def acquire_capacity_lease(
         self,
@@ -340,16 +358,19 @@ class ExternalGpuReservationStore:
             _validate_digest(expected_internal_digest)
 
         with self._locked():
-            reservation = self._read_unlocked()
-            if (reservation is not None and reservation["expires_at"] <= self._clock()
-                    and not self._has_capacity_lease_for_generation_unlocked(reservation["generation"])):
-                if not self._remove_unlocked(reservation["generation"]):
+            record = self._read_unlocked()
+            if (record is not None and self._expired_record_is_reapable(record)
+                    and not self._has_capacity_lease_for_record_unlocked(record)):
+                if not self._remove_unlocked(record["generation"]):
                     return None
-                reservation = None
+                record = None
+            internal_record = self._is_internal_record(record)
+            reservation = None if internal_record else record
             if expected_internal_digest is not None:
-                if (reservation is not None or self.metadata_path.exists()
-                        or self.metadata_path.is_symlink()
-                        or self._read_internal_digest_unlocked() != expected_internal_digest):
+                # _read_unlocked already validated the fence against this
+                # metadata while the store lock is held.
+                if (not internal_record or record.get("owner") != self._internal_owner()
+                        or not hmac.compare_digest(record["token_digest"], expected_internal_digest)):
                     return None
                 reservation_generation = f"internal:{expected_internal_digest}"
             else:
@@ -584,46 +605,70 @@ class ExternalGpuReservationStore:
 
     def capacity_snapshot(self, *, expected_internal_digest: str | None = None) -> dict[str, Any] | None:
         """Return validated reservation and lease accounting under the file lock."""
+        snapshot, _ = self.capacity_snapshot_with_reason(expected_internal_digest=expected_internal_digest)
+        return snapshot
+
+    def capacity_snapshot_with_reason(
+        self, *, expected_internal_digest: str | None = None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Return accounting or a bounded reason without disclosing reservation identities."""
         if expected_internal_digest is not None:
             _validate_digest(expected_internal_digest)
         with self._locked():
-            reservation = self._read_unlocked()
-            if (reservation is not None and reservation["expires_at"] <= self._clock()
-                    and not self._has_capacity_lease_for_generation_unlocked(reservation["generation"])):
-                if not self._remove_unlocked(reservation["generation"]):
-                    return None
-                reservation = None
+            record = self._read_unlocked()
+            if (record is not None and self._expired_record_is_reapable(record)
+                    and not self._has_capacity_lease_for_record_unlocked(record)):
+                if not self._remove_unlocked(record["generation"]):
+                    return None, "expired_reservation_cleanup_unconfirmed"
+                record = None
+            internal_record = self._is_internal_record(record)
+            reservation = None if internal_record else record
             internal_fence_digest = None
             if expected_internal_digest is not None:
-                if (reservation is not None or self.metadata_path.exists()
-                        or self.metadata_path.is_symlink()
-                        or self._read_internal_digest_unlocked() != expected_internal_digest):
-                    return None
+                # _read_unlocked already validated the fence against this
+                # metadata while the store lock is held.
+                if (not internal_record or record.get("owner") != self._internal_owner()
+                        or not hmac.compare_digest(record["token_digest"], expected_internal_digest)):
+                    return None, "internal_reservation_mismatch"
                 internal_fence_digest = expected_internal_digest
+            elif internal_record:
+                # Another scheduler may still own provider work after expiry.
+                # Report the distinction without exposing its identity or
+                # removing its fence. Recovery needs explicit generation consent.
+                if record["expires_at"] <= self._clock():
+                    return None, "expired_internal_reservation"
+                return None, "internal_reservation_in_use"
             elif reservation is None and (
                     self.path.exists() or self.path.is_symlink()
                     or self.metadata_path.exists() or self.metadata_path.is_symlink()):
-                return None
+                return None, "unowned_or_unreadable_reservation"
             leases = self._read_capacity_leases_unlocked()
             if leases is None:
-                return None
+                return None, "capacity_ledger_unreadable"
             reservation_generation = (
                 reservation.get("generation") if reservation is not None
                 else f"internal:{internal_fence_digest}" if internal_fence_digest is not None
                 else None
             )
             if any(item["reservation_generation"] != reservation_generation for item in leases["leases"]):
-                return None
+                return None, "capacity_lease_generation_mismatch"
             snapshot = {
                 "reservation": dict(reservation) if reservation is not None else None,
                 "leases": [dict(item) for item in leases["leases"]],
             }
             if internal_fence_digest is not None:
                 snapshot["internal_fence_digest"] = internal_fence_digest
-            return snapshot
+            return snapshot, None
 
     def _read_internal_digest_unlocked(self) -> str | None:
-        if self.path.is_symlink() or self.metadata_path.exists() or self.metadata_path.is_symlink():
+        if self.path.is_symlink() or self.metadata_path.is_symlink():
+            return None
+        record = self._read_unlocked()
+        if record is not None:
+            if self._is_internal_record(record):
+                return record["token_digest"]
+            return None
+        if self.metadata_path.exists():
             return None
         try:
             with self.path.open("rb") as stream:
@@ -743,12 +788,14 @@ class ExternalGpuReservationStore:
                 metadata_orphan = record is not None
             if record is None or record["generation"] != generation:
                 return False
-            if self._has_capacity_lease_for_generation_unlocked(generation):
+            if self._has_capacity_lease_for_record_unlocked(record):
                 return False
             expired = record["expires_at"] <= self._clock()
             dead_owner_release = (
                 not expired
-                and self._owner_process_is_gone(record.get("owner"))
+                and (self._owner_process_is_gone(record.get("owner"))
+                     or (self._is_internal_record(record)
+                         and self._internal_owner_process_is_gone(record.get("owner"))))
             )
             if not expired and not dead_owner_release:
                 return False
@@ -789,9 +836,13 @@ class ExternalGpuReservationStore:
 
             record = self._read_unlocked()
             if record is not None:
+                capacity_generation = (
+                    f"internal:{record['token_digest']}" if self._is_internal_record(record)
+                    else record["generation"]
+                )
                 matching = [
                     item for item in capacity["leases"]
-                    if item["reservation_generation"] == record["generation"]
+                    if item["reservation_generation"] == capacity_generation
                 ]
                 remaining = [item for item in capacity["leases"] if item not in matching]
                 event = {
@@ -819,9 +870,13 @@ class ExternalGpuReservationStore:
                 orphan = self._read_metadata_unlocked()
                 if orphan is None:
                     return False
+                capacity_generation = (
+                    f"internal:{orphan['token_digest']}" if self._is_internal_record(orphan)
+                    else orphan["generation"]
+                )
                 matching = [
                     item for item in capacity["leases"]
-                    if item["reservation_generation"] == orphan["generation"]
+                    if item["reservation_generation"] == capacity_generation
                 ]
                 remaining = [item for item in capacity["leases"] if item not in matching]
                 event = {
@@ -918,6 +973,55 @@ class ExternalGpuReservationStore:
             return False
 
     @staticmethod
+    def _internal_owner_process_is_gone(owner: Any) -> bool:
+        if not isinstance(owner, str):
+            return False
+        parts = owner.split(":")
+        if len(parts) != 2 or parts[0] != "hub-scheduler":
+            return False
+        try:
+            pid = int(parts[1])
+        except (TypeError, ValueError):
+            return False
+        if pid <= 0:
+            return False
+        try:
+            from .process_utils import process_is_alive
+
+            return process_is_alive(pid) is False
+        except Exception:
+            return False
+
+    @classmethod
+    def _reservation_owner_process_is_gone(cls, owner: Any) -> bool:
+        return (cls._external_owner_process_is_gone(owner)
+                or cls._owner_process_is_gone(owner)
+                or cls._internal_owner_process_is_gone(owner))
+
+    def _internal_owner(self) -> str:
+        return f"hub-scheduler:{os.getpid()}"
+
+    def _is_internal_record(self, record: dict[str, Any] | None) -> bool:
+        if record is None or record.get("state") != "active":
+            return False
+        owner = record.get("owner")
+        if not isinstance(owner, str):
+            return False
+        parts = owner.split(":")
+        return (len(parts) == 2 and parts[0] == "hub-scheduler"
+                and parts[1].isdigit() and int(parts[1]) > 0)
+
+    def _has_capacity_lease_for_record_unlocked(self, record: dict[str, Any]) -> bool:
+        generation = (f"internal:{record['token_digest']}" if self._is_internal_record(record)
+                      else record["generation"])
+        return self._has_capacity_lease_for_generation_unlocked(generation)
+
+    def _expired_record_is_reapable(self, record: dict[str, Any]) -> bool:
+        """An expired active Hub fence may still cover provider work after a crash."""
+        return (record["expires_at"] <= self._clock()
+                and not self._is_internal_record(record))
+
+    @staticmethod
     def _external_owner_process_is_gone(owner: Any) -> bool:
         """Reap only explicit OpenCode PID owners whose process is confirmed dead."""
         if not isinstance(owner, str):
@@ -942,7 +1046,7 @@ class ExternalGpuReservationStore:
         if self.path.is_symlink():
             return None
         record = self._read_metadata_unlocked()
-        if record is None:
+        if record is None or record.get("state") == "releasing":
             return None
         try:
             with self.path.open("rb") as stream:
@@ -976,7 +1080,7 @@ class ExternalGpuReservationStore:
             return None
         if (not isinstance(record.get("generation"), str) or not record["generation"]
                 or not isinstance(record.get("owner"), str)
-                or record.get("state") not in {"idle", "active"}
+                or record.get("state") not in {"idle", "active", "preparing", "releasing"}
                 or ("owner_vram_budget_bytes" in record
                     and (isinstance(record.get("owner_vram_budget_bytes"), bool)
                          or not isinstance(record.get("owner_vram_budget_bytes"), int)
@@ -1066,6 +1170,20 @@ class ExternalGpuReservationStore:
     def _remove_unlocked(self, generation: str) -> bool:
         record = self._read_unlocked()
         if (record is None or record.get("generation") != generation
+                or self._has_capacity_lease_for_record_unlocked(record)):
+            return False
+        if not self._is_internal_record(record):
+            return self._remove_noninternal_unlocked(generation)
+        # Persist release intent before removing either file. A crash after
+        # unlinking the fence must not strand an otherwise completed release.
+        releasing = {**record, "state": "releasing", "updated_at": self._clock()}
+        if not self._write_metadata(releasing):
+            return False
+        return self._finish_releasing_unlocked(releasing)
+
+    def _remove_noninternal_unlocked(self, generation: str) -> bool:
+        record = self._read_unlocked()
+        if (record is None or record.get("generation") != generation
                 or self._has_capacity_lease_for_generation_unlocked(generation)):
             return False
         for attempt in range(6):
@@ -1097,11 +1215,76 @@ class ExternalGpuReservationStore:
                     return False
         return False
 
+    def _recover_internal_release_unlocked(self) -> bool:
+        record = self._read_metadata_unlocked()
+        if (record is None or record.get("state") != "releasing"
+                or not self._is_internal_record({**record, "state": "active"})):
+            return False
+        return self._finish_releasing_unlocked(record)
+
+    def _finish_releasing_unlocked(self, record: dict[str, Any]) -> bool:
+        """Finish a previously authorized release; never infer one from a fence."""
+        current = self._read_metadata_unlocked()
+        if (current is None or current.get("state") != "releasing"
+                or current.get("generation") != record.get("generation")
+                or not hmac.compare_digest(current["token_digest"], record["token_digest"])
+                or self.path.is_symlink() or self.metadata_path.is_symlink()):
+            return False
+        capacity = self._read_capacity_leases_unlocked()
+        if capacity is None or any(
+            lease["reservation_generation"] == f"internal:{record['token_digest']}"
+            for lease in capacity["leases"]
+        ):
+            return False
+        for attempt in range(6):
+            try:
+                if self.path.is_symlink():
+                    return False
+                try:
+                    with self.path.open("rb") as stream:
+                        before = os.fstat(stream.fileno())
+                        raw = stream.read(65)
+                        after = os.fstat(stream.fileno())
+                    present = self.path.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    break
+                if (not stat.S_ISREG(before.st_mode) or before.st_size != 64
+                        or not os.path.samestat(before, after)
+                        or not os.path.samestat(after, present)
+                        or not hmac.compare_digest(raw, record["token_digest"].encode("ascii"))):
+                    return False
+                self.path.unlink()
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 32 or attempt == 5:
+                    return False
+                time.sleep(0.01)
+        for attempt in range(6):
+            try:
+                current = self._read_metadata_unlocked()
+                if (self.path.exists() or self.path.is_symlink() or current is None
+                        or current.get("state") != "releasing"
+                        or current.get("generation") != record["generation"]
+                        or not hmac.compare_digest(current["token_digest"], record["token_digest"])):
+                    return False
+                self.metadata_path.unlink()
+                return True
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 32 or attempt == 5:
+                    return False
+                time.sleep(0.01)
+        return False
+
     def _remove_uncommitted_digest_unlocked(
         self, digest: str, *, expected_stat: os.stat_result, allow_prefix: bool = False,
     ) -> bool:
         """Remove only the digest file created by this failed reservation transaction."""
-        if self.path.is_symlink() or self.metadata_path.exists() or self.metadata_path.is_symlink():
+        preparing = self._read_metadata_unlocked()
+        if (self.path.is_symlink() or self.metadata_path.is_symlink()
+                or (self.metadata_path.exists() and not (
+                    preparing is not None and preparing.get("state") == "preparing"
+                    and hmac.compare_digest(preparing.get("token_digest", ""), digest)
+                ))):
             return False
         expected = digest.encode("ascii")
         try:
@@ -1129,6 +1312,55 @@ class ExternalGpuReservationStore:
         except OSError:
             return False
 
+    def _remove_preparing_metadata_unlocked(self, generation: str, digest: str) -> bool:
+        if self.metadata_path.is_symlink():
+            return False
+        record = self._read_metadata_unlocked()
+        if (record is None or record.get("state") != "preparing"
+                or record.get("generation") != generation
+                or not hmac.compare_digest(record.get("token_digest", ""), digest)):
+            return False
+        try:
+            self.metadata_path.unlink()
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+
+    def _reap_abandoned_preparation_unlocked(self) -> bool:
+        if self.metadata_path.is_symlink():
+            return False
+        record = self._read_metadata_unlocked()
+        if record is not None and record.get("state") == "releasing":
+            return self._recover_internal_release_unlocked()
+        if (record is None or record.get("state") != "preparing"
+                or (record["expires_at"] > self._clock()
+                    and not self._reservation_owner_process_is_gone(record.get("owner")))):
+            return False
+        capacity = self._read_capacity_leases_unlocked()
+        if capacity is None or capacity["leases"]:
+            return False
+        if self.path.exists() or self.path.is_symlink():
+            if self.path.is_symlink():
+                return False
+            expected = record["token_digest"].encode("ascii")
+            try:
+                with self.path.open("rb") as stream:
+                    before = os.fstat(stream.fileno())
+                    raw = stream.read(65)
+                    after = os.fstat(stream.fileno())
+                    current = self.path.stat(follow_symlinks=False)
+                if (not stat.S_ISREG(before.st_mode) or before.st_size > 64
+                        or not os.path.samestat(before, after)
+                        or not os.path.samestat(after, current)
+                        or len(raw) > 64 or not expected.startswith(raw)):
+                    return False
+                self.path.unlink()
+            except OSError:
+                return False
+        return self._remove_preparing_metadata_unlocked(record["generation"], record["token_digest"])
+
     def _write_digest_exclusive(self, digest: str) -> os.stat_result:
         created_stat = None
         try:
@@ -1154,7 +1386,7 @@ class ExternalGpuReservationStore:
                 json.dump(record, stream, separators=(",", ":"), sort_keys=True)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temp_name, self.metadata_path)
+            replace_with_windows_retry(Path(temp_name), self.metadata_path)
             return True
         except OSError:
             with contextlib.suppress(OSError):

@@ -1,6 +1,17 @@
 from local_ai_hub.pipeline import LocalAgentPipeline
 
 
+def test_model_stage_rejects_malformed_json_before_cache():
+    pipeline = LocalAgentPipeline.__new__(LocalAgentPipeline)
+    result = pipeline._stage(
+        {"role": "worker"},
+        lambda: {"success": True, "model": "local", "text": '```json\n{"summary": ,}\n```'},
+    )
+    assert result["success"] is False
+    assert result["error_code"] == "model_output_invalid_json"
+    assert result["_cacheable"] is False
+
+
 
 
 
@@ -45,5 +56,5 @@ def test_pipeline_initialization_has_max_final_chars(tmp_path):
         "token_saving": {"max_inline_chars": 1800},
     }
     p2 = LocalAgentPipeline(cfg_fallback, None, None)
-    assert p2.max_final_chars == 1800
+    assert p2.max_final_chars == 0  # MCP inline size does not truncate the answer.
 

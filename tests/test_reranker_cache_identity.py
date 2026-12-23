@@ -182,3 +182,38 @@ def test_reranker_batches_cache_reads_and_writes(tmp_path, monkeypatch):
     assert second["cache_hits"] == len(documents)
     assert model.predict_calls == 2
     assert calls == {"get": 0, "get_many": 2, "set": 0, "set_many": 1}
+
+def test_runtime_cache_uses_loaded_revision_without_evaluation_digest(tmp_path):
+    from local_ai_hub.reranker import Reranker
+
+    first_model = _RevisionedCrossEncoder("a" * 40, 0.2)
+    same_model = _RevisionedCrossEncoder("a" * 40, 0.7)
+    changed_model = _RevisionedCrossEncoder("b" * 40, 0.9)
+    def runtime(model):
+        instance = Reranker({
+            "server": {"state_dir": str(tmp_path)},
+            "models": {"reranker": "same-model", "reranker_backend": "torch", "reranker_device": "cpu"},
+            "features": {"reranker": True},
+            "cache": {"reranker": True},
+        })
+        instance._model = model
+        instance.active_backend = "torch"
+        instance.active_device = "cpu"
+        instance._runtime_fingerprint_value = "e" * 64
+        return instance
+
+    first = runtime(first_model).rerank("query", ["document"])
+    same = runtime(same_model).rerank("query", ["document"])
+    changed = runtime(changed_model).rerank("query", ["document"])
+    assert first["cache_enabled"] is True
+    assert same["cache_hits"] == 1
+    assert same["results"][0]["score"] == pytest.approx(0.2)
+    assert same_model.predict_calls == 0
+    assert changed["cache_hits"] == 0
+    assert changed["results"][0]["score"] == pytest.approx(0.9)
+    assert changed_model.predict_calls == 1
+    disabled = runtime(_RevisionedCrossEncoder("a" * 40, 0.4))
+    disabled.cache_enabled = False
+    bypass = disabled.rerank("query", ["document"])
+    assert bypass["cache_bypass_reason"] == "cache_disabled"
+    assert bypass["cache_hits"] == 0

@@ -16,7 +16,7 @@ def _runtime(tmp_path, mode, fallback):
         },
     })
     runtime.llama_cpp.ensure_model = lambda *args, **kwargs: False
-    runtime.is_online = lambda: True
+    runtime._startup_online = lambda **_kwargs: True
     runtime.model_policy = SimpleNamespace(profile=lambda model: SimpleNamespace(num_ctx=4096))
     loaded_models = []
     runtime.loaded_model_details = lambda **kwargs: list(loaded_models)
@@ -30,6 +30,7 @@ def _runtime(tmp_path, mode, fallback):
         loaded_models[:] = [{
             "name": payload["model"], "size_bytes": 1, "vram_bytes": 1,
             "cpu_bytes": 0, "context_length": 4096,
+            "placement_observed": True, "placement_source": "ollama_loaded_inventory",
         }]
         return {"done": True}
 

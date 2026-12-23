@@ -75,7 +75,7 @@ def test_scheduler_prepares_fallback_before_inference_and_releases_on_unload(tmp
         "scheduler": {"model_vram_estimates_bytes": {"candidate": 1024**3}, "max_loaded_models": 1},
     }
     runtime = OllamaRuntime(config)
-    def telemetry(force=False):
+    def telemetry(force=False, **_kwargs):
         if force:
             state["admission_loaded"].append(state["loaded"])
         return {
@@ -261,7 +261,8 @@ def test_scheduler_dispatch_coadmits_around_resident_capacity_lease(tmp_path, re
     assert reservation is not None
     resident_result = scheduler.acquire_gpu_capacity_lease("laya:resident-model", 4 * 1024**3)
     assert resident_result["state"] == "admitted"
-    resident = {key: value for key, value in resident_result.items() if key != "state"}
+    assert resident_result["opencode_shared"] is False
+    resident = {key: value for key, value in resident_result.items() if key not in {"state", "opencode_shared"}}
     with scheduler._cond:
         scheduler._active_model = "candidate" if wait_reason is None else None
         scheduler._model_vram_bytes.update(estimates)
@@ -463,7 +464,8 @@ def test_laya_capacity_lease_coadmits_during_owned_internal_digest(tmp_path):
             assert lease["state"] == "admitted"
             snapshot = scheduler._external_gpu_store.capacity_snapshot(expected_internal_digest=digest)
             assert snapshot is not None
-            assert snapshot["leases"] == [{key: value for key, value in lease.items() if key != "state"}]
+            assert lease["opencode_shared"] is False
+            assert snapshot["leases"] == [{key: value for key, value in lease.items() if key not in {"state", "opencode_shared"}}]
             assert scheduler._internal_gpu_digest == digest
             assert scheduler._capacity_sharing_active()
             assert not scheduler._release_internal_gpu()
@@ -505,7 +507,8 @@ def test_scheduler_switch_preserves_other_resident_when_shared_capacity_fits(tmp
     store = scheduler._external_gpu_store
     resident_result = scheduler.acquire_gpu_capacity_lease("laya:resident-model", 4 * 1024**3)
     assert resident_result["state"] == "admitted"
-    resident = {key: value for key, value in resident_result.items() if key != "state"}
+    assert resident_result["opencode_shared"] is False
+    resident = {key: value for key, value in resident_result.items() if key not in {"state", "opencode_shared"}}
     try:
         result = scheduler.submit(
             "candidate", source="capacity-switch-test",
@@ -706,7 +709,7 @@ def test_scheduler_routes_cuda_only_after_ollama_unload_and_admission(tmp_path, 
         "scheduler": {"model_vram_estimates_bytes": {"candidate": 1024**3}, "max_loaded_models": 1},
     }
     runtime = OllamaRuntime(config)
-    def telemetry(force=False):
+    def telemetry(force=False, **_kwargs):
         if force:
             state["events"].append("admit_while_loaded" if state["ollama_loaded"] else "admit")
         return {

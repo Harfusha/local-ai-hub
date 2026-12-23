@@ -20,7 +20,12 @@ def test_lean_coord_description_lists_every_supported_action(monkeypatch):
     assert "`attempt_fence` and `session_id`" in description
     assert "`checkpoint_revision` as `expected_revision`" in description
     assert "contract.slo_profile.verified_execution" in description
-    assert "Completion remains receipt-gated" in description
+    assert "is optional when creating an ordinary task" in description
+    assert "units` map has one entry for every exact acceptance criterion" in description
+    assert "evidence_type` set to `test`, `benchmark`, or `source_review`" in description
+    assert "Ordinary completion needs no verification receipts" in description
+    assert "optional `contract.acceptance_criteria`" in description
+    assert "If supplied, acceptance criteria are required" in description
     assert "never replay an unchanged oversized request" in description
     assert "repeat a rejected cap" in description
     assert "use plan_list, plan_get, and plan_board_view" in description

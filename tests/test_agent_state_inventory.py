@@ -52,3 +52,24 @@ def test_inventory_classifies_tables(tmp_path: Path):
     assert any(t["table"] == "agent_project_projection_records" and t["state"] == "classified" for t in res["tables"])
     assert any(t["table"] == "agent_project_projection_snapshots" and t["state"] == "classified" for t in res["tables"])
     assert any(t["table"] == "_hub_agent_state_filename_migration" and t["state"] == "classified" for t in res["tables"])
+
+
+def test_inventory_classifies_every_table_created_by_agent_state_store(tmp_path: Path):
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.agent_state_inventory import _SCHEMA
+
+    store = AgentStateStore(tmp_path / "agent_state.sqlite")
+    store._ensure_schema()
+
+    res = inspect_agent_state_inventory(tmp_path)
+
+    assert res["success"] is True
+    assert res["complete"] is True
+    assert res["canonical_cutover_supported"] is False
+    assert res["row_values_read"] is False
+    assert res["tables"]
+    assert all(table["state"] == "classified" for table in res["tables"])
+    assert all(
+        owner.strip() and consumers.strip() and fields
+        for owner, consumers, fields in _SCHEMA.values()
+    )

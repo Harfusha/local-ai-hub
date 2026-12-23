@@ -1,4 +1,5 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Worktree ID from the lease receipt", "ID pracovního stromu z potvrzení rezervace"),
     (
         "Worktree path to release",
         "Cesta k pracovnímu stromu pro uvolnění",

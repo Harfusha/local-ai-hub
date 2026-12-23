@@ -5,6 +5,7 @@ from .json_utils import dumps as json_dumps
 import copy
 import logging
 import math
+import re
 from typing import Any
 
 from . import __version__
@@ -12,8 +13,9 @@ from .cache import SQLiteCache, SingleFlightCache, TieredCache, stable_hash
 from .execution_admission import request_budgeted
 from .monotonic_deadline import DeadlineExceededError, MonotonicDeadline, current_deadline, deadline_scope
 from .planner import AdaptivePlanner
+from .scheduler import shared_admission_rejection
 from .budget import estimate_tokens
-from .task_products import TaskProductStore, lookup_named_gaps
+from .task_products import TaskProductStore, lookup_named_gaps, publish_named_source_products
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
 from .state_paths import configured_state_dir
 
@@ -28,6 +30,28 @@ _OUTCOME_RECOVERY_FIELDS = (
 
 def _uncertain_outcome(result: Any) -> bool:
     return isinstance(result, dict) and any(result.get(key) for key in _UNCERTAIN_OUTCOME_FLAGS)
+
+
+def _incomplete_stage_output(result: Any) -> bool:
+    return isinstance(result, dict) and (
+        result.get("partial") is True or result.get("incomplete") is True
+        or result.get("complete") is False or result.get("output_truncated") is True
+        or result.get("stop_reason") == "length"
+        or result.get("final_response_produced") is False
+        or result.get("final_response_status") in ("empty", "truncated", "incomplete")
+    )
+
+
+def _cancelled_outcome(result: Any) -> bool:
+    return isinstance(result, dict) and (result.get("cancelled") is True or result.get("preempted") is True)
+
+
+def _tool_format_unavailable(result: Any) -> bool:
+    """Only retry a rejected tool format without tools."""
+    if not isinstance(result, dict) or _uncertain_outcome(result) or _cancelled_outcome(result):
+        return False
+    from .tool_agent import tool_format_unavailable
+    return tool_format_unavailable(result)
 
 
 def _outcome_recovery_metadata(*results: Any) -> dict[str, Any]:
@@ -136,16 +160,16 @@ class LocalAgentPipeline:
         self.max_explorer_tokens = _safe_int(cfg.get("explorer_max_tokens"), 650, min_val=1)
         self.max_worker_tokens = _safe_int(cfg.get("worker_max_tokens"), 1300, min_val=1)
         self.max_critic_tokens = _safe_int(cfg.get("critic_max_tokens"), 750, min_val=1)
-        hw_prof = str(self.config.get("_hardware", {}).get("profile") if isinstance(self.config.get("_hardware"), dict) else (self.config.get("hardware", {}).get("profile") if isinstance(self.config.get("hardware"), dict) else "")).lower()
-        default_passes = 1 if hw_prof in {"cpu", "integrated", "low"} else 2
-        self.same_model_worker_passes = max(1, _safe_int(cfg.get("same_model_worker_passes"), default_passes))
+        # A second pass is optional even on capable hardware.
+        self.same_model_worker_passes = max(1, _safe_int(cfg.get("same_model_worker_passes"), 1))
         self.second_pass_min_complexity_score = _safe_int(cfg.get("second_pass_min_complexity_score"), 2)
         self.explorer_skip_worker_confidence = _safe_float(cfg.get("explorer_skip_worker_confidence"), 0.90, min_val=0.0, max_val=1.0)
         self.direct_smart_enabled = bool(cfg.get("direct_smart_enabled", "direct_smart_complexity_score" in cfg or "direct_smart_risk_score" in cfg))
         self.direct_smart_complexity_score = _safe_int(cfg.get("direct_smart_complexity_score"), 99)
         self.direct_smart_risk_score = _safe_int(cfg.get("direct_smart_risk_score"), 99)
-        default_max_chars = self.config.get("token_saving", {}).get("max_inline_chars", 3600) if isinstance(self.config.get("token_saving"), dict) else 3600
-        self.max_final_chars = _safe_int(cfg.get("max_final_chars"), _safe_int(default_max_chars, 3600))
+        # Only an explicit pipeline limit may shorten the actual answer.
+        # MCP response projection has its own independent display budget.
+        self.max_final_chars = max(0, _safe_int(cfg.get("max_final_chars"), 0))
         self.refine_runs = 0
         self.execution_policy_fp = stable_hash({
             "model_execution": self.config.get("model_execution", {}) if isinstance(self.config.get("model_execution"), dict) else {},
@@ -169,18 +193,27 @@ class LocalAgentPipeline:
         stage = str(key_payload.get("role") or "pipeline stage")
         if deadline is not None:
             deadline.check(stage)
-        key = stable_hash(key_payload)
+        model_stage = stage in {"explorer", "worker", "worker-refine", "critic"}
+        key = stable_hash({**key_payload, "model_output_contract": 1} if model_stage else key_payload)
         def _wrapped_compute() -> dict[str, Any]:
             if deadline is not None:
                 deadline.check(stage)
             res = compute()
+            if (model_stage and isinstance(res, dict) and res.get("success") is True
+                    and isinstance(res.get("text"), str) and not _uncertain_outcome(res)
+                    and not _incomplete_stage_output(res)):
+                from .tool_agent import ToolAwareLocalAgent
+
+                invalid = ToolAwareLocalAgent._invalid_json_answer(res["text"], stage, str(res.get("model") or ""))
+                if invalid is not None:
+                    res = invalid
             uncertain = _uncertain_outcome(res)
             if deadline is not None and not uncertain:
                 deadline.check(stage)
             if isinstance(res, dict):
                 if uncertain:
                     res = {**res, "success": False, "_cacheable": False}
-                if not res.get("success", True):
+                if _incomplete_stage_output(res) or not res.get("success", True):
                     res["_cacheable"] = False
                 return res
             return {"success": False, "result": res, "_cacheable": False}
@@ -226,7 +259,8 @@ class LocalAgentPipeline:
         if laya_model_route == "fast":
             return fast_model
         if laya_model_route == "smart":
-            if route_dict.get("task_type") == "reasoning" and isinstance(reasoning_model, str) and reasoning_model:
+            smart_role = route_dict.get("laya_model_role", "reasoning" if route_dict.get("task_type") == "reasoning" else "heavy_code")
+            if smart_role == "reasoning" and isinstance(reasoning_model, str) and reasoning_model:
                 return reasoning_model
             return heavy_model
         if laya_model_route == "generic" and isinstance(generic_model, str) and generic_model:
@@ -288,9 +322,25 @@ class LocalAgentPipeline:
         def cancelled_result(result: dict[str, Any] | None = None) -> dict[str, Any]:
             return {"success": False, "cancelled": True, "reason": "cancelled", **_outcome_recovery_metadata(result)}
         def unresolved_stage(result: dict[str, Any], stage: str) -> dict[str, Any] | None:
-            if (result.get("error_code") in {
-                "execution_budget_exceeded", "model_task_not_qualified", "request_deadline_exceeded",
-                "qualified_input_truncated", "execution_estimate_exceeds_deadline", "execution_scope_blocked",
+            if _cancelled_outcome(result) and not _uncertain_outcome(result):
+                progress.setdefault("canonical", {})[stage] = result
+                return {**result, "success": False, "terminal": True, "retryable": False,
+                        "incomplete": True, "canonical": progress.get("canonical", {}),
+                        "pipeline": {"mode": args.get("mode", self.default_mode), "failed_stage": stage,
+                                     "skipped_stages": ["fallback_after_cancellation"]}}
+            if not _uncertain_outcome(result) and _incomplete_stage_output(result):
+                progress.setdefault("canonical", {})[stage] = result
+                return {**result, "success": False, "complete": False, "incomplete": True,
+                        "terminal": True, "retryable": False,
+                        "error_code": result.get("error_code") or "pipeline_stage_output_incomplete",
+                        "error": result.get("error") or "Local stage returned incomplete output.",
+                        "canonical": progress.get("canonical", {}),
+                        "repo_context": progress.get("repo_context", {}),
+                        "pipeline": {"mode": args.get("mode", self.default_mode), "degraded": True,
+                                     "failed_stage": stage, "skipped_stages": ["fallback_after_partial_output"]}}
+            if (shared_admission_rejection(result) or result.get("error_code") in {
+                "execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing", "request_deadline_exceeded",
+                "qualified_input_truncated", "execution_scope_blocked",
             }):
                 progress.setdefault("canonical", {})[stage] = result
                 return {**result, "success": False, "complete": False, "incomplete": True,
@@ -298,7 +348,7 @@ class LocalAgentPipeline:
                         "repo_context": progress.get("repo_context", {}),
                         "coverage": {"complete": False, "unresolved": [progress.get("canonical", {}).get("task", "requested output")]},
                         "pipeline": {"mode": args.get("mode", self.default_mode), "degraded": True,
-                                     "failed_stage": stage, "skipped_stages": ["unqualified_fallback"]}}
+                                     "failed_stage": stage, "skipped_stages": ["fallback_after_admission_rejection"]}}
             if not _uncertain_outcome(result):
                 return None
             progress.setdefault("canonical", {})[stage] = result
@@ -336,27 +386,20 @@ class LocalAgentPipeline:
 
         route = self.services.router.classify(task, "", str(args.get("task_type", "auto") if isinstance(args, dict) else "auto"), str(args.get("complexity", "auto") if isinstance(args, dict) else "auto"))
         checkpoint("routing", route=route)
+        if args.get("publish_task_products") is not None and type(args["publish_task_products"]) is not bool:
+            return {"success": False, "error": "publish_task_products must be a boolean", "terminal": True, "retryable": False}
         named = None
         products = []
         if args.get("evidence_gaps") is not None:
             named = lookup_named_gaps(getattr(self.services, "repo_tools", None), root=root,
-                                      gaps=args["evidence_gaps"], evidence_store=getattr(self.services, "evidence_store", None),
+                                      gaps=args["evidence_gaps"], evidence_store=(getattr(self.services, "evidence_store", None)
+                                                      if args.get("publish_task_products") is True else None),
                                       cancel_event=cancel_event)
             progress["repo_context"] = {"root": root, "evidence": named.get("evidence", []),
                                         "semantic_used": False, "context_source": "named_evidence"}
-            if self.task_products is not None:
-                for source in named.get("sources", []):
-                    contract = {"purpose": source["gap_name"], "contract": "named-source-gap-v1",
-                                "output_type": "text", "sources": [source]}
-                    product = self.task_products.lookup(**contract)
-                    if product.get("reusable") is not True:
-                        product = self.task_products.publish(**contract, output=source["text"],
-                                                             validation="validated" if source["complete"] else "partial",
-                                                             unresolved=[] if source["complete"] else ["requested range incomplete"])
-                    if product.get("reference"):
-                        products.append({"name": source["gap_name"], "path": source["path"],
-                                         "reference": product["reference"], "reused": product.get("reused", False),
-                                         "complete": product.get("complete", False), "goal_complete": False})
+            # Reading an exact source does not require persisting a second copy.
+            if args.get("publish_task_products") is True:
+                products = publish_named_source_products(named, self.task_products)
             checkpoint("named evidence", task_products=products)
             if named.get("complete") is not True:
                 return {"success": False, "complete": False, "incomplete": True, "result_kind": "partial_evidence",
@@ -382,35 +425,19 @@ class LocalAgentPipeline:
                 "repo_context": {"root": deterministic.get("root", root), "evidence": deterministic.get("evidence", []), "local_context_tokens": 0, "semantic_used": False},
                 "pipeline": {"mode": mode, "degraded": False, "stages": ["deterministic-script"], "confidence": deterministic.get("confidence"), "ollama_calls": 0},
             }
-        scheduler = getattr(self.services, "scheduler", None)
-        admission_blocked = False
-        try:
-            admission_state = scheduler.status().get("gpu_admission_state") if scheduler is not None else None
-            admission_blocked = admission_state == "outcome_unknown"
-            if admission_state == "external_reservation":
-                admission_blocked = True
-                blocks_scheduler = getattr(scheduler, "_external_gpu_blocks_scheduler", None)
-                if callable(blocks_scheduler):
-                    admission_blocked = bool(blocks_scheduler())
-        except Exception:
-            admission_state = None
-        if admission_blocked:
-            error_code = "gpu_outcome_unknown" if admission_state == "outcome_unknown" else "gpu_reservation_blocked"
-            return {
-                "success": False,
-                "error": "local inference is blocked by GPU admission; operation was not started",
-                "error_code": error_code,
-                "operation_not_started": True,
-                "terminal": True,
-                "retryable": False,
-            }
-        low_task = task.lower()
-        mutation_terms = set(self.config.get("local_pipeline", {}).get("mutation_terms", [
+        # Resource admission belongs to the actual model submission. A global
+        # GPU status cannot reject cached results or a different execution path.
+        mutation_terms = self.config.get("local_pipeline", {}).get("mutation_terms", [
             "fix", "implement", "change", "modify", "refactor", "review diff", "regression", "patch", "rewrite", "add", "remove", "update"
-        ]))
-        needs_impact = route.get("task_type") in {"review", "patch"} or deterministic.get("intent") == "implementation" or any(
-            token in low_task for token in mutation_terms
-        ) or bool(args.get("staged", False) if isinstance(args, dict) else False)
+        ])
+        # Match complete terms so "address" and "prefix" do not trigger Git impact scans.
+        mutation_requested = any(
+            re.search(r"(?<!\w)" + re.escape(term.strip()) + r"(?!\w)", task, re.IGNORECASE)
+            for term in mutation_terms if isinstance(term, str) and term.strip()
+        )
+        needs_impact = (route.get("task_type") in {"review", "patch"}
+                        or deterministic.get("intent") == "implementation"
+                        or mutation_requested or bool(args.get("staged", False)))
         impact = self.services.repo_impact(root, str(args.get("base", "HEAD") if isinstance(args, dict) else "HEAD"), bool(args.get("staged", False) if isinstance(args, dict) else False)) if needs_impact else {
             "success": True, "changed_files": [], "suggested_tests": [], "risk": {"score": 0, "level": "low", "reasons": ["impact scan skipped for non-change task"]}
         }
@@ -427,10 +454,6 @@ class LocalAgentPipeline:
         if (
             evidence_ids
             and callable(available_routes) and callable(evaluate_laya)
-            and not (
-                route.get("task_type") == "reasoning"
-                and route.get("complexity") != "heavy"
-            )
         ):
             try:
                 task_type = str(route.get("task_type", "general"))
@@ -444,7 +467,7 @@ class LocalAgentPipeline:
                 options = [option for option in ("fast", "smart", "generic") if option in verified_routes]
                 baseline_suggestion = {
                     "fast_code": "fast", "heavy_code": "smart", "reasoning": "smart",
-                    # General work may have its own distinct, digest-verified
+                    # General work may have its own distinct, installed
                     # route. Let Laya choose it when the installed inventory
                     # proves there are at least two real alternatives.
                     "general": "generic",
@@ -474,22 +497,14 @@ class LocalAgentPipeline:
                     route = dict(route)
                     route["laya_advisory_evaluated"] = True
                     laya_model_route = evaluate_laya(operation, root=root, baseline=baseline)
-                    low_risk_fast_route = (
-                        laya_model_route == "fast"
-                        and baseline_suggestion == "fast"
-                        and mode != "quality"
-                        and risk_score < self.direct_smart_risk_score
-                        and int(route.get("complexity_score", 0) or 0) < self.direct_smart_complexity_score
-                        and route.get("complexity") != "heavy"
-                    )
-                    if (
-                        laya_model_route == "smart"
-                        or (laya_model_route == "generic" and current_role == "general")
-                        or low_risk_fast_route
+                    # Model advice does not change impact analysis or workflow
+                    # authorization. Preserve an explicit quality-mode preference.
+                    if laya_model_route in options and (
+                        mode != "quality" or laya_model_route in {"smart", baseline_suggestion}
                     ):
                         route["laya_model_route"] = laya_model_route
                         if laya_model_route == "smart":
-                            route["complexity"] = "heavy"
+                            route["laya_model_role"] = current_role if current_role in {"heavy_code", "reasoning"} else "heavy_code"
             except Exception as exc:
                 logger.debug("Laya model route fallback: %s", type(exc).__name__)
         checkpoint("routing advice", route=route)
@@ -524,7 +539,7 @@ class LocalAgentPipeline:
         # low-risk, non-heavy work. User limits, deterministic context packs,
         # and larger context requests remain under deterministic control.
         if (
-            not context_budget_explicit and not use_det_context
+            named is None and not context_budget_explicit and not use_det_context
             and route.get("complexity") != "heavy"
             and risk_score < self.direct_smart_risk_score
             and evidence_ids
@@ -649,6 +664,8 @@ class LocalAgentPipeline:
             "local_context_tokens": packed.get("estimated_tokens", 0),
             "semantic_used": packed.get("semantic_used", False),
             "context_source": packed.get("context_source", "hybrid"),
+            **({"business_logic_context": packed["business_logic_context"]}
+               if isinstance(packed.get("business_logic_context"), dict) else {}),
         }
         checkpoint("context")
         if not packed.get("success"):
@@ -736,115 +753,20 @@ class LocalAgentPipeline:
             or route.get("complexity") == "heavy"
             or int(route.get("complexity_score", 0) or 0) >= self.direct_smart_complexity_score
         )
-        if direct_smart and plan.get("explorer"):
+        if direct_smart and plan.get("explorer") and not plan.get("preparation"):
             plan = dict(plan)
             plan["explorer"] = False
             plan["reason"] = "direct-smart-no-redundant-scout"
-        # Laya may recommend a delegation posture, but planner/quality gates
-        # remain authoritative and the advisory never starts extra work.
-        delegation_evidence_ids = list(dict.fromkeys(
-            evidence_ids + [
-                item.get("evidence_id") for item in (packed_ev if isinstance(packed_ev, (list, tuple)) else ())
-                if isinstance(item, dict) and isinstance(item.get("evidence_id"), str) and item["evidence_id"]
-            ]
-        ))[:64]
-        laya_cfg = self.config.get("laya", {})
-        if (
-            isinstance(laya_cfg, dict) and laya_cfg.get("enabled") is True
-            and delegation_evidence_ids and callable(evaluate_laya)
-            and risk_score < self.direct_smart_risk_score
-            and (
-                any(plan.get(key) for key in ("explorer", "worker", "critic"))
-                or deterministic.get("requires_synthesis", True)
-            )
-        ):
-            try:
-                if plan.get("worker"):
-                    delegation_baseline = "delegate_bounded"
-                elif plan.get("critic"):
-                    delegation_baseline = "review_only"
-                else:
-                    delegation_baseline = "no_delegation"
-                delegation_options = ["no_delegation", "review_only", "delegate_bounded"]
-                task_input = task.encode("utf-8", errors="replace")[:4096].decode("utf-8", errors="ignore")
-                suggestion = evaluate_laya(
-                    {
-                        "action": "evaluate_decision",
-                        **({"task_id": task_id.strip()} if isinstance(task_id, str) and task_id.strip() else {}),
-                        "decision": {
-                            "category": "delegation",
-                            "evidence_ids": delegation_evidence_ids,
-                            "options": delegation_options,
-                            "state": {
-                                "task_type": str(route.get("task_type", "general")),
-                                "complexity": str(route.get("complexity", "fast")),
-                                "risk_level": str(impact.get("risk", {}).get("level", "unknown")) if isinstance(impact, dict) else "unknown",
-                                "worker_planned": "true" if plan.get("worker") else "false",
-                                "critic_planned": "true" if plan.get("critic") else "false",
-                            },
-                            "training_content": {"task_input": task_input},
-                        },
-                    },
-                    root=root,
-                    baseline={
-                        "method": "pipeline_worker_escalation",
-                        "suggestion": delegation_baseline,
-                        "evidence_id": delegation_evidence_ids[0],
-                    },
-                )
-                if suggestion in delegation_options:
-                    route = dict(route)
-                    route["laya_delegation"] = suggestion
-            except Exception as exc:
-                logger.debug("Laya delegation advisory fallback: %s", type(exc).__name__)
-        checkpoint("delegation advice", plan=plan)
-        if (
-            isinstance(laya_cfg, dict) and laya_cfg.get("enabled") is True
-            and delegation_evidence_ids and callable(evaluate_laya)
-            and risk_score < self.direct_smart_risk_score
-            and (
-                any(plan.get(key) for key in ("explorer", "worker", "critic"))
-                or deterministic.get("requires_synthesis", True)
-            )
-        ):
-            try:
-                suggestion = evaluate_laya(
-                    {
-                        "action": "evaluate_decision",
-                        **({"task_id": task_id.strip()} if isinstance(task_id, str) and task_id.strip() else {}),
-                        "decision": {
-                            "category": "subagent_budget",
-                            "evidence_ids": delegation_evidence_ids,
-                            "options": ["single_agent", "parallel_split", "swarm"],
-                            "state": {
-                                "task_type": str(route.get("task_type", "general")),
-                                "complexity": str(route.get("complexity", "fast")),
-                                "planned_stages": str(sum(bool(plan.get(key)) for key in ("explorer", "worker", "critic"))),
-                            },
-                            "training_content": {
-                                "task_input": task.encode("utf-8", errors="replace")[:4096].decode("utf-8", errors="ignore"),
-                            },
-                        },
-                    },
-                    root=root,
-                    baseline={
-                        "method": "request_delegation_budget",
-                        "suggestion": "single_agent",
-                        "evidence_id": delegation_evidence_ids[0],
-                    },
-                )
-                if suggestion in {"single_agent", "parallel_split", "swarm"}:
-                    route = dict(route)
-                    route["laya_subagent_budget"] = suggestion
-            except Exception as exc:
-                logger.debug("Laya subagent-budget advisory fallback: %s", type(exc).__name__)
-        checkpoint("subagent budget")
+        # Delegation and subagent-budget advice has no execution consumer.
+        # Keep the deterministic plan without starting advisory inference.
         if not any(plan.get(x) for x in ("explorer", "worker", "critic")) and not deterministic.get("requires_synthesis", True):
             return {
                 "success": True,
                 "text": self.services.deterministic.render_answer(deterministic) if getattr(self.services, "deterministic", None) is not None else "Deterministic repository evidence is sufficient; no local LLM inference required.",
                 "canonical": {"task": task, "route": route, "risk": impact.get("risk", {}), "plan": plan, "code_index": graph, "deterministic": deterministic},
-                "repo_context": {"root": packed.get("root"), "evidence": packed.get("evidence", []), "local_context_tokens": packed.get("estimated_tokens", 0), "semantic_used": packed.get("semantic_used", False), "context_source": packed.get("context_source", "hybrid")},
+                "repo_context": {"root": packed.get("root"), "evidence": packed.get("evidence", []), "local_context_tokens": packed.get("estimated_tokens", 0), "semantic_used": packed.get("semantic_used", False), "context_source": packed.get("context_source", "hybrid"),
+                                 **({"business_logic_context": packed["business_logic_context"]}
+                                    if isinstance(packed.get("business_logic_context"), dict) else {})},
                 "pipeline": {"mode": mode, "degraded": False, "stages": ["deterministic"], "confidence": plan.get("confidence")},
             }
 
@@ -863,34 +785,62 @@ class LocalAgentPipeline:
                 semantic_context_fp = stable_hash({"root": packed.get("root"), "revision": revision})
         except Exception:
             pass
-        fast_model = str(self.config.get("models", {}).get("fast_code", "qwen2.5-coder:3b"))
-        heavy_model = str(self.config.get("models", {}).get("heavy_code", fast_model))
-        reasoning_model = str(self.config.get("models", {}).get("reasoning", heavy_model))
-        generic_model = str(self.config.get("models", {}).get("general", fast_model))
+        # Use the same effective role resolver used by Laya inventory checks.
+        role_resolver = getattr(getattr(self.services, "router", None), "model_for_role", None)
+        configured_models = self.config.get("models", {})
 
-        def can_use_tool_agent(model: str) -> bool:
-            # Tool execution enforces its own permissions and runtime budgets.
+        def role_model(role: str, fallback: str) -> str:
+            if callable(role_resolver):
+                resolved = role_resolver(role)
+                if isinstance(resolved, str) and resolved.strip():
+                    return resolved
+            return str(configured_models.get(role) or fallback)
+
+        fast_model = role_model("fast_code", "qwen2.5-coder:3b")
+        heavy_model = role_model("heavy_code", fast_model)
+        reasoning_model = role_model("reasoning", heavy_model)
+        generic_model = role_model("general", fast_model)
+
+        def can_use_tool_agent() -> bool:
+            # A tool-loop evaluation is not required for an advisory local route.
+            # The tool service enforces command permissions and the model request
+            # still uses ordinary provider, budget, cancellation and context admission.
             return self.tool_agent is not None
 
+        explorer_model = (
+            self._select_worker_model(route, mode, risk_score, self.direct_smart_risk_score,
+                                      fast_model, heavy_model, reasoning_model, generic_model)
+            if plan.get("preparation") or route.get("laya_model_route") in {"fast", "smart", "generic"} else fast_model
+        )
+        # Keep preparation distinct from an answer: the worker must still solve the task.
+        preparation = bool(plan.get("preparation"))
+        explorer_tokens = max(self.max_explorer_tokens, self.max_worker_tokens) if preparation else self.max_explorer_tokens
+        preparation_prompt = (
+            "Prepare the original task before implementation: identify requirements, constraints, assumptions, "
+            "ordered small steps, dependencies, and concrete checks. Distinguish evidence from guesses. "
+            "Do not solve the task yet or invent facts. Put the actionable plan in the summary."
+        )
+        explorer_prompt = (preparation_prompt if preparation else
+            "You are a read-only repository explorer. Terse technical output only: zero conversational filler, pleasantries, or preamble. Identify the minimum relevant symbols/files, likely root cause or change points, and missing evidence. Return a concise flat list of at most 5 items. Never nest bullet points, never repeat section headers or categories, and do not quote large evidence blocks. Never invent unseen repository facts.")
         if bool(plan.get("explorer")):
             checkpoint("explorer")
             explorer = self._stage(
-                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "explorer", "task": task, "context": context_fp, "model": fast_model},
+                {"app_version": __version__, "execution": self.execution_policy_fp, "role": "explorer", "task": task, "context": context_fp, "model": explorer_model, "preparation": preparation},
                 lambda: (
                     self.tool_agent.run(
-                        fast_model, "explorer", task, root,
-                        max_tokens=self.max_explorer_tokens, priority=7, workspace=args.get("workspace"),
+                        explorer_model, "explorer", task, root,
+                        max_tokens=explorer_tokens, priority=7, workspace=args.get("workspace"),
                         preference=mode,
                         seed_context=str(packed.get("context", "")),
                         bootstrap={"deterministic": deterministic, "code_index": graph},
-                        system_suffix="Return compact JSON when possible: hypotheses[{claim,confidence,evidence_ids}], candidate_files, missing_evidence. Identify only the minimum relevant surface.",
+                        system_suffix=(preparation_prompt if preparation else "Return compact JSON when possible: hypotheses[{claim,confidence,evidence_ids}], candidate_files, missing_evidence. Identify only the minimum relevant surface."),
                         **laya_tool_callback_kwargs,
-                    ) if can_use_tool_agent(fast_model) else
+                    ) if can_use_tool_agent() else
                     self.services._generate(
-                        fast_model,
+                        explorer_model,
                         f"TASK:\n{task}\n\nREPO EVIDENCE:\n{packed.get('context','')}",
-                        "You are a read-only repository explorer. Terse technical output only: zero conversational filler, pleasantries, or preamble. Identify the minimum relevant symbols/files, likely root cause or change points, and missing evidence. Return a concise flat list of at most 5 items. Never nest bullet points, never repeat section headers or categories, and do not quote large evidence blocks. Never invent unseen repository facts.",
-                        self.max_explorer_tokens, 0.05, source="pipeline:explorer", priority=7,
+                        explorer_prompt,
+                        explorer_tokens, 0.05, source="pipeline:explorer", priority=7,
                         semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
                         route={"preference": mode},
                     )
@@ -908,14 +858,16 @@ class LocalAgentPipeline:
         if unresolved := unresolved_stage(explorer, "explorer"):
             return unresolved
         checkpoint("explorer", explorer=explorer)
-        if bool(plan.get("explorer")) and not explorer.get("success") and self.tool_agent is not None and not _is_repetition_loop(explorer):
+        if (bool(plan.get("explorer")) and not explorer.get("success") and self.tool_agent is not None
+                and _tool_format_unavailable(explorer) and not _is_repetition_loop(explorer)
+                and not shared_admission_rejection(explorer)):
             # Tool-calling support varies by local model/template. Retry the exact same
             # bounded stage without tools before degrading the whole pipeline.
             explorer = self.services._generate(
-                fast_model,
+                explorer_model,
                 f"TASK:\n{task}\n\nREPO EVIDENCE:\n{packed.get('context','')}",
-                "You are a read-only repository explorer. Terse technical output only: zero conversational filler, pleasantries, or preamble. Identify the minimum relevant symbols/files, likely root cause or change points, and missing evidence. Return a concise flat list of at most 5 items. Never nest bullet points, never repeat section headers or categories, and do not quote large evidence blocks. Never invent unseen repository facts.",
-                self.max_explorer_tokens, 0.05, source="pipeline:explorer-fallback", priority=7,
+                explorer_prompt,
+                explorer_tokens, 0.05, source="pipeline:explorer-fallback", priority=7,
                 semantic_query=task, semantic_context_fingerprint=semantic_context_fp, internal=True,
                 route={"preference": mode},
             )
@@ -924,19 +876,25 @@ class LocalAgentPipeline:
         if unresolved := unresolved_stage(explorer, "explorer"):
             return unresolved
         checkpoint("explorer recovery", explorer=explorer)
+        explorer_failure = None
         if not explorer.get("success"):
-            if _is_repetition_loop(explorer):
-                return _repetition_loop_failure(explorer, stage="explorer", mode=mode)
-            # A failed explorer must not make the entire repo tool unusable; return the
-            # single-model path which has its own runtime recovery/fallbacks.
-            fallback = self.services.delegate_repo(args)
-            fallback["pipeline"] = {"mode": mode, "degraded": True, "failed_stage": "explorer"}
-            return fallback
+            if not plan.get("worker"):
+                if _is_repetition_loop(explorer):
+                    return _repetition_loop_failure(explorer, stage="explorer", mode=mode)
+                return {**explorer, "success": False, "incomplete": True,
+                        "canonical": progress.get("canonical", {}), "repo_context": progress.get("repo_context", {}),
+                        "pipeline": {"mode": mode, "degraded": True, "failed_stage": "explorer"}}
+            # The worker already has the retrieved evidence. A failed scout
+            # must not prevent that independently planned stage from running.
+            explorer_failure = str(explorer.get("error_code") or "explorer_failed")
+            explorer = {"success": False, "model": explorer.get("model"),
+                        "structured": {"summary": "Explorer unavailable; use retrieved evidence.",
+                                       "missing_evidence": []}}
 
         need_worker = bool(plan.get("worker"))
         # A successful fast-tier scout can terminate an adaptive low-risk task. This makes
         # escalation evidence-driven rather than a fixed fast-to-smart chain.
-        if need_worker and bool(plan.get("explorer")) and mode == "adaptive" and risk_score < self.direct_smart_risk_score and route.get("task_type") != "review":
+        if need_worker and not preparation and not explorer_failure and bool(plan.get("explorer")) and mode == "adaptive" and risk_score < self.direct_smart_risk_score and route.get("task_type") != "review":
             structured = explorer.get("structured") if isinstance(explorer.get("structured"), dict) else {}
             try:
                 explorer_confidence = float(structured.get("confidence", 0.0) or 0.0)
@@ -967,7 +925,7 @@ class LocalAgentPipeline:
             )
 
             def compute_worker() -> dict[str, Any]:
-                if can_use_tool_agent(worker_model):
+                if can_use_tool_agent():
                     tool_result = self.tool_agent.run(
                         worker_model, "worker", task, root, max_tokens=self.max_worker_tokens, priority=6,
                         workspace=args.get("workspace"),
@@ -979,12 +937,11 @@ class LocalAgentPipeline:
                     )
                     if tool_result.get("success"):
                         return tool_result
-                    if _uncertain_outcome(tool_result):
+                    if _uncertain_outcome(tool_result) or shared_admission_rejection(tool_result) or _cancelled_outcome(tool_result):
                         return tool_result
-                    if _is_repetition_loop(tool_result):
+                    if _is_repetition_loop(tool_result) or not _tool_format_unavailable(tool_result):
                         return tool_result
-                    # Tool calling is an acceleration/quality path, never a hard dependency.
-                    # Tool calling is optional; models without a usable tool-call response fall back to a plain prompt.
+                    # A rejected tool format can use the plain prompt.
                 return self.services._generate(
                     worker_model,
                     f"TASK:\n{task}\n\nEXPLORER STATE:\n{json_dumps(explorer.get('structured') or {'summary': explorer.get('text','')}, ensure_ascii=False, separators=(',',':'))}\n\nEXACT/RETRIEVED EVIDENCE:\n{packed.get('context','')}",
@@ -1006,9 +963,9 @@ class LocalAgentPipeline:
             if not worker.get("success"):
                 if _is_repetition_loop(worker):
                     return _repetition_loop_failure(worker, stage="worker", mode=mode)
-                fallback = self.services.delegate_repo(args)
-                fallback["pipeline"] = {"mode": mode, "degraded": True, "failed_stage": "worker"}
-                return fallback
+                return {**worker, "success": False, "incomplete": True,
+                        "canonical": progress.get("canonical", {}), "repo_context": progress.get("repo_context", {}),
+                        "pipeline": {"mode": mode, "degraded": True, "failed_stage": "worker"}}
 
             # If heavy and fast intentionally share one model, an optional bounded second pass
             # can improve quality without introducing another model load.
@@ -1021,7 +978,7 @@ class LocalAgentPipeline:
                 self.refine_runs += 1
                 first_state = worker.get("structured") or {"summary": worker.get("text", "")}
                 def compute_refine() -> dict[str, Any]:
-                    if can_use_tool_agent(worker_model):
+                    if can_use_tool_agent():
                         refined = self.tool_agent.run(
                             worker_model, "worker", task, root, max_tokens=max(700, int(self.max_worker_tokens * 0.8)), priority=6,
                             workspace=args.get("workspace"),
@@ -1033,9 +990,9 @@ class LocalAgentPipeline:
                         )
                         if refined.get("success"):
                             return refined
-                        if _uncertain_outcome(refined):
+                        if _uncertain_outcome(refined) or shared_admission_rejection(refined) or _cancelled_outcome(refined):
                             return refined
-                        if _is_repetition_loop(refined):
+                        if _is_repetition_loop(refined) or not _tool_format_unavailable(refined):
                             return refined
                     return self.services._generate(
                         worker_model,
@@ -1077,7 +1034,7 @@ class LocalAgentPipeline:
                 reasoning_model=reasoning_model, generic_model=generic_model,
             )
             def compute_critic() -> dict[str, Any]:
-                if can_use_tool_agent(critic_model):
+                if can_use_tool_agent():
                     tool_result = self.tool_agent.run(
                         critic_model, "critic", task, root, max_tokens=self.max_critic_tokens, priority=6,
                         workspace=args.get("workspace"),
@@ -1089,9 +1046,9 @@ class LocalAgentPipeline:
                     )
                     if tool_result.get("success"):
                         return tool_result
-                    if _uncertain_outcome(tool_result):
+                    if _uncertain_outcome(tool_result) or shared_admission_rejection(tool_result) or _cancelled_outcome(tool_result):
                         return tool_result
-                    if _is_repetition_loop(tool_result):
+                    if _is_repetition_loop(tool_result) or not _tool_format_unavailable(tool_result):
                         return tool_result
                 return self.services._generate(
                     critic_model,
@@ -1111,27 +1068,24 @@ class LocalAgentPipeline:
             if unresolved := unresolved_stage(critic, "critic"):
                 return unresolved
             checkpoint("critic", critic=critic)
+            if not critic.get("success"):
+                return {
+                    **critic,
+                    "success": False,
+                    "incomplete": True,
+                    "verification_incomplete": True,
+                    "canonical": progress.get("canonical", {}),
+                    "repo_context": progress.get("repo_context", {}),
+                    "pipeline": {
+                        "mode": mode,
+                        "degraded": True,
+                        "failed_stage": "critic",
+                        "stages": (["explorer"] if plan.get("explorer") else ["deterministic-explorer"])
+                        + (["worker"] if need_worker else []),
+                    },
+                }
             if _is_repetition_loop(critic):
-                return _repetition_loop_failure(critic, stage="critic", mode=mode)
-            if critic and not critic.get("success"):
-                if mode == "quality":
-                    return {
-                        "success": False,
-                        "error": f"Critic stage failed: {critic.get('error', 'unknown error')}",
-                        "verification_incomplete": True,
-                        "pipeline": {
-                            "mode": mode,
-                            "degraded": True,
-                            "failed_stage": "critic",
-                            "stages": (["explorer"] if plan.get("explorer") else ["deterministic-explorer"])
-                            + (["worker"] if need_worker else []),
-                        },
-                        "canonical": {
-                            "task": task,
-                            "worker": {"used": need_worker, "model": worker.get("model")},
-                            "critic": {"used": True, "error": critic.get("error"), "success": False},
-                        },
-                    }
+                critic = {**critic, "success": False, "error_code": "repetition_loop"}
 
         if cancelled():
             return cancelled_result()
@@ -1149,8 +1103,10 @@ class LocalAgentPipeline:
             critic_text = str(critic_structured.get("summary", "") if critic_structured else critic.get("text", ""))
             if "NO_MATERIAL_ISSUE" not in critic_text.upper() and critic_text:
                 canonical_text += "\n\nLOCAL CRITIC:\n" + critic_text
-        if len(canonical_text) > self.max_final_chars:
-            canonical_text = canonical_text[: self.max_final_chars] + "\n[…canonical detail stored in stage cache/artifacts…]"
+        original_text_chars = len(canonical_text)
+        text_truncated = bool(self.max_final_chars and original_text_chars > self.max_final_chars)
+        if text_truncated:
+            canonical_text = canonical_text[:self.max_final_chars]
 
         result = {
             "success": True,
@@ -1160,6 +1116,7 @@ class LocalAgentPipeline:
             "coverage": {"complete": False, "requested_output": task,
                          "unresolved": ["Validate the proposed conclusion against its connected sources and applicable checks."]},
             "text": canonical_text,
+            **({"output_truncated": True, "original_text_chars": original_text_chars} if text_truncated else {}),
             "tool_evidence": {
                 **({"explorer": _stage_tool_evidence(explorer)} if plan.get("explorer") else {}),
                 **({"worker": _stage_tool_evidence(worker)} if need_worker else {}),
@@ -1186,8 +1143,10 @@ class LocalAgentPipeline:
             "impact": {k: impact.get(k) for k in ("changed_files", "suggested_tests", "risk") if isinstance(impact, dict) and k in impact},
             "pipeline": {
                 "mode": mode,
-                "degraded": bool(critic and not critic_success),
-                "failed_stage": "critic" if (critic and not critic_success) else None,
+                "degraded": bool(explorer_failure or (need_critic and not critic_success)),
+                "failed_stage": "critic" if need_critic and not critic_success else "explorer" if explorer_failure else None,
+                **({"explorer_failure": explorer_failure} if explorer_failure else {}),
+                "verification_incomplete": bool(need_critic and not critic_success),
                 "confidence": plan.get("confidence"),
                 "stages": pipeline_stages,
             },

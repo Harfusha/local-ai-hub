@@ -1,0 +1,845 @@
+{
+  "schema": "relevance_corpus.v1",
+  "source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+  "dataset_role": "calibration",
+  "calibration_purpose": "semantic_no_match",
+  "metadata": {
+    "authorship": "newly_authored_semantic_calibration_data",
+    "purpose": "Source-anchored semantic no-match calibration labels for the declared pool; labels independently reviewed, no score threshold or acceptance rule selected.",
+    "scope": "Candidate no-match labels against the declared 11-file pool at the pinned source revision. No score threshold or acceptance rule is included.",
+    "negative_scope": "20 natural-language labels reviewed against every file in the exact 11-file pool. Ten Czech/English pairs represent ten scenarios, not 20 independent scenarios; no-match claims are pool-specific.",
+    "negative_pairing": "Each Czech and English pair describes the same topic; language variants are not independent scenarios.",
+    "source_pool": [
+      "desktop/src/views/knowledge.rs",
+      "src/local_ai_hub/agent_task_core.py",
+      "src/local_ai_hub/desktop_updates.py",
+      "src/local_ai_hub/http_api_get.py",
+      "src/local_ai_hub/http_api_identity.py",
+      "src/local_ai_hub/process_utils.py",
+      "src/local_ai_hub/repo_knowledge_graph.py",
+      "src/local_ai_hub/repo_knowledge.py",
+      "src/local_ai_hub/repo_plan/host_hooks.py",
+      "src/local_ai_hub/work_executor.py",
+      "tools/config_migrations.py"
+    ],
+    "source_fingerprint": "git_blob_object_id_sha1",
+    "source_sha256_algorithm": "sha256_raw_blob_bytes",
+    "source_blob_object_ids": {
+      "desktop/src/views/knowledge.rs": "fecc13f1f1371f67c30153843c33234c670e72a0",
+      "src/local_ai_hub/agent_task_core.py": "feb010fe304a5f429ca31ed4df5333d0a5abf4b9",
+      "src/local_ai_hub/desktop_updates.py": "96411fb47f7efad3d3d6bb12680c6eefe40f2766",
+      "src/local_ai_hub/http_api_get.py": "fc13498bcf90b09d4ee6980174d3142407723285",
+      "src/local_ai_hub/http_api_identity.py": "a318628cf7812faa75901cd208bc5cb9df309444",
+      "src/local_ai_hub/process_utils.py": "aa83ead1b281ffca5060b407317d5c994bb3db87",
+      "src/local_ai_hub/repo_knowledge_graph.py": "f57635e4fca77144405d09142e583079b081d5ad",
+      "src/local_ai_hub/repo_knowledge.py": "1f62c6e3af3d2874e8d7ef27bcac78b1ed640b8e",
+      "src/local_ai_hub/repo_plan/host_hooks.py": "7b706a4f19f7607e7eae862300c1be30b6e386b5",
+      "src/local_ai_hub/work_executor.py": "056a5558cf65eb0c3b8cdeffe1d8fa1aafb91f4e",
+      "tools/config_migrations.py": "f176aecff4645143e1e581fe9cb864ff1cd397b1"
+    },
+    "source_blob_sha256": {
+      "desktop/src/views/knowledge.rs": "4fec6415faa965fb070a1efd2100f131fea4dd887ac47a7cb2761593b90ec498",
+      "src/local_ai_hub/agent_task_core.py": "19f0ad94ba74bbe3b5662cab574c1e2f3b446361a286dacebbf72588f0e3892d",
+      "src/local_ai_hub/desktop_updates.py": "f97c3f9abc7e406dfbbe09282718b3fe4d69309d9af3a631b984606ae7556956",
+      "src/local_ai_hub/http_api_get.py": "9c2dcd3ba8f046bbdaedddb58528a27380802f8d70a2ab3c701d44f325aee1b5",
+      "src/local_ai_hub/http_api_identity.py": "175fbb02c43307bdfdda0cdc7bf43f5e0cca737d1f055ad8dc4eb4d428d1be5d",
+      "src/local_ai_hub/process_utils.py": "f3723ec77eb8dcfaf8c13328f73f626fc60fcadd279e2f43af629bb6e08d20c7",
+      "src/local_ai_hub/repo_knowledge_graph.py": "24714ea9a3ccea1573d5464a94b47c4a7634b318ec7f845a0fcd6320c72e9bd3",
+      "src/local_ai_hub/repo_knowledge.py": "f7d56fff68d36405ba79730694ce77fa49b4cf457fb69c9015d1a3e2bdef9b32",
+      "src/local_ai_hub/repo_plan/host_hooks.py": "a330ababe6094f1e3a54ea07d1279f0fdf61cd0299da39a9d7d1a9b8c36f5eef",
+      "src/local_ai_hub/work_executor.py": "bbf3469ee69b6295939f5dc8027345fe68308d9a97dc369af5aca905c9418e8a",
+      "tools/config_migrations.py": "d28519e437da62535239b01e8fe15c1fe4b77cf3769d9637f164289572ef9c9b"
+    },
+    "source_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+    "semantic_label_review": {
+      "review_status": "independently_reviewed",
+      "reviewer_id": "goal09_calibration_review",
+      "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5",
+      "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+      "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+      "reviewed_case_count": 20,
+      "scenario_count": 10
+    }
+  },
+  "total_queries": 42,
+  "queries": [
+    {
+      "id": "cal_pos_001_cs",
+      "query": "Jak v desktopovém pohledu vyhledám katalog znalostí?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "desktop/src/views/knowledge.rs"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "knowledge_search"
+      ],
+      "evidence": [
+        {
+          "path": "desktop/src/views/knowledge.rs",
+          "anchor": "fn knowledge_search("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_001_en",
+      "query": "How does the desktop view search the knowledge catalog?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "desktop/src/views/knowledge.rs"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "knowledge_search"
+      ],
+      "evidence": [
+        {
+          "path": "desktop/src/views/knowledge.rs",
+          "anchor": "fn knowledge_search("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_002_cs",
+      "query": "Jak se zapisuje index hledání úkolů agenta?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/agent_task_core.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_write_task_search_index"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/agent_task_core.py",
+          "anchor": "def _write_task_search_index("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_002_en",
+      "query": "How is the agent task search index written?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/agent_task_core.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_write_task_search_index"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/agent_task_core.py",
+          "anchor": "def _write_task_search_index("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_003_cs",
+      "query": "Kdy aktualizace na ploše překoná předchozí kontrolu vydání?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/desktop_updates.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_report_supersedes_check"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/desktop_updates.py",
+          "anchor": "def _report_supersedes_check("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_003_en",
+      "query": "When does a desktop update report supersede the release check?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/desktop_updates.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_report_supersedes_check"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/desktop_updates.py",
+          "anchor": "def _report_supersedes_check("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_004_cs",
+      "query": "Jak GET endpoint obslouží pracovní prostory RAG?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/http_api_get.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_handle_get_rag_workspaces"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/http_api_get.py",
+          "anchor": "def _handle_get_rag_workspaces("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_004_en",
+      "query": "How does the GET endpoint handle RAG workspaces?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/http_api_get.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_handle_get_rag_workspaces"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/http_api_get.py",
+          "anchor": "def _handle_get_rag_workspaces("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_005_cs",
+      "query": "Jak API ověřuje kořen repozitáře v payloadu?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/http_api_identity.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_bind_repository_root_payload"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/http_api_identity.py",
+          "anchor": "def _bind_repository_root_payload("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_005_en",
+      "query": "How does the API bind the repository root from a payload?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/http_api_identity.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_bind_repository_root_payload"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/http_api_identity.py",
+          "anchor": "def _bind_repository_root_payload("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_006_cs",
+      "query": "Jak se atomicky zapisuje soubor s řízeným procesem?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/process_utils.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "atomic_write_file"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/process_utils.py",
+          "anchor": "def atomic_write_file("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_006_en",
+      "query": "How is a file written atomically by the process utilities?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/process_utils.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "atomic_write_file"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/process_utils.py",
+          "anchor": "def atomic_write_file("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_007_cs",
+      "query": "Jak graf znalostí počítá aktuálnost závislostí projektu?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/repo_knowledge_graph.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "project_dependency_freshness"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/repo_knowledge_graph.py",
+          "anchor": "def project_dependency_freshness("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_007_en",
+      "query": "How does the knowledge graph calculate project dependency freshness?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/repo_knowledge_graph.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "project_dependency_freshness"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/repo_knowledge_graph.py",
+          "anchor": "def project_dependency_freshness("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_008_cs",
+      "query": "Jak se dotazuje deklarovaná znalost repozitáře?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/repo_knowledge.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "query_declared_knowledge"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/repo_knowledge.py",
+          "anchor": "def query_declared_knowledge("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_008_en",
+      "query": "How does the repository query declared knowledge?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/repo_knowledge.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "query_declared_knowledge"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/repo_knowledge.py",
+          "anchor": "def query_declared_knowledge("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_009_cs",
+      "query": "Jak se ověřuje požadavek na bezpečné zastavení úkolu?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/repo_plan/host_hooks.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_verified_execution_stop"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/repo_plan/host_hooks.py",
+          "anchor": "def _verified_execution_stop("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_009_en",
+      "query": "How is a verified execution stop handled by host hooks?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/repo_plan/host_hooks.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_verified_execution_stop"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/repo_plan/host_hooks.py",
+          "anchor": "def _verified_execution_stop("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_010_cs",
+      "query": "Jak vykonavatel práce spouští validace kritéria?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/work_executor.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "run_validations"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/work_executor.py",
+          "anchor": "def run_validations("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_010_en",
+      "query": "How does the work executor run criterion validations?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "src/local_ai_hub/work_executor.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "run_validations"
+      ],
+      "evidence": [
+        {
+          "path": "src/local_ai_hub/work_executor.py",
+          "anchor": "def run_validations("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_011_cs",
+      "query": "Jak migrace převádí původ embeddingů v konfiguraci?",
+      "language": "cs",
+      "category": "source_function",
+      "expected_paths": [
+        "tools/config_migrations.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_migrate_embedding_provenance"
+      ],
+      "evidence": [
+        {
+          "path": "tools/config_migrations.py",
+          "anchor": "def _migrate_embedding_provenance("
+        }
+      ]
+    },
+    {
+      "id": "cal_pos_011_en",
+      "query": "How does configuration migration update embedding provenance?",
+      "language": "en",
+      "category": "source_function",
+      "expected_paths": [
+        "tools/config_migrations.py"
+      ],
+      "negative": false,
+      "expected_symbols": [
+        "_migrate_embedding_provenance"
+      ],
+      "evidence": [
+        {
+          "path": "tools/config_migrations.py",
+          "anchor": "def _migrate_embedding_provenance("
+        }
+      ]
+    },
+    {
+      "id": "semantic_neg_cs_01",
+      "query": "Kde nastavím výšku vrstvy pro model STL a vygeneruji G-code pro 3D tiskárnu?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no STL modeling, slicer, printer, or G-code workflow.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_01",
+      "query": "Where can I set layer height for an STL model and generate G-code for a 3D printer?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no STL modeling, slicer, printer, or G-code workflow.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_02",
+      "query": "Jak provedu elektrickou kontrolu schématu plošného spoje a exportuji výrobní data Gerber?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no schematic, PCB electrical-rule check, or Gerber fabrication tooling.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_02",
+      "query": "How can I run electrical rule checks on a PCB schematic and export Gerber fabrication files?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no schematic, PCB electrical-rule check, or Gerber fabrication tooling.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_03",
+      "query": "Kde najdu kalendář svozu odpadu pro svou městskou čtvrť?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no civic calendar or municipal waste-collection data.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_03",
+      "query": "Where can I find the municipal waste collection calendar for my neighborhood?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no civic calendar or municipal waste-collection data.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_04",
+      "query": "Jak vypočítám spotřebu paliva podle ujetých kilometrů auta?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "process_utils.py handles operating-system processes, not vehicles or fuel usage.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_04",
+      "query": "How do I calculate my car's fuel use from distance driven?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "process_utils.py handles operating-system processes, not vehicles or fuel usage.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_05",
+      "query": "Kde uvidím domácí úkoly dítěte z jednotlivých školních předmětů?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Agent task records are project-scoped; pool has no school or homework system.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_05",
+      "query": "Where can I see my child's homework for each school subject?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Agent task records are project-scoped; pool has no school or homework system.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_06",
+      "query": "Jak vytvořím offline playlist z místních hudebních souborů?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no audio or media management for offline music playlists.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_06",
+      "query": "How can I make an offline playlist from local music files?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no audio or media management for offline music playlists.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_07",
+      "query": "Kde naplánuji pěší túru podle turistických tras a předpovědi počasí?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no trail, map, or weather functionality.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_07",
+      "query": "Where can I plan a hike using trail maps and a weather forecast?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no trail, map, or weather functionality.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_08",
+      "query": "Kde zadám noty do klavírního editoru a vyexportuji aranžmá jako soubor MIDI?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no piano-roll editor, composition workflow, or MIDI export.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_08",
+      "query": "Where can I enter notes in a piano roll and export an arrangement as a MIDI file?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no piano-roll editor, composition workflow, or MIDI export.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_09",
+      "query": "Kde rezervuji tenisový kurt v komunitním sportovním centru?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no reservation system or sports-center booking operation.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_09",
+      "query": "Where can I book a tennis court at a community sports center?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no reservation system or sports-center booking operation.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_cs_10",
+      "query": "Jak vystavím měsíční fakturu za pronájem bytu nájemníkovi?",
+      "language": "cs",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no billing or invoice operation; project notes can document a runbook but cannot issue a rent invoice.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    },
+    {
+      "id": "semantic_neg_en_10",
+      "query": "How do I issue a monthly rent invoice to a tenant?",
+      "language": "en",
+      "category": "semantic_no_match",
+      "expected_paths": [],
+      "negative": true,
+      "expected_symbols": [],
+      "evidence": [],
+      "semantic_no_match_review": {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "goal09_calibration_review",
+        "rationale": "Pinned pool has no billing or invoice operation; project notes can document a runbook but cannot issue a rent invoice.",
+        "reviewed_pool_sha256": "47e83d9f9760fff43fe9b147033215b949f4cb93a50b26c067995b429d089ca8",
+        "reviewed_source_revision": "3cc69841311adae4d3040d48415cc2cb3485a6bd",
+        "reviewed_fixture_sha256": "67088951f40aa6184b384743392bde455c39f5c2d35d916761f3a5962ea48bc5"
+      }
+    }
+  ]
+}

@@ -47,7 +47,7 @@ def test_portable_task_schema_keeps_async_id_scope_without_hiding_fields():
     schema = operation_tool_input_schema("local_ai_task", features)
     assert "allOf" not in schema
     assert "request_id" in schema["properties"]
-    assert "Valid only for actions: submit" in schema["properties"]["request_id"]["description"]
+    assert schema["properties"]["request_id"]["type"] == "string"
     validator = Draft202012Validator(schema)
     assert validator.is_valid({"action": "compress", "text": "x"})
     assert "request_id is only valid for action='submit'" in validate_operation_call(

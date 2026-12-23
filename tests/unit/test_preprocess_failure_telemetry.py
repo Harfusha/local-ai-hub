@@ -5,6 +5,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from types import SimpleNamespace
+from types import MethodType
 from unittest.mock import Mock
 import pytest
 
@@ -89,6 +90,7 @@ def test_rag_step_preserves_structured_error_code_from_indexer(tmp_path):
                 "error": "GPU admission is unavailable",
                 "error_code": "gpu_reserved",
                 "retryable": True,
+                "operation_not_started": True,
             }
 
     pre = ProjectPreprocessor.__new__(ProjectPreprocessor)
@@ -151,6 +153,8 @@ def test_cpu_worker_pauses_terminal_preprocessing_failure(monkeypatch):
         _cpu_wakeup=SimpleNamespace(wait=wakeup_wait, clear=Mock()),
     )
 
+    processor._record_project_step_failure = MethodType(ProjectPreprocessor._record_project_step_failure, processor)
+    processor._wait_after_state_write_failure = MethodType(ProjectPreprocessor._wait_after_state_write_failure, processor)
     ProjectPreprocessor._cpu_loop(processor)
 
     processor._set_project.assert_called_once()
@@ -186,6 +190,8 @@ def test_cpu_worker_backs_off_if_error_state_cannot_be_written(monkeypatch):
         _record_failure_telemetry=Mock(),
     )
 
+    processor._record_project_step_failure = MethodType(ProjectPreprocessor._record_project_step_failure, processor)
+    processor._wait_after_state_write_failure = MethodType(ProjectPreprocessor._wait_after_state_write_failure, processor)
     ProjectPreprocessor._cpu_loop(processor)
 
     wait.assert_called_once_with(0.3)

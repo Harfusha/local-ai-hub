@@ -16,7 +16,11 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .process_utils import run_hidden
+
 log = logging.getLogger("local_ai_hub.agent_dispatcher")
+_SUPPORTED_ASSIGNED_AGENTS = frozenset({"codex", "claude", "opencode", "gemini", "antigravity"})
+_MAX_AGENT_OUTPUT_BYTES = 256_000
 
 
 def get_agent_executable(agent_name: str) -> str | None:
@@ -80,13 +84,14 @@ def execute_agent_task(
 
     started = time.monotonic()
     try:
-        proc = subprocess.run(
+        proc = run_hidden(
             cmd,
             cwd=str(root_path),
             capture_output=True,
             text=True,
             timeout=timeout,
             shell=False,
+            max_output_bytes=_MAX_AGENT_OUTPUT_BYTES,
         )
         duration = time.monotonic() - started
         return {
@@ -94,20 +99,27 @@ def execute_agent_task(
             "returncode": proc.returncode,
             "stdout": proc.stdout[:8000] if proc.stdout else "",
             "stderr": proc.stderr[:4000] if proc.stderr else "",
+            "stdout_truncated": bool(getattr(proc, "stdout_truncated", False)),
+            "stderr_truncated": bool(getattr(proc, "stderr_truncated", False)),
+            "discarded_output_bytes": int(getattr(proc, "discarded_output_bytes", 0) or 0),
             "duration_seconds": round(duration, 2),
             "agent": agent_name,
             "executable": exe,
         }
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         return {
             "success": False,
             "error": f"Agent '{agent_name}' timed out after {timeout} seconds",
+            "cleanup_confirmed": getattr(exc, "cleanup_confirmed", None),
+            "output_capture_unconfirmed": getattr(exc, "output_capture_unconfirmed", None),
             "agent": agent_name,
         }
     except Exception as exc:
         return {
             "success": False,
             "error": f"Agent execution error: {exc}",
+            "cleanup_confirmed": getattr(exc, "cleanup_confirmed", None),
+            "output_capture_unconfirmed": getattr(exc, "output_capture_unconfirmed", None),
             "agent": agent_name,
         }
 
@@ -131,7 +143,15 @@ def poll_and_dispatch_once(root: Path | str) -> list[dict[str, Any]]:
         assigned_to = state_data.get("assigned_to") or checkpoint.get("assigned_to")
         if assigned_to and not state_data.get("dispatch_completed"):
             goal = task.get("goal") or checkpoint.get("next_action") or f"Execute task {task_id}"
-            result = execute_agent_task(assigned_to, goal, root_str)
+            normalized_agent = assigned_to.strip().lower() if isinstance(assigned_to, str) else ""
+            if normalized_agent not in _SUPPORTED_ASSIGNED_AGENTS:
+                result = {
+                    "success": False,
+                    "error": "Assigned agent is not a supported cross-agent target",
+                    "agent": assigned_to if isinstance(assigned_to, str) else None,
+                }
+            else:
+                result = execute_agent_task(normalized_agent, goal, root_str)
             dispatched.append({"task_id": task_id, "assigned_to": assigned_to, "result": result})
 
             # Checkpoint the task with the dispatch result
@@ -154,15 +174,23 @@ def poll_and_dispatch_once(root: Path | str) -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Local AI Hub Cross-Agent Task Dispatcher")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Repository root")
-    parser.add_argument("--once", action="store_true", help="Run one dispatch check and exit")
+    parser.add_argument("--once", action="store_true", help="Explicitly poll once and dispatch assigned tasks")
     parser.add_argument("--agent", type=str, help="Manually dispatch to an agent")
     parser.add_argument("--prompt", type=str, help="Prompt for manual dispatch")
     args = parser.parse_args()
+
+    if bool(args.agent) != bool(args.prompt):
+        parser.error("--agent and --prompt must be supplied together")
+    if args.once and (args.agent or args.prompt):
+        parser.error("--once cannot be combined with --agent or --prompt")
 
     if args.agent and args.prompt:
         res = execute_agent_task(args.agent, args.prompt, args.root)
         print(json.dumps(res, indent=2))
         return 0 if res.get("success") else 1
+
+    if not args.once:
+        parser.error("choose --once to poll assigned tasks, or provide both --agent and --prompt")
 
     results = poll_and_dispatch_once(args.root)
     print(f"Dispatched {len(results)} task(s).")

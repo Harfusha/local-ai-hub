@@ -118,10 +118,23 @@ class HubControl:
     def _client(self) -> HubClient:
         return HubClient(config_path=self.config, auto_start=False)
 
+    @staticmethod
+    def _reachable(client: HubClient) -> bool:
+        # Read-only views remain useful when readiness is degraded. The
+        # client never starts the service, and each view still enforces its
+        # normal authorization at the API boundary.
+        if client._online(timeout=2.0) is True:
+            return True
+        if getattr(getattr(client, "_readiness_local", None), "retryable", None) is not True:
+            return False
+        health = client.get("/health", timeout=2.0, requires_heavy_work=False,
+                            startup_preflight_complete=True)
+        return health.get("success") is True and health.get("hub_online") is True
+
     def online(self) -> bool:
         client = self._client()
         try:
-            return client._online(timeout=2.0)
+            return self._reachable(client)
         finally:
             client.close()
 
@@ -190,6 +203,7 @@ class HubControl:
         before: int | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        query: str = "",
         desktop_monitor: bool = False,
     ) -> dict[str, Any]:
         path = VIEWS[view]
@@ -207,9 +221,15 @@ class HubControl:
                     or not 1 <= limit <= RAG_WORKSPACE_MAX_LIMIT
                     or type(offset) is not int
                     or not 0 <= offset <= RAG_WORKSPACE_MAX_OFFSET
+                    or not isinstance(query, str)
+                    or len(query) > 256
+                    or any(ord(char) < 32 for char in query)
                 ):
                     raise ValueError("Invalid Search workspaces page")
-                path += "?" + urlencode({"limit": limit, "offset": offset})
+                params = {"limit": limit, "offset": offset}
+                if query.strip():
+                    params["query"] = query.strip()
+                path += "?" + urlencode(params)
             else:
                 raise ValueError("Paging limit or offset is only supported for Active requests, Search workspaces and Trace index")
         if period not in {"process", "window"}:
@@ -241,7 +261,7 @@ class HubControl:
             path += ("&" if "?" in path else "?") + urlencode({"root": str(root_path)})
         client = self._client()
         try:
-            if not client._online(timeout=2.0):
+            if not self._reachable(client):
                 raise RuntimeError("Hub is not reachable. Use Start Hub if it is stopped.")
             monitor_resources = (
                 desktop_monitor is True and view == "Tray resources"
@@ -290,10 +310,16 @@ class HubControl:
                     endpoints = client.get(_endpoint_stats_path(root), timeout=1.5, requires_heavy_work=False)
                     if (isinstance(endpoints, dict) and endpoints.get("success") is True
                             and endpoints.get("available") is not False and not endpoints.get("outcome_unknown")):
-                        data["overview_endpoint_stats"] = {
+                        summary = {
                             key: endpoints[key] for key in ("window", "total_items", "unused_count", "slow_count", "failing_count")
                             if key in endpoints
                         }
+                        rows = endpoints.get("items")
+                        if isinstance(rows, list) and len(rows) == endpoints.get("total_items"):
+                            counts = [row.get("unknown_calls") if isinstance(row, dict) else None for row in rows]
+                            if all(type(count) is int and count >= 0 for count in counts):
+                                summary["unknown_outcomes"] = sum(counts)
+                        data["overview_endpoint_stats"] = summary
                 except (OSError, RuntimeError, ValueError):
                     pass
             if view == "Activity":
@@ -324,7 +350,7 @@ class HubControl:
             raise ValueError("days must be an integer from 1 through 365")
         client = self._client()
         try:
-            if not client._online(timeout=2.0):
+            if not self._reachable(client):
                 raise RuntimeError("Hub is not reachable.")
             result = client.get(
                 "/api/telemetry/report?" + urlencode({"days": days, "scope": "window"}),
@@ -344,7 +370,7 @@ class HubControl:
         params = {"limit": 50, "before" if before is not None else "after": before if before is not None else after}
         client = self._client()
         try:
-            if not client._online(timeout=2.0):
+            if not self._reachable(client):
                 raise RuntimeError("Hub is not reachable.")
             data = client.get("/api/live?" + urlencode(params), timeout=15.0, requires_heavy_work=False)
             if data.get("success") is False or data.get("outcome_unknown"):
@@ -352,6 +378,49 @@ class HubControl:
             return data
         finally:
             client.close()
+
+
+def _working_tree_files(control: HubControl, root: str) -> dict[str, Any]:
+    """Names and XY states only. Never issue a staging or publication revision."""
+    from local_ai_hub.config import load_config
+    from local_ai_hub.process_utils import clean_git_env, run_hidden
+    from local_ai_hub.repository_scope import authorized_repository_root
+    from local_ai_hub.split_changes import _parse_status
+
+    root = authorized_repository_root(load_config(control.config, probe_hardware=False), root)
+    env = clean_git_env(extra_env={
+        "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_NO_LAZY_FETCH": "1",
+        "GIT_NO_REPLACE_OBJECTS": "1", "LC_ALL": "C",
+    })
+
+    def git(*args: str) -> bytes:
+        result = run_hidden(
+            ["git", "--no-pager", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
+            cwd=str(root), env=env, stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=10.0, max_output_bytes=4 * 1024 * 1024,
+        )
+        if result.returncode or getattr(result, "stdout_truncated", False):
+            raise RuntimeError("Git inventory unavailable or exceeds the preview limit")
+        return result.stdout
+
+    top = Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve(strict=True)
+    if top != Path(root).resolve(strict=True):
+        raise ValueError("Expected the Git worktree root")
+    statuses = _parse_status(git(
+        "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
+        "--ignore-submodules=none",
+    ))
+    files = []
+    size = 0
+    for path, status in statuses.items():
+        size += len(json.dumps(path, ensure_ascii=True)) + 48
+        if size > 1_000_000 or len(files) >= 10000:
+            break
+        files.append({"path": path, "status": status})
+    return {
+        "success": True, "quick_status": True, "total_files": len(statuses),
+        "truncated": len(files) != len(statuses), "clusters": [{"changes": files}],
+    }
 
 
 def explicit_root(value: Any) -> str:
@@ -532,7 +601,8 @@ def checked_post(control: HubControl, route: str, payload: dict[str, Any],
                  timeout: float = 120.0, *, cancel_on_disconnect: bool = False) -> dict[str, Any]:
     client = control._client()
     try:
-        if not client._online(timeout=2.0):
+        recovery_inventory = route == "/api/recovery-journal" and payload.get("action") == "inventory"
+        if not (control._reachable(client) if recovery_inventory else client._online(timeout=2.0)):
             raise RuntimeError("Hub is not reachable. Start Hub first.")
         post_options = {"cancel_on_disconnect": True} if cancel_on_disconnect else {}
         result = client.post(route, payload, timeout=timeout, **post_options)
@@ -911,6 +981,10 @@ def dispatch(control: HubControl, request: dict[str, Any], progress=None) -> Any
     if op == "change_plan":
         root = explicit_root(args.get("root"))
         mode = args.get("mode", "summary")
+        if mode == "quick":
+            if set(args) != {"root", "mode"}:
+                raise ValueError("Quick status requires an unscoped working tree")
+            return _working_tree_files(control, root)
         if mode == "file_diff":
             from pathlib import PureWindowsPath
 

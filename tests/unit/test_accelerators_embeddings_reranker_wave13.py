@@ -80,10 +80,10 @@ def test_embedding_model_init_malformed_config() -> None:
     assert emb2.max_seq_length == 8192
     assert emb2.batch_size == 32
 
-    # Null bytes stripped from model name
+    # Invalid model identifiers are rejected without changing their identity.
     emb3 = EmbeddingModel({"models": {"embedding": "test\0model\0name"}})
     assert "\0" not in emb3.model_name
-    assert emb3.model_name == "testmodelname"
+    assert emb3.model_name == ""
 
 
 def test_reranker_init_and_candidate_specs_malformed_config() -> None:
@@ -94,10 +94,10 @@ def test_reranker_init_and_candidate_specs_malformed_config() -> None:
     assert len(specs) >= 1
     assert specs[0][0] == "torch"
 
-    # Null bytes stripped
+    # Invalid model identifiers are rejected.
     rr2 = Reranker({"models": {"reranker": "bge\0reranker\0test"}})
     assert "\0" not in rr2.model_name
-    assert rr2.model_name == "bgererankertest"
+    assert rr2.model_name == ""
 
 
 def test_openvino_npu_reranker_uses_static_shape_before_compile() -> None:
@@ -137,7 +137,8 @@ def test_openvino_npu_reranker_predict_pads_partial_static_batch() -> None:
     rr._model.predict.return_value = list(range(8))
     pairs = [("query", "document one"), ("query", "document two")]
 
-    assert rr._predict(pairs, priority=1, qualification=qualification) == [0, 1]
+    with patch("local_ai_hub.auxiliary_execution.importlib.metadata.version", return_value="synthetic"):
+        assert rr._predict(pairs, priority=1, qualification=qualification) == [0, 1]
 
     rr._model.predict.assert_called_once_with(
         pairs + [pairs[-1]] * 6,
@@ -330,6 +331,10 @@ def test_onnx_candidate_does_not_retry_remote_when_downloads_allowed(kind, monke
         "local_ai_hub.reranker.load_model", side_effect=lambda _owner, *, uses_cuda, factory: factory()
     ):
         assert model._load_candidate(0) is False
+    if kind == "reranker":
+        # ONNX requires a verified local snapshot before invoking CrossEncoder.
+        assert factory.call_count == 0
+        return
     assert factory.call_count >= 1
     assert all(call.kwargs.get("local_files_only") is True for call in factory.call_args_list)
 
@@ -339,7 +344,8 @@ def test_onnx_trained_model_resolution_does_not_download(kind):
     names = {"embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
              "reranker": "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"}
     model = (EmbeddingModel if kind == "embedding" else Reranker)(
-        {"models": {kind: names[kind], "allow_hf_downloads": True}}
+        {"models": {kind: names[kind], "allow_hf_downloads": True,
+                    f"{kind}_revision": "a" * 40, f"{kind}_sha256": "b" * 64}}
     )
     model._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
     with patch("local_ai_hub.trained_models.download_trained_model", side_effect=OSError("not cached")) as download:
@@ -352,12 +358,14 @@ def test_non_onnx_trained_model_respects_download_setting(kind):
     names = {"embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
              "reranker": "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"}
     model = (EmbeddingModel if kind == "embedding" else Reranker)(
-        {"models": {kind: names[kind], "allow_hf_downloads": True}}
+        {"models": {kind: names[kind], "allow_hf_downloads": True,
+                    f"{kind}_revision": "a" * 40, f"{kind}_sha256": "b" * 64}}
     )
     backend = "sentence-transformers" if kind == "embedding" else "torch"
     model._candidate_specs = MagicMock(return_value=[(backend, "cpu")])
-    with patch("local_ai_hub.trained_models.download_trained_model", side_effect=OSError("not cached")) as download:
+    with patch("local_ai_hub.trained_models.download_trained_model", side_effect=[FileNotFoundError("not cached"), OSError("download failed")]) as download:
         assert model._load_candidate(0) is False
+    assert [call.kwargs["allow_download"] for call in download.call_args_list] == [False, True]
     assert download.call_args.kwargs["allow_download"] is True
 
 
@@ -365,19 +373,28 @@ def test_onnx_reranker_cached_snapshot_stays_local(monkeypatch, tmp_path):
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    snapshot = tmp_path / "hub" / "models--example--reranker" / "snapshots" / "cached"
+    repo = tmp_path / "hub" / "models--example--reranker"
+    snapshot = repo / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents=True)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("a" * 40, encoding="ascii")
     (snapshot / "config.json").write_text("{}", encoding="utf-8")
     (snapshot / "model.safetensors").write_bytes(b"fixture")
-    factory = MagicMock(side_effect=[OSError("load cache by snapshot path"), MagicMock()])
+    export = tmp_path / "export"
+    export.mkdir()
+    (export / "model.onnx").write_bytes(b"synthetic onnx")
+    factory = MagicMock(return_value=MagicMock())
     reranker = Reranker({"models": {"reranker": "example/reranker", "allow_hf_downloads": True}})
     reranker._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
-    with patch.dict("sys.modules", {"sentence_transformers": MagicMock(CrossEncoder=factory)}), patch(
+    with patch.dict("sys.modules", {"sentence_transformers": MagicMock(CrossEncoder=factory),
+                                    "optimum": MagicMock(), "optimum.onnxruntime": MagicMock()}), patch(
+        "local_ai_hub.onnx_export_cache.OnnxExportCache.export", return_value=MagicMock(path=export)
+    ), patch(
         "local_ai_hub.reranker.load_model", side_effect=lambda _owner, *, uses_cuda, factory: factory()
     ):
-        assert reranker._load_candidate(0) is True
-    assert factory.call_count == 2
-    assert Path(factory.call_args.args[0]) == snapshot
+        assert reranker._load_candidate(0) is True, reranker._load_error
+    assert factory.call_count == 1
+    assert Path(factory.call_args.args[0]) == export
     assert all(call.kwargs.get("local_files_only") is True for call in factory.call_args_list)
 
 

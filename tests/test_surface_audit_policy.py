@@ -47,6 +47,7 @@ def test_work_and_control_are_not_mistaken_for_internal_diagnostics(tool, argume
     ("GET", "/api/db/query", {}),
     ("POST", "/api/evaluation", {}),
     ("POST", "/api/diagnostics/export", {}),
+    ("POST", "/api/telemetry/timeline", {}),
     ("POST", "/api/async-jobs", {"action": "submit", "job_action": "benchmark"}),
     ("POST", "/api/agent-state/tasks", {"action": "curate_dataset"}),
     ("POST", "/api/agent-state/context", {"include_diagnostics": True}),
@@ -398,15 +399,17 @@ def test_get_timeline_remains_a_gated_real_reader(monkeypatch, enabled):
     from types import SimpleNamespace
     from local_ai_hub import http_server
     calls = []
-    def timeline(limit, *, before_id=None, event_type=None):
-        calls.append((limit, before_id, event_type))
+    def timeline(limit, *, before_id=None, event_type=None, search=None):
+        calls.append((limit, before_id, event_type, search))
         return {"timeline": [{"id": 1}], "has_more": False}
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={},
         debug_traces=SimpleNamespace(enabled=enabled), services=SimpleNamespace(),
         telemetry=SimpleNamespace(get_timeline_page=timeline)))
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args: None)
     handler = http_server.Handler.__new__(http_server.Handler)
-    handler.path, handler.command, handler.headers = "/api/telemetry/timeline?limit=7&before_id=10", "GET", {}
+    handler.path, handler.command, handler.headers = (
+        "/api/telemetry/timeline?limit=7&before_id=10&search=needle", "GET", {}
+    )
     handler._reject_identity_fields = handler._require_authorized = lambda *args: True
     handler._begin_trace = lambda *args: None
     responses = []
@@ -414,7 +417,7 @@ def test_get_timeline_remains_a_gated_real_reader(monkeypatch, enabled):
     handler.do_GET()
     assert len(responses) == 1
     assert responses[0][0] == (200 if enabled else 409)
-    assert calls == ([("7", "10", None)] if enabled else [])
+    assert calls == ([("7", "10", None, "needle")] if enabled else [])
     if enabled:
         assert responses[0][1]["timeline"] == [{"id": 1}]
 
@@ -437,6 +440,47 @@ def test_aggregate_reports_keep_counts_without_a_raw_detail_bypass():
     normal = project_aggregate_response(source, enabled=False)
     assert normal == {"success": True, "report": {"metrics": {"cache_hits": 3},
         "token_efficiency": {"net_cloud_token_delta_est": -2}}}
+    assert project_aggregate_response(source, enabled=True) == source
+
+
+def test_aggregate_attempt_counts_remain_but_last_attempt_detail_requires_opt_in():
+    from local_ai_hub.agent_diagnostics import project_aggregate_response
+
+    source = {
+        "success": True,
+        "report": {
+            "by_model": [{
+                "model": "safe-model",
+                "calls": 4,
+                "inference_attempts": 2,
+                "cache_or_coalesced_calls": 1,
+                "inference_attempts_status": "observed",
+                "last_attempt_at": 123.0,
+                "last_attempt_status": "failure",
+                "last_attempt_success": False,
+                "last_attempt_error_type": "http_503",
+            }],
+            "timeline": [{
+                "event_type": "stage",
+                "stage": "inference_attempt",
+                "attempt_status": "failure",
+                "attempt_error_type": "http_503",
+            }],
+        },
+    }
+
+    projected = project_aggregate_response(source, enabled=False)
+    assert projected["report"]["by_model"] == [{
+        "model": "safe-model",
+        "calls": 4,
+        "inference_attempts": 2,
+        "cache_or_coalesced_calls": 1,
+        "inference_attempts_status": "observed",
+    }]
+    assert projected["report"]["timeline"] == [{
+        "event_type": "stage",
+        "stage": "inference_attempt",
+    }]
     assert project_aggregate_response(source, enabled=True) == source
 
 

@@ -12,14 +12,27 @@ pub(super) enum Direction {
 
 #[derive(Default)]
 pub(super) struct History {
+    recent: VecDeque<Destination>,
     back: VecDeque<Destination>,
     forward: VecDeque<Destination>,
     pub(super) project_list_filter: Option<String>,
 }
 
 impl History {
+    fn remember(&mut self, from: Destination) {
+        self.recent.retain(|entry| *entry != from);
+        self.recent.push_front(from);
+        // Keep one spare because revisiting a view can make it current again.
+        self.recent.truncate(6);
+    }
+
+    pub(super) fn recent_views(&self, current: Destination) -> impl Iterator<Item = Destination> + '_ {
+        self.recent.iter().copied().filter(move |entry| *entry != current).take(5)
+    }
+
     pub(super) fn record(&mut self, from: Destination, to: Destination) {
         if from != to {
+            self.remember(from);
             Self::push(&mut self.back, from);
             self.forward.clear();
         }
@@ -33,6 +46,7 @@ impl History {
     }
 
     fn traversed(&mut self, direction: Direction, from: Destination) {
+        self.remember(from);
         let (source, destination) = match direction {
             Direction::Back => (&mut self.back, &mut self.forward),
             Direction::Forward => (&mut self.forward, &mut self.back),
@@ -103,6 +117,7 @@ mod tests {
     #[test]
     fn back_and_forward_restore_view_filters_selection_and_unsaved_task() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.repo = "/workspace/project".into();
         visit(&mut app, "Tasks");
         app.entity = "task_exact".into();
@@ -128,6 +143,7 @@ mod tests {
     fn project_row_restore_signal_only_applies_to_back_navigation_into_projects() {
         let ctx = egui::Context::default();
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.inventory_loaded_at = Some(std::time::Instant::now());
         visit(&mut app, "Projects");
         visit(&mut app, "Tasks");
@@ -164,6 +180,7 @@ mod tests {
     fn overview_row_restore_signal_is_one_shot_scoped_and_requires_a_successful_back() {
         let ctx = egui::Context::default();
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Overview");
         app.snapshot = Some(json!({"success":true,"hub_online":true}));
         app.snapshot_view = "Overview".into();
@@ -204,6 +221,7 @@ mod tests {
     fn returning_from_plans_reopens_only_an_open_dirty_task_editor() {
         for editing in [true, false] {
             let mut app = Desktop::new();
+        app.installation_open = false;
             app.repo = "/workspace/beta".into();
             visit(&mut app, "Tasks");
             app.entity = "task_b".into();
@@ -226,6 +244,7 @@ mod tests {
     #[test]
     fn a_new_destination_after_going_back_replaces_forward_history() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Tasks");
         visit(&mut app, "Trace index");
         assert!(app.navigate_history(Direction::Back));
@@ -240,6 +259,7 @@ mod tests {
     #[test]
     fn task_and_run_searches_keep_their_own_server_filters_and_page_cursors() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Tasks");
         app.task_query = "parser".into();
         app.task_status = "active".into();
@@ -268,6 +288,7 @@ mod tests {
     #[test]
     fn request_and_telemetry_history_keep_their_own_pages_when_navigating() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Requests");
         app.telemetry_limit = 50;
         app.telemetry_page_older(800);
@@ -307,6 +328,7 @@ mod tests {
     #[test]
     fn an_evicted_history_cannot_reuse_another_views_cursor() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Requests");
         app.telemetry_page_older(200);
         visit(&mut app, "Telemetry history");
@@ -321,6 +343,7 @@ mod tests {
     #[test]
     fn confirmations_and_scope_changes_cannot_replay_old_navigation() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Tasks");
         let target = app.history.target(Direction::Back);
         app.pending = Some(Pending {
@@ -340,6 +363,7 @@ mod tests {
     #[test]
     fn a_full_dirty_cache_does_not_consume_a_back_entry() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         visit(&mut app, "Tasks");
         app.goal = "x".repeat(MAX_VIEW_CACHE_BYTES + 1);
         let target = app.history.target(Direction::Back);

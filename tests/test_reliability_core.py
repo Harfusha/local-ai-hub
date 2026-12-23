@@ -213,8 +213,11 @@ def test_bundle_roundtrip_current_schema_and_binary_embedding(tmp_path: Path):
             con.commit()
         blob = sqlite3.Binary(b"\x00\x00\x80?\x00\x00\x00@")
         with closing(app.rag._connect()) as con:
+            con.execute("INSERT INTO rag_meta(key,value) VALUES(?,?)", (
+                app.rag._workspace_root_identity_key(workspace), app.rag._project_root_identity(root),
+            ))
             con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)", (workspace,"a.py",1,10,"h"))
-            con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding) VALUES(?,?,?,?,?,?)", (workspace,"a.py",0,"h","hello",blob))
+            con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)", (workspace,"a.py",0,"h","hello",blob,"a" * 64))
             con.commit()
         archive = app.export_bundle(root)
         with zipfile.ZipFile(io.BytesIO(archive)) as zf:
@@ -231,7 +234,8 @@ def test_bundle_roundtrip_current_schema_and_binary_embedding(tmp_path: Path):
         with closing(app.rag._connect()) as con:
             con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,)); con.commit()
         restored = app.import_bundle(archive, root)
-        assert restored["success"] is True and restored["version"] == __version__
+        assert restored["success"] is True, restored
+        assert restored["version"] == __version__
         with closing(app.deterministic._connect()) as con:
             native_root = str(repo.resolve())
             assert con.execute("SELECT COUNT(*) FROM facts WHERE root=?", (native_root,)).fetchone()[0] == 1

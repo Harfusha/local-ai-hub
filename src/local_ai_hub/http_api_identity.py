@@ -307,7 +307,7 @@ class HttpIdentityMixin:
         return True
 
     @staticmethod
-    def _task_matches_request(task: Any, root: str, *, require_current_snapshot: bool = True) -> bool:
+    def _task_matches_request(task: Any, root: str, *, require_current_snapshot: bool = False) -> bool:
         try:
             from .agent_tasks import _task_matches_scope
 
@@ -334,8 +334,11 @@ class HttpIdentityMixin:
         request = payload.get("automation")
         if not isinstance(request, dict):
             self._send(400, {"success": False, "error": "automation must be an object", "terminal": True, "retryable": False}); return
+        from .agent_task_models import TaskStatus
+
         status = getattr(task.status, "value", task.status)
-        if request.get("op") != "close" and status not in {"planned", "running"}:
+        active_statuses = {TaskStatus.PLANNED.value, TaskStatus.ACTIVE.value}
+        if request.get("op") != "close" and status not in active_statuses:
             self._send(409, {"success": False, "error": "task is not active", "terminal": True, "retryable": False}); return
         result = services_module.APP.automation.execute(root=payload["root"], task_id=task_id, request=request)
         self._send(result.get("status_code", 200), result)
@@ -425,7 +428,7 @@ class HttpIdentityMixin:
             "success": False,
             "error": "repository snapshot unavailable; task update was not started",
             "error_code": "task_snapshot_unavailable",
-            "terminal": True,
+            "terminal": False,
             "retryable": True,
             "mutation_applied": False,
             "operation_not_started": True,

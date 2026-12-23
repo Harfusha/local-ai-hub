@@ -109,16 +109,16 @@ Convenience methods below call these Hub routes. `body` lists the wrapper's JSON
 | `submit_async_job` | `POST /api/async-jobs`; body merges the supplied payload with `action=submit` and `job_action`; optional `request_id` is included when supplied. |
 | `async_job_status`, `async_job_result`, `cancel_async_job` | `POST /api/async-jobs`; body contains the corresponding action (`status`, `result`, or `cancel`) and `job_id`. |
 | `wait_async_job` | `POST /api/async-jobs`; body contains `action=wait`, `job_id`, and a bounded `timeout_seconds`. Defaults to a 90-second wait and derives a transport timeout with a 30-second margin, capped by the client's maximum request timeout. |
-| `continue_conversation` | `POST /api/conversations/continue`; body carries `conversation_id` and `task` (the `prompt` argument), plus optional `context`. Its keyword-only `timeout` defaults to 360 seconds. Initial model/system/generation settings remain pinned; the helper does not accept overrides for them. |
+| `continue_conversation` | `POST /api/conversations/continue`; body carries `conversation_id` and `task` (the `prompt` argument), plus optional `context` and `model`. Its keyword-only `timeout` defaults to 360 seconds. An optional model must match the pinned conversation model; system and generation settings remain pinned. |
 | `circular_dependencies` | `POST /api/repo/circular_dependencies`; body: `root`, `language`. |
 | `generate_types` | `POST /api/repo/generate_types`; body: `root`, `path`. Returns stub text and never writes files. |
 | `complexity`, `hotspots` | `POST /api/repo/complexity` (`root`, `path`, `max_results`) and `POST /api/repo/hotspots` (`root`, `days`, `limit`). |
-| `api_spec` | `POST /api/repo/api_spec`; body: `root`, `framework`. |
+| `api_spec` | `POST /api/repo/api_spec`; body: `root`, optional `framework`. Omit it to scan all routes; filters accept `fastapi`, `flask`, `express`, `nextjs` (or `next.js`), `laravel`, `cakephp`, and JSON OpenAPI documents via `openapi`. Unsupported values return `unsupported_framework` instead of silently returning every route. |
 | `dependency_slice` | `POST /api/repo/dependency_slice`; body: `root`, `symbol`, `path`, `depth`. |
 | `migration_drift`, `package_audit` | `POST /api/repo/migration_drift` (`root`, `db_path`) and `POST /api/repo/package_audit` (`root`, `lockfile_path`). |
 | `git_diff`, `git_history_search` | `POST /api/git/diff` (`root`, `path`, `staged`, `max_lines`) and `POST /api/git/history_search` (`root`, `query`, `max_commits`). |
-| `generate_tests_for_diff`, `cross_repo_contract` | `POST /api/repo/generate_tests_for_diff` (`root`, `diff`, `path`) and `POST /api/repo/cross_repo_contract` (`backend_root`, `frontend_root`). |
-| `eval_drift` | `POST /api/task/eval_drift`; body: `suite_name`. |
+| `generate_tests_for_diff`, `cross_repo_contract` | `POST /api/repo/generate_tests_for_diff` (`root`, `diff`, `path`) and `POST /api/repo/cross_repo_contract` (`backend_root`, `frontend_root`). Mixed-language results use test_code_format=fenced_multiple_languages and contain separate fenced blocks |
+| `eval_drift` | `POST /api/task/eval_drift`; body: `suite_name`, optional `model`. |
 | `ingest_diagram` | `POST /api/rag/ingest_diagram`; body: absolute authorized `root`, root-bound `workspace`, confined `image_path`, optional `caption` and `metadata`. |
 | `curate_training_dataset` | `POST /api/agent-state/tasks`; body: `action=curate_dataset`, required absolute `root`, `output_path`, `min_receipts`, `format`, and optional `laya_operation`. |
 | `coord` | Dispatches by registered action to the routes below; `laya_decision` uses `/api/laya/decision`, and negative-knowledge preview uses `/api/repo/knowledge/manage`. Retired `memo_*` actions reject before transport. |
@@ -185,6 +185,7 @@ Each row shows the SDK call for the first operation; follow-up calls appear wher
 | --- | --- |
 | Find callers | `client.post("/api/repo/callers", {"root": root, "symbol": symbol, "limit": 50})` |
 | Build repository context | `client.post("/api/context/pack", {"root": root, "query": task, "task_id": task_id, "phase": "edit"})` |
+| Retry a known unstarted review job | `client.post("/api/async-jobs", {"action": "retry", "job_id": job_id, "root": root})`; only stored `review`/`review_diff` jobs failed as safely retryable queue-full are accepted. |
 | Verify a change | `client.verify_receipt(task_id, criterion, root=root, evidence_type=evidence_type, passed=passed, command_id=command_id, evidence_id=evidence_id, details=details)`; then `client.verify_completion(task_id, root=root)` only when checking task-level completion |
 | Continue a conversation | `client.continue_conversation(conversation_id, prompt)` |
 | Cancel an asynchronous job | `client.post("/api/async-jobs", {"action": "cancel", "job_id": job_id})` |

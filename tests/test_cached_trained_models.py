@@ -37,6 +37,10 @@ def test_supplied_hash_is_verified_even_without_revision(tmp_path, monkeypatch):
 
 def test_pinned_download_keeps_integrity_contract(tmp_path, monkeypatch):
     calls = []
+    for name in ("config.json", "modules.json", "tokenizer.json", "tokenizer_config.json", "1_Pooling/config.json"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
 
     def download(repo, revision, digest, *, allow_download):
         calls.append((repo, revision, digest, allow_download))
@@ -44,7 +48,7 @@ def test_pinned_download_keeps_integrity_contract(tmp_path, monkeypatch):
 
     monkeypatch.setattr(trained_models, "download_trained_model", download)
     assert trained_models.resolve_runtime_trained_model(MODEL, "a" * 40, "b" * 64, allow_download=True) == tmp_path
-    assert calls == [(MODEL, "a" * 40, "b" * 64, True)]
+    assert calls == [(MODEL, "a" * 40, "b" * 64, False)]
 
 def test_embedding_load_resolves_cached_trained_model(tmp_path, monkeypatch):
     from local_ai_hub import embeddings
@@ -62,6 +66,8 @@ def test_embedding_load_resolves_cached_trained_model(tmp_path, monkeypatch):
     model.model_name = MODEL
     model.config = {"models": {}}
     model.trust_remote_code = False
+    model._st_candidates = None
+    model._st_candidate_index = -1
     import threading
     model._execution_local = threading.local()
     monkeypatch.setattr(model, "_candidate_specs", lambda **_: [("sentence-transformers", "cpu")])

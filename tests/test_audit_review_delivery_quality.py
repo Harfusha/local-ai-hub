@@ -17,7 +17,6 @@ PATH = "src/example.py"
 def qualified_review_backend(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
 
@@ -36,7 +35,7 @@ def deliver(text, quality=None):
     return service.review({"code": "pass", "changed_paths": [PATH]})
 
 
-def test_review_uses_full_configured_output_budget_by_default():
+def test_review_defers_default_output_budget_to_delegate():
     service = object.__new__(LocalAIServices)
     captured = {}
 
@@ -47,13 +46,17 @@ def test_review_uses_full_configured_output_budget_by_default():
     service.delegate = delegate
     service.review({"code": "pass", "changed_paths": [PATH]})
 
-    assert captured["max_tokens"] == 8192
+    assert captured["task_type"] == "review"
+    assert "max_tokens" not in captured
 
 
-@pytest.mark.parametrize("text", [CONTRADICTORY, "Review prose without a structured verdict."])
-def test_service_review_rejection_also_rejects_semantic_quality(text):
+@pytest.mark.parametrize("text", [CONTRADICTORY])
+def test_service_review_keeps_unverified_output_as_advisory(text):
     result = deliver(text)
-    assert result["success"] is True  # Transport success is independent.
+    assert result["success"] is True
+    assert result["review_status"] == "requires_verification"
+    assert result["text"] == text
+    assert result["quality_warning"]
     assert result["review_consistency"]["usable"] is False
     assert result["semantic_quality"]["usable"] is False
     assert result["semantic_quality"]["semantic_truth_verified"] is False
@@ -71,7 +74,7 @@ def test_structurally_valid_review_cannot_upgrade_prior_quality_rejection():
 
 @pytest.mark.parametrize("budget", [3200, 1024, 128])
 @pytest.mark.parametrize("profile", ["compact", "minimal"])
-def test_actual_mcp_review_wire_preserves_rejected_quality(monkeypatch, budget, profile):
+def test_actual_mcp_review_wire_preserves_unverified_quality_warning(monkeypatch, budget, profile):
     from local_ai_hub import mcp_server
     from local_ai_hub.operational_mode import OperationalModeSnapshot
     from local_ai_hub.token_accounting import json_tokens
@@ -84,7 +87,7 @@ def test_actual_mcp_review_wire_preserves_rejected_quality(monkeypatch, budget, 
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     response = deliver(CONTRADICTORY)
     # Independent server rejection: the MCP boundary must never recompute it away.
     response["semantic_quality"].update(usable=False, reason="verdict_contradiction")
@@ -99,7 +102,9 @@ def test_actual_mcp_review_wire_preserves_rejected_quality(monkeypatch, budget, 
         "action": "review", "task": "Review src/example.py", "code": "src/example.py:1 pass",
         "changed_paths": [PATH], "response_profile": profile, "max_response_tokens": budget,
     }))
-    assert requests == ["/api/review"], result
+    # Tool accounting is a separate metadata-only request after the review call.
+    assert [path for path in requests if path != "/api/telemetry/tool-accounting"] == ["/api/review"], result
+    assert all(path in {"/api/review", "/api/telemetry/tool-accounting"} for path in requests)
     if isinstance(result, tuple):
         content, structured = result
     else:
@@ -110,7 +115,8 @@ def test_actual_mcp_review_wire_preserves_rejected_quality(monkeypatch, budget, 
     assert json_tokens(wire) <= budget
     parsed = structured if structured is not None else json.loads(content[0].text)
     if parsed.get("success") is False:
-        assert parsed.get("error") == "max_response_tokens too small"
+        assert (parsed.get("error_code") == "semantic_output_unverified"
+                or parsed.get("error") == "max_response_tokens too small")
     else:
         assert parsed["advisory_only"] is True
         assert parsed["semantic_quality"]["usable"] is False
@@ -150,3 +156,27 @@ def test_mcp_review_gate_survives_without_path_hints():
     )
     assert result["semantic_quality"]["usable"] is False
     assert result["semantic_quality"]["reason"] == "verdict_contradiction"
+
+
+@pytest.mark.parametrize("format,expected", [(None, False), ("text", True), ("json", False)])
+def test_mcp_review_requires_structured_output_by_default(monkeypatch, format, expected):
+    from local_ai_hub.operational_mode import OperationalModeSnapshot
+
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda _state_dir: OperationalModeSnapshot("active", 0, None))
+    monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_args, **_kwargs: {"success": True, "text": "No findings."})
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda event: None)
+    monkeypatch.setattr(mcp_server.CONTEXT_LEDGER, "record", lambda **kwargs: None)
+    args = {"action": "review", "code": "pass"}
+    if format is not None:
+        args["format"] = format
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", args))[1]
+    assert result["success"] is expected
+    assert result["review_status"] == "requires_verification"
+    if expected:
+        assert result["text"] == "No findings."
+    else:
+        assert result["error_code"] == "semantic_output_unverified"

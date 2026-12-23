@@ -268,6 +268,7 @@ def test_online_external_server_is_borrowed_without_owner_or_pid_mutation(
     runtime = _runtime(tmp_path)
     runtime.config["headless"]["manage_ollama"] = manage
     monkeypatch.setattr(runtime, "is_online", lambda: True)
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: True)
     monkeypatch.setattr(module, "find_listening_pid", lambda _port: 90123, raising=False)
     monkeypatch.setattr(
         module, "process_executable", lambda _pid: r"C:\Ollama\ollama.exe", raising=False,
@@ -347,6 +348,7 @@ def test_kernel_lock_contention_never_spawns_or_stops(tmp_path, monkeypatch):
 
     runtime = _runtime(tmp_path)
     monkeypatch.setattr(runtime, "is_online", lambda: False)
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: False)
     monkeypatch.setattr(module, "popen_managed", lambda *_a, **_k: pytest.fail("lock held by another owner"))
     monkeypatch.setattr(module, "terminate_tree", lambda *_a, **_k: pytest.fail("lock held by another owner"))
     with managed_process_lock(runtime.managed_lock_path) as acquired:

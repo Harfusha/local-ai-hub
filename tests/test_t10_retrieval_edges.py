@@ -9,6 +9,7 @@ import pytest
 
 from local_ai_hub import __version__, code_index as code_index_module
 from local_ai_hub.code_index import CodeIndex
+from code_index_relation_fixtures import RelationFixtureConnection
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.retrieval import fuse_ranked_paths
@@ -57,7 +58,7 @@ def test_tree_sitter_loader_only_loads_dispatched_languages(monkeypatch) -> None
     monkeypatch.setattr(treesitter_parser, "_LANGUAGES", {})
 
     assert treesitter_parser._init_treesitter() is True
-    assert set(loaded) == {"c_sharp", "typescript", "tsx", "javascript", "python", "go", "rust", "cpp", "java"}
+    assert set(loaded) == {"csharp", "typescript", "tsx", "javascript", "python", "go", "rust", "cpp", "java"}
 
 
 def test_deterministic_callers_intent_combines_direct_symbols_path_hints_and_ast_edges(tmp_path) -> None:
@@ -264,6 +265,7 @@ def test_code_index_call_queries_filter_non_call_edges_and_match_rust_paths(tmp_
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     resolved = str(root.resolve())
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -291,6 +293,7 @@ def test_call_graph_queries_report_truncation_and_unverified_freshness(tmp_path)
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     resolved = str(root.resolve())
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -349,6 +352,7 @@ def test_caller_and_callee_queries_are_ordered_and_sql_bounded(tmp_path, monkeyp
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     resolved = str(root.resolve())
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -377,7 +381,7 @@ def test_caller_and_callee_queries_are_ordered_and_sql_bounded(tmp_path, monkeyp
     assert [item["path"] for item in callers["callers"]] == ["a.py", "m.py"]
     assert [item["path"] for item in callees["callees"]] == ["a.py", "m.py"]
     assert callers["truncated"] is True and callees["truncated"] is True
-    graph_queries = [statement for statement in statements if "FROM edges" in statement]
+    graph_queries = [statement for statement in statements if "FROM compact_graph_edge_" in statement]
     assert len(graph_queries) == 2
     assert all("ORDER BY path, line, src, dst, kind LIMIT 3" in statement for statement in graph_queries)
 
@@ -391,6 +395,7 @@ def test_call_graph_queries_enforce_page_and_window_bounds(tmp_path) -> None:
     resolved = str(root.resolve())
     result_limit = 5001
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -494,6 +499,7 @@ def test_impact_reports_exact_candidate_count_when_bounded_scan_truncates(tmp_pa
     resolved_root = str(root.resolve())
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.execute(
             "INSERT INTO files(root,path,content_hash,language,updated_at) VALUES(?,?,?,?,?)",
             (resolved_root, "target.py", "target-hash", "python", 1.0),
@@ -538,6 +544,7 @@ def test_impact_exact_count_normalizes_mixed_path_separators(tmp_path) -> None:
     resolved_root = str(root.resolve())
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.execute(
             "INSERT INTO files(root,path,content_hash,language,updated_at) VALUES(?,?,?,?,?)",
             (resolved_root, "target.py", "target-hash", "python", 1.0),
@@ -599,6 +606,7 @@ def test_impact_exact_count_normalizes_mixed_path_separators(tmp_path) -> None:
     assert index._impact_candidate_count_l1.hits == exact_count_cache_hits + 1
 
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.execute(
             "INSERT INTO refs(root,path,name,line,kind) VALUES(?,?,?,?,?)",
             (resolved_root, "legacy\\consumer.py", "SharedNeedle", 1, "call"),
@@ -618,11 +626,14 @@ def test_impact_candidate_indexes_cover_symbol_and_path_columns(tmp_path) -> Non
     root.mkdir()
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     with closing(index._connect()) as con:
-        ref_indexes = {str(row[1]) for row in con.execute("PRAGMA index_list(refs)")}
-        edge_indexes = {str(row[1]) for row in con.execute("PRAGMA index_list(edges)")}
+        con = RelationFixtureConnection(con)
+        term_columns = {row[1]: row[5] for row in con.execute("PRAGMA table_info(compact_graph_terms)")}
+        term_indexes = {str(row[1]) for row in con.execute("PRAGMA index_list(compact_graph_terms)")}
+        file_indexes = {str(row[1]) for row in con.execute("PRAGMA index_list(compact_graph_files)")}
 
-    assert "idx_refs_name_path" in ref_indexes
-    assert "idx_edges_dst_path" in edge_indexes
+    assert term_columns["term"] == 1 and term_columns["content_id"] == 2
+    assert "compact_graph_term_content" in term_indexes
+    assert "compact_graph_file_content" in file_indexes
 
 
 def test_impact_marks_candidate_count_inexact_when_changed_symbols_are_truncated(tmp_path) -> None:
@@ -651,6 +662,7 @@ def test_impact_checks_later_changed_file_chunks_before_reporting_symbol_truncat
     root.mkdir()
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.execute(
             "INSERT INTO symbols(root,path,name,kind,line,end_line,container,name_path,signature,access,docstring) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (str(root.resolve()), "changed_000.py", "OnlySymbol", "function", 1, 1, "", "OnlySymbol", "", "public", ""),
@@ -718,6 +730,7 @@ def test_call_queries_treat_like_metacharacters_as_literal_suffixes(tmp_path, wi
     target = f"target{wildcard}tail"
     caller = f"caller{wildcard}tail"
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -779,6 +792,7 @@ def test_call_edge_analyzer_version_rejects_stale_parse_blobs(tmp_path) -> None:
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     old_version = f"{code_index_module._PARSER_ANALYZER_VERSION}:stale-test-version"
     with closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.execute(
             "INSERT INTO parse_blobs(content_hash,analyzer_version,language,payload_json,updated_at) VALUES(?,?,?,?,?)",
             ("same-content", old_version, "rust", '{"edges":[]}', 0.0),

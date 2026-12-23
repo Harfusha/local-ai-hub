@@ -288,14 +288,14 @@ def test_windows_service_probe_handles_missing_hidden_and_failed_enumeration(
     entrypoint = service.ROOT / "tools" / "service_entry.py"
     startup_command = "$null"
     if startup == "owned":
-        startup_command = service._ps_quote(f'"{service.PYWIN}" "{entrypoint}"')
+        startup_command = service._ps_quote(service._windows_service_command_line())
     script = service._windows_service_probe_script(
         "New-SchedulerFixture", "Get-LocalAIHubStartupCommand -registryRoot $script:FixtureRegistry",
     )
     fixture = "\n".join([
         "$script:FixtureActions = New-Object PSObject",
         "$script:FixtureActions | Add-Member NoteProperty Count 1",
-        "$script:FixtureAction = [pscustomobject]@{Type=0; Path=" + service._ps_quote(service.PYWIN) + "; Arguments=" + service._ps_quote(entrypoint) + "}",
+        "$script:FixtureAction = [pscustomobject]@{Type=0; Path=" + service._ps_quote(service.PYWIN) + "; Arguments=" + service._ps_quote(subprocess.list2cmdline(service._windows_service_entry_args())) + "}",
         "$script:FixtureActions | Add-Member ScriptMethod Item { param($index) if ($index -ne 1) { throw 'invalid item' }; return $script:FixtureAction }",
         "$script:FixtureFailure = $null",
         f"$script:FixtureStartupCommand = {startup_command}",

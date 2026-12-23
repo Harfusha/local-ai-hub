@@ -329,8 +329,9 @@ def test_drift_warnings_keep_exact_evidence_ids(repository: Path):
     assert by_code["unknown_reuse_candidate"].evidence_ids == ("diff-evidence",)
     assert set(candidate.evidence_ids).issubset(by_code["new_public_symbol_despite_reuse"].evidence_ids)
     assert by_code["new_public_symbol_despite_reuse"].evidence_ids
+    assert not by_code["new_public_symbol_despite_reuse"].requires_approval
     assert by_code["scope_drift"].evidence_ids == ("diff-evidence",)
-    assert by_code["scope_drift"].requires_approval is True
+    assert by_code["scope_drift"].requires_approval is False
 
 
 def test_scope_drift_uses_verified_execution_inventory(repository: Path):
@@ -793,7 +794,7 @@ class _VerificationStoreFake:
         return receipt
 
 
-def test_claim_decisions_use_existing_memory_and_verification_stores(repository: Path):
+def test_claim_decisions_record_memory_without_fabricating_review(repository: Path, monkeypatch):
     memory = _MemoryStoreFake()
     verification = _VerificationStoreFake()
     guard = AgentConsistencyGuard(RepositoryTools(_cfg(repository.parent)), memory_store=memory, verification_store=verification)
@@ -806,15 +807,35 @@ def test_claim_decisions_use_existing_memory_and_verification_stores(repository:
         "raw": "class UserService",
     }]
 
+    evidence.append({**evidence[0], "evidence_id": "unused"})
+    snapshots = []
+    verified_batches = []
+    original_snapshot = guard.repository_tools.git_snapshot
+    original_verify = guard.repository_tools.verify_evidence
+
+    def verify(root, records):
+        verified_batches.append(records)
+        return original_verify(root, records)
+
+    monkeypatch.setattr(guard.repository_tools, "verify_evidence", verify)
+
+    def snapshot(root):
+        snapshots.append(root)
+        return original_snapshot(root)
+
+    monkeypatch.setattr(guard.repository_tools, "git_snapshot", snapshot)
     result = guard.check_claims(evidence, [{"claim": "UserService exists", "evidence_ids": ["src-1"]}], request=request)
+    assert len(snapshots) == 1
+    assert [[item["evidence_id"] for item in batch] for batch in verified_batches] == [["src-1"]]
+    assert guard.check_claims(evidence, [], request=request) == ()
+    assert len(snapshots) == 1
 
     assert result == ()
     assert len(memory.records) == 1
     assert memory.records[0][0].evidence_ids == ("src-1",)
+    assert memory.records[0][0].value["status"] == "evidence_linked"
     assert memory.records[0][0].provenance["related_task"] == request.task_id
-    assert len(verification.receipts) == 1
-    assert verification.receipts[0].evidence_id == "src-1"
-    assert verification.receipts[0].repository_revision
+    assert verification.receipts == []
 
     unknown = guard.check_claims(evidence, [{"claim": "UnknownService exists"}], request=request)
     assert unknown[0].evidence_ids
@@ -855,7 +876,7 @@ def test_metadata_only_current_claim_evidence_is_not_authoritative(repository: P
     assert first[0].evidence_ids == repeat[0].evidence_ids
 
 
-def test_claims_without_request_accept_deterministic_path_hash_evidence(repository: Path):
+def test_claims_without_request_reject_deterministic_path_hash_evidence(repository: Path):
     guard = _guard(repository)
     evidence = [{
         "evidence_id": "deterministic-no-request",
@@ -863,7 +884,9 @@ def test_claims_without_request_accept_deterministic_path_hash_evidence(reposito
         "file_sha256": hashlib.sha256((repository / "backend" / "users.py").read_bytes()).hexdigest(),
     }]
 
-    assert guard.check_claims(evidence, [{"claim": "UserService exists", "evidence_ids": ["deterministic-no-request"]}]) == ()
+    warnings = guard.check_claims(evidence, [{"claim": "UserService exists", "evidence_ids": ["deterministic-no-request"]}])
+
+    assert warnings and warnings[0].code == "unknown_claim"
 
 
 def test_check_drift_does_not_use_snapshot_after_diff_path_failure(repository: Path, monkeypatch):
@@ -969,12 +992,29 @@ def test_postprocess_drops_unsupported_claims(repository: Path):
     result = guard.postprocess_model_claims(evidence, [
         {"claim": "UserService exists", "evidence_ids": ["det-1"]},
         {"claim": "PaymentGateway exists", "evidence_ids": ["forged-1"]},
-    ])
+    ], request=_request(repository))
 
     assert [claim["claim"] for claim in result["claims"]] == ["UserService exists"]
     assert result["unknowns"] == ("PaymentGateway exists",)
     assert result["warnings"][0].code == "unsupported_model_claim"
     assert result["warnings"][0].kind == "unsupported_claim"
+
+
+def test_postprocess_rejects_caller_asserted_current_evidence_without_request(repository: Path):
+    guard = _guard(repository)
+    result = guard.postprocess_model_claims(
+        [{
+            "evidence_id": "caller-asserted-current",
+            "path": "backend/users.py",
+            "file_sha256": "0" * 64,
+            "status": "current",
+        }],
+        [{"claim": "UserService exists", "evidence_ids": ["caller-asserted-current"]}],
+    )
+
+    assert result["claims"] == ()
+    assert result["unknowns"] == ("UserService exists",)
+    assert result["warnings"][0].code == "unsupported_model_claim"
 
 
 def test_postprocess_requires_a_source_link_for_cross_file_contract_claims(repository: Path):
@@ -1014,7 +1054,7 @@ def test_postprocess_requires_a_source_link_for_cross_file_contract_claims(repos
 
     result = guard.postprocess_model_claims(linked, [{
         "claim": "frontend User omits backend name field", "evidence_ids": ["backend", "frontend"],
-    }])
+    }], request=_request(repository))
 
     assert [item["claim"] for item in result["claims"]] == ["frontend User omits backend name field"]
 
@@ -1366,3 +1406,76 @@ def test_telemetry_savings_labels_use_fixed_allowlist():
     assert clean["input_savings_source"] == ""
     assert clean["output_savings_source"] == ""
     assert clean["savings_breakdown_json"] == '{"response_compaction":3}'
+
+
+def test_evidence_verification_reads_each_file_once_per_batch(repository: Path, monkeypatch):
+    tools = RepositoryTools(_cfg(repository.parent))
+    target = (repository / "backend" / "users.py").resolve()
+    expected = hashlib.sha256(target.read_bytes()).hexdigest()
+    opened = []
+    original_open = Path.open
+
+    def open_path(path, *args, **kwargs):
+        if path == target:
+            opened.append(path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+    result = tools.verify_evidence(str(repository), [
+        {"path": "backend/users.py", "file_sha256": expected},
+        {"path": "backend/users.py", "file_sha256": "wrong"},
+        {"path": "backend/users.py", "file_sha256": expected},
+    ])
+    assert [row["status"] for row in result["checked"]] == ["current", "stale", "current"]
+    assert opened == [target]
+
+
+def test_claim_batch_does_not_retry_missing_revision_or_fail_on_memory_error(repository: Path, monkeypatch):
+    writes = []
+
+    class UnavailableMemory(_MemoryStoreFake):
+        def record(self, *args, **kwargs):
+            writes.append(True)
+            raise OSError("storage unavailable")
+
+    guard = AgentConsistencyGuard(
+        RepositoryTools(_cfg(repository.parent)), memory_store=UnavailableMemory(),
+    )
+    snapshots = []
+
+    def unavailable_snapshot(root):
+        snapshots.append(root)
+        raise OSError("git unavailable")
+
+    monkeypatch.setattr(guard.repository_tools, "git_snapshot", unavailable_snapshot)
+    warnings = guard.check_claims([], ["first claim", "second claim"], request=_request(repository))
+    assert len(warnings) == 2
+    assert len(snapshots) == 1
+    assert len(writes) == 2
+
+
+def test_evidence_verification_keeps_other_files_when_one_is_unreadable(tmp_path: Path, monkeypatch):
+    tools = RepositoryTools(_cfg(tmp_path))
+    good = tmp_path / "good.py"
+    bad = tmp_path / "bad.py"
+    good.write_bytes(b"good")
+    bad.write_bytes(b"bad")
+    expected = hashlib.sha256(b"good").hexdigest()
+    original_open = Path.open
+    attempts = []
+
+    def open_path(path, *args, **kwargs):
+        if path == bad.resolve():
+            attempts.append(path)
+            raise PermissionError("unavailable")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_path)
+    result = tools.verify_evidence(str(tmp_path), [
+        {"path": "bad.py", "file_sha256": "bad"},
+        {"path": "good.py", "file_sha256": expected},
+        {"path": "bad.py", "file_sha256": "bad"},
+        {"path": "invalid" + chr(0), "file_sha256": "bad"},
+    ])
+    assert [row["status"] for row in result["checked"]] == ["unreadable", "current", "unreadable", "invalid-path"]
+    assert attempts == [bad]

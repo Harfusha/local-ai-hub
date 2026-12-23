@@ -1,3 +1,5 @@
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 from contextlib import closing
 from pathlib import Path
 
@@ -81,7 +83,7 @@ def test_call_graph_sql_is_ordered_and_bounded(tmp_path: Path, monkeypatch) -> N
     root.mkdir()
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
     resolved = str(root.resolve())
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [
@@ -109,7 +111,7 @@ def test_call_graph_sql_is_ordered_and_bounded(tmp_path: Path, monkeypatch) -> N
 
     assert [item["path"] for item in callers["callers"]] == ["a.py", "m.py"]
     assert [item["path"] for item in callees["callees"]] == ["a.py", "m.py"]
-    graph_queries = [statement for statement in statements if "FROM edges" in statement]
+    graph_queries = [statement for statement in statements if "FROM compact_graph_edge_" in statement]
     assert len(graph_queries) == 2
     assert all(
         "ORDER BY path, line, src, dst, kind LIMIT 3" in statement

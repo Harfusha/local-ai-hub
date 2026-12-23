@@ -6,9 +6,15 @@ import pytest
 
 from tests.agent_fixture_support import bootstrap_project
 
+from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_tasks import CompletionGateError, GoalContract, TaskStatus, TaskStore
+from local_ai_hub.agent_tasks import (
+    CompletionGateError,
+    GoalContract,
+    TaskStatus,
+    TaskStore,
+)
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.verification_rules import complete_task_with_project_rules
 
@@ -24,6 +30,19 @@ def _waiver_contract() -> GoalContract:
     )
 
 
+def test_routine_completion_without_verified_execution_needs_no_receipts(tmp_path: Path) -> None:
+    store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
+    task = store.create(
+        GoalContract(goal="Routine task", acceptance_criteria=("work recorded",)),
+        ScopeContext(repository_id="example"),
+    )
+
+    completed = store.complete(task.task_id, actor=task.owner)
+
+    assert completed.status is TaskStatus.COMPLETED
+    assert completed.verification_receipts == {}
+
+
 def test_completion_requires_explicit_operator_waiver(tmp_path: Path) -> None:
     bootstrap_project(tmp_path)
     store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
@@ -31,6 +50,11 @@ def test_completion_requires_explicit_operator_waiver(tmp_path: Path) -> None:
         _waiver_contract(),
         ScopeContext(repository_id="example"),
         repo_root=str(tmp_path),
+    )
+    VerificationStore(
+        store.state_store,
+        task_store=store,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
     )
     with pytest.raises(CompletionGateError):
         store.complete(task.task_id)
@@ -71,7 +95,11 @@ def test_completion_rejects_invalid_waiver(tmp_path: Path, waiver: object) -> No
 def test_project_completion_preserves_unverified_result(tmp_path: Path) -> None:
     bootstrap_project(tmp_path)
     store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
-    verification = VerificationStore(store.state_store, task_store=store)
+    verification = VerificationStore(
+        store.state_store,
+        task_store=store,
+        artifact_store=ArtifactStore(tmp_path / "artifacts"),
+    )
     store.set_verification_store(verification)
     task = store.create(
         _waiver_contract(),
@@ -112,7 +140,7 @@ def test_project_completion_rejects_migrated_empty_contract_before_preflight(
     store = SimpleNamespace(
         state_store=SimpleNamespace(events=lambda **_kwargs: [created_event]),
         get=lambda _task_id: task,
-        _validate_memory_audit=lambda _task: None,
+        _validate_memory_audit=lambda _task, **_kwargs: None,
         _completion_content_snapshot=lambda _task: None,
         preflight_completion_response_budget=track_preflight,
         complete=reject_complete,
@@ -141,16 +169,19 @@ def test_mcp_forwards_explicit_waiver(monkeypatch: pytest.MonkeyPatch) -> None:
     assert observed["operator_waiver"] == waiver
 
 
-def test_waiver_does_not_bypass_pending_fenced_work(tmp_path: Path) -> None:
+def test_completion_verifier_rejects_pending_fenced_work_even_with_waiver(tmp_path: Path) -> None:
     bootstrap_project(tmp_path)
     store = TaskStore(AgentStateStore(str(tmp_path / "agent_state.sqlite")))
     task = store.create(
         _waiver_contract(),
         ScopeContext(repository_id="example"), repo_root=str(tmp_path),
     )
+    # Internal verifier fixture only: public checkpoint rejects this server-managed key.
     pending = replace(task, checkpoint=replace(
         task.checkpoint,
         state_data={**task.checkpoint.state_data, "_pending_fenced_work": {"work_id": "w1"}},
     ))
     with pytest.raises(CompletionGateError, match="fenced work"):
-        store._verify_completion(pending, _waive_receipts=True)
+        store._verify_completion(
+            pending, _operator_waiver={"consent": True, "reason": "operator review"}
+        )

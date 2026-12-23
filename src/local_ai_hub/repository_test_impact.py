@@ -31,13 +31,24 @@ class RepositoryTestImpactService:
             raise ValueError("root cannot contain null byte")
         return root_str
 
-    def test_matrix(self, root: str | Path) -> dict[str, Any]:
+    def test_matrix(
+        self,
+        root: str | Path,
+        changed_paths: list[str] | None = None,
+    ) -> dict[str, Any]:
         canonical_root = self._validate_root(root)
+        normalized_paths = None if changed_paths is None else list(dict.fromkeys(changed_paths))
+        params = {} if normalized_paths is None else {"changed_paths": normalized_paths}
+        analyze = (
+            (lambda: self.engine.test_matrix(canonical_root))
+            if normalized_paths is None
+            else (lambda: self.engine.test_matrix(canonical_root, changed_paths=normalized_paths))
+        )
         return self.operation_runner(
             "test-matrix",
             canonical_root,
-            {},
-            lambda: self.engine.test_matrix(canonical_root),
+            params,
+            analyze,
         )
 
     def affected_tests(

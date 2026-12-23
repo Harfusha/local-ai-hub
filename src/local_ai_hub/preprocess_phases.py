@@ -47,7 +47,12 @@ class PreprocessPhaseMixin:
             same = bool(digest and digest == old_hash)
             return rel, digest, same
 
-        hashed_results = list(self._hash_pool().map(_hash_one, pending))
+        # A CPU-only index admission reserves one worker for this micro-step.
+        index_step = getattr(self, "_cpu_index_step", None)
+        if getattr(index_step, "owner", None):
+            hashed_results = list(map(_hash_one, pending))
+        else:
+            hashed_results = list(self._hash_pool().map(_hash_one, pending))
         if hasattr(self, "ingest_cache") and self.ingest_cache is not None:
             for rel, digest, same in hashed_results:
                 if not same:
@@ -156,7 +161,12 @@ class PreprocessPhaseMixin:
                     services_module.logger.warning("Deterministic lexical projection unavailable (%s)", type(exc).__name__)
             return rel, str(item["content_hash"]), str(file_hash), text, text_origin
 
-        batch_results = list(self._cpu_pool.map(_lex_one, pending))
+        # A CPU-index lease admits one thread. Do not fan out this batch to
+        # the shared worker pool while that lease is held.
+        if getattr(getattr(self, "_cpu_index_step", None), "owner", None):
+            batch_results = list(map(_lex_one, pending))
+        else:
+            batch_results = list(self._cpu_pool.map(_lex_one, pending))
         if any(result is None for result in batch_results):
             self._prune_missing_file_refs(root)
         lex_results = [result for result in batch_results if result is not None]

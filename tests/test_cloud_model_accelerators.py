@@ -423,7 +423,8 @@ def test_task_scaffold(tmp_path: Path):
     assert "class UserDTO:" in res["code"]
     assert "```" not in res["code"]
     assert res["language"] == "python"
-    assert res["validated"] is False
+    assert res["validated"] is True
+    assert res["validation"] == {"kind": "syntax", "language": "python", "passed": True}
 
 
 @pytest.mark.parametrize(
@@ -464,6 +465,74 @@ def test_generate_tests_template_jest_scaffold_escapes_symbol(tmp_path: Path):
     assert "process.exit(1)" not in result["test_code"]
     assert symbol not in result["test_code"]
     assert "describe('name____process_exit_1_____'," in result["test_code"]
+
+
+def test_generate_tests_uses_current_cited_project_business_logic(tmp_path: Path):
+    services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
+    services.repo_tools.search_terms = lambda _query: ["invoice", "payment"]
+    services.preprocessor = SimpleNamespace(search_project_business_logic=lambda root, query, limit: {
+        "status": "available", "truncated": False, "matches": [{"path": "billing.py", "business_logic": {
+            "epistemic_class": "llm_draft", "evidence": [{"id": "e1", "source": {
+                "path": "billing.py", "content_digest": "d" * 64, "start_line": 8, "end_line": 9,
+            }}],
+            "rules": [{"title": "Payment gate", "statement": "Invoices require settled payment.",
+                       "evidence_ids": ["e1"]}],
+            "processes": [], "entities": [], "relationships": [],
+        }}],
+    })
+    services._generate = MagicMock(return_value={
+        "success": True,
+        "text": "```python\ndef test_invoice_requires_payment():\n    assert True\n```",
+        "model": "qwen2.5-coder:7b",
+        "tokens": 42,
+    })
+
+    result = services.generate_tests({
+        "root": str(tmp_path), "path": "billing.py", "symbol": "create_invoice",
+        "code": "def create_invoice(payment):\n    return payment.settled\n",
+    })
+
+    prompt = services._generate.call_args.args[1]
+    assert "Invoices require settled payment." in prompt
+    assert "billing.py:8-9" in prompt
+    assert "unverified AI draft" in prompt
+    assert result["business_logic_context"]["included_count"] == 1
+
+
+def test_generate_tests_for_diff_uses_current_cited_project_business_logic(tmp_path: Path):
+    services = make_services({"server": {"state_dir": str(tmp_path / "state")}})
+    services.repo_tools.search_terms = lambda _query: ["invoice", "payment"]
+    searched = []
+
+    def search_business_logic(root, query, limit):
+        searched.append((root, query, limit))
+        return {"status": "available", "truncated": False, "matches": [{"path": "billing.py", "business_logic": {
+            "epistemic_class": "llm_draft", "evidence": [{"id": "e1", "source": {
+                "path": "billing.py", "content_digest": "d" * 64, "start_line": 8, "end_line": 9,
+            }}],
+            "rules": [{"title": "Payment gate", "statement": "Invoices require settled payment.",
+                       "evidence_ids": ["e1"]}],
+            "processes": [], "entities": [], "relationships": [],
+        }}]}
+
+    services.preprocessor = SimpleNamespace(search_project_business_logic=search_business_logic)
+    services._generate = MagicMock(return_value={
+        "success": True,
+        "text": "```python\ndef test_invoice_requires_payment():\n    assert True\n```",
+        "model": "qwen2.5-coder:7b",
+        "tokens": 42,
+    })
+
+    result = services.generate_tests_for_diff(
+        str(tmp_path), diff="+def create_invoice(payment): return payment.settled\n", path="billing.py",
+    )
+
+    prompt = services._generate.call_args.args[1]
+    assert searched == [(str(tmp_path), "invoice payment", 4)]
+    assert "Invoices require settled payment." in prompt
+    assert "billing.py:8-9" in prompt
+    assert "unverified AI draft" in prompt
+    assert result["business_logic_context"]["included_count"] == 1
 
 
 def test_treesitter_go_and_rust():

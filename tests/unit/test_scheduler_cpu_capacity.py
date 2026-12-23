@@ -1,0 +1,202 @@
+from types import SimpleNamespace
+
+import pytest
+
+from local_ai_hub.scheduler import AffinityScheduler
+
+
+def _scheduler(leases=None):
+    return SimpleNamespace(
+        _pending=[], _inflight=0, _inflight_background=0, _switching=False,
+        _last_foreground_activity=0, background_idle_grace=0,
+        _background_cpu_leases=leases or {},
+    )
+
+
+def _resource(usage, cores):
+    return {
+        "available": True, "sample_age_seconds": 0.1,
+        "cpu_usage_percent": usage, "logical_cores": cores,
+        "memory_total_bytes": 16 * 1024**3,
+        "memory_available_bytes": 12 * 1024**3,
+    }
+
+
+@pytest.mark.parametrize("usage,cores,threads,expected", [
+    (85, 32, 4, "accepted"),
+    (90, 8, 1, "rejected"),
+    (100, 64, 1, "rejected"),
+    (50, 8, 4, "accepted"),
+    (50, 8, 5, "rejected"),
+])
+def test_cpu_admission_uses_available_threads(usage, cores, threads, expected):
+    result = AffinityScheduler._background_cpu_admission_locked(
+        _scheduler(), _resource(usage, cores), required_memory_bytes=1024**3,
+        cpu_threads=threads, allow_during_foreground=True,
+    )
+    assert result["state"] == expected
+    if expected == "rejected":
+        assert result["reason"] == "cpu_pressure"
+
+
+def test_cpu_reservations_and_memory_still_limit_admission():
+    leases = {"one": {"owner": "other", "required_memory_bytes": 1024**3, "cpu_threads": 3}}
+    scheduler = _scheduler(leases)
+    result = AffinityScheduler._background_cpu_admission_locked(
+        scheduler, _resource(85, 32), required_memory_bytes=1024**3,
+        cpu_threads=2, allow_during_foreground=True,
+    )
+    assert result["reason"] == "cpu_pressure"
+    result = AffinityScheduler._background_cpu_admission_locked(
+        scheduler, _resource(85, 32), required_memory_bytes=16 * 1024**3,
+        cpu_threads=1, allow_during_foreground=True,
+    )
+    assert result["reason"] == "system_memory_pressure"
+
+
+def test_cpu_memory_admission_uses_model_estimate_without_total_ram_percentage_reserve():
+    resource = _resource(10, 8)
+    resource["memory_available_bytes"] = 16 * 1024**3 // 10
+    result = AffinityScheduler._background_cpu_admission_locked(
+        _scheduler(), resource, required_memory_bytes=1024**3,
+        cpu_threads=1, allow_during_foreground=True,
+    )
+
+    assert result["state"] == "accepted"
+    assert result["memory_headroom_bytes"] == 256 * 1024**2
+
+
+def test_foreground_cpu_memory_admission_includes_windows_commit_headroom(monkeypatch):
+    from local_ai_hub import hardware, scheduler as scheduler_module
+
+    gib = 1024**3
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * gib, 8 * gib))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: gib)
+
+    class NoCgroup:
+        @staticmethod
+        def read_text(**_kwargs):
+            raise OSError("no cgroup file")
+
+    monkeypatch.setattr(scheduler_module, "Path", lambda _path: NoCgroup())
+    result = AffinityScheduler._cpu_route_memory_admission(
+        _scheduler(), "candidate-model", {"required_memory_bytes": 2 * gib},
+    )
+
+    assert result["state"] == "rejected"
+    assert result["reason"] == "system_memory_pressure"
+    assert result["cpu_memory_available_bytes"] == gib
+    assert result["cpu_memory_physical_available_bytes"] == 8 * gib
+    assert result["cpu_memory_commit_available_bytes"] == gib
+
+
+def test_cpu_resource_provider_capacity_is_capped_by_commit(monkeypatch):
+    from local_ai_hub import hardware
+
+    gib = 1024**3
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 2 * gib)
+    runtime = SimpleNamespace(cpu_resource_status=lambda: {
+        "available": True, "memory_total_bytes": 16 * gib,
+        "memory_available_bytes": 8 * gib,
+    })
+
+    result = AffinityScheduler._cpu_resource_status(SimpleNamespace(runtime=runtime))
+
+    assert result["memory_available_bytes"] == 2 * gib
+    assert result["memory_physical_available_bytes"] == 8 * gib
+    assert result["memory_commit_available_bytes"] == 2 * gib
+
+
+def test_uma_gpu_capacity_uses_one_shared_physical_commit_pool():
+    import time
+    from local_ai_hub.scheduler import _gpu_capacity_bytes
+
+    gib = 1024**3
+    now = time.time()
+    capacity = _gpu_capacity_bytes({
+        "available": True,
+        "integrated": True,
+        "vram_total_mb": 10 * 1024,
+        "vram_available_mb": 8 * 1024,
+        "host_ram_available_bytes": 8 * gib,
+        "host_ram_sample_timestamp": now,
+        "host_commit_available_bytes": 6 * gib,
+        "host_commit_sample_timestamp": now,
+        "host_commit_sample_state": "available",
+    })
+
+    assert capacity == (10 * gib, 6 * gib)
+    # The 10 GiB adapter budget and 8 GiB host availability are not added.
+    # A 5 GiB host working set plus 5 GiB iGPU set therefore cannot fit.
+    assert capacity[1] < 10 * gib
+
+
+def test_uma_gpu_capacity_becomes_unknown_when_present_host_sample_is_stale():
+    import time
+    from local_ai_hub.scheduler import _gpu_capacity_bytes
+
+    capacity = _gpu_capacity_bytes({
+        "available": True,
+        "shared_memory": True,
+        "vram_total_mb": 10 * 1024,
+        "vram_available_mb": 8 * 1024,
+        "host_ram_available_bytes": 8 * 1024**3,
+        "host_ram_sample_timestamp": time.time() - 60,
+    })
+
+    assert capacity is None
+
+
+def test_uma_gpu_capacity_requires_a_host_ram_sample():
+    from local_ai_hub.scheduler import _gpu_capacity_bytes
+
+    capacity = _gpu_capacity_bytes({
+        "available": True,
+        "integrated": True,
+        "vram_total_mb": 10 * 1024,
+        "vram_available_mb": 8 * 1024,
+    })
+
+    assert capacity is None
+
+
+def test_uma_gpu_capacity_requires_windows_commit_sample():
+    import os
+    import time
+    from local_ai_hub import scheduler as scheduler_module
+
+    if os.name != "nt":
+        pytest.skip("Windows commit telemetry is platform-specific")
+    capacity = scheduler_module._gpu_capacity_bytes({
+        "available": True,
+        "integrated": True,
+        "vram_total_mb": 10 * 1024,
+        "vram_available_mb": 8 * 1024,
+        "host_ram_available_bytes": 8 * 1024**3,
+        "host_ram_sample_timestamp": time.time(),
+        "host_commit_sample_state": "available",
+    })
+
+    assert capacity is None
+
+
+def test_uma_gpu_capacity_rejects_null_windows_commit_value():
+    import os
+    import time
+    from local_ai_hub import scheduler as scheduler_module
+
+    if os.name != "nt":
+        pytest.skip("Windows commit telemetry is platform-specific")
+    capacity = scheduler_module._gpu_capacity_bytes({
+        "available": True,
+        "integrated": True,
+        "vram_total_mb": 10 * 1024,
+        "vram_available_mb": 8 * 1024,
+        "host_ram_available_bytes": 8 * 1024**3,
+        "host_ram_sample_timestamp": time.time(),
+        "host_commit_available_bytes": None,
+        "host_commit_sample_timestamp": time.time(),
+        "host_commit_sample_state": "available",
+    })
+
+    assert capacity is None

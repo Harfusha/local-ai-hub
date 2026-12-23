@@ -29,7 +29,7 @@ def test_antigravity_runner_has_platform_correct_newline_bytes(tmp_path, monkeyp
         assert script.startswith(b"#!/bin/sh\n")
         assert b"\r" not in script
         assert b"printf '{}\\n'" in script
-        assert b'printf \'{"decision":"allow"}\\n\'' in script
+        assert b'"decision"' not in script
 
 
 @pytest.mark.parametrize("user_addition", [False, True])

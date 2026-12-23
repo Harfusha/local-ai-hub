@@ -110,10 +110,12 @@ def test_preprocess_cards_retries_legacy_unqualified_row_without_quality_gate(tm
             (digest, "qwen2.5-coder-prep-v4:3b", prep._file_card_pipeline_version(),
              time.time() + 3600, "no_qualified_route_within_envelope"),
         )
+    prep._init_db()
     prep._step_file_card({"root": resolved_root, "phase": "files"})
+    prep._step_file_card({"root": resolved_root, "phase": "file_card_enrichment"})
 
-    # A previous qualification-only result was not an inference attempt. The
-    # configured local runtime should retry it without rebuilding model scores.
+    # One-time migration makes previous qualification-only results eligible
+    # under current runtime checks, without rebuilding model scores.
     draft_calls = [t for t in generated_tasks if t["source"] == "preprocess:draft-card"]
     assert len(draft_calls) == 1, (events, generated_tasks, final_tasks)
     assert len(final_tasks) == 1
@@ -158,7 +160,7 @@ def test_hardware_profiles_enable_cascade_by_default() -> None:
         ov = profile_overrides(profile_name)
         prep = ov.get("preprocessing", {})
         assert prep.get("cascade_enabled") is True, f"cascade_enabled not True in {profile_name}"
-        assert prep.get("draft_model") == "qwen2.5-coder-prep-v3:0.5b", f"draft_model mismatch in {profile_name}"
+        assert prep.get("draft_model") == "", f"draft model must remain opt-in in {profile_name}"
         assert ov.get("models", {}).get("draft_code") == "qwen2.5-coder:0.5b", f"draft_code mismatch in {profile_name}"
         if profile_name in ("cpu", "integrated"):
             assert prep.get("model") == "qwen2.5-coder-prep-v3:1.5b", f"model should be 1.5b in {profile_name}"

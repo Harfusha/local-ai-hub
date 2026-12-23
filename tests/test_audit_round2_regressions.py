@@ -346,7 +346,7 @@ def test_t2_10_scheduler_enqueue_passes_model_admission():
     from local_ai_hub.scheduler import AffinityScheduler
     sched = AffinityScheduler(runtime=None, config={"scheduler": {"max_parallel": 1, "max_queue": 10}})
     admitted_models = []
-    def mock_adm(*, background=False, model=""):
+    def mock_adm(*, background=False, model="", **_kwargs):
         admitted_models.append(model)
         return {"state": "accepted", "delay_seconds": 0.0}
     sched._admission = mock_adm

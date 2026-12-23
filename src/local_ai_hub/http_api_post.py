@@ -4,6 +4,8 @@ from typing import Any, Mapping
 
 from .http_server_proxy import services_module
 from .telemetry_cache import http_cache_observation
+from .delivery import HTTP_DELIVERY_ACTIONS, default_http_delivery, measured_duration_ms, measured_samples
+from .telemetry_delivery import async_admission_outcome, http_delivery_stage
 from .http_route_registry import (
     is_desktop_monitor_get,
     POST_ROUTE_SERVICE_METHODS,
@@ -11,6 +13,15 @@ from .http_route_registry import (
 
 
 class HttpPostHelpersMixin:
+    def _handle_post_ollama_show(self, payload: Any) -> None:
+        if not isinstance(payload, dict) or not isinstance(payload.get("model"), str) or not payload["model"].strip():
+            self._send(400, {
+                "success": False, "error": "model is required", "terminal": True, "retryable": False,
+            }); return
+        from .http_ollama_compat import show_response
+        status, response = show_response(services_module.APP.runtime, payload["model"].strip())
+        self._send(status, response); return
+
     def _handle_post_recovery_journal(self, payload: Any) -> None:
         if not isinstance(payload, dict) or payload.get("action") != "inventory":
             self._send(400, {"success": False, "error": "unsupported recovery journal action", "terminal": True, "retryable": False}); return
@@ -176,9 +187,10 @@ class HttpPostHelpersMixin:
         self._send(200, result); return
 
     def _handle_post_work_orders(self, payload: Any) -> None:
-        if not getattr(services_module.APP, "work_orchestrator", None) or not services_module.APP.work_orchestrator.enabled:
-            self._send(403, {"success": False, "unsupported": True, "error": "work orchestrator is disabled", "terminal": True}); return
         action = str(payload.get("action", "submit")).strip().lower()
+        work = getattr(services_module.APP, "work_orchestrator", None)
+        if work is None or (not work.enabled and action in {"submit", "continue"}):
+            self._send(403, {"success": False, "unsupported": True, "error": "work orchestrator is disabled", "terminal": True}); return
         work_id = str(payload.get("work_id", "")).strip()
 
         def send_work_result(result: Any) -> None:
@@ -300,10 +312,8 @@ class HttpPostHelpersMixin:
         if action == "cancel":
             send_async_job_response(services_module.APP.async_jobs.cancel(job_id)); return
         if action == "retry":
-            if set(payload) != {"action", "job_id", "root", "confirmed"}:
-                self._send(400, {"success": False, "error": "safe retry accepts only job_id, root, and confirmation", "terminal": True, "retryable": False}); return
-            if payload.get("confirmed") is not True:
-                self._send(400, {"success": False, "error": "explicit retry confirmation required", "terminal": True, "retryable": False}); return
+            if set(payload) != {"action", "job_id", "root"}:
+                self._send(400, {"success": False, "error": "safe retry accepts only job_id and root", "terminal": True, "retryable": False}); return
             root = payload.get("root")
             if not isinstance(root, str):
                 self._send(400, {"success": False, "error": "retry root must be a string", "terminal": True, "retryable": False}); return
@@ -318,8 +328,12 @@ class HttpPostHelpersMixin:
     def _handle_post_telemetry_timeline(self, payload: Any) -> None:
         limit = payload.get("limit", 100) if isinstance(payload, dict) else 100
         before_id = payload.get("before_id") if isinstance(payload, dict) else None
+        event_type = payload.get("event_type") if isinstance(payload, dict) else None
+        search = payload.get("search") if isinstance(payload, dict) else None
         try:
-            page = services_module.APP.telemetry.get_timeline_page(limit, before_id=before_id)
+            page = services_module.APP.telemetry.get_timeline_page(
+                limit, before_id=before_id, event_type=event_type, search=search,
+            )
         except (TypeError, ValueError):
             raise
         except Exception as exc:
@@ -351,22 +365,23 @@ class HttpPostHelpersMixin:
             return None
         if services_module.APP is None:
             return None
-        action_by_path = {
-            "/api/delegate": "delegate", "/api/reason": "reason", "/api/review": "review",
-            "/api/review/diff": "review_diff",
-            "/api/second-opinion": "second_opinion", "/api/compress": "compress",
-            "/api/route": "route", "/api/delegate/batch": "batch",
-            "/api/rag/index": "rag_index",
-        }
+        action_by_path = HTTP_DELIVERY_ACTIONS
         job_action = action_by_path.get(path)
         if not job_action:
             return None
+        docset_name = None
+        if path == "/api/rag/docset/index":
+            name = payload.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return 400, {"success": False, "error": "docset name is required",
+                             "terminal": True, "retryable": False}
+            docset_name = name.strip().lower().replace(" ", "_")
         if bool(payload.get("conversation", False)):
             if str(payload.get("delivery", "sync")).strip().lower() != "sync":
                 return 400, {"success": False, "error": "conversations require delivery=sync", "terminal": True, "retryable": False}
             return None
         try:
-            default_delivery = "auto" if job_action in {"review", "review_diff", "rag_index"} else "sync"
+            default_delivery = default_http_delivery(path, payload)
             delivery = str(payload.get("delivery", default_delivery))
             default_budget_ms = (
                 20_000 if job_action in {"review", "review_diff"}
@@ -375,47 +390,36 @@ class HttpPostHelpersMixin:
             budget_ms = float(payload.get("latency_budget_ms", default_budget_ms) or 0)
             # History only informs an automatic choice with a latency budget.
             # Explicit delivery must not wait for the telemetry writer.
-            estimate = (
-                services_module.APP.telemetry.http_latency_estimate(path)
-                if delivery.strip().lower() == "auto" and budget_ms > 0 else {}
+            automatic = delivery.strip().lower() == "auto" and budget_ms > 0
+            estimate = {}
+            if automatic:
+                try:
+                    history = services_module.APP.telemetry.http_latency_estimate(path)
+                    if isinstance(history, Mapping):
+                        estimate = history
+                except Exception:
+                    # Missing optional history uses the endpoint's cold-start policy.
+                    pass
+            samples = measured_samples(estimate.get("samples")) or 0
+            queue_age_ms = measured_duration_ms(payload.get("queue_age_ms", estimate.get("queue_age_ms")))
+            if payload.get("queue_age_ms") is not None and queue_age_ms is None:
+                raise ValueError("queue_age_ms must be a finite nonnegative number")
+            default_queue_limit = (
+                getattr(services_module.APP, "config", {}).get("review", {}).get("max_queue_age_ms", 30_000)
+                if job_action in {"review", "review_diff"} else 0
             )
-            samples = int(estimate.get("samples", 0) or 0)
-            queue_age_ms = float(payload.get("queue_age_ms", estimate.get("queue_age_ms", 0)) or 0)
-            max_queue_age_ms = float(
-                payload.get(
-                    "max_queue_age_ms",
-                    getattr(services_module.APP, "config", {}).get("review", {}).get("max_queue_age_ms", 30_000),
-                ) or 0
+            max_queue_age_ms = float(payload.get("max_queue_age_ms", default_queue_limit) or 0)
+            decision = services_module.decide_delivery(
+                delivery, latency_budget_ms=budget_ms,
+                observed_p95_ms=estimate.get("p95_duration_ms"), samples=estimate.get("samples"),
+                observed_p99_ms=estimate.get("p99_duration_ms"),
+                queue_age_ms=queue_age_ms, max_queue_age_ms=max_queue_age_ms,
             )
-            if (
-                job_action == "review_diff"
-                and delivery.strip().lower() == "auto"
-                and max_queue_age_ms > 0
-                and queue_age_ms > max_queue_age_ms
-            ):
-                decision = services_module.decide_delivery(
-                    delivery,
-                    latency_budget_ms=budget_ms,
-                    observed_p95_ms=estimate.get("p95_duration_ms", 0),
-                    observed_p99_ms=estimate.get("p99_duration_ms", 0),
-                    samples=samples,
-                    queue_age_ms=queue_age_ms,
-                    max_queue_age_ms=max_queue_age_ms,
-                )
-            elif job_action == "rag_index" and delivery.strip().lower() == "auto" and budget_ms > 0 and samples < 10:
-                decision = {"mode": "async", "reason": "cold_start_rag_index"}
-            elif job_action in {"review", "review_diff"} and delivery.strip().lower() == "auto" and budget_ms > 0 and samples < 5:
-                # Cold-start long work has no trustworthy p95 yet. Keep RAG
-                # indexing and code review off the synchronous request.
-                decision = {"mode": "async", "reason": "cold_start_review" if job_action == "review" else "cold_start_review_diff"}
-            else:
-                decision = services_module.decide_delivery(
-                    delivery, latency_budget_ms=budget_ms,
-                    observed_p95_ms=estimate.get("p95_duration_ms", 0), samples=estimate.get("samples", 0),
-                    observed_p99_ms=estimate.get("p99_duration_ms", 0),
-                    queue_age_ms=queue_age_ms,
-                    max_queue_age_ms=max_queue_age_ms,
-                )
+            if automatic and decision["mode"] != "bypass":
+                if job_action == "rag_index" and samples < 10:
+                    decision = {"mode": "async", "reason": "cold_start_rag_index"}
+                elif job_action in {"review", "review_diff"} and samples < 5:
+                    decision = {"mode": "async", "reason": f"cold_start_{job_action}"}
         except (TypeError, ValueError) as exc:
             return 400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}
         if decision["mode"] == "bypass":
@@ -423,7 +427,7 @@ class HttpPostHelpersMixin:
                 "success": False,
                 "terminal": True,
                 "retryable": False,
-                "error": "review queue age exceeded delivery budget",
+                "error": "queue age exceeded delivery budget",
                 "delivery": decision,
                 "next_action": "retry_with_bounded_sync_or_inspect_existing_job",
             }
@@ -431,6 +435,9 @@ class HttpPostHelpersMixin:
             return None
         job_payload = dict(payload)
         job_payload.pop("delivery", None); job_payload.pop("latency_budget_ms", None)
+        if docset_name is not None:
+            job_payload.pop("name", None)
+            job_payload["workspace"] = f"docset:{docset_name}"
         if job_action == "reason":
             job_payload["task"] = str(job_payload.get("problem", job_payload.get("task", "")))
         elif job_action == "review":
@@ -455,9 +462,17 @@ class HttpPostHelpersMixin:
         trace_store = getattr(services_module.APP, "debug_traces", None)
         api_trace_id = str(getattr(self, "_debug_trace_id", "") or "")
         if trace_store is not None and api_trace_id and isinstance(result, dict):
-            if result.get("job_id"):
-                trace_store.link(api_trace_id, async_job_id=str(result["job_id"]))
-            trace_store.event(api_trace_id, "async_job_submitted", {"job_id": result.get("job_id", ""), "trace_id": result.get("trace_id", ""), "delivery": decision})
+            outcome = async_admission_outcome(result)
+            event = "async_job_submitted" if outcome == "accepted" else "async_job_" + outcome
+            detail = {"delivery": decision, "state": result.get("state", "")}
+            try:
+                if outcome != "rejected" and result.get("job_id"):
+                    detail.update(job_id=result["job_id"], trace_id=result.get("trace_id", ""))
+                    trace_store.link(api_trace_id, async_job_id=str(result["job_id"]))
+                trace_store.event(api_trace_id, event, detail)
+            except Exception:
+                # Admission is already committed. A diagnostic write cannot undo it.
+                pass
         return status_code, result
 
     def _send_database_locked(self) -> None:
@@ -485,17 +500,21 @@ class HttpPostHelpersMixin:
             and 200 <= status < 300
             and isinstance(data, dict)
             and data.get("success") is False
+            and response_path not in {"/api/status", "/api/live/status"}
+            and not (response_path == "/api/work-orders" and isinstance(data.get("work_id"), str)
+                     and data.get("status") in {"failed", "cancelled", "needs_agent", "partial", "finalizing"})
             and not (response_path == "/api/search" and services_module.search_execution_stopped(data))
+            and not (response_path == "/api/delegate/batch" and data.get("partial") is True
+                     and isinstance(data.get("results"), list))
+            and not (response_path == "/api/benchmark" and data.get("partial") is True
+                     and data.get("error_code") == "benchmark_partial_failure")
         ):
             status, data = services_module._api_result_http_response(data)
         execution_started = getattr(self, "_handler_execution_started", None)
         if getattr(self, "_admin_action", ""):
-            audit_accepted = self._audit_admin_result(status)
-            mutation = str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD", "OPTIONS"}
-            if mutation and not audit_accepted and 200 <= status < 400 and isinstance(data, dict):
-                status = 503
-                data = {**data, "success": False, "error": "admin result audit unavailable; operation may have completed",
-                        "outcome_unknown": True, "terminal": True, "retryable": False}
+            # Record the operation outcome when possible; telemetry failure must not
+            # rewrite a known handler result or make an ordinary mutation unusable.
+            self._audit_admin_result(status)
         if status >= 400:
             data = services_module.normalize_transport_error(status, data)
         if (
@@ -526,6 +545,19 @@ class HttpPostHelpersMixin:
                 success = services_module._journal_outcome_success(status, data)
                 detail = "" if success else str(data.get("error", "request failed")) if isinstance(data, dict) else "request failed"
                 services_module.APP.recovery.finish(request_id, success, detail, status_code=status, response=data)
+                self._journal_finished = True
+            except ValueError:
+                # A durable outcome already exists or this handler never owned
+                # the request. Do not send a contradictory success response.
+                status = 409
+                raw_body = None
+                headers = None
+                content_type = "application/json; charset=utf-8"
+                data = {
+                    "success": False, "error": "request completion conflicts with the recorded outcome",
+                    "request_id": request_id, "status_code": 409, "outcome_unknown": True,
+                    "terminal": True, "retryable": False,
+                }
                 self._journal_finished = True
             except Exception:
                 pass
@@ -631,93 +663,100 @@ class HttpPostHelpersMixin:
         )
         if not defer_binary_export_trace:
             self._finish_debug_trace(status, data)
-        if services_module.APP is not None and not getattr(self, "_telemetry_finished", False):
-            try:
-                path = str(getattr(self, "_request_path", services_module.urlparse(self.path).path))
-                is_desktop_monitor_read = is_desktop_monitor_get(
-                    getattr(self, "command", "GET"), path, request_headers,
-                )
-                excluded = set(services_module.APP.config.get("observability", {}).get("exclude_http_paths", []))
-                if (not is_desktop_monitor_read and path not in services_module.MONITOR_PATHS
-                        and not path.startswith("/api/debug-traces/") and path not in excluded):
-                    elapsed_ms = max(0.0, (services_module.time.perf_counter() - float(getattr(self, "_request_started", services_module.time.perf_counter()))) * 1000)
-                    telemetry_data = dict(data) if isinstance(data, dict) else data
-                    reliability_success, outcome_error_type, record_operational_error = services_module._telemetry_http_outcome(status, telemetry_data, path)
-                    err = str(data.get("error", "")) if isinstance(data, dict) else ""
-                    explicit_terminal = (
-                        data.get("terminal")
-                        if isinstance(data, dict) and type(data.get("terminal")) is bool
-                        else None
+        def record_response_telemetry(data: Any) -> None:
+            if services_module.APP is not None and not getattr(self, "_telemetry_finished", False):
+                try:
+                    path = str(getattr(self, "_request_path", services_module.urlparse(self.path).path))
+                    is_desktop_monitor_read = is_desktop_monitor_get(
+                        getattr(self, "command", "GET"), path, request_headers,
                     )
-                    explicit_retryable = (
-                        data.get("retryable")
-                        if isinstance(data, dict) and type(data.get("retryable")) is bool
-                        else None
-                    )
-                    evidence = data.get("evidence", []) if isinstance(data, dict) else []
-                    canonical = data.get("canonical", {}) if isinstance(data, dict) and isinstance(data.get("canonical"), dict) else {}
-                    canonical_route = canonical.get("route", {}) if isinstance(canonical.get("route"), dict) else {}
-                    pipeline = data.get("pipeline", {}) if isinstance(data, dict) and isinstance(data.get("pipeline"), dict) else {}
-                    repo_context = data.get("repo_context", {}) if isinstance(data, dict) and isinstance(data.get("repo_context"), dict) else {}
-                    repo_evidence = repo_context.get("evidence", []) if isinstance(repo_context.get("evidence"), list) else []
-                    stages = pipeline.get("stages", []) if isinstance(pipeline.get("stages"), list) else []
-                    phase_latency = services_module._response_phase_latency(data)
-                    req_root = getattr(self, "_request_root", "") or (data.get("root") if isinstance(data, dict) else "")
-                    services_module.APP.telemetry.record_http(
-                        agent=self._agent(),
-                        request_id=str(getattr(self, "_trace_request_id", "")),
-                        trace_id=str(getattr(self, "_trace_id", "")),
-                        action=path,
-                        duration_ms=elapsed_ms,
-                        success=reliability_success,
-                        status_code=status,
-                        response_bytes=len(body),
-                        model=str(data.get("model", "")) if isinstance(data, dict) else "",
-                        **http_cache_observation(data),
-                        preprocessed_hit=bool(data.get("preprocessed_hit", False)) if isinstance(data, dict) else False,
-                        fallback_used=bool(data.get("fallback_used", False)) if isinstance(data, dict) else False,
-                        degraded=bool(data.get("stale_fallback", False) or data.get("degraded", False)) if isinstance(data, dict) else False,
-                        route=(">".join(str(x) for x in stages) if stages else str(data.get("strategy", data.get("route", ""))))[:120] if isinstance(data, dict) else "",
-                        task_type=str(canonical_route.get("task_type", ""))[:80],
-                        complexity=str(canonical_route.get("complexity", ""))[:40],
-                        evidence_count=(len(repo_evidence) if repo_evidence else (len(evidence) if isinstance(evidence, list) else 0)),
-                        error_type=outcome_error_type,
-                        terminal=explicit_terminal,
-                        retryable=explicit_retryable,
-                        queue_wait_ms=phase_latency.get("queue_wait_ms"),
-                        service_ms=phase_latency.get("service_ms"),
-                        db_wait_ms=phase_latency.get("db_wait_ms"),
-                        exec_ms=exec_ms,
-                        serialization_ms=serialization_ms,
-                        root=str(req_root or ""),
-                    )
-                    request_evaluation = getattr(self, "_request_evaluation", None)
-                    if reliability_success and request_evaluation is not None:
-                        services_module.APP.telemetry.record_request_evaluation(request_evaluation, duration_ms=elapsed_ms)
-                    if record_operational_error and err:
-                        error_code = "application_error" if outcome_error_type == "application_error" else "http_request_failed"
-                        error_retryable = (
-                            explicit_retryable
-                            if explicit_retryable is not None
-                            else status in {429, 500, 502, 503, 504}
+                    excluded = set(services_module.APP.config.get("observability", {}).get("exclude_http_paths", []))
+                    if (not is_desktop_monitor_read and path not in services_module.MONITOR_PATHS
+                            and not path.startswith("/api/debug-traces/") and path not in excluded):
+                        elapsed_ms = max(0.0, (services_module.time.perf_counter() - float(getattr(self, "_request_started", services_module.time.perf_counter()))) * 1000)
+                        telemetry_data = dict(data) if isinstance(data, dict) else data
+                        reliability_success, outcome_error_type, record_operational_error = services_module._telemetry_http_outcome(status, telemetry_data, path)
+                        err = str(data.get("error", "")) if isinstance(data, dict) else ""
+                        explicit_terminal = (
+                            data.get("terminal")
+                            if isinstance(data, dict) and type(data.get("terminal")) is bool
+                            else None
                         )
-                        services_module.APP.telemetry.record_error("http", path, err, request_id=str(getattr(self, "_trace_request_id", "")), agent=self._agent(), error_type_override=outcome_error_type, error_code_override=error_code, retryable=error_retryable)
-                    if services_module.APP is not None and getattr(services_module.APP, "endpoint_stats", None) is not None:
-                        try:
-                            services_module.APP.endpoint_stats.record_call(
-                                item_type="endpoint",
-                                item_name=path,
-                                duration_ms=elapsed_ms,
-                                success=reliability_success,
-                                root=str(req_root or ""),
+                        explicit_retryable = (
+                            data.get("retryable")
+                            if isinstance(data, dict) and type(data.get("retryable")) is bool
+                            else None
+                        )
+                        evidence = data.get("evidence", []) if isinstance(data, dict) else []
+                        canonical = data.get("canonical", {}) if isinstance(data, dict) and isinstance(data.get("canonical"), dict) else {}
+                        canonical_route = canonical.get("route", {}) if isinstance(canonical.get("route"), dict) else {}
+                        pipeline = data.get("pipeline", {}) if isinstance(data, dict) and isinstance(data.get("pipeline"), dict) else {}
+                        repo_context = data.get("repo_context", {}) if isinstance(data, dict) and isinstance(data.get("repo_context"), dict) else {}
+                        repo_evidence = repo_context.get("evidence", []) if isinstance(repo_context.get("evidence"), list) else []
+                        stages = pipeline.get("stages", []) if isinstance(pipeline.get("stages"), list) else []
+                        phase_latency = services_module._response_phase_latency(data)
+                        req_root = getattr(self, "_request_root", "") or (data.get("root") if isinstance(data, dict) else "")
+                        services_module.APP.telemetry.record_http(
+                            agent=self._agent(),
+                            request_id=str(getattr(self, "_trace_request_id", "")),
+                            trace_id=str(getattr(self, "_trace_id", "")),
+                            action=path,
+                            stage=http_delivery_stage(
+                                path, getattr(self, "command", "GET"), status, data,
+                                journal_replay=getattr(self, "_journal_replay", False),
+                            ),
+                            duration_ms=elapsed_ms,
+                            success=reliability_success,
+                            status_code=status,
+                            response_bytes=len(body),
+                            model=str(data.get("model", "")) if isinstance(data, dict) else "",
+                            **http_cache_observation(data),
+                            preprocessed_hit=bool(data.get("preprocessed_hit", False)) if isinstance(data, dict) else False,
+                            fallback_used=bool(data.get("fallback_used", False)) if isinstance(data, dict) else False,
+                            degraded=bool(data.get("stale_fallback", False) or data.get("degraded", False)) if isinstance(data, dict) else False,
+                            route=(">".join(str(x) for x in stages) if stages else str(data.get("strategy", data.get("route", ""))))[:120] if isinstance(data, dict) else "",
+                            task_type=str(canonical_route.get("task_type", ""))[:80],
+                            complexity=str(canonical_route.get("complexity", ""))[:40],
+                            evidence_count=(len(repo_evidence) if repo_evidence else (len(evidence) if isinstance(evidence, list) else 0)),
+                            error_type=outcome_error_type,
+                            terminal=explicit_terminal,
+                            retryable=explicit_retryable,
+                            queue_wait_ms=phase_latency.get("queue_wait_ms"),
+                            service_ms=phase_latency.get("service_ms"),
+                            db_wait_ms=phase_latency.get("db_wait_ms"),
+                            exec_ms=exec_ms,
+                            serialization_ms=serialization_ms,
+                            root=str(req_root or ""),
+                        )
+                        request_evaluation = getattr(self, "_request_evaluation", None)
+                        if reliability_success and request_evaluation is not None:
+                            services_module.APP.telemetry.record_request_evaluation(request_evaluation, duration_ms=elapsed_ms)
+                        if record_operational_error and err:
+                            error_code = "application_error" if outcome_error_type == "application_error" else "http_request_failed"
+                            error_retryable = (
+                                explicit_retryable
+                                if explicit_retryable is not None
+                                else status in {429, 500, 502, 503, 504}
                             )
-                        except Exception:
-                            pass
-                self._telemetry_finished = True
-            except Exception:
-                pass
+                            services_module.APP.telemetry.record_error("http", path, err, request_id=str(getattr(self, "_trace_request_id", "")), agent=self._agent(), error_type_override=outcome_error_type, error_code_override=error_code, retryable=error_retryable)
+                        if services_module.APP is not None and getattr(services_module.APP, "endpoint_stats", None) is not None:
+                            try:
+                                services_module.APP.endpoint_stats.record_call(
+                                    item_type="endpoint",
+                                    item_name=path,
+                                    duration_ms=elapsed_ms,
+                                    success=reliability_success,
+                                    root=str(req_root or ""),
+                                )
+                            except Exception:
+                                pass
+                    self._telemetry_finished = True
+                except Exception:
+                    pass
+
+        if not defer_binary_export_trace:
+            record_response_telemetry(data)
         server_write_status = "not_attempted"
-        server_write_error = ""
         try:
             if status == 200 and str(getattr(self, "command", "GET")).upper() == "GET":
                 etag = f'"{services_module.hashlib.md5(body).hexdigest()}"'
@@ -758,23 +797,30 @@ class HttpPostHelpersMixin:
                     if services_module._is_client_disconnect(exc)
                     else "failed"
                 )
-                server_write_error = "server response write interrupted" if server_write_status == "interrupted" else "server response write failed"
             if not services_module._is_client_disconnect(exc):
                 raise
         except Exception:
             if defer_binary_export_trace:
                 server_write_status = "failed"
-                server_write_error = "server response write failed"
             raise
         finally:
             self.close_connection = True
             if defer_binary_export_trace:
                 trace_data = dict(data) if isinstance(data, dict) else {}
                 trace_data["server_write_status"] = server_write_status
-                self._finish_debug_trace(status, trace_data, error=server_write_error)
+                record_response_telemetry(trace_data)
+                self._finish_debug_trace(status, trace_data)
             if not getattr(self, "_debug_trace_finished", False):
                 self._finish_debug_trace(status, data)
             self._close_trace_context()
+
+    def _send_journal_replay(self, status: int, response: Any) -> None:
+        # Preserve the stored response verbatim. Replay is a transport observation.
+        self._journal_replay = True
+        try:
+            self._send(status, response)
+        finally:
+            self._journal_replay = False
 
     def _claim_recovery(self, path: str, payload: Any) -> bool:
         if path == "/api/recovery-journal":
@@ -812,7 +858,7 @@ class HttpPostHelpersMixin:
             return False
         if state in {"done", "failed"} and claim.get("response") is not None:
             status = int(claim.get("status_code") or (200 if state == "done" else 500))
-            self._send(status, claim["response"])
+            self._send_journal_replay(status, claim["response"])
             return False
         if state == "running":
             app_cfg = getattr(services_module.APP, "config", None) if services_module.APP is not None else None
@@ -844,7 +890,7 @@ class HttpPostHelpersMixin:
                 return False
             if replay and replay.get("state") in {"done", "failed"} and replay.get("response") is not None:
                 status = int(replay.get("status_code") or (200 if replay.get("state") == "done" else 500))
-                self._send(status, replay["response"])
+                self._send_journal_replay(status, replay["response"])
                 return False
             if replay and replay.get("outcome_unknown"):
                 self._send(409, {
@@ -858,9 +904,8 @@ class HttpPostHelpersMixin:
             self._send(409, {
                 "success": False,
                 "error": "request with this id is already running",
-                "retryable": True,
+                "retryable": False,
                 "in_progress": True,
-                "retry_after_seconds": 1,
                 "waited_seconds": wait_seconds,
             })
             return False
@@ -877,7 +922,7 @@ class HttpPostHelpersMixin:
         return False
 
     def _handle_post_artifact_get(self, payload: dict[str, Any]) -> None:
-        allowed_fields = {"artifact_id", "offset", "max_chars", "section", "binary", "slices"}
+        allowed_fields = {"artifact_id", "offset", "max_chars", "section", "binary", "metadata_only", "slices"}
         if not isinstance(payload, dict) or set(payload) - allowed_fields:
             self._send(400, {"success": False, "error": "artifact request contains unsupported fields", "terminal": True, "retryable": False})
             return
@@ -886,6 +931,7 @@ class HttpPostHelpersMixin:
         max_chars = payload.get("max_chars", 6000)
         section = payload.get("section", "")
         binary = payload.get("binary", False)
+        metadata_only = payload.get("metadata_only", False)
         if not isinstance(artifact_id, str) or not artifact_id:
             self._send(400, {"success": False, "error": "artifact_id must be a non-empty string", "terminal": True, "retryable": False})
             return
@@ -910,6 +956,9 @@ class HttpPostHelpersMixin:
             return
         if not isinstance(binary, bool):
             self._send(400, {"success": False, "error": "binary must be a boolean", "terminal": True, "retryable": False})
+            return
+        if not isinstance(metadata_only, bool) or (metadata_only and not binary):
+            self._send(400, {"success": False, "error": "metadata_only requires binary=true", "terminal": True, "retryable": False})
             return
         if "slices" in payload and not isinstance(payload["slices"], list):
             self._send(400, {"success": False, "error": "slices must be an array", "terminal": True, "retryable": False})
@@ -943,6 +992,9 @@ class HttpPostHelpersMixin:
         if binary:
             if section:
                 self._send(400, {"success": False, "error": "section is not valid for binary retrieval", "terminal": True, "retryable": False})
+                return
+            if metadata_only:
+                self._send(200, services_module.APP.artifacts.get_binary_metadata(artifact_id))
                 return
             self._send(200, services_module.APP.artifacts.get_binary(artifact_id))
             return

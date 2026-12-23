@@ -77,6 +77,10 @@ See [Desktop build and launch](docs/DESKTOP.md#build-and-launch) for installatio
 
 To search repository knowledge in the desktop, select a registered project in the toolbar and open **Project knowledge**. **Index inventory** shows per-project index metadata; **Search project knowledge** opens Knowledge for the selected project and stays disabled on aggregate scope. See the [project and Knowledge walkthrough](docs/DESKTOP.md#find-your-work) and [Knowledge details](docs/DESKTOP.md#knowledge).
 
+Query `business logic` in Knowledge to read a project's current draft and
+citations. The [business logic guide](docs/BUSINESS_LOGIC.md) also explains
+how to export a consolidated Markdown report and interpret its coverage.
+
 For copyable Projects→Knowledge, Request→Trace/log and model-inspection walkthroughs, see the [native desktop workflow examples](docs/examples/native-desktop-workflows.md). Each example marks which steps were visually exercised and which still need candidate acceptance.
 
 ## Configuration and local models

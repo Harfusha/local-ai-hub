@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from local_ai_hub import deterministic_tests as deterministic_tests_module
 from local_ai_hub.deterministic import DeterministicEngine
 
 
@@ -49,7 +50,7 @@ def test_rename_across_scope_boundary_never_returns_outside_path(tmp_path, direc
 def test_invalid_git_prefix_is_reported(tmp_path, monkeypatch, stdout, returncode):
     engine = object.__new__(DeterministicEngine)
     engine._root = lambda root: root
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=[
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", Mock(side_effect=[
         subprocess.CompletedProcess(["git"], 0, stdout=b" M file.py\0", stderr=b""),
         subprocess.CompletedProcess(["git"], returncode, stdout=stdout, stderr=b""),
     ]))

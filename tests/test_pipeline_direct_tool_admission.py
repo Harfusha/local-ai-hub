@@ -43,3 +43,25 @@ def test_installed_pipeline_honors_explicit_same_model_refinement(tmp_path):
 
     assert result["success"] is True
     assert calls == ["worker", "worker"]
+
+def test_refinement_does_not_repeat_unrelated_tool_failure(tmp_path):
+    import pytest
+    pipeline = _pipeline(tmp_path, {})
+    pipeline.config["_execution_manifest"] = {"tasks": {}}
+    pipeline.planner.plan = lambda *_: {"explorer": False, "worker": True, "critic": False, "confidence": 0.0}
+    pipeline._select_worker_model = lambda *_args, **_kwargs: "fast"
+    pipeline.same_model_worker_passes = 2
+    calls = []
+
+    def run(_model, role, *_args, **_kwargs):
+        calls.append(role)
+        if len(calls) == 1:
+            return {"success": True, "text": "first pass", "model": "fast"}
+        return {"success": False, "error": "provider unavailable", "terminal": True, "retryable": False}
+
+    pipeline.tool_agent.run = run
+    pipeline.services._generate = lambda *_args, **_kwargs: pytest.fail("unexpected model retry")
+    result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol", "mode": "quality"})
+    assert result["success"] is True
+    assert result["text"] == "first pass"
+    assert calls == ["worker", "worker"]

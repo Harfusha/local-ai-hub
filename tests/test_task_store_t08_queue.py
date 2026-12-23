@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,9 +23,17 @@ from local_ai_hub.project_config import resolve_project_context
 
 
 @pytest.fixture
-def tasks(tmp_path):
+def tasks(tmp_path, monkeypatch):
     bootstrap_project(tmp_path)
-    return TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+    # These tests deliberately corrupt the SQLite projection to exercise replay
+    # validation. Canonical reconstruction is covered by its own integration tests.
+    monkeypatch.setattr("local_ai_hub.repo_agent_state.ensure_agent_state_projection_current",
+                        lambda *_args, **_kwargs: {"success": True})
+    store = TaskStore(AgentStateStore(tmp_path / "agent_state.sqlite"))
+    store.repo_state = SimpleNamespace(fingerprint=lambda *_args, **_kwargs: {
+        "success": True, "kind": "git", "fingerprint": "rev-1",
+    })
+    return store
 
 
 def _contract(goal, criteria=("task",), evidence_type="test"):
@@ -107,7 +116,7 @@ def test_terminal_listing_keeps_active_stale_filter_and_query_scan_limit(tasks, 
 def _completed_with_trusted_review(tasks, tmp_path):
     task = tasks.create(
         _contract("trusted completion replay", ("review",), "source_review"),
-        ScopeContext(), task_id="review-task", actor="owner", repository_revision="rev-1",
+        ScopeContext(), task_id="review-task", actor="owner", repository_revision="rev-1", repo_root=str(tmp_path),
     )
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(tasks.state_store, task_store=tasks, artifact_store=artifacts)
@@ -138,6 +147,10 @@ def test_completed_retry_revalidates_trusted_receipt_without_mutation(tasks, tmp
             data["mutation_generation" if invalidated == "generation" else "repository_revision"] = (
                 1 if invalidated == "generation" else "rev-2"
             )
+            if invalidated == "revision":
+                tasks.repo_state.fingerprint = lambda *_args, **_kwargs: {
+                    "success": True, "kind": "git", "fingerprint": "rev-2",
+                }
             checkpoint = TaskCheckpoint(state_data=data).to_dict()
             con.execute("UPDATE agent_tasks_projection SET checkpoint=? WHERE task_id=?", (json.dumps(checkpoint), completed.task_id))
     before = tasks.get(completed.task_id)

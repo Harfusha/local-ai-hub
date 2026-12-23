@@ -91,7 +91,7 @@ def test_status_recovery_and_client_pipeline_cannot_mint_new_allowance(tool, act
 
 
 @pytest.mark.parametrize("compact", [False, True])
-def test_assist_schema_and_metadata_bind_exact_routes_and_envelopes(compact):
+def test_assist_schema_and_metadata_use_generic_bounded_contract(compact):
     features = installed_features()
     schema = operation_tool_input_schema("local_ai_task", features, compact=compact)
     Draft202012Validator.check_schema(schema)
@@ -101,60 +101,68 @@ def test_assist_schema_and_metadata_bind_exact_routes_and_envelopes(compact):
     assert validate(czech)
     assert validate({key: value for key, value in request().items() if key not in {"language", "model"}})
     assert validate({**request(), "language": "auto"})
+    assert validate({**request(), "model": "small:1.5b"})
+    assert validate({**request(), "purpose": "log_level"})
+    assert validate({**request(), "max_tokens": 129})
+    assert validate({**request(), "labels": ["A", "B", "C", "D"]})
+    summarize = {**request(), "task_kind": "summarize", "labels": [], "fields": {}}
+    assert validate(summarize)
+    extract = {"action": "assist", "task_kind": "extract", "purpose": "counter_value", "text": "count 2",
+               "fields": {"count": "integer"}, "max_tokens": 128}
+    assert validate(extract)
     for changed in (
-        {"model": "small:1.5b"}, {"language": "en"}, {"purpose": "log_level"},
-        {"task_kind": "summarize"}, {"max_tokens": 129}, {"labels": ["A", "B", "C", "D"]},
+        {"text": "x" * 8193}, {"language": "not a language"}, {"purpose": "Uppercase"},
+        {"max_tokens": 513}, {"labels": ["A", "A"]}, {"labels": ["white space", "ERROR"]},
+        {"fields": {"value": "string"}}, {"task_kind": "unsupported"},
     ):
         assert not validate({**czech, **changed}), changed
         assert validate_operation_call("local_ai_task", {**czech, **changed}, features) is not None
-    assert not validate({key: value for key, value in czech.items() if key != "max_tokens"})
-    assert not validate({key: value for key, value in czech.items() if key != "language"})
     metadata = operation_metadata("local_ai_task", features)["actions"]["assist"]["input_schema"]
     assert metadata == operation_input_schema("local_ai_task", "assist", features)
-    assert not Draft202012Validator(metadata).is_valid({**czech, "model": "small:1.5b"})
-    rows = metadata["anyOf"]
-    assert len(rows) == 4
-    assert all(row["x-qualification"]["generation_id"] == features.capability_generation for row in rows)
-    assert {row["x-qualification"]["limits"]["max_output_tokens"] for row in rows} == {128, 256}
+    assert "anyOf" not in metadata
+    assert "x-qualification" not in str(metadata)
 
 
 def test_assist_wire_validates_rendered_tokens_and_task_specific_structure():
     features = installed_features()
     assert validate_operation_call("local_ai_task", request(), features) is None
     for changed in (
-        {"text": "ERROR " * 1300}, {"labels": ["ERROR", "ERROR"]}, {"fields": {"value": "string"}},
+        {"text": "ERROR " * 1500}, {"labels": ["ERROR", "ERROR"]}, {"fields": {"value": "string"}},
         {"labels": ["white space", "ERROR"]}, {"execution_budget": {"max_model_calls": True}},
     ):
         assert validate_operation_call("local_ai_task", {**request(), **changed}, features) is not None
     extract = {"action": "assist", "task_kind": "extract", "purpose": "counter_value", "text": "count 2",
                "fields": {"count": "integer"}, "max_tokens": 128}
     assert validate_operation_call("local_ai_task", extract, features) is None
-    for fields in ({"a": "integer", "b": "integer", "c": "integer"}, {"bad-name": "integer"}, {"a": "object"}):
+    too_many_fields = {f"field_{index}": "integer" for index in range(9)}
+    for fields in (too_many_fields, {"bad-name": "integer"}, {"a": "object"}):
         assert validate_operation_call("local_ai_task", {**extract, "fields": fields}, features) is not None
 
 
-def test_assist_generation_projection_does_not_reuse_cached_route_tuples():
+def test_assist_generation_projection_is_independent_of_route_manifest():
     features = installed_features()
     before = operation_parameters_schema("local_ai_task", features)
-    features.assist_manifest = deepcopy(features.assist_manifest)
-    for row in features.assist_manifest["tasks"]["classify"]["routes"]:
-        if row["purpose"] == "log_level":
-            row["purpose"] = "new_purpose"
-    features.assist_manifest["generation_id"] = "new-generation"
+    features.assist_manifest = {"generation_id": "stale", "tasks": {
+        kind: {"state": "red", "routes": []}
+        for kind in ("classify", "extract", "summarize")
+    }}
+    features.assist_kinds = ()
     after = operation_parameters_schema("local_ai_task", features)
-    assert before != after
-    assert not Draft202012Validator(after).is_valid(request())
-    assert Draft202012Validator(after).is_valid({**request(), "purpose": "new_purpose"})
+    assert before == after
+    assert Draft202012Validator(after).is_valid(request())
+    assert Draft202012Validator(after).is_valid({**request(), "task_kind": "extract", "labels": [],
+                                                 "fields": {"count": "integer"}})
+    assert Draft202012Validator(after).is_valid({**request(), "task_kind": "summarize", "labels": [], "fields": {}})
     portable = operation_input_schema("local_ai_task", "assist")
     assert portable["properties"]["task_kind"]["enum"] == ["classify", "extract", "summarize"]
     assert "anyOf" not in portable
 
 
-def test_installed_assist_guide_preserves_variants_and_uses_supported_example():
+def test_installed_assist_guide_uses_generic_bounded_example():
     features = installed_features()
     guide = operation_action_guide("local_ai_task", "assist", features)
     assert guide["success"] is True
-    assert "anyOf" in guide["input_schema"]
+    assert "anyOf" not in guide["input_schema"]
     assert Draft202012Validator(guide["input_schema"]).is_valid(guide["example"])
     assert validate_operation_call("local_ai_task", guide["example"], features) is None
 
@@ -166,11 +174,10 @@ def transport(monkeypatch, tmp_path):
     cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": True},
            "server": {"state_dir": str(tmp_path)}, "_assist_manifest": manifest(),
            "features": {"local_semantic_analysis": True, "local_code_generation": True,
-                        "local_vision": True, "search_summaries": True},
+                        "search_summaries": True},
            "async_jobs": {"enabled": True}}
     monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(cfg))
     monkeypatch.setattr(mcp_server.FEATURES, "vision", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_vision_qualified", True)
     monkeypatch.setattr(mcp_server, "CFG", cfg)
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_: OperationalModeSnapshot("active", 0, None))
     monkeypatch.setattr(mcp_server, "_load_task_context", lambda **kw: (kw.get("context", ""), {"success": True}))
@@ -231,7 +238,6 @@ def test_all_cost_task_endpoints_forward_original_budget_once(transport, action,
     ("context", {"query": "bounded"}, "/api/context/pack"),
     ("search", {"query": "bounded"}, "/api/search"),
     ("split_changes", {"mode": "semantic"}, "/api/repo/split_changes"),
-    ("source", {"path": "a.py", "query": "bounded"}, "/api/route"),
     ("investigate", {"query": "bounded"}, "/api/repo/investigate"),
 ])
 def test_repo_cost_endpoints_forward_original_budget(transport, action, args, endpoint):
@@ -241,6 +247,109 @@ def test_repo_cost_endpoints_forward_original_budget(transport, action, args, en
     assert result["success"] is True, result
     assert calls[0][0] == endpoint
     assert calls[0][1]["execution_budget"] == {"max_model_calls": 1}
+
+
+def test_business_logic_overview_query_uses_wide_default_but_keeps_explicit_limit(transport, monkeypatch):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+
+    server, calls, root = transport
+
+    def post(path, payload, **kwargs):
+        calls.append((path, deepcopy(payload), kwargs))
+        return {"success": True, "query_mode": "business_logic_overview",
+                "answer_status": "declarations_only", "records": [], "complete": True,
+                "truncated": False,
+                "business_logic_draft": {"status": "generated_draft", "epistemic_class": "llm_draft"}}
+
+    monkeypatch.setattr(server.CLIENT, "post", post)
+    result = local_ai_repo(action="knowledge_query", root=str(root), query="business logic")
+    assert result["success"] is True
+    assert result["query_mode"] == "business_logic_overview"
+    assert result["answer_status"] == "declarations_only"
+    assert result["business_logic_draft"]["epistemic_class"] == "llm_draft"
+    assert calls[-1][0] == "/api/repo/knowledge/query"
+    assert calls[-1][1]["limit"] == 8
+
+    result = local_ai_repo(action="knowledge_query", root=str(root), query="business logic", limit=2)
+    assert result["success"] is True
+    assert calls[-1][1]["limit"] == 2
+
+
+def test_scenario_link_query_preserves_complete_source_pairs(transport, monkeypatch):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+
+    server, _calls, root = transport
+    links = [{"scenario_step": {"path": "shipping.feature", "line": 3},
+              "definition": {"path": "steps.py", "line": 2, "quote": "then('ship')"},
+              "runtime_verified": False} for _ in range(8)]
+    monkeypatch.setattr(server.CLIENT, "post", lambda *_a, **_kw: {
+        "success": True, "query_mode": "business_logic_overview", "records": [],
+        "business_logic_source_page": {"page": 0, "scenario_links": {"links": links}},
+    })
+    result = local_ai_repo(action="knowledge_query", root=str(root), query="business logic source page 0")
+    assert result["business_logic_source_page"]["scenario_links"]["links"] == links
+
+
+def test_knowledge_history_survives_mcp_compact_projection(transport, monkeypatch):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+
+    server, calls, root = transport
+    history = {"status": "available", "head": "a" * 40, "working_tree_changed": True,
+               "commits": [{"commit": "b" * 40, "committed_at": 1700000000}], "truncated": False,
+               "record_changes": {"status": "available", "changes": [
+                   {"commit": "b" * 40, "status": "compared", "values": {"statement": {"before": "A", "after": "B"}}}
+               ]}}
+
+    def post(path, payload, **kwargs):
+        calls.append((path, deepcopy(payload), kwargs))
+        return {"success": True, "query_mode": "record_history", "answer_status": "declarations_only",
+                "records": [], "complete": True, "record_history": history}
+
+    monkeypatch.setattr(server.CLIENT, "post", post)
+    result = local_ai_repo(action="knowledge_query", root=str(root),
+                           query="history: business_rule/order-paid", response_profile="compact")
+    assert result["success"] is True
+    assert result["record_history"] == history
+    assert calls[-1][1]["query"] == "history: business_rule/order-paid"
+
+
+def test_grounded_answer_survives_mcp_compact_projection(transport, monkeypatch):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+
+    server, calls, root = transport
+    answer = {"mode": "extractive_declarations", "runtime_verified": False,
+              "statements": [{"id": "paid", "sources": [{"path": "order.py", "start_line": 1, "end_line": 2}]}]}
+
+    def post(path, payload, **kwargs):
+        calls.append((path, deepcopy(payload), kwargs))
+        return {"success": True, "query_mode": "business_logic_overview", "records": [],
+                "complete": True, "grounded_answer": answer}
+
+    monkeypatch.setattr(server.CLIENT, "post", post)
+    result = local_ai_repo(action="knowledge_query", root=str(root), query="business logic",
+                           response_profile="compact")
+    assert result["grounded_answer"] == answer
+    assert calls[-1][1]["query"] == "business logic"
+
+
+def test_knowledge_graph_survives_mcp_compact_projection(transport, monkeypatch):
+    from local_ai_hub.mcp_tools_repo import local_ai_repo
+
+    server, calls, root = transport
+    graph = {"root_found": True, "nodes": [{"kind": "business_rule", "id": "order-paid", "depth": 0}],
+             "edges": [{"type": "depends_on", "source": {"kind": "business_rule", "id": "order-paid"},
+                        "target": {"kind": "business_rule", "id": f"rule-{i}"},
+                        "target_status": "unpinned"} for i in range(128)], "truncated": False}
+
+    def post(path, payload, **kwargs):
+        calls.append((path, deepcopy(payload), kwargs))
+        return {"success": True, "query_mode": "record_graph", "records": [], "complete": True, "graph": graph}
+
+    monkeypatch.setattr(server.CLIENT, "post", post)
+    result = local_ai_repo(action="knowledge_query", root=str(root),
+                           query="graph: business_rule/order-paid", response_profile="compact")
+    assert result["graph"] == graph
+    assert calls[-1][1]["query"] == "graph: business_rule/order-paid"
 
 
 def test_named_evidence_gap_schema_is_closed_and_solve_only():

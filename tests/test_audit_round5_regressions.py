@@ -227,7 +227,8 @@ def test_t5_12_czech_implementation_query_activates_source_first():
     assert is_source_context_query("Oprav tuto komponentu")
 
 
-def test_t5_13_czech_vision_fix_prompt_uses_repository_context(tmp_path: Path, monkeypatch):
+@pytest.mark.parametrize("capability_response", [{}, {"error": "connection timeout"}])
+def test_t5_13_czech_vision_fix_prompt_uses_repository_context(tmp_path: Path, monkeypatch, capability_response):
     """R5-13 (B16): Czech visual repair request activates the bounded fix workflow."""
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -244,7 +245,7 @@ def test_t5_13_czech_vision_fix_prompt_uses_repository_context(tmp_path: Path, m
     repo_tools.context_pack.return_value = {"success": True, "files": []}
     runtime = MagicMock()
     runtime.request.side_effect = lambda endpoint, *args, **kwargs: (
-        {"response": "{}"} if endpoint == "/api/generate" else {}
+        {"response": "{}"} if endpoint == "/api/generate" else capability_response
     )
 
     monkeypatch.setattr(vision, "select_vision_model", lambda *args: ("vision-local", None))
@@ -255,7 +256,6 @@ def test_t5_13_czech_vision_fix_prompt_uses_repository_context(tmp_path: Path, m
         lambda **kwargs: SimpleNamespace(payload={}, prompt_context="prompt", schema=None),
     )
     monkeypatch.setattr(vision, "vision_request_timeout", lambda *_args: 1.0)
-    monkeypatch.setattr(vision, "vision_capability_error", lambda *_args: None)
     monkeypatch.setattr(vision, "vision_generation_error", lambda *_args: None)
     monkeypatch.setattr(vision, "parse_vision_result", lambda *_args, **_kwargs: parsed)
     monkeypatch.setattr(vision, "bound_vision_result", lambda value: value)

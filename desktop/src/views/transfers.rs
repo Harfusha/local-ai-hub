@@ -409,12 +409,7 @@ fn render_export_index(
             "{} · {progress:.0}%",
             translations::text(locale, "Last observed index progress")
         ));
-        ui.add(
-            egui::ProgressBar::new(progress / 100.0)
-                .desired_width(ui.available_width())
-                .desired_height(8.0)
-                .fill(color),
-        );
+        theme::meter(ui, progress / 100.0, None, ui.available_width(), color);
     }
     let explanation = (index.state != ExportIndexState::Stale)
         .then(|| crate::records::project_current_detail(project))
@@ -1392,7 +1387,7 @@ mod tests {
             ("", "archive.zip", [false, true]),
             ("/repo", "archive.zip", [true, true]),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             app.repo = root.into();
@@ -1429,8 +1424,8 @@ mod tests {
 
     #[test]
     fn restore_displays_compact_project_and_exact_target_path_without_hover() {
-        let mut app = Desktop::new();
-        app.repo = r"C:\Users\Adam\Projects\beta\Shared".into();
+        let mut app = Desktop::ready_for_test();
+        app.repo = r"C:\Users\Example\Projects\beta\Shared".into();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         ctx.data_mut(|data| {
@@ -1449,13 +1444,13 @@ mod tests {
             .collect();
         assert!(!labels.iter().any(|label| label.contains("Project: beta / Shared")));
         assert!(labels.iter().any(|label| label.contains("C:\\backups\\shared-index.zip")));
-        assert!(labels.iter().any(|label| label.contains("C:\\Users\\Adam\\Projects\\beta\\Shared")));
+        assert!(labels.iter().any(|label| label.contains("C:\\Users\\Example\\Projects\\beta\\Shared")));
         assert!(!labels.iter().any(|label| label.starts_with("Parent folder:")));
     }
 
     #[test]
     fn project_switch_from_restore_keeps_tab_intent_and_discards_old_archive_path() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.repo = r"C:\isolated\source".into();
         (app.page, app.view) = view_destination("Project and diagnostics archives").unwrap();
         let ctx = egui::Context::default();

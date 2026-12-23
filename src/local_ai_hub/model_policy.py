@@ -9,10 +9,84 @@ from typing import Any
 from .prompt_contracts import capability_for
 
 
+def preprocessing_generation_route(source: str) -> dict[str, str]:
+    """Describe the actual preprocessing stage at either provider boundary."""
+    stage = source.removeprefix("preprocess:").replace("-", "_")
+    purpose = {
+        "file_card": "file_card", "draft_card": "draft_card",
+        "module": "module_card", "project": "project_card",
+        "project_business_page": "project_business_logic",
+    }.get(stage, "preprocess")
+    return {"task_kind": "preprocess", "purpose": purpose, "language": "en",
+            "domain": "code", "modality": "text"}
+
+
 def _clean_str(value: Any) -> str:
     if value is None or isinstance(value, bool):
         return ""
     return str(value).replace("\x00", "")
+
+
+def resource_device_for_model(runtime: Any, model: str) -> str | None:
+    """Return an explicitly selected route device when the runtime can prove it."""
+    resolver = getattr(runtime, "cpu_route_device_for_model", None)
+    if not callable(resolver):
+        return None
+    try:
+        device = resolver(model)
+    except Exception:
+        return None
+    if not isinstance(device, str) or not device.strip():
+        return None
+    value = device.strip().lower()
+    return "cpu" if value == "none" else value
+
+
+def observed_resident_context(runtime: Any, model: str, *, task_strategy: str) -> int | None:
+    """Use only freshly observed, exact-model GPU residency on the selected route."""
+    reader = getattr(runtime, "loaded_model_details_for_strategy", None)
+    try:
+        if callable(reader):
+            rows = reader(model, task_strategy=task_strategy, force_refresh=True)
+        else:
+            reader = getattr(runtime, "loaded_model_details", None)
+            if not callable(reader):
+                return None
+            rows = reader(force_refresh=True)
+    except Exception:
+        return None
+    target = model.strip().casefold()
+    if not target or not isinstance(rows, list):
+        return None
+    matches = [row for row in rows if isinstance(row, dict)
+               and str(row.get("name", row.get("model", ""))).strip().casefold() == target]
+    if len(matches) != 1:
+        return None
+    for row in matches:
+        if (row.get("placement_observed") is True
+                and type(row.get("size_bytes")) is int and row["size_bytes"] > 0
+                and type(row.get("vram_bytes")) is int and 0 < row["vram_bytes"] <= row["size_bytes"]
+                and type(row.get("cpu_bytes")) is int and row["cpu_bytes"] >= 0
+                and row["vram_bytes"] + row["cpu_bytes"] == row["size_bytes"]
+                and type(row.get("context_length")) is int and row["context_length"] >= 4096):
+            return row["context_length"]
+    return None
+
+
+def task_strategy_for_role(role: str, *, background: bool = False) -> str:
+    """Map request intent to execution strategy without inspecting model identity."""
+    role_key = _clean_str(role).strip().lower()
+    if background or role_key in {"background", "background_code"}:
+        return "background"
+    if role_key == "vision":
+        return "vision"
+    if role_key == "opencode":
+        return "opencode"
+    if role_key in {"fast", "fast_code", "worker", "complete_code", "delegate", "classify", "extract", "summarize"}:
+        return "fast"
+    if role_key in {"smart", "heavy_code", "reasoning", "critic", "second-opinion"}:
+        return "smart"
+    return "generic"
 
 
 def _safe_int(value: Any, default: int, *, minimum: int = 0) -> int:
@@ -45,6 +119,10 @@ class ExecutionProfile:
     parallel_limit: int
     think: bool
     prompt_budget_tokens: int
+    pre_resource_num_ctx: int | None = None
+    context_adjustment_reasons: tuple[str, ...] = ()
+    vram_free_mb: int | None = None
+    context_budget_factor: float = 1.0
 
     def __post_init__(self) -> None:
         clean_tier = _clean_str(self.tier).strip() or "generic"
@@ -52,12 +130,29 @@ class ExecutionProfile:
         safe_max_ctx = _safe_int(self.max_ctx, safe_num_ctx, minimum=safe_num_ctx)
         safe_parallel = _safe_int(self.parallel_limit, 1, minimum=1)
         safe_budget = _safe_int(self.prompt_budget_tokens, 1024, minimum=1)
+        safe_pre_resource = _safe_optional_nonnegative_int(self.pre_resource_num_ctx)
+        if safe_pre_resource is None:
+            safe_pre_resource = safe_num_ctx
+        safe_vram = _safe_optional_nonnegative_int(self.vram_free_mb)
+        try:
+            safe_factor = float(self.context_budget_factor)
+            if not math.isfinite(safe_factor):
+                safe_factor = 1.0
+        except (TypeError, ValueError, OverflowError):
+            safe_factor = 1.0
         object.__setattr__(self, "tier", clean_tier)
         object.__setattr__(self, "num_ctx", safe_num_ctx)
         object.__setattr__(self, "max_ctx", safe_max_ctx)
         object.__setattr__(self, "parallel_limit", safe_parallel)
         object.__setattr__(self, "think", bool(self.think))
         object.__setattr__(self, "prompt_budget_tokens", safe_budget)
+        object.__setattr__(self, "pre_resource_num_ctx", max(safe_num_ctx, safe_pre_resource))
+        object.__setattr__(self, "context_adjustment_reasons", tuple(
+            reason for reason in self.context_adjustment_reasons
+            if isinstance(reason, str) and reason
+        ))
+        object.__setattr__(self, "vram_free_mb", safe_vram)
+        object.__setattr__(self, "context_budget_factor", max(0.0, min(1.0, safe_factor)))
 
     def is_background_tier(self) -> bool:
         return self.tier == "background"
@@ -69,7 +164,17 @@ class ExecutionProfile:
         return self.num_ctx < self.max_ctx
 
     def to_dict(self) -> dict[str, Any]:
-        return self.cache_scope()
+        return {
+            **self.cache_scope(),
+            "context_adjustment": {
+                "pre_resource_num_ctx": self.pre_resource_num_ctx,
+                "effective_num_ctx": self.num_ctx,
+                "changed": self.pre_resource_num_ctx != self.num_ctx,
+                "reasons": list(self.context_adjustment_reasons),
+                "vram_free_mb": self.vram_free_mb,
+                "context_budget_factor": self.context_budget_factor,
+            },
+        }
 
     def cache_scope(self) -> dict[str, Any]:
         return {
@@ -168,6 +273,7 @@ class ModelExecutionPolicy:
         model: str,
         *,
         role: str = "",
+        task_strategy: str | None = None,
         requested_ctx: int | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
@@ -175,22 +281,15 @@ class ModelExecutionPolicy:
         force_think: bool | None = None,
         vram_free_mb: int | None = None,
         context_budget_factor: float = 1.0,
+        resource_device: str | None = None,
+        resident_context_tokens: int | None = None,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
-        if background or role_l in {"background", "background_code"}:
-            tier = "background"
-        elif role_l == "vision":
-            tier = "vision"
-        elif role_l == "opencode":
-            tier = "opencode"
-        elif role_l in {"fast", "fast_code"}:
-            tier = "fast"
-        elif role_l in {"smart", "heavy_code", "reasoning"}:
-            tier = "smart"
-        elif role_l and _clean_str(model).strip() in self.smart_models:
-            tier = "smart"
-        elif role_l and _clean_str(model).strip() == self.fast_model:
-            tier = "fast"
+        explicit_strategy = _clean_str(task_strategy).strip().lower()
+        if explicit_strategy:
+            tier = explicit_strategy
+        elif role_l or background:
+            tier = task_strategy_for_role(role_l, background=background)
         else:
             tier = self.tier_for(model)
         cfg = self._tier_cfg(tier)
@@ -236,21 +335,34 @@ class ModelExecutionPolicy:
         if safe_requested_ctx is not None and safe_requested_ctx > 0:
             # Callers may ask for more context, but cannot exceed the safe tier cap.
             target = max(target, min(safe_requested_ctx, max_ctx))
+        pre_resource_target = target
+        adjustment_reasons: list[str] = []
 
-        safe_vram = _safe_optional_nonnegative_int(vram_free_mb)
-        if safe_vram is not None:
-            if safe_vram < 2048:
-                target = min(target, 8192)
-            elif safe_vram < 4096:
+        cpu_only = _clean_str(resource_device).strip().lower() in {"cpu", "none"}
+        safe_vram = None if cpu_only else _safe_optional_nonnegative_int(vram_free_mb)
+        if not cpu_only:
+            if safe_vram is not None:
+                if safe_vram < 2048:
+                    target = min(target, 8192)
+                elif safe_vram < 4096:
+                    target = min(target, 16384)
+                elif safe_vram < 8192:
+                    target = min(target, 32768)
+                if safe_vram < 8192 and not self._is_small_model(model):
+                    target = min(target, 8192)
+                # Free VRAM excludes memory already allocated to the exact resident KV cache.
+                # Preserve the cold limits and hard reserve; never request a larger cache.
+                if (safe_vram >= 2048 and type(resident_context_tokens) is int
+                        and resident_context_tokens >= 4096):
+                    target = max(target, min(pre_resource_target, resident_context_tokens))
+                if target < pre_resource_target:
+                    adjustment_reasons.append("vram_headroom")
+            else:
+                # Unknown VRAM cannot justify the configured 32K–65K contexts.
+                # Keep a bounded 16K fallback until fresh device telemetry is available.
                 target = min(target, 16384)
-            elif safe_vram < 8192:
-                target = min(target, 32768)
-            if safe_vram < 8192 and not self._is_small_model(model):
-                target = min(target, 8192)
-        else:
-            # Unknown VRAM cannot justify the configured 32K–65K contexts.
-            # Keep a bounded 16K fallback until fresh device telemetry is available.
-            target = min(target, 16384)
+                if target < pre_resource_target:
+                    adjustment_reasons.append("vram_telemetry_unknown")
 
         try:
             context_factor = float(context_budget_factor)
@@ -258,7 +370,11 @@ class ModelExecutionPolicy:
                 context_factor = 1.0
         except (TypeError, ValueError, OverflowError):
             context_factor = 1.0
-        target = max(4096, int(min(max_ctx, max(4096, target)) * max(0.0, min(1.0, context_factor))))
+        safe_context_factor = max(0.0, min(1.0, context_factor))
+        before_factor = target
+        target = max(4096, int(min(max_ctx, max(4096, target)) * safe_context_factor))
+        if target < before_factor:
+            adjustment_reasons.append("context_budget_factor")
         available_prompt = target - max(256, safe_out) - reserve
         if available_prompt < 1:
             raise ValueError("context cannot fit requested output, reserve and prompt")
@@ -288,10 +404,13 @@ class ModelExecutionPolicy:
             minimum=1,
         )
         prompt_budget = min(configured_prompt_cap, available_prompt)
-        return ExecutionProfile(tier, target, max_ctx, parallel, think, prompt_budget)
+        return ExecutionProfile(
+            tier, target, max_ctx, parallel, think, prompt_budget,
+            pre_resource_target, tuple(dict.fromkeys(adjustment_reasons)), safe_vram, safe_context_factor,
+        )
 
     def parallel_limit(self, model: str) -> int:
-        return self.profile(model).parallel_limit
+        return self.profile(model, task_strategy="generic").parallel_limit
 
     @staticmethod
     def _is_small_model(model: str) -> bool:
@@ -311,6 +430,7 @@ class ModelExecutionPolicy:
         payload: dict[str, Any],
         *,
         role: str = "",
+        task_strategy: str | None = None,
         input_tokens: int = 0,
         output_tokens: int = 0,
         background: bool = False,
@@ -318,16 +438,20 @@ class ModelExecutionPolicy:
         vram_free_mb: int | None = None,
         host_memory_free_mb: int | None = None,
         context_budget_factor: float = 1.0,
+        resource_device: str | None = None,
+        resident_context_tokens: int | None = None,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
         options = dict(raw_options) if isinstance(raw_options, Mapping) else {}
         requested_ctx = _safe_optional_nonnegative_int(options.get("num_ctx"))
         explicit_think = clean.get("think") if "think" in clean else None
-        safe_vram = _safe_optional_nonnegative_int(vram_free_mb)
+        cpu_only = _clean_str(resource_device).strip().lower() in {"cpu", "none"}
+        safe_vram = None if cpu_only else _safe_optional_nonnegative_int(vram_free_mb)
         profile = self.profile(
             model,
             role=role,
+            task_strategy=task_strategy,
             requested_ctx=requested_ctx if requested_ctx and requested_ctx > 0 else None,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -335,23 +459,42 @@ class ModelExecutionPolicy:
             force_think=(explicit_think if preserve_explicit_think and isinstance(explicit_think, bool) else None),
             vram_free_mb=safe_vram,
             context_budget_factor=context_budget_factor,
+            resource_device=resource_device,
+            resident_context_tokens=resident_context_tokens,
         )
-        if safe_vram is not None:
-            if safe_vram < 2048 or (safe_vram < 8192 and not self._is_small_model(model)):
-                # Release model weights after this request when desktop VRAM is
-                # tight for a large model; a long keep-alive otherwise pins them idle.
-                clean["keep_alive"] = "0s"
-            elif safe_vram < 4096:
-                clean["keep_alive"] = "1m"
-        safe_host_memory = _safe_optional_nonnegative_int(host_memory_free_mb)
-        if safe_host_memory is None:
-            from .hardware import available_memory_mb
+        llama_options = self.config.get("llama_cpp", {})
+        llama_models = llama_options.get("models", {}) if isinstance(llama_options, Mapping) else {}
+        llama_entry = llama_models.get(str(model or "").strip()) if isinstance(llama_models, Mapping) else None
+        runner_adaptive_moe_fit = (
+            not cpu_only
+            and isinstance(llama_options, Mapping)
+            and llama_options.get("mode") == "on"
+            and llama_options.get("backend") == "cuda"
+            and isinstance(llama_entry, Mapping)
+            and llama_entry.get("moe_cache_fit") is True
+            and (llama_entry.get("n_cpu_moe") is None or llama_entry.get("moe_cache_mib") is None)
+        )
+        if not runner_adaptive_moe_fit:
+            if safe_vram is not None:
+                resident_reusable = (safe_vram >= 2048 and type(resident_context_tokens) is int
+                                     and resident_context_tokens >= profile.num_ctx)
+                if safe_vram < 2048 or (safe_vram < 8192 and not self._is_small_model(model)
+                                        and not resident_reusable):
+                    # Preserve existing low-memory unload behavior for fixed
+                    # placements. Adaptive MoE fit is excluded above because a
+                    # per-request 0s keep-alive would force repeated cold reloads.
+                    clean["keep_alive"] = "0s"
+                elif safe_vram < 4096:
+                    clean["keep_alive"] = "1m"
+            safe_host_memory = _safe_optional_nonnegative_int(host_memory_free_mb)
+            if safe_host_memory is None:
+                from .hardware import available_memory_mb
 
-            safe_host_memory = _safe_optional_nonnegative_int(available_memory_mb())
-        if safe_host_memory is not None and safe_host_memory < 4096:
-            # Finish the current request, then release its resident weights so
-            # Ollama's process does not pin host RAM under sustained pressure.
-            clean["keep_alive"] = "0s"
+                safe_host_memory = _safe_optional_nonnegative_int(available_memory_mb())
+            if safe_host_memory is not None and safe_host_memory < 4096:
+                # Finish the current request, then release its resident weights so
+                # Ollama's process does not pin host RAM under sustained pressure.
+                clean["keep_alive"] = "0s"
         options["num_ctx"] = profile.num_ctx
         if self._is_small_model(model) or "qwen2.5-coder:7b" in _clean_str(model).lower():
             if "repeat_penalty" not in options:
@@ -391,6 +534,7 @@ class ModelExecutionPolicy:
         *,
         settings: Any | None,
         role: str = "",
+        preserve_model: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         """Apply request-scoped project model context to a local-model payload.
 
@@ -406,7 +550,9 @@ class ModelExecutionPolicy:
                 return settings.get(name, default)
             return getattr(settings, name, default)
 
-        profile_name = str(setting("model_profile") or "").strip().lower()
+        # An explicit choice can equal the host default. Keep the project
+        # prompt in that case, but do not select a different profile model.
+        profile_name = "" if preserve_model else str(setting("model_profile") or "").strip().lower()
         role_key = {
             "background": "background_code",
             "background_code": "background_code",
@@ -476,7 +622,7 @@ class ModelExecutionPolicy:
             if not model or model in seen:
                 continue
             seen.add(model)
-            p = self.profile(model)
+            p = self.profile(model, task_strategy=task_strategy_for_role(key))
             capability = capability_for(model, role="vision" if key == "vision" else "")
             models.append({
                 "model": model,
@@ -486,3 +632,11 @@ class ModelExecutionPolicy:
                 "cannot": list(capability.cannot),
             })
         return {"models": models}
+
+
+def ollama_embedding_options(config: dict[str, Any], model: str, device: str) -> dict[str, int]:
+    """Keep embedding requests on the context verified by scheduler admission."""
+    options = {"num_ctx": ModelExecutionPolicy(config).profile(model, task_strategy="generic").num_ctx}
+    if str(device).lower() == "cpu":
+        options["num_gpu"] = 0
+    return options

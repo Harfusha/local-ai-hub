@@ -144,6 +144,16 @@ def test_linked_worktree_waits_for_current_parent_and_retries_after_delay(tmp_pa
         selected = pre._next_cpu_project()
         assert selected is None or selected["root"] != child_root
 
+        # A parent that remains blocked must not hold the worktree forever.
+        with closing(pre._connect()) as con, con:
+            con.execute("UPDATE projects SET registered_at=?,retry_after=0 WHERE root=?", (now - 60, child_root))
+        with monkeypatch.context() as independent:
+            independent.setattr(pre, "_seed_from_parent", lambda *_: pytest.fail("stale parent was reused"))
+            independent.setattr(pre, "_project_config_context", lambda _: (
+                _ for _ in ()).throw(RuntimeError("independent inventory reached")))
+            with pytest.raises(RuntimeError, match="independent inventory reached"):
+                pre._step_inventory({"root": child_root, "generation": 0})
+
         digest = hashlib.sha256(source.read_bytes()).hexdigest()
         stat = source.stat()
         with closing(pre._connect()) as con:
@@ -188,6 +198,9 @@ class _WakeRegistry(PreprocessRegistryMixin, _Storage):
         self.db_path = Path(db_path)
         self.siblings = siblings
         self.woken = False
+
+    def _project_row(self, _root):
+        return None
 
     def _read_connection(self):
         connection = sqlite3.connect(self.db_path)

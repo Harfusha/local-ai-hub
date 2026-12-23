@@ -1,9 +1,9 @@
 # Testing and release verification
 
-Use checks that exercise the changed contract. A source review, valid plan,
-generated inventory and passing runtime test are different kinds of evidence.
-Report the command, revision, scope and actual result; record skips or blocked
-checks explicitly. See [the documentation baseline](history/2026-12-01-documentation-baseline.md)
+Checks are optional for personal local development. Run them when requested or
+when they help diagnose a concrete issue. Release, external publication, and
+shared production use may have separate checks; they do not block ordinary
+source edits. See [the documentation baseline](history/2026-12-01-documentation-baseline.md)
 for known failures on the revision used for this documentation refresh.
 
 ## Prepare an isolated development environment
@@ -13,17 +13,80 @@ The supported Python floor is defined in [pyproject.toml](../pyproject.toml).
 The [CI workflow](../.github/workflows/ci.yml) owns the exact dependency constraints
 and platform/interpreter matrix.
 
-Do not run tests or setup against a user's live state directory. Keep existing
-configuration, models, canonical Git records and runtime data intact.
+For local development, tests are optional. Run tests and setup only with a
+disposable state directory. Do not use real user state or data. Routine local
+work does not require a backup, but test fixtures must stay isolated.
 
-## Select a bounded test cohort
+## Local candidate receipts
+
+For a focused check, an optional receipt can be saved outside the checkout.
+Choose a new absolute path in an existing directory.
+
+```powershell
+$receipt = Join-Path $env:TEMP ("hub-check-" + [guid]::NewGuid().ToString("N") + ".json")
+python -B -m tools.candidate_check --check knowledge --receipt $receipt
+python -B -m tools.candidate_check --verify-receipt $receipt --require-check knowledge
+```
+
+The receipt is created only when the checks pass and the Git-visible
+candidate stays unchanged. Verification compares the current candidate identity
+with the recorded one. Any subsequent tracked or Git-visible change invalidates
+it. This local file is unauthenticated and does not prove hosted CI, installed
+behavior or the identity of its author.
+
+## If you choose to run tests
+
+Run `python tools/knowledge_wheel_check.py` to check business logic delivery
+from a locally built wheel. Use a development interpreter with the build,
+runtime and test dependencies already installed. The check runs offline,
+stages Git-visible package inputs in a temporary directory, installs the wheel
+there and exercises the HTTP, MCP and desktop bridge tests. The bridge comes
+from the checkout. The check rejects Hub imports outside the temporary install
+and changes to the Git-visible candidate during the run. It does not update
+the running service or launch the native desktop.
+
+Add `--desktop` to run the Rust editor against the staged bridge and wheel.
+Cargo needs the locked desktop dependencies cached locally. This headless
+test previews a Czech observation, confirms the save in a temporary project,
+reloads the catalog and compares the entire record including its citation.
+The check fails if Cargo selects zero matching tests.
+
+Add `--migration` to include task scope migration and independent-clone
+knowledge synchronization tests against the same disposable installation.
+The tests use temporary Git repositories and separate state databases.
+
+Add `--diagnostics` to test encrypted archive download through the desktop
+transport and offline import against the disposable wheel. The HTTP server
+and support data in this test are local fixtures.
+
+Run `python -m tools.candidate_snapshot_check` for strict static checks of a
+disposable Git-visible source copy. The tool binds copied files to the checkout
+fingerprint and checks the checkout again after validation. Internal directory
+links are materialized and reported. File links are rejected. This check cannot
+prove link behavior, installed services or hosted CI. A release candidate
+still fails the strict production-ready gate. The output separates
+`source_checks` and `release_checks` and records whether the disposable copy
+changed during validation.
+
+For business-test observations, run an authorized local Hub command with
+`python -m pytest -p local_ai_hub.pytest_observer` and your selected tests.
+The Hub package must be importable in that Python environment. The plugin
+records bounded per-test outcomes for the command broker, including local xdist
+workers. Use an explicit task and criterion with verification recording enabled
+to bind a successful run to the existing verification receipt. Open the mapped
+rule in Knowledge and inspect the receipt using its task and command IDs.
+Failed runs can return a diagnostic artifact ID. This artifact cannot satisfy
+a passing verification gate. A test result does not prove which assertions ran.
+The observer limits source files to 256 KiB and reports truncation when needed.
 
 [tests/conftest.py](../tests/conftest.py) rejects an unselected full-suite run.
 Use explicit files, node IDs, `-k`, or registered markers.
 
-The `[dev]` extra installs `pytest-xdist`; every pytest command uses the project
+The `[dev]` extra installs `pytest-xdist`; ordinary local cohorts use the project
 default of four workers (`-n 4`), grouped by test file (`--dist=loadfile`), from
-`pyproject.toml`. Keep that default; do not override it with serial execution.
+`pyproject.toml`. Use serial execution (`-n 0`) when tests share a heavy build,
+resource, service slot, or an active repository instruction requires it. CI
+continues to use its configured four-worker lane.
 Keep test-result caching (`--test-result-cache`) disabled so every selected test
 runs on each invocation. Leave pytest's normal cache and invalidation enabled;
 do not use `--no-cache` or disable `cacheprovider`.
@@ -44,8 +107,9 @@ The categories include domain markers such as `mcp`, `http`, `repo`, `agent`,
 `unit`, `integration` and `acceptance`. Marker labels do not prove that a test uses
 a real model, network service or physical device.
 
-Run with the configured four workers. Keep pytest's normal cache and
-invalidation enabled; do not pass `--no-cache`. The separate
+Use four workers by default; serialize tests that need an exclusive shared
+resource. Keep pytest's normal cache and invalidation enabled; do not pass
+`--no-cache`. The separate
 `--test-result-cache` optimization is opt-in and disabled under CI, coverage and
 full-suite mode.
 ## Optional numerical and image tests
@@ -158,6 +222,18 @@ Choose the relevant Python bridge/operator tests for a change; for example
 A successful build or mocked bridge test does not replace interactive native
 window, installed-binary and platform acceptance in [Desktop parity](DESKTOP_PARITY.md).
 
+To exercise the project logic refresh on Windows, point `HF_HOME` at a local
+cache containing the configured embedding model before pytest isolates the
+home directory. The test runs offline, edits a temporary project and waits for
+the worker to persist a newer card. It then verifies the updated rule through
+the desktop Knowledge query.
+
+```powershell
+$env:HF_HOME = "$HOME/.cache/huggingface"
+$env:HUB_DESKTOP_LOGIC_E2E = "1"
+python -m pytest -n 0 -q tests/test_desktop_isolated_actions.py -k refresh_business_logic
+```
+
 ## Release validation
 
 Use a separate clean release checkout. Do not use `git clean -fdX` to turn a live
@@ -168,9 +244,22 @@ developer installation into one.
 | Source checkout before testing | `python tools/release_check.py` |
 | Live development installation with managed state | `python tools/release_check.py --allow-installed` |
 | Strict clean release tree | `python tools/release_check.py --strict-tree` |
+| Strict temporary source snapshot | `python -B -m tools.release_source_check` |
 | Checkout after tests generated allowed caches | `python tools/release_check.py --post-test` |
 
+The temporary source snapshot copies only Git-visible files, verifies their
+captured hashes and checks that the checkout stays unchanged. It runs the
+strict release checks without removing local state or build outputs. The
+snapshot has no Git metadata, so run the checkout's tracked-file checks as
+well. A passing snapshot does not establish installed or hosted acceptance.
+
 `--strict-tree` cannot be combined with `--post-test` or `--allow-installed`.
+
+For checkout-bound results, add `--bind-candidate --json` to the release check.
+The report records HEAD and a SHA-256 of Git-visible staged, unstaged and
+untracked content. The check fails if that identity changes during execution.
+Ignored files, installed runtime, environment and external services are outside
+this identity and require separate evidence. Submodules are currently rejected.
 A hygiene check does not establish runtime readiness.
 
 When a full-suite release/integration run is requested, use the explicit opt-in:
@@ -233,3 +322,63 @@ For a real capture, use the explicit capture modes and local-origin setup in
 [browser automation](BROWSER_AUTOMATION.md). Record whether the selected vision
 backend actually ran and keep that result separate from deterministic fixture
 validation.
+
+## Tool-choice evaluation
+
+`python tools/evaluate_tool_choice.py --tasks` prints the 24 public CZ/EN task
+prompts, task fingerprint, and `tool-choice-trace-v4` format. Expected tool
+actions and arguments stay hidden. Collect one trace per task for each run;
+include `first_action_source` (`hub`, `native`, or `none`), the observed first
+action, `native_actions` (the full ordered list of native action categories for
+the task), an `arguments_match` boolean, completion and correctness judgments,
+unnecessary call count, elapsed time, and token counts. Hub actions use a
+`family.action` identifier. Native actions use only a bounded category such as
+`native.shell`, `native.git`, or `native.file`; no command or arguments are
+stored. The list is capped at 128 entries per task. If the first action is
+native, its category must match the first list entry; `none` means no client
+action occurred and requires an empty list and `unnecessary_calls == 0`. The observer compares actual Hub
+arguments locally and stores only the boolean; it must be `false` when the Hub
+action was wrong or a native action occurred first. The evaluator rejects raw
+argument fields and unknown trace fields; do not store raw replies, prompts,
+source, personal data, or credentials in traces.
+
+Trace values and run identity are supplied attestations. The evaluator checks
+their format, equality and internal consistency, but it does not authenticate
+the observer, capture the client event, prove that the claimed model/profile/
+repository were actually used, or verify that a revision object exists. Treat
+the observer and comparison-file producer as trusted local components.
+
+For a before/after comparison, provide `baseline` and `candidate` objects, each
+with `model_id`, `profile`, `repository_id`, `source_revision`, the exported
+`suite_fingerprint`, and a `traces` array. The evaluator rejects mismatched
+model, profile, repository identity, suite fingerprint, duplicate/missing task,
+or invalid measurements. Model, profile and repository metadata must use safe
+identifier forms. Source revisions may differ; task inputs may not. Each
+`source_revision` must have the full 40-character SHA-1 or 64-character SHA-256
+Git object ID syntax; this checks format, not whether the object exists.
+`python tools/evaluate_tool_choice.py --compare comparison.json` reports each
+run, Hub/native/none first-action counts, total native action count, number of
+tasks with native actions, bounded native-action categories, their full-run
+category count deltas, and candidate-minus-baseline metrics,
+including no-tool accuracy separately from tool-task accuracy. A negative
+delta in unnecessary calls is favorable.
+
+Synthetic evaluator tests verify the contract only. They are not client traces
+or evidence of live model performance. The privacy-safe trace format is
+`tool-choice-trace-v4`; older traces and traces without an explicit first-action
+source or bounded native-action list are rejected.
+
+## Focused candidate checks
+
+Run the named checks to bind local test results to an unchanged Git-visible
+candidate. Checks can be combined in one invocation.
+
+```powershell
+python -m tools.candidate_check --check knowledge --check migration
+python -m tools.candidate_check --check execution --check laya --check qualification
+```
+
+The execution check includes the verified-execution and Git change suites and
+can take several minutes. Results cover the named local tests only. A changed
+candidate fails the binding check. Hosted, installed and hardware acceptance
+require their own evidence.

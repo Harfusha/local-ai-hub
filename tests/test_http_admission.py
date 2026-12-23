@@ -7,6 +7,35 @@ import pytest
 from local_ai_hub.http_server import Handler, LocalAIHTTPServer
 
 
+def test_handler_advertises_single_request_connection_lifetime():
+    import http.client
+    import threading
+
+    class FixtureHandler(Handler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.send_header("Connection", "keep-alive")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+    server = LocalAIHTTPServer(("127.0.0.1", 0), FixtureHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection(*server.server_address, timeout=3)
+    try:
+        for _ in range(2):
+            connection.request("GET", "/")
+            response = connection.getresponse()
+            assert response.getheader("Connection") == "close"
+            assert response.read() == b"ok"
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
 class _RejectSocket:
     def __init__(self):
         self.payload = bytearray()
@@ -34,7 +63,7 @@ class _Telemetry:
         self.events.append(event)
 
 
-def test_admission_rejection_has_consistent_retry_metadata_and_telemetry(monkeypatch):
+def test_admission_rejection_has_retry_metadata_without_telemetry_work(monkeypatch):
     import local_ai_hub.http_server as http_server
 
     telemetry = _Telemetry()
@@ -49,10 +78,8 @@ def test_admission_rejection_has_consistent_retry_metadata_and_telemetry(monkeyp
         assert Handler.protocol_version == "HTTP/1.1"
         assert b"Retry-After: 1" in bytes(request.payload)
         assert b'"retry_after_seconds":1' in bytes(request.payload)
-        assert telemetry.events == [{
-            "action": "admission", "duration_ms": 0.0, "success": False,
-            "status_code": 503, "error_type": "overload", "retry_count": 0,
-        }]
+        assert telemetry.events == []
+        assert server.concurrency_stats()["rejected"] == 1
     finally:
         for _ in range(4):
             try:

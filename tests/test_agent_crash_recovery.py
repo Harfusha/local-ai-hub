@@ -362,7 +362,9 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
     verifications.artifact_store = artifacts
     class _RepoState:
         def fingerprint(self, cwd, force=False):
-            return {"fingerprint": revision, "root": str(cwd)}
+            return {"success": True, "kind": "git", "fingerprint": revision, "root": str(cwd)}
+
+    tasks.repo_state = _RepoState()
 
     broker = CommandBroker(
         {
@@ -429,6 +431,7 @@ def test_committed_task_completion_survives_restart_before_publish(tmp_path, mon
         project_config,
         "resolve_project_context",
         lambda root, state_dir: SimpleNamespace(
+            resolution=SimpleNamespace(error_codes=()),
             settings=SimpleNamespace(verification_rules={}, commands={}),
             config_digest="cfg-test",
         ),

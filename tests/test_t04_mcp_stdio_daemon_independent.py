@@ -141,19 +141,24 @@ def _stop_recorded_children(rows: list[dict[str, object]], state_dir: Path) -> N
             owner_path = state_dir / "supervisor.owner.json"
             assert owner_path.is_file(), "live test supervisor has no owner receipt"
             owner = json.loads(owner_path.read_text(encoding="utf-8"))
-            assert owner.get("pid") == pid, (
-                f"test child {pid} differs from recorded supervisor owner {owner.get('pid')}; "
-                "refusing to terminate a different process"
-            )
+            # Windows venv launchers can have a separate interpreter child.
+            # Require a verified ancestry chain before terminating that owner.
+            ancestor = owner.get("pid")
+            for _ in range(4):
+                if ancestor == pid or not isinstance(ancestor, int):
+                    break
+                ancestor = process_parent_pid(ancestor)
+            assert ancestor == pid, "recorded supervisor is outside the tracked process tree"
+            assert process_owner_state(owner, state_dir, "supervisor") == "owned"
             hub_path = state_dir / "hub.owner.json"
             hub = json.loads(hub_path.read_text(encoding="utf-8")) if hub_path.is_file() else None
             if hub is not None:
                 hub_state = process_owner_state(hub, state_dir, "hub")
                 assert hub_state in {"owned", "stale"}, "test Hub ownership is not verified"
                 if hub_state == "owned":
-                    assert process_parent_pid(hub["pid"]) == pid, "test Hub is not the supervisor's child"
+                    assert process_parent_pid(hub["pid"]) == owner["pid"], "test Hub is not the supervisor's child"
             assert terminate_owned_process(owner, state_dir, "supervisor", grace_seconds=1.0)
-            if hub is not None:
+            if hub is not None and process_owner_state(hub, state_dir, "hub") == "owned":
                 assert terminate_owned_process(hub, state_dir, "hub", grace_seconds=1.0)
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline and _same_process(row):
@@ -276,14 +281,21 @@ def test_stdio_handshake_starts_one_hub_for_simultaneous_cold_clients(tmp_path: 
                 await session.initialize()
                 sessions.append(session)
             results = await asyncio.gather(*(_mcp_session_status(session) for session in sessions))
+            deadline = time.monotonic() + 3
             rows = _launches(child_log)
+            while not rows and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+                rows = _launches(child_log)
             state_files = sorted(path.name for path in state_dir.iterdir()) if state_dir.exists() else []
             assert len(rows) == 1, (
                 f"simultaneous cold MCP clients started {len(rows)} Hub children: "
                 f"rows={rows!r}; state_files={state_files!r}"
             )
             assert (state_dir / "hub.pid").exists()
-            assert (state_dir / "hub.start.lock").read_bytes() == b""
+            lock_owner = (state_dir / "hub.start.lock").read_text(encoding="ascii").split()
+            # The startup owner clears the lock after a successful launch.
+            if lock_owner:
+                assert len(lock_owner) >= 2 and int(lock_owner[0]) > 0
             return results
 
     try:

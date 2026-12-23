@@ -1,7 +1,7 @@
 """Bounded, inspectable products over existing artifact and cache owners.
 
 Products describe completed local scopes. Their validation is supplied by the
-existing producer; neither a cached leaf nor a qualified execution identity
+existing producer; neither a cached leaf nor an execution identity
 establishes semantic truth, a verification receipt, or completion of a whole goal.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 
 from .model_capability_matrix import execution_identity
 from .monotonic_deadline import current_deadline
-from .source_slice import MAX_SOURCE_BYTES, MAX_SOURCE_LINES, read_source_slice
+from .source_slice import MAX_SOURCE_BYTES, MAX_SOURCE_LINES, read_source_document, slice_source_document
 
 _SCHEMA = 1
 _ARTIFACT_KIND = "task_product_v1"
@@ -190,8 +190,8 @@ def _assert_live(required: list[dict[str, Any]], supplied: list[dict[str, Any]])
 def _semantic(value: Any) -> dict[str, Any]:
     exact = execution_identity(value) if isinstance(value, Mapping) else None
     if exact is None:
-        raise _ProductError("semantic_identity_unavailable", "semantic products require an exact qualified execution identity")
-    return {**exact, "qualification_id": _text(value.get("qualification_id"), "qualification_id"),
+        raise _ProductError("semantic_identity_unavailable", "semantic products require an exact execution identity")
+    return {**exact,
             **{key: _text(value[key], key) for key in ("model", "host_id", "device", "runtime_version") if key in value}}
 
 
@@ -222,7 +222,7 @@ def _dependency_semantics(reference: Mapping[str, Any], product: Mapping[str, An
             or reference["product_id"] not in supplied):
         raise _ProductError("dependency_identity_unavailable", "current semantic dependency identity is required", state="partial")
     if _semantic(supplied[reference["product_id"]]) != product["identity"]["semantic_identity"]:
-        raise _ProductError("dependency_identity_changed", "semantic dependency model, prompt or qualification changed", state="partial")
+        raise _ProductError("dependency_identity_changed", "semantic dependency execution identity changed", state="partial")
 
 
 def _unresolved_output(value: Any) -> bool:
@@ -372,7 +372,7 @@ class TaskProductStore:
             _assert_live(product["source_hashes"], _sources(live_sources))
             identity = product["identity"]
             if identity["kind"] == "semantic" and _semantic(semantic_identity) != identity["semantic_identity"]:
-                raise _ProductError("semantic_identity_changed", "model, prompt or qualification identity changed", state="partial")
+                raise _ProductError("semantic_identity_changed", "model, prompt or execution settings changed", state="partial")
             references = _dependencies(dependencies)
             if references != identity["dependencies"]:
                 raise _ProductError("dependency_identity_changed", "current product dependencies differ", state="partial")
@@ -402,6 +402,32 @@ class TaskProductStore:
             return _rejected(error)
         except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as error:
             return _rejected(_ProductError("product_store_unavailable", f"product storage unavailable: {type(error).__name__}", state="partial"))
+
+
+
+def publish_named_source_products(named: Mapping[str, Any], store: TaskProductStore | None) -> list[dict[str, Any]]:
+    """Publish source copies only when the caller explicitly requests products."""
+    products: list[dict[str, Any]] = []
+    for source in named.get("sources", []):
+        if store is None:
+            product = {"error_code": "product_store_unavailable", "state": "partial"}
+        else:
+            contract = {"purpose": source["gap_name"], "contract": "named-source-gap-v1",
+                        "output_type": "text", "sources": [source]}
+            product = store.lookup(**contract)
+            if product.get("reusable") is not True:
+                product = store.publish(**contract, output=source["text"],
+                                        validation="validated" if source["complete"] else "partial",
+                                        unresolved=[] if source["complete"] else ["requested range incomplete"])
+        entry = {"name": source["gap_name"], "path": source["path"],
+                 "complete": product.get("complete", False), "goal_complete": False}
+        if product.get("reference"):
+            entry.update(reference=product["reference"], reused=product.get("reused", False))
+        else:
+            entry.update(error_code=product.get("error_code", "product_publication_failed"),
+                         state=product.get("state", "partial"))
+        products.append(entry)
+    return products
 
 
 def normalize_named_gaps(gaps: Any, *, max_count: int = 8) -> list[dict[str, Any]]:
@@ -460,7 +486,11 @@ def lookup_named_gaps(repo_tools: Any, *, root: str, gaps: Any, evidence_store: 
         return {**_rejected(_ProductError("gap_output_byte_limit", "named gap metadata exceeds the output byte bound")),
                 "products": [], "sources": [], "evidence": [], "context": ""}
     read_bytes = 0
+    snapshots: dict[str, tuple[tuple[int, ...], dict[str, Any]]] = {}
     deadline = current_deadline()
+
+    def file_identity(value: Any) -> tuple[int, ...]:
+        return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns, value.st_ctime_ns)
     for gap in normalized:
         def missing(reason: str) -> None:
             result["unresolved"].append({"name": gap["name"], "path": gap["path"], "reason": reason})
@@ -475,13 +505,34 @@ def lookup_named_gaps(repo_tools: Any, *, root: str, gaps: Any, evidence_store: 
         if safe is None:
             missing("source_missing_or_unsafe")
             continue
+        identity = file_identity(safe[2])
         size = safe[2].st_size
-        if size < 0 or read_bytes + size > MAX_SOURCE_BYTES:
-            missing("source_read_byte_limit")
+        cached = snapshots.get(gap["path"])
+        if cached is not None and cached[0] != identity:
+            missing("source_revision_changed_or_unavailable")
             continue
-        read_bytes += size
-        source = read_source_slice(str(base), gap["path"], line_start=gap["start_line"], line_end=gap["end_line"],
-                                   max_chars=min(50_000, max_bytes), expected_file_sha256=gap["expected_file_sha256"])
+        if cached is None:
+            if size < 0 or read_bytes + size > MAX_SOURCE_BYTES:
+                missing("source_read_byte_limit")
+                continue
+            read_bytes += size
+            document = read_source_document(str(base), gap["path"])
+            current = repo_tools._resolve_inventory_path_safe_with_stat(base, base / gap["path"])
+            if current is None or file_identity(current[2]) != identity:
+                missing("source_revision_changed_or_unavailable")
+                continue
+            if document.get("success") is not True:
+                missing("source_revision_changed_or_unavailable")
+                continue
+            snapshots[gap["path"]] = (identity, document)
+        else:
+            document = cached[1]
+        expected = gap["expected_file_sha256"]
+        if expected and document["file_sha256"] != expected:
+            missing("source_revision_changed_or_unavailable")
+            continue
+        source = slice_source_document(document, line_start=gap["start_line"], requested_end=gap["end_line"],
+                                       max_chars=min(50_000, max_bytes))
         if (not source.get("success") or source.get("relative_path") != gap["path"]
                 or not repo_tools._inventory_path_safe(base, base / gap["path"])):
             missing("source_revision_changed_or_unavailable")

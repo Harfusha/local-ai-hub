@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from local_ai_hub import mcp_server
@@ -16,7 +18,9 @@ def test_generic_benchmark_rejects_ignored_per_input_arguments(monkeypatch, argu
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server, "detailed_diagnostics_enabled", lambda _config: True)
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True})
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(
+        post=lambda *args, **kwargs: calls.append((args, kwargs)) or {"success": True},
+    ))
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
 
     error = validate_operation_arguments("local_ai_task", "benchmark", arguments, features=mcp_server.FEATURES)
@@ -42,7 +46,7 @@ def test_generic_benchmark_without_arguments_dispatches_existing_suite(monkeypat
         calls.append((path, payload))
         return {"success": True}
 
-    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    monkeypatch.setattr(mcp_server, "CLIENT", SimpleNamespace(post=post))
     result = mcp_server.local_ai_task(action="benchmark")
 
     assert result["success"] is True

@@ -6,6 +6,14 @@ description: >
   shortcuts", /ponytail-debt.
 ---
 
+## Quick start
+
+- Trigger: User asks for the `shortcut:`/`ponytail:` debt ledger.
+- Skip: User asks to fix a particular shortcut rather than report all markers.
+- Example: `List every shortcut marker and its upgrade trigger.`
+- Expected: One ledger row per actual marker, grouped by file, with an exact total.
+- On failure: Report search errors and incomplete coverage; never claim an exhaustive count.
+
 Every deliberate ponytail shortcut is marked with a `shortcut:` comment naming
 its ceiling and upgrade path (older code may say `ponytail:`). This collects them into one ledger so a deferral
 can't quietly become permanent.

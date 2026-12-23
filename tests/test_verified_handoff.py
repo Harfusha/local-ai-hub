@@ -185,6 +185,8 @@ def _run_handoff(tmp_path, validation_command="git diff --check", command_id="")
             "task": "change a.txt and verify tests",
             "task_id": task_id,
             "acceptance_criteria": ["tests pass"],
+            "approved_commands": [validation_command],
+            "permissions": {"read": True, "edit": True, "tests": True, "build": True},
         })
         result = _wait(orch, submitted["work_id"])
         return result, services, artifacts

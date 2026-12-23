@@ -173,14 +173,9 @@ def execute_staged_commit(
         if preview_only is True:
             outcome = {"success": True, "applied": False, **sequence_plan}
             return outcome
-        if verification_manifest is None:
-            raise ValueError("Publishing requires an exact-tree verification manifest")
         if preview_digest != sequence_plan["preview_digest"]:
             raise ValueError("Sequence differs from approved preview")
-        if not preview_only:
-            if journal is None:
-                raise ValueError("Verification receipt journal unavailable")
-            verification_receipts = require_sequence_receipts(root, sequence_plan, verification_manifest, journal)
+        verification_receipts = require_sequence_receipts(root, sequence_plan, verification_manifest, journal)
         candidates: list[str] = []
         with tempfile.TemporaryDirectory(prefix="hub-commit-", dir=git_dir) as temp:
             temporary_index = Path(temp) / "index"

@@ -97,10 +97,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Cache hits", "Zásahy mezipaměti"),
     ("Cache hit rate", "Míra zásahů do mezipaměti"),
     ("Cache read tokens", "Tokeny načtené z mezipaměti"),
-    (
-        "Estimated avoided cloud tokens",
-        "Odhad ušetřených cloudových tokenů",
-    ),
+    ("Estimated input tokens", "Odhad vstupních tokenů"),
+    ("Estimated output tokens", "Odhad výstupních tokenů"),
+    ("Savings require a matched baseline.", "Úspory vyžadují odpovídající výchozí měření."),
     ("RAG search details", "Podrobnosti hledání RAG"),
     ("Search query", "Vyhledávací dotaz"),
     ("Retrieval mode", "Režim vyhledávání"),
@@ -260,6 +259,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Trace tools", "Nástroje stopy"),
     ("Options", "Možnosti"),
     ("Data", "Data"),
+    ("Details", "Podrobnosti"),
     ("Technical data", "Technická data"),
     (
         "Event cursors, stored content pages, metrics and redacted export",

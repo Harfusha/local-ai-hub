@@ -219,6 +219,8 @@ def test_doctor_does_not_discover_or_report_standalone_codegraph() -> None:
     )
     for path in operational_paths:
         source = path.read_text(encoding="utf-8")
+        # The internal compact symbol relation store is unrelated to the standalone tool.
+        source = source.replace("CompactCodeGraph", "CompactSymbolGraph")
         if path.name == "benchmark_t10_repository.py":
             source = source.replace('"tests/test_codegraph_package_policy.py"', "")
         # The ignored directory name is an exclusion guard, not discovery or

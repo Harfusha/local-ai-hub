@@ -1,18 +1,27 @@
 # Code-index admission, budget and coverage
 
-The built-in SQLite code index is intentionally partial. A completed preprocessing
-pass does not mean every repository file or dependency is indexed. Inspect
-coverage, freshness and degradation fields, and use current source evidence when
-an indexed candidate is absent or stale.
+The built-in SQLite code index is bounded by the current project inventory,
+path policy, supported source types and shared storage budget. During the
+`code_index` phase it scans every inventory entry that has a content hash and is
+allowed by the effective path policy; it does not stop after only demand or Git
+seeds. A project does not leave that phase while eligible entries remain
+unindexed. This does not mean every repository file or dependency is represented:
+ignored, disallowed, unhashed and unsupported paths stay out, and dependency
+resolution remains heuristic. Inspect coverage, freshness and degradation
+fields, and use current source evidence when an indexed candidate is absent or
+stale.
 
 ## Which files enter the index
 
 The [preprocessing adapter](../src/local_ai_hub/preprocess_code_index.py) first
-filters the project inventory through the effective path policy. It then selects
-recently served evidence paths. When no eligible recent evidence exists, it can
-seed a bounded set of changed Git paths and recognized entry-point/shallow source
-files through [proactive selection](../src/local_ai_hub/preprocess_indexes.py).
-Repository inventory alone is not a request to index every file.
+filters the project inventory through the effective path policy. Recently served
+evidence paths, changed Git paths and recognized entry points are processed
+first, followed by every other allowed, hashed inventory entry. The scan uses
+bounded pages and a per-project cursor; it yields after at most eight files so
+large projects share scheduler time instead of being silently left partial.
+Dependency expansion through
+[proactive selection](../src/local_ai_hub/preprocess_indexes.py) sets priority,
+not eligibility.
 
 The adapter adds eligible local dependencies from
 [code_index_demand.py](../src/local_ai_hub/code_index_demand.py). The default is one
@@ -34,18 +43,45 @@ code-index SQLite file plus WAL/SHM sidecars. Other state, RAG and preprocessing
 databases have separate lifecycles. The current source of the setting is
 [defaults.toml](../src/local_ai_hub/defaults.toml).
 
+Symbol search stores each project and relative file path once in
+`symbol_trigram_paths`. The posting table uses a numeric path ID and a
+single primary key for lookup. The `symbol_trigrams` view resolves each
+posting to its owning root and path for search and maintenance.
+
+On the first offline upgrade from the previous layout, initialization archives
+the derived index as `code-index.sqlite3.corrupt-<timestamp>` and creates a
+fresh cache. This suffix also covers schema changes. Allow space for both
+files and expect reduced coverage until indexing runs. If an old connection
+holds the WAL open, close the old Hub writers before rebuilding. Keep the
+database and its journal files together. Never remove these files manually
+to clear a lock.
+
 Writes reserve conservative space for parse payloads, symbols, references,
 edges and indexes. Near the cap, a bounded eviction pass can remove low-use,
 then older indexed files. The current preprocessing root and other running
 roots are protected; unavailable active-root evidence prevents that eviction.
-If a write still cannot fit, it is deferred with `budget_limited=true` and
-`coverage_complete=false`. The preprocessing adapter schedules a five-minute
-retry instead of spinning at the cap. Removed source files can still be pruned.
+If a combined write does not fit, preprocessing splits the batch and keeps
+processing files that fit individually. Remaining over-budget paths are deferred
+while the rest of the project is scanned. If storage still cannot fit them, the
+project stays in `code_index` waiting with `budget_limited=true` and
+`coverage_complete=false`; it does not claim deterministic completion. The
+preprocessing adapter retries after five minutes instead of spinning at the cap.
+Removed source files can still be pruned.
 
 Eviction changes derived rows and query generations, not source files or
 worktrees. A parse blob is removed only when no indexed file references its
 content hash, analyzer version and language. Shared parse-cache entries are
 therefore distinct from the file-derived rows selected for eviction.
+
+When a write evicts rows from a completed registered root, preprocessing marks
+that root's code-index coverage as evicted without immediately starting another
+full scan. A later symbol lookup or indexed skeleton request queues a bounded
+rebuild for that root and returns `coverage.complete=false` with
+`reason=lru_eviction` until the rebuild finishes. This keeps the shared LRU
+from continuously reindexing every project when their combined indexes exceed
+the storage budget. Successful code-index
+completion clears the eviction marker; source files and inventories remain
+untouched by the recovery request.
 
 ## Logical deletion versus physical size
 

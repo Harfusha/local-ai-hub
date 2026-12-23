@@ -29,6 +29,7 @@ from .model_capability_matrix import (
     execution_identity, execution_settings_identity, execution_settings_parameters, load_execution_manifest,
 )
 from .model_quality import aggregate_metrics, evaluate_case, quality_floor_failures
+from .ollama_models import ollama_model_identity
 from .monotonic_deadline import MonotonicDeadline
 from .preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION, FILE_CARD_SYSTEM
 from .request_budget import ExecutionBudget, execution_budget_scope
@@ -212,7 +213,8 @@ class BackendMemorySampler:
 def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
                        scope: Mapping[str, Any], receipt_id: str,
                        latency_budget_ms: float | None = None,
-                       hardware_fingerprint: str | None = None) -> list[dict[str, Any]]:
+                       hardware_fingerprint: str | None = None,
+                       gpu_names: tuple[str, ...] = ()) -> list[dict[str, Any]]:
     buckets: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
     for row in rows:
         measured = row.get("measurement", {})
@@ -226,12 +228,21 @@ def _host_observations(rows: list[dict[str, Any]], inventory: dict[str, Any], *,
             state = "warm"
         else:
             continue
-        gpu = _positive(measured.get("vram_required_bytes")) > 0
+        placement = measured.get("observed_device_kind")
+        source = measured.get("vram_required_source")
+        if placement not in {"cpu", "gpu"} or source not in {"loaded_model_details", "verified_native_cpu_identity"}:
+            continue
+        gpu = placement == "gpu"
+        if gpu != (_positive(measured.get("vram_required_bytes")) > 0):
+            continue
         if not gpu and inventory.get("device_kind") != "cpu":
             continue
         if gpu and (inventory.get("device_kind") == "cpu" or not measured.get("gpu_name")):
             continue
-        if gpu and not (_positive(measured.get("peak_vram_bytes")) and
+        if gpu and (len(gpu_names) != 1 or gpu_names[0].casefold() != str(measured.get("gpu_name", "")).casefold()):
+            continue
+        if gpu and not (measured.get("peak_vram_scope") == "device_wide_sampled_during_inference" and
+                        _positive(measured.get("peak_vram_bytes")) and
                         _positive(measured.get("vram_admission_budget_bytes", measured.get("vram_budget_bytes")))):
             continue
         device = ("gpu:" + str(measured.get("gpu_name") or "unidentified")) if gpu else "cpu:" + platform.machine()
@@ -293,6 +304,7 @@ class _PreparedRuntime:
         self.runtime, self.system, self.prompt = runtime, system, prompt
         self.output_tokens, self.deadline = output_tokens, deadline
         self.calibrate_cold = calibrate_cold
+        self.observed_load_state = "unknown"
         self.budget = budget
         self.raw_text: list[str] = []
         self.payload: dict[str, Any] = {}
@@ -385,6 +397,10 @@ class _PreparedRuntime:
         if self.native_identity is not None:
             requested["options"]["native_backend_settings_hash"] = self.native_identity["provider_settings_hash"]
         policy = self.runtime.model_policy
+        from .model_policy import resource_device_for_model
+        resource_device = "cpu" if self.cpu_threads is not None else resource_device_for_model(
+            self.runtime, payload["model"],
+        )
         try:
             battery_saver = self.runtime.vram_balancer.status().get("battery_saver") is True if self.runtime.vram_balancer else False
         except Exception:
@@ -393,7 +409,12 @@ class _PreparedRuntime:
             payload["model"], requested, role="fast", input_tokens=estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32,
             output_tokens=self.output_tokens, preserve_explicit_think=True,
             context_budget_factor=0.5 if battery_saver else 1.0,
+            resource_device=resource_device,
         )
+        if self.calibrate_cold:
+            # The normal policy may supply its configured keep-alive value.
+            # Cold calibration requires the actual dispatched request to unload.
+            applied["keep_alive"] = 0
         if estimate_tokens(self.system) + estimate_tokens(self.prompt) + 32 > profile.prompt_budget_tokens:
             raise ValueError("qualification prompt exceeds actual policy context")
         self.payload = applied
@@ -411,6 +432,22 @@ class _PreparedRuntime:
             if self.native_identity is not None:
                 result = self._native_request(endpoint, applied, record_delta, timeout)
             else:
+                try:
+                    inventory = self.runtime.loaded_model_inventory(
+                        force_refresh=True, deadline=self.deadline.deadline)
+                    models = inventory.get("models")
+                    if inventory.get("complete") is True and isinstance(models, list) and all(
+                        isinstance(item, Mapping) and isinstance(item.get("name"), str) and item["name"]
+                        for item in models
+                    ):
+                        present = any(
+                            item.get("backend", "ollama") == "ollama"
+                            and ollama_model_identity(item["name"]) == ollama_model_identity(payload["model"])
+                            for item in models
+                        )
+                        self.observed_load_state = "warm" if present else "cold"
+                except (AttributeError, OSError, TypeError, ValueError):
+                    self.observed_load_state = "unknown"
                 with qualification_boundary(getattr(self.runtime, "config", {}), endpoint=endpoint,
                                             payload=applied, provider="ollama"):
                     attempt_telemetry = (
@@ -499,8 +536,15 @@ def run_task_cases(
         raise ValueError("native evaluation requires an already loaded CPU model with observable listener ownership, GGUF, /props and explicit thread settings")
     tags = {"models": [{"name": model, "digest": native["model_digest"], "size": native["size_bytes"]}]} if native else runtime.request("/api/tags", timeout=min(5, deadline.remaining_seconds))
     entries = tags.get("models", []) if isinstance(tags, Mapping) else []
-    installed = next((entry for entry in entries if isinstance(entry, Mapping)
-                      and entry.get("name", entry.get("model")) == model), None)
+    def matches_model(entry: Any) -> bool:
+        if not isinstance(entry, Mapping):
+            return False
+        name = entry.get("name", entry.get("model"))
+        return isinstance(name, str) and (
+            name == model if native else ollama_model_identity(name) == ollama_model_identity(model)
+        )
+
+    installed = next((entry for entry in entries if matches_model(entry)), None)
     if installed is None or not installed.get("digest"):
         raise ValueError("model must already be installed with a verified digest")
     details = {} if native else runtime.request("/api/show", {"model": model}, timeout=min(5, deadline.remaining_seconds))
@@ -536,8 +580,8 @@ def run_task_cases(
         if deadline.remaining_seconds < 0.05:
             break
         if scope["task_kind"] == "preprocess":
-            from .preprocess import CARD_SCHEMA
-            system, prompt, output_format = scope["system"], case["text"], CARD_SCHEMA
+            from .preprocess import FILE_CARD_GENERATION_SCHEMA
+            system, prompt, output_format = scope["system"], case["text"], FILE_CARD_GENERATION_SCHEMA
         else:
             system, prompt = build_assist_prompt(
                 kind=scope["task_kind"], purpose=scope["purpose"], language=scope["language"],
@@ -565,7 +609,15 @@ def run_task_cases(
             observed.update(model_load_event=prepared.native_load_state == "cold",
                             model_reuse_event=prepared.native_load_state == "warm",
                             native_load_wall_ms=prepared.native_load_wall_ms,
-                            native_load_observation="verified_managed_unload_load" if calibrate_cold else "verified_loaded_process")
+                            native_load_observation="verified_managed_unload_load" if calibrate_cold else "verified_loaded_process",
+                            observed_device_kind="cpu", vram_required_bytes=0,
+                            vram_required_source="verified_native_cpu_identity")
+        elif not native:
+            observed.update(
+                model_load_event=prepared.observed_load_state == "cold",
+                model_reuse_event=prepared.observed_load_state == "warm" and not observed.get("model_load_event"),
+                load_state_observation="fresh_backend_inventory_" + prepared.observed_load_state,
+            )
         if observed.get("model_digest") != digest:
             observed = {**observed, "success": False, "error": "verified_model_digest_changed_or_missing"}
         payload = prepared.payload
@@ -621,21 +673,55 @@ def run_task_cases(
         })
         if observed.get("outcome_unknown") is True or observed.get("in_progress") is True:
             break
+    # Metadata can change while a long qualification is running. A model
+    # digest alone does not bind the backend version or prompt template.
+    identity_recheck = "unavailable"
+    if execution and deadline.remaining_seconds >= 0.05:
+        try:
+            if native:
+                latest = observe_llama_cpp_identity(runtime, model, deadline=deadline)
+                keys = ("model_digest", "provider", "quantization", "tokenizer_digest", "template_digest",
+                        "provider_settings_hash", "max_context_tokens", "allocated_context_tokens",
+                        "cpu_threads", "device", "runtime_version", "endpoint_url")
+                matches = latest is not None and all(latest.get(k) == native.get(k) for k in keys)
+            else:
+                remaining = lambda: min(5, max(0.01, deadline.remaining_seconds))
+                latest_tags = runtime.request("/api/tags", timeout=remaining())
+                latest_details = runtime.request("/api/show", {"model": model}, timeout=remaining())
+                latest_version = runtime.request("/api/version", timeout=remaining())
+                latest_entry = next((entry for entry in latest_tags.get("models", [])
+                                     if matches_model(entry)), {})
+                latest_info = latest_details.get("model_info", {})
+                latest_info = latest_info if isinstance(latest_info, Mapping) else {}
+                matches = (
+                    str(latest_entry.get("digest", "")).removeprefix("sha256:").lower() == digest
+                    and latest_details.get("template") == details.get("template")
+                    and latest_details.get("details") == details.get("details")
+                    and latest_info == model_info
+                    and latest_version == version
+                )
+            identity_recheck = ("matched" if matches else "changed") if deadline.remaining_seconds > 0 else "unavailable"
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            identity_recheck = "unavailable"
     hardware, physical_profile = _observed_hardware(runner.config)
     hardware_fingerprint = current_hardware_fingerprint(runner.config) if physical_profile else None
     run_id = uuid.uuid4().hex
     receipt_id = "task-eval-" + run_id
+    hardware_gpus = runner.config.get("_hardware", {}).get("gpus", [])
+    gpu_names = tuple(str(gpu.get("name") or gpu.get("gpu_name") or "") for gpu in hardware_gpus
+                      if isinstance(gpu, Mapping)) if isinstance(hardware_gpus, list) else ()
     host_records = (
         _host_observations(rows, execution, scope=scope, receipt_id=receipt_id,
                            latency_budget_ms=scope.get("latency_budget_ms"),
-                           hardware_fingerprint=hardware_fingerprint)
-        if execution else []
+                           hardware_fingerprint=hardware_fingerprint, gpu_names=gpu_names)
+        if execution and identity_recheck == "matched" else []
     )
     return {
         "schema": "task_qualification_run.v1", "run_id": run_id,
         "suite_version": str(suite.get("suite_version", "1")), "scope": scope,
         "inventory": execution or {}, "cases": rows,
-        "requested_case_count": len(cases), "complete": len(rows) == len(cases),
+        "requested_case_count": len(cases), "complete": len(rows) == len(cases) and identity_recheck == "matched",
+        "identity_recheck": identity_recheck,
         "host_id": host_id, "profile": runner.config.get("_hardware", {}).get("profile", "unknown"),
         "measurement_mode": "live", "observed_hardware_profile": physical_profile,
         "hardware": hardware, "hardware_fingerprint": hardware_fingerprint,
@@ -686,6 +772,8 @@ def evaluate_task_qualification(run: Mapping[str, Any], *, reviewed: bool) -> di
         ineligibility_reasons.append("live_measurements_required")
     if run.get("complete") is not True:
         ineligibility_reasons.append("run_incomplete")
+    if run.get("identity_recheck") != "matched":
+        ineligibility_reasons.append("execution_identity_not_reconfirmed")
     if run.get("requested_case_count") != len(rows):
         ineligibility_reasons.append("requested_case_count_mismatch")
     if len(rows) < 20:

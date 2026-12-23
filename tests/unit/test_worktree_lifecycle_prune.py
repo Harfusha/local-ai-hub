@@ -112,7 +112,9 @@ def _verify_owned_task(tasks, task):
         actor="agent-1",
         idempotency_key=f"lifecycle-proof-{receipt['command_id']}",
     )
-    return broker
+    repository_revision = receipt.get("repository_revision")
+    assert isinstance(repository_revision, str) and repository_revision
+    return repository_revision
 
 
 def test_completion_rejects_project_root_outside_owned_task_worktree(tmp_path):
@@ -227,14 +229,17 @@ def test_task_completion_schedules_then_owner_cleans_clean_worktree(tmp_path):
     worktree = Path(task.checkpoint.state_data["worktree"]["worktree_path"])
 
     try:
-        _verify_owned_task(tasks, task)
-        completed = tasks.complete(task.task_id, actor="agent-1")
+        repository_revision = _verify_owned_task(tasks, task)
+        completed = tasks.complete(
+            task.task_id, actor="agent-1", _trusted_current_revision=repository_revision,
+        )
 
         assert completed.status is TaskStatus.COMPLETED
         assert worktree.is_dir()
         assert completed.checkpoint.state_data["worktree"]["cleanup_scheduled"] is True
         assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
-        assert _run_owned_task_cleanup(repo, tasks, completed)["success"] is True
+        cleanup = _run_owned_task_cleanup(repo, tasks, completed)
+        assert cleanup["success"] is True, cleanup
         assert not worktree.exists()
         assert tasks.get(task.task_id).checkpoint.state_data["worktree"]["cleanup_success"] is True
     finally:
@@ -249,8 +254,10 @@ def test_task_completion_preserves_dirty_worktree_with_pending_cleanup(tmp_path)
     marker.write_text("preserve until owner resolves")
 
     try:
-        _verify_owned_task(tasks, task)
-        completed = tasks.complete(task.task_id, actor="agent-1")
+        repository_revision = _verify_owned_task(tasks, task)
+        completed = tasks.complete(
+            task.task_id, actor="agent-1", _trusted_current_revision=repository_revision,
+        )
 
         assert completed.status is TaskStatus.COMPLETED
         assert worktree.is_dir()
@@ -268,8 +275,10 @@ def test_owner_cleanup_removes_completed_worktree_merged_into_newer_root_head(tm
     subprocess.run(["git", "commit", "-m", "advance root"], cwd=str(repo), check=True, capture_output=True)
 
     try:
-        _verify_owned_task(tasks, task)
-        completed = tasks.complete(task.task_id, actor="agent-1")
+        repository_revision = _verify_owned_task(tasks, task)
+        completed = tasks.complete(
+            task.task_id, actor="agent-1", _trusted_current_revision=repository_revision,
+        )
 
         assert completed.status is TaskStatus.COMPLETED
         assert worktree.is_dir()
@@ -291,8 +300,10 @@ def test_task_completion_preserves_unique_commit_worktree_with_pending_cleanup(t
     branch_head = subprocess.run(["git", "-C", str(worktree), "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
     try:
-        _verify_owned_task(tasks, task)
-        completed = tasks.complete(task.task_id, actor="agent-1")
+        repository_revision = _verify_owned_task(tasks, task)
+        completed = tasks.complete(
+            task.task_id, actor="agent-1", _trusted_current_revision=repository_revision,
+        )
 
         assert completed.status is TaskStatus.COMPLETED
         assert worktree.is_dir()
@@ -317,10 +328,12 @@ def test_completion_rechecks_history_before_remove_and_preserves_racing_commit(m
             original_run_hidden(["git", "commit", "-m", "racing unique commit"], cwd=str(wt), check=True, capture_output=True, timeout=5)
         return original_run_hidden(command, *args, **kwargs)
 
-    _verify_owned_task(tasks, task)
+    repository_revision = _verify_owned_task(tasks, task)
     monkeypatch.setattr(process_utils, "run_hidden", commit_before_ancestry_proof)
     try:
-        completed = tasks.complete(task.task_id, actor="agent-1")
+        completed = tasks.complete(
+            task.task_id, actor="agent-1", _trusted_current_revision=repository_revision,
+        )
 
         assert completed.status is TaskStatus.COMPLETED
         assert injected is False
@@ -399,8 +412,10 @@ def test_idle_sweep_retries_pending_after_owner_resolves_dirty_checkout(monkeypa
     wt = Path(task.checkpoint.state_data["worktree"]["worktree_path"])
     marker_file = wt / "later-clean.txt"
     marker_file.write_text("owner work in progress")
-    _verify_owned_task(tasks, task)
-    completed = tasks.complete(task.task_id, actor="agent-1")
+    repository_revision = _verify_owned_task(tasks, task)
+    completed = tasks.complete(
+        task.task_id, actor="agent-1", _trusted_current_revision=repository_revision,
+    )
     assert completed.checkpoint.state_data["worktree"]["cleanup_pending"] is True
     receipts_before = dict(completed.verification_receipts)
     preserved_state = {key: value for key, value in completed.checkpoint.state_data.items() if key != "worktree"}
@@ -425,7 +440,7 @@ def test_idle_sweep_retries_pending_after_owner_resolves_dirty_checkout(monkeypa
     result = tasks.cleanup_idle_worktrees()
     retried = tasks.get(task.task_id)
 
-    assert result["cleaned"] == 1
+    assert result["cleaned"] == 1, result
     assert not wt.exists()
     assert retried.status is TaskStatus.COMPLETED
     assert retried.verification_receipts == receipts_before
@@ -566,6 +581,8 @@ def test_watchdog_runs_idle_worktree_sweep_only_when_scheduler_idle_and_active_m
         app.debug_traces = SimpleNamespace(cleanup=lambda: None)
         app.scheduler = SimpleNamespace(
             ensure_dispatcher=lambda: None,
+            pending_count=lambda: scheduler_state.get("queued", 0),
+            inflight_count=lambda: scheduler_state.get("inflight", 0),
             status=lambda: dict(scheduler_state, stats={}),
         )
         app.preprocessor = SimpleNamespace(

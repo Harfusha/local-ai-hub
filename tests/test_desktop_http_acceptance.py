@@ -867,7 +867,20 @@ def test_desktop_ollama_management_through_real_http_and_ipc(tmp_path, monkeypat
         assert partial["ok"] and partial["result"]["success"] is True
         assert partial["result"]["loaded_models_available"] is False
         assert partial["result"]["loaded_model_inventory_partial"] is True
-        assert partial["result"]["loaded_model_details"] == [{"name": "fixture:7b", "backend": "ollama"}]
+        assert partial["result"]["loaded_model_details"] == [{
+            "name": "fixture:7b",
+            "placement_observed": False,
+            "placement_source": "unknown",
+            "size_bytes": None,
+            "vram_bytes": None,
+            "cpu_bytes": None,
+            "gpu_fraction": None,
+            "cpu_offload_fraction": None,
+            "context_length": None,
+            "parameter_size": None,
+            "quantization": None,
+            "backend": "ollama",
+        }]
         observed["backend_available"] = False
         unavailable = call("read", view="Resident inventory")
         assert unavailable["ok"] and unavailable["result"]["success"] is True

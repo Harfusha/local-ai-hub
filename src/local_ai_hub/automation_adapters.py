@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import shutil
+import sys
 import tempfile
 import time
 import threading
@@ -15,6 +16,7 @@ from datetime import timedelta
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from .automation import InvalidAutomationInput, PhysicalInputDisabled
 from .process_utils import process_identity, run_hidden
 
 
@@ -95,7 +97,13 @@ class MCPTransport:
     def close(self):
         if not self._closed:
             self._closed = True
+            async def close_browser():
+                await asyncio.wait_for(self._client.call_tool('browser_close', {}), 5)
             try:
+                try:
+                    self._portal.start_task_soon(close_browser).result(timeout=6)
+                except Exception:
+                    pass
                 self._connection.__exit__(None, None, None)
             finally:
                 self._context.__exit__(None, None, None)
@@ -124,7 +132,9 @@ class BrowserMCPAdapter:
                     raise ValueError('configure installed node executable and @playwright/mcp CLI; no automatic downloads')
                 args = [*command, '--output-dir', str(self.output)]
                 if mode == 'isolated':
-                    args += ['--isolated', '--headless', '--browser', 'chrome']
+                    # Chrome requires a non-default profile for remote debugging.
+                    # This directory belongs to the session and is removed on close.
+                    args += ['--user-data-dir', str(self.output / 'profile'), '--headless', '--browser', 'chrome']
                 else:
                     args += ['--extension']
                     if config.get('profile_directory'):
@@ -140,28 +150,28 @@ class BrowserMCPAdapter:
             raise RuntimeError('browser adapter closed')
         command = request.get('command')
         if command not in self.COMMANDS:
-            raise ValueError('unsupported browser command')
+            raise InvalidAutomationInput('unsupported browser command')
         selectors = {'click', 'fill', 'press', 'select', 'check', 'hover', 'drag', 'upload', 'download'}
         if command in selectors and (not isinstance(request.get('selector'), str) or not 1 <= len(request['selector']) <= 2048):
-            raise ValueError('command requires a bounded CSS selector')
+            raise InvalidAutomationInput('command requires a bounded CSS selector')
         for name in ('selector', 'destination'):
             value = request.get(name)
             if isinstance(value, str) and (name == 'selector' or command == 'drag') and (
                     '>>' in value or 'internal:' in value or value.startswith(('xpath=', 'css=', 'text=', 'role=', '//'))):
-                raise ValueError('only plain CSS selectors on the owned main frame are supported')
+                raise InvalidAutomationInput('only plain CSS selectors on the owned main frame are supported')
         for key in ('text', 'key', 'option', 'destination'):
             if key in request and (not isinstance(request[key], str) or len(request[key]) > 12000):
-                raise ValueError(f'{key} must be a bounded string')
+                raise InvalidAutomationInput(f'{key} must be a bounded string')
         for key in ('checked', 'accept'):
             if key in request and type(request[key]) is not bool:
-                raise ValueError(f'{key} must be boolean')
+                raise InvalidAutomationInput(f'{key} must be boolean')
         for key in ('x', 'y'):
             if key in request and (type(request[key]) not in (float, int) or not -10000 <= request[key] <= 10000):
-                raise ValueError('scroll must be bounded')
+                raise InvalidAutomationInput('scroll must be bounded')
         required = {'fill': 'text', 'press': 'key', 'select': 'option', 'check': 'checked', 'dialog': 'accept',
                     'drag': 'destination', 'switch_tab': 'destination', 'navigate': 'url', 'new_tab': 'url', 'upload': 'files'}
         if command in required and required[command] not in request:
-            raise ValueError(f'{command} requires {required[command]}')
+            raise InvalidAutomationInput(f'{command} requires {required[command]}')
         output_file = self.output / (secrets.token_hex(16) + ('.png' if command == 'screenshot' else '.bin'))
         data = {'arguments': {k: v for k, v in request.items() if k not in {'session_key', 'session_id', 'request_id', 'op'}},
                 'rules': self.policy.rules, 'mode': self.mode, 'owner': self.owner, 'tab': self.tab,
@@ -201,7 +211,14 @@ class BrowserMCPAdapter:
             try:
                 self.transport.close()
             finally:
-                shutil.rmtree(self.output)
+                for attempt in range(10):
+                    try:
+                        shutil.rmtree(self.output)
+                        break
+                    except PermissionError:
+                        if attempt == 9:
+                            raise
+                        time.sleep(0.2)
 
     def cancel(self):
         cancel = getattr(self.transport, 'cancel', None)
@@ -235,6 +252,19 @@ def window_identity(hwnd: int) -> dict[str, Any]:
         return {**identity, 'exe': str(Path(buffer.value).resolve())}
     finally:
         kernel32.CloseHandle(handle)
+
+
+def _winapp_image_initialization_failed(completed):
+    if not completed.returncode or getattr(completed, 'stderr_truncated', False):
+        return False
+    try:
+        detail = json.loads(getattr(completed, 'stderr', '')).get('error')
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return detail == {
+        'code': 'internal_error', 'details': 'TypeInitializationException',
+        'message': 'TypeInitialization_Type_NoTypeAvailable',
+    }
 
 
 class WinAppAdapter:
@@ -304,26 +334,26 @@ if ($taskProcessId -eq 0) { throw 'window missing' }; $taskProcess=Get-Process -
             raise PermissionError('window process identity changed')
         command = request.get('command')
         if command not in self.COMMANDS:
-            raise ValueError('unsupported desktop command')
+            raise InvalidAutomationInput('unsupported desktop command')
         if command in {'click', 'hover', 'focus', 'press'} and not self.config.get('allow_physical_input', False):
-            raise PermissionError('physical input is disabled')
+            raise PhysicalInputDisabled('physical input is disabled')
         selector = request.get('selector', '')
         if not isinstance(selector, str) or len(selector) > 2048 or selector.startswith('-') or '\0' in selector:
-            raise ValueError('invalid UI selector')
+            raise InvalidAutomationInput('invalid UI selector')
         args = [self.executable, 'ui', self.COMMANDS[command]]
         if command in {'invoke', 'set_value', 'get_value', 'click', 'hover'} and not selector:
-            raise ValueError('command requires an element selector')
+            raise InvalidAutomationInput('command requires an element selector')
         if selector and command != 'press':
             args.append(selector)
         if command == 'set_value':
             text = request.get('text')
             if not isinstance(text, str) or len(text) > 12000 or text.startswith('-') or '\0' in text:
-                raise ValueError('invalid UI value')
+                raise InvalidAutomationInput('invalid UI value')
             args.append(text)
         if command == 'press':
             key = request.get('key', '')
             if not isinstance(key, str) or key.lower() not in {'enter', 'escape', 'tab', 'space', 'up', 'down', 'left', 'right', 'backspace', 'delete'}:
-                raise ValueError('system shortcuts are not scoped desktop keys')
+                raise InvalidAutomationInput('unsupported desktop navigation or editing key')
             args.append(key)
             if selector:
                 args += ['--target', selector]
@@ -333,9 +363,38 @@ if ($taskProcessId -eq 0) { throw 'window missing' }; $taskProcess=Get-Process -
         args += ['-w', str(self.window), '--json']
         if self.sandbox:
             args += ['--on', 'sandbox']
+        try:
+            return self._run_command(args, command, selector, output_file)
+        finally:
+            if command == 'screenshot':
+                output_file.unlink(missing_ok=True)
+
+    def _run_command(self, args, command, selector, output_file):
         completed = self.runner(args, timeout=self._remaining(), capture_output=True, text=True,
                                 cancel_event=self._cancel,
                                 max_output_bytes=self.config.get('max_output_chars', 12000) * 4)
+        recovered = False
+        if (command == 'screenshot' and not self.sandbox and not selector
+                and not getattr(completed, 'stdout_truncated', False)
+                and _winapp_image_initialization_failed(completed)):
+            if self.resolver(self.window) != self.identity:
+                raise PermissionError('window identity changed before capture')
+            # WinApp 0.8.0 can fail in PngImage.Encode. Keep PrintWindow in a
+            # cancellable process, bound to the same HWND, never the desktop.
+            capture = (
+                "import sys\n"
+                "from PIL import ImageGrab\n"
+                "hwnd = int(sys.argv[1])\n"
+                "if sys.platform != 'win32' or hwnd <= 0: sys.exit(1)\n"
+                "with ImageGrab.grab(window=hwnd) as image, open(sys.argv[2], 'xb') as output:\n"
+                "    image.save(output, 'PNG')\n"
+            )
+            completed = self.runner(
+                [sys.executable, '-I', '-c', capture, str(self.window), str(output_file)],
+                timeout=self._remaining(), capture_output=True, text=True,
+                cancel_event=self._cancel, max_output_bytes=4096,
+            )
+            recovered = True
         if getattr(completed, 'stdout_truncated', False) or completed.returncode:
             raise RuntimeError('winapp operation failed or output exceeded configured bound')
         if self.resolver(self.window) != self.identity:
@@ -343,12 +402,12 @@ if ($taskProcessId -eq 0) { throw 'window missing' }; $taskProcess=Get-Process -
         if command == 'screenshot':
             if output_file.is_symlink() or not output_file.is_file() or not 0 < output_file.stat().st_size <= self.config.get('max_binary_bytes', 8388608):
                 raise ValueError('desktop screenshot exceeds configured bound')
-            try:
-                if self.persist_binary is None:
-                    raise ValueError('binary artifact persistence unavailable')
-                return self.persist_binary(output_file.read_bytes(), 'image/png')
-            finally:
-                output_file.unlink(missing_ok=True)
+            if self.persist_binary is None:
+                raise ValueError('binary artifact persistence unavailable')
+            result = self.persist_binary(output_file.read_bytes(), 'image/png')
+            if recovered:
+                result['capture_backend'] = 'pillow_window'
+            return result
         value = json.loads(completed.stdout)
         if not isinstance(value, dict):
             raise ValueError('malformed winapp response')

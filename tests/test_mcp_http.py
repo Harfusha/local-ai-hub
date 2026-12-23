@@ -14,6 +14,12 @@ from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.mcp_http import create_app
 
 
+def assert_linked_cancellation(linked, source):
+    assert linked is not None and not linked.is_set()
+    source.set()
+    assert linked.is_set()
+
+
 def test_tiered_stream_forwards_cancellation_and_deadline():
     from types import SimpleNamespace
     from local_ai_hub.tiered_ollama import TieredOllamaRuntime
@@ -74,10 +80,11 @@ def test_project_profile_forwards_event_to_agent_run():
                               model_fallback_reason="", tools=[])
     agent = ToolAwareLocalAgent.__new__(ToolAwareLocalAgent)
     agent.profile_catalog = SimpleNamespace(enabled=True, resolve=lambda *a, **k: profile,
+                                            resolve_for_runtime=lambda *a: (profile, ["m"]),
                                             detect_language=lambda task: "en")
     agent.services = SimpleNamespace(runtime=SimpleNamespace(installed_models=lambda: ["m"]))
     def run(*args, **kwargs):
-        assert kwargs["cancel_event"] is event
+        assert_linked_cancellation(kwargs["cancel_event"], event)
         return {"success": False, "cancelled": True}
     agent.run = run
     assert agent.run_profile("p", "test", "C:/test", cancel_event=event)["cancelled"] is True
@@ -147,15 +154,15 @@ def test_profile_delegate_forwards_cancellation_to_generation():
         "features": {
             "local_semantic_analysis": True,
             "local_code_generation": True,
-            "local_vision": True,
         },
     }
     service.runtime = SimpleNamespace(installed_models=lambda: ["test"])
     service.profile_catalog = SimpleNamespace(
         enabled=True, resolve=lambda *a, **k: profile,
+        resolve_for_runtime=lambda *a: (profile, ["test"]),
         system_contract=lambda *a, **k: "system", detect_language=lambda task: "en")
     def generate(*args, **kwargs):
-        assert kwargs["cancel_event"] is event
+        assert_linked_cancellation(kwargs["cancel_event"], event)
         event.set()
         return {"success": True, "text": "late result"}
     service._generate = generate
@@ -172,7 +179,7 @@ def test_profile_delegate_forwards_cancellation_to_tool_agent():
     service.runtime = SimpleNamespace(installed_models=lambda: ["test"])
     service.profile_catalog = SimpleNamespace(enabled=True, resolve=lambda *a, **k: SimpleNamespace(name="test"))
     def run_profile(*args, **kwargs):
-        assert kwargs["cancel_event"] is event
+        assert_linked_cancellation(kwargs["cancel_event"], event)
         return {"success": False, "cancelled": True}
     service.tool_agent = SimpleNamespace(run_profile=run_profile)
     assert service.delegate({"profile": "test", "task": "test", "root": "C:/test"}, cancel_event=event)["cancelled"]
@@ -187,7 +194,7 @@ def test_batch_cancellation_stops_current_and_skips_remaining_items():
     service.router = SimpleNamespace(classify=lambda *args: {"model": "m"})
     service.scheduler = SimpleNamespace(status=lambda: {"active_model": "m"})
     def delegate(item, *, cancel_event):
-        assert cancel_event is event
+        assert_linked_cancellation(cancel_event, event)
         calls.append(item["task"])
         event.set()
         return {"success": False, "cancelled": True}
@@ -201,14 +208,16 @@ def test_batch_cancellation_stops_current_and_skips_remaining_items():
 def test_async_batch_does_not_dispatch_items_after_job_cancel(monkeypatch):
     from types import SimpleNamespace
     import local_ai_hub.services as services_module
+    import local_ai_hub.async_jobs as async_jobs
     from local_ai_hub.services import LocalAIServices
     cancelled = threading.Event()
     calls = []
     monkeypatch.setattr(services_module, "current_job_should_stop", cancelled.is_set)
+    monkeypatch.setattr(async_jobs, "capture_job_cancellation", lambda: cancelled.is_set)
     service = LocalAIServices.__new__(LocalAIServices)
     service.router = SimpleNamespace(classify=lambda *args: {"model": "m"})
     service.scheduler = SimpleNamespace(status=lambda: {"active_model": "m"})
-    def delegate(item):
+    def delegate(item, *, cancel_event):
         calls.append(item["task"])
         cancelled.set()
         return {"success": False, "cancelled": True}
@@ -222,10 +231,12 @@ def test_async_batch_does_not_dispatch_items_after_job_cancel(monkeypatch):
 def test_async_batch_propagates_cancel_to_running_profile(monkeypatch):
     from types import SimpleNamespace
     import local_ai_hub.services as services_module
+    import local_ai_hub.async_jobs as async_jobs
     from local_ai_hub.services import LocalAIServices
     cancelled, started, observed = threading.Event(), threading.Event(), threading.Event()
     monkeypatch.setattr(services_module, "capture_job_cancellation", lambda: cancelled.is_set)
     monkeypatch.setattr(services_module, "current_job_should_stop", cancelled.is_set)
+    monkeypatch.setattr(async_jobs, "capture_job_cancellation", lambda: cancelled.is_set)
     service = LocalAIServices.__new__(LocalAIServices)
     service.router = SimpleNamespace(classify=lambda *args: {"model": "m"})
     service.scheduler = SimpleNamespace(status=lambda: {"active_model": "m"})
@@ -343,19 +354,21 @@ def test_cancellable_generations_do_not_share_inflight_result():
 @pytest.mark.parametrize("operation", ["scaffold", "generate_tests", "speculative_draft"])
 def test_code_generation_routes_forward_cancel_event(operation):
     from local_ai_hub.services import LocalAIServices
+    from local_ai_hub.router import ModelRouter
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {}
+    service.router = ModelRouter(service.config)
     service.code_index = None
     event = threading.Event()
     def generate(*args, **kwargs):
-        assert kwargs["cancel_event"] is event
+        assert_linked_cancellation(kwargs["cancel_event"], event)
         event.set()
         return {"success": True, "text": "late result"}
     service._generate = generate
     if operation == "scaffold":
         result = service.task_scaffold({"prompt": "make a function"}, cancel_event=event)
     elif operation == "generate_tests":
-        result = service.generate_tests({"symbol": "example"}, cancel_event=event)
+        result = service.generate_tests({"symbol": "example", "code": "def example(): return 1"}, cancel_event=event)
     else:
         result = service.speculative_draft({"task": "make a function"}, cancel_event=event)
     assert result.get("cancelled") is True and result.get("success") is False
@@ -367,6 +380,15 @@ def test_completion_interrupts_backend_without_sharing_work():
     event = threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {}
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from local_ai_hub.router import ModelRouter
+    from local_ai_hub.resilience import CircuitBreakerRegistry
+    service.model_policy = ModelExecutionPolicy(service.config)
+    service.router = ModelRouter(service.config)
+    service.breakers = CircuitBreakerRegistry()
+    service.telemetry = None
+    service.artifacts = SimpleNamespace(compact=lambda result, **_kwargs: result)
+    service.tuner = None
     def request(endpoint, payload, should_stop, **kwargs):
         event.set()
         assert should_stop()
@@ -384,10 +406,14 @@ def test_speculative_verification_forwards_cancel_to_command_broker(tmp_path):
     event = threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
     service.config = {}
+    from local_ai_hub.router import ModelRouter
+    service.router = ModelRouter(service.config)
     service._generate = lambda *args, **kwargs: {"success": True, "text": "pass"}
     service.affected_tests = lambda *args, **kwargs: {"suggested_command": "test"}
-    def run(command, root, *, request_cancel_event):
-        assert request_cancel_event is event
+    def run(command, root, *, request_cancel_event, bypass_cache, env):
+        assert bypass_cache is True
+        assert str(root) in env["PYTHONPATH"]
+        assert_linked_cancellation(request_cancel_event, event)
         event.set()
         return {"success": False, "cancelled": True}
     service.commands = SimpleNamespace(run=run)
@@ -546,16 +572,27 @@ def test_deleting_session_cancels_its_calls_without_affecting_another_session(mo
         transport.stop(timeout=5)
 
 
-def test_real_hub_status_over_http(monkeypatch):
+def test_real_hub_status_over_http(monkeypatch, request):
     # This opt-in integration test talks to the configured live Hub.
     import os
     if os.environ.get("LOCAL_AI_TEST_LIVE_MCP_HTTP") != "1":
         pytest.skip("set LOCAL_AI_TEST_LIVE_MCP_HTTP=1 to contact the configured Hub")
     import conftest
-    if conftest._ORIGINAL_CONFIG_PRESENT:
-        monkeypatch.setenv("LOCAL_AI_CONFIG", conftest._ORIGINAL_CONFIG or "")
-    else:
-        monkeypatch.delenv("LOCAL_AI_CONFIG", raising=False)
+    from pathlib import Path
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+    original_home = (conftest._ORIGINAL_HOME_ENV.get("USERPROFILE")
+                     or conftest._ORIGINAL_HOME_ENV.get("HOME"))
+    worker_config = getattr(request.config, "workerinput", {}).get("local_ai_live_config")
+    live_config = (Path(worker_config) if worker_config else
+                   Path(conftest._ORIGINAL_CONFIG) if conftest._ORIGINAL_CONFIG else
+                   Path(original_home or "") / ".local-ai-hub" / "config.toml")
+    if not live_config.is_file():
+        pytest.skip("explicit live Hub configuration unavailable")
+    # The MCP client is constructed during collection under the isolated config.
+    # Rebind it explicitly for this opt-in read-only test without auto-start.
+    live_client = HubClient(config_path=str(live_config), auto_start=False)
+    monkeypatch.setattr(mcp_server, "CLIENT", mcp_server._MCPHubClientAdapter(live_client))
     from local_ai_hub.supervisor import Supervisor
     # Run separately: FastMCP's session manager has a single lifespan.
     supervisor = Supervisor.__new__(Supervisor)
@@ -573,7 +610,8 @@ def test_real_hub_status_over_http(monkeypatch):
         response = client.post(url, headers=headers, json={"jsonrpc": "2.0", "id": 2,
             "method": "tools/call", "params": {"name": "local_ai_status", "arguments": {"detail": "brief"}}})
         assert response.status_code == 200
-        assert response.json()["result"]["structuredContent"]["hub_online"] is True
+        status = response.json()["result"]["structuredContent"]
+        assert status.get("hub_online") is True, json.dumps(status, ensure_ascii=False)
         second = client.post(url, headers={k: v for k, v in headers.items() if k != "Mcp-Session-Id"}, json=init)
         second_headers = {**headers, "Mcp-Session-Id": second.headers["mcp-session-id"]}
         payload = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
@@ -635,6 +673,7 @@ def test_delegate_does_not_publish_late_success_after_cancellation():
     route = {"task_type": "general", "complexity": "light", "model": "test-model"}
     service.config = {}
     service.router = SimpleNamespace(classify=lambda *_args: dict(route),
+                                     model_for_role=lambda _role: "test-model",
                                      apply_model_override=lambda value, _model: value)
     service._resolve_local_task_project = lambda *_args: (None, "", "", "")
     service._resident_optimize = lambda value, *_args: value
@@ -689,8 +728,8 @@ def test_hub_conversation_disconnect_cancels_only_own_operation():
                 conn.close()
 
 
-@pytest.mark.parametrize("operation", ["conversation", "delegate", "reason", "review", "second_opinion", "compress", "batch", "review_diff", "delegate_repo", "scaffold", "generate_tests", "complete_code", "speculative_draft", "transcribe", "vision"])
-def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation):
+@pytest.mark.parametrize("operation", ["conversation", "delegate", "reason", "review", "second_opinion", "compress", "batch", "review_diff", "delegate_repo", "scaffold", "generate_tests", "generate_tests_for_diff", "complete_code", "speculative_draft", "transcribe", "vision"])
+def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, tmp_path, operation):
     from types import SimpleNamespace
     from local_ai_hub import http_server
     from local_ai_hub.client import HubClient
@@ -719,13 +758,14 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         manifest = execution_manifest_for_operations([operation_route])
         monkeypatch.setattr(
             "local_ai_hub.model_capability_matrix.load_execution_manifest",
-            lambda _config: manifest,
+            lambda _config, **_kwargs: manifest,
         )
 
     started, cancelled, discarded = threading.Event(), threading.Event(), threading.Event()
     service = LocalAIServices.__new__(LocalAIServices)
     route = {"task_type": "general", "complexity": "light", "model": "test-model"}
     service.config = {}
+    service.artifacts = SimpleNamespace(compact=lambda result, **_kwargs: result)
     service.deterministic = (
         SimpleNamespace(diff_facts=lambda _diff: {"files": ["a.py"]})
         if operation == "review_diff"
@@ -733,6 +773,7 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
     )
     service.code_index = None
     service.router = SimpleNamespace(classify=lambda *_args: dict(route),
+                                     model_for_role=lambda _role: "test-model",
                                      apply_model_override=lambda value, _model: value)
     service._resolve_local_task_project = lambda *_args: (None, "", "", "")
     service._resident_optimize = lambda value, *_args: value
@@ -798,21 +839,26 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         except Exception as exc:
             errors.append(repr(exc))
             raise
+    def observed_speculative(*args, **kwargs):
+        try:
+            return service.speculative_draft(*args, **kwargs)
+        except Exception as exc:
+            errors.append(repr(exc))
+            raise
     app = SimpleNamespace(config={
                               "server": {}, "security": {}, "telemetry": {"mode": "minimal"},
                               "hardware": {"profile": "high"},
                               "features": {
                                   "local_semantic_analysis": True,
                                   "local_code_generation": True,
-                                  "local_vision": True,
                               },
                           },
                           services=SimpleNamespace(delegate=observed_delegate, reason=observed_reason, review=observed_review,
                                                    second_opinion=observed_second_opinion, compress=observed_compress,
                                                    batch_delegate=service.batch_delegate, review_diff=service.review_diff,
                                                    delegate_repo=service.delegate_repo, task_scaffold=service.task_scaffold,
-                                                   generate_tests=service.generate_tests, complete_code=service.complete_code,
-                                                   speculative_draft=service.speculative_draft, transcribe=transcribe, vision=transcribe), recovery=None,
+                                                    generate_tests=service.generate_tests, generate_tests_for_diff=service.generate_tests_for_diff, complete_code=service.complete_code,
+                                                   speculative_draft=observed_speculative, transcribe=transcribe, vision=transcribe), recovery=None,
                           telemetry=SimpleNamespace(http_latency_estimate=lambda _path: {"samples": 0}))
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
@@ -838,11 +884,13 @@ def test_real_delegate_operation_stops_on_hub_disconnect(monkeypatch, operation)
         if operation == "review_diff":
                 return hub_client.post("/api/review/diff", {"diff": "diff --git a/a.py b/a.py\nindex 1111111..2222222 100644\n--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1 @@\n-old\n+new", "delivery": "sync"}, timeout=5)
         if operation == "delegate_repo":
-            return hub_client.post("/api/delegate/repo", {"task": task, "root": "C:/test"}, timeout=5)
+            return hub_client.post("/api/delegate/repo", {"task": task, "root": str(tmp_path)}, timeout=5)
         if operation == "scaffold":
             return hub_client.post("/api/task/scaffold", {"prompt": task}, timeout=5)
         if operation == "generate_tests":
-            return hub_client.post("/api/generate_tests", {"symbol": task}, timeout=5)
+            return hub_client.post("/api/generate_tests", {"symbol": task, "code": "def example(): return 1"}, timeout=5)
+        if operation == "generate_tests_for_diff":
+            return hub_client.post("/api/repo/generate_tests_for_diff", {"root": str(tmp_path), "diff": "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-a\n+b\n"}, timeout=5)
         if operation == "complete_code":
             return hub_client.post("/api/complete", {"prefix": task}, timeout=5)
         if operation == "speculative_draft":
@@ -900,7 +948,7 @@ def test_hub_http_half_close_does_not_cancel_unmarked_request(monkeypatch):
     manifest = execution_manifest_for_operations([("local_ai_task", "delegate")])
     monkeypatch.setattr(
         "local_ai_hub.model_capability_matrix.load_execution_manifest",
-        lambda _config: manifest,
+        lambda _config, **_kwargs: manifest,
     )
 
     started, release, cancelled = threading.Event(), threading.Event(), threading.Event()

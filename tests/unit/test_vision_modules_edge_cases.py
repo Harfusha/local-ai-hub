@@ -105,7 +105,24 @@ def test_vision_request_select_model_edge_cases() -> None:
     # Null bytes in model name
     model2, err2 = select_vision_model({"model": "qwen3-vl:4b\x00"}, {})
     assert "\x00" not in model2
-    assert model2 == "qwen3-vl:4b"
+    assert err2["error_code"] == "invalid_vision_model"
+
+
+@pytest.mark.parametrize("value", ["false", "true", 1, None])
+def test_vision_cloud_fallback_requires_boolean_request(value) -> None:
+    _, error = select_vision_model(
+        {"cloud_fallback": value},
+        {"vision": {"cloud_fallback_enabled": True, "cloud_provider": "configured"}},
+    )
+    assert error["error_code"] == "invalid_request"
+
+
+def test_vision_cloud_fallback_requires_explicit_operator_enablement() -> None:
+    _, error = select_vision_model(
+        {"cloud_fallback": True},
+        {"vision": {"cloud_fallback_enabled": "false", "cloud_provider": "configured"}},
+    )
+    assert error["error_code"] == "vision_cloud_fallback_disabled"
 
 
 def test_vision_response_input_error_edge_cases() -> None:

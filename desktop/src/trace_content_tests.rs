@@ -195,7 +195,7 @@ fn content(id: &str, field: &str, offset: u64, text: &str, total: u64) -> Value 
 }
 
 fn app_with_content(text: &str, total: u64) -> Desktop {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = PathBuf::from("/nonexistent-trace-content-test-installation");
     (app.page, app.view) = view_destination("Trace index").unwrap();
@@ -285,7 +285,7 @@ fn trace_index_opens_vision_review_in_the_current_project() {
     let ctx = egui::Context::default();
     theme::install(&ctx);
     ctx.enable_accesskit();
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = PathBuf::from("/nonexistent-trace-vision-test-installation");
     app.repo = "/example-project".into();
@@ -1148,7 +1148,7 @@ fn manual_output_scrolling_pauses_follow_and_jump_to_latest_resumes_it() {
 #[test]
 fn confirmed_technical_content_read_uses_the_retained_reader_without_flattening_capture() {
     let size = egui::vec2(1400.0, 1200.0);
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = PathBuf::from("/nonexistent-trace-content-test-installation");
     (app.page, app.view) = view_destination("Trace index").unwrap();

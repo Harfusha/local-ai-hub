@@ -2,15 +2,51 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
 import contextvars
+import math
 import time
-from typing import Iterator
+from typing import Any, Iterator
 
-from .execution_admission import installed_policy, request_budgeted
+from .execution_admission import request_budgeted
+from .features import feature_allowed
 from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
-    AuxiliaryAdmissionError, admit_auxiliary, auxiliary_boundary, auxiliary_call, auxiliary_preflight,
-    auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget, ollama_auxiliary_execution,
+    AuxiliaryAdmissionError, auxiliary_boundary, auxiliary_call, auxiliary_preflight,
+    auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget,
 )
+
+
+def _observed_ollama_embedding_digest(runtime: Any, model: str) -> str | None:
+    try:
+        digest = runtime.model_digest(model, force_refresh=True)
+    except BudgetExceededError:
+        raise
+    except Exception:
+        return None
+    return _normalize_ollama_embedding_digest(digest)
+
+
+def _normalize_ollama_embedding_digest(value: Any) -> str | None:
+    digest = value.removeprefix("sha256:").lower() if isinstance(value, str) else ""
+    return digest if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest) else None
+
+
+def _ollama_embedding_dimension(vectors: Any, count: int, expected: int | None) -> int | None:
+    if not isinstance(vectors, list) or len(vectors) != count or not vectors:
+        return None
+    dimension = expected
+    for vector in vectors:
+        if not isinstance(vector, list) or not vector:
+            return None
+        if dimension is None:
+            dimension = len(vector)
+        if len(vector) != dimension:
+            return None
+        try:
+            if any(type(value) not in (int, float) or not math.isfinite(value) for value in vector):
+                return None
+        except OverflowError:
+            return None
+    return dimension
 
 
 def _snapshot_unobserved_paths(result: dict[str, Any]) -> list[str]:
@@ -156,32 +192,43 @@ def _new_snapshot_projection(result: dict[str, Any], dependency_plan: dict[str, 
         "path_count": 0, "unavailable_count": 0,
     }
 
-from .services import (
-    Any as Any,
-    MAX_PAGE_SIZE as MAX_PAGE_SIZE,
-    MAX_PAGE_WINDOW as MAX_PAGE_WINDOW,
-    Path as Path,
-    SchedulerCancelledError as SchedulerCancelledError,
-    SchedulerTimeoutError as SchedulerTimeoutError,
-    _LinkedCancelEvent as _LinkedCancelEvent,
-    canonical_root as canonical_root,
-    copy as copy,
-    keyword as keyword,
-    logger as logger,
-    pagination_bounds_error as pagination_bounds_error,
-    re as re,
-    rollout_feature_enabled as rollout_feature_enabled,
-    sqlite3 as sqlite3,
-    stable_hash as stable_hash,
-    stat as stat,
-    subprocess as subprocess,
-    threading as threading,
+import copy
+import keyword
+import re
+import sqlite3
+import stat
+import threading
+from .cache import (
+    stable_hash,
+)
+from .process_utils import (
+    canonical_root,
+    hidden_run_kwargs,
+    run_hidden,
+)
+from .scheduler import (
+    SchedulerAdmissionTimeoutError,
+    SchedulerCancelledError,
+    SchedulerTimeoutError,
+)
+from .search_pagination import (
+    MAX_PAGE_SIZE,
+    MAX_PAGE_WINDOW,
+    pagination_bounds_error,
+)
+from .service_cancellation import (
+    _LinkedCancelEvent,
+)
+from .service_helpers import (
+    logger,
+)
+from pathlib import (
+    Path,
 )
 
 
-# OpenVINO's first SentenceTransformers load can take minutes on Windows. Keep
-# that cold load outside the HTTP request thread, and allow only one model call
-# to own the device while it warms up.
+# Fallback for non-native embedding adapters. Native models own their
+# bounded startup, inference and device admission directly.
 _EMBEDDING_LOAD_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hub-embedding")
 _EMBEDDING_LOAD_CAPACITY = threading.BoundedSemaphore(1)
 # A completed future may invoke its callback inline while add_done_callback is
@@ -202,9 +249,39 @@ class ServiceRepositoryMixin:
             return {"success": False, "error_code": "embedding_wait_timeout", "timed_out": True,
                     "request_not_sent": True, "operation_not_started": True,
                     "terminal": True, "retryable": False}
+        from .embeddings import EmbeddingModel
+
+        # The native model owns startup, inference, cancellation and device
+        # admission already. Its shared worker can serve independent budgets;
+        # wrapping it in the single outer worker would reject other callers.
+        if isinstance(self.embeddings, EmbeddingModel):
+            if current_execution_budget() is not None:
+                return self.embeddings.encode(texts, query=query, priority=priority,
+                                              wait_timeout_seconds=bounded_wait)
+            # Portable callers still need the same bounded model-owned path.
+            from .request_budget import ExecutionBudget, execution_budget_scope
+
+            budget = ExecutionBudget.from_request(self.embeddings.config, action="auxiliary_inference")
+            with execution_budget_scope(budget):
+                return self.embeddings.encode(texts, query=query, priority=priority,
+                                              wait_timeout_seconds=bounded_wait)
+
         wait_deadline = time.monotonic() + bounded_wait
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+        from .async_jobs import capture_job_cancellation
+        from .monotonic_deadline import current_deadline
+
+        cancellation = CURRENT_REQUEST_CANCEL_EVENT.get()
+        job_cancel = capture_job_cancellation()
+        request_deadline = current_deadline()
+        # The outer worker owns a copied context. Share it only within
+        # the same cancellation scope; the model shares physical work.
         key = stable_hash({
             "service": id(self), "embedder": id(self.embeddings), "model": model,
+            "cancel_scope": id(cancellation) if cancellation is not None else None,
+            "job_scope": id(job_cancel) if job_cancel is not None else None,
+            "deadline_scope": id(request_deadline) if request_deadline is not None else None,
+            "wait_timeout": wait_timeout,
             "texts": texts, "query": query,
             "budget": current_execution_budget().budget_id if current_execution_budget() is not None else "",
         })
@@ -235,20 +312,18 @@ class ServiceRepositoryMixin:
 
                 future.add_done_callback(forget_finished)
 
-        from .monotonic_deadline import current_deadline
-
-        request_deadline = current_deadline()
         if request_deadline is not None:
             wait_deadline = min(wait_deadline, request_deadline.deadline)
-        from .client import CURRENT_REQUEST_CANCEL_EVENT
-
-        cancellation = CURRENT_REQUEST_CANCEL_EVENT.get()
         try:
             while True:
-                if cancellation is not None and cancellation.is_set():
-                    return {"success": False, "cancelled": True, "terminal": future.done(),
-                            "retryable": False, "outcome_unknown": not future.done(),
-                            "cleanup_unconfirmed": not future.done()}
+                if ((cancellation is not None and cancellation.is_set())
+                        or (job_cancel is not None and job_cancel())):
+                    not_started = future.cancel()
+                    done = future.done()
+                    return {"success": False, "cancelled": True, "terminal": done,
+                            "retryable": False, "outcome_unknown": not done,
+                            "cleanup_unconfirmed": not done, "operation_not_started": not_started,
+                            "request_not_sent": not_started}
                 check_auxiliary_budget("embedding worker wait")
                 try:
                     result = future.result(timeout=min(0.05, max(0.0, wait_deadline - time.monotonic())))
@@ -272,15 +347,26 @@ class ServiceRepositoryMixin:
                     if time.monotonic() >= wait_deadline:
                         raise
         except BudgetExceededError as error:
-            return {**error.result(), "outcome_unknown": not future.done(),
-                    "cleanup_unconfirmed": not future.done(), "terminal": future.done(), "retryable": False,
-                    "timed_out": error.reason == "deadline" or not future.done()}
+            not_started = future.cancel()
+            done = future.done()
+            result = error.result()
+            if not done:
+                result.pop("operation_not_started", None)
+                result.pop("request_not_sent", None)
+            return {**result, "outcome_unknown": not done, "cleanup_unconfirmed": not done,
+                    "terminal": done, "retryable": False,
+                    **({"operation_not_started": True, "request_not_sent": True} if not_started else {}),
+                    **({"timed_out": True} if error.reason.startswith("deadline") else {}),
+                    **({"cancelled": True} if error.reason == "cancelled" else {})}
         except FutureTimeout:
+            not_started = future.cancel()
+            done = future.done()
             return {
                 "success": False, "error_code": "embedding_wait_timeout",
-                "error": "Embedding work is still running",
-                "timed_out": True, "outcome_unknown": True, "retryable": False,
-                "terminal": False,
+                "error": "Embedding wait timed out", "timed_out": True,
+                "outcome_unknown": not done, "cleanup_unconfirmed": not done,
+                "retryable": False, "terminal": done,
+                **({"operation_not_started": True, "request_not_sent": True} if not_started else {}),
             }
         return result if isinstance(result, dict) else {"success": False, "error": "embedding failed"}
 
@@ -291,10 +377,17 @@ class ServiceRepositoryMixin:
               _embedding_operation: str | None = None,
               language: str | None = None,
               execution_budget: dict[str, Any] | None = None) -> dict[str, Any]:
-        backend = self.config["models"].get("embedding_backend", "sentence-transformers")
-        model = str(self.config.get("models", {}).get("embedding", "qwen3-embedding:0.6b"))
+        models = self.config.get("models", {})
+        models = models if isinstance(models, dict) else {}
+        backend = models.get("embedding_backend", "sentence-transformers")
+        raw_model = models.get("embedding", "qwen3-embedding:0.6b")
+        model = raw_model.strip() if isinstance(raw_model, str) and "\x00" not in raw_model else ""
         if not texts:
             return {"success": True, "model": model, "backend": "ollama", "embeddings": []}
+        if not model:
+            return {"success": False, "degraded": True, "error_code": "embedding_route_unavailable",
+                    "error": "No embedding model is configured.", "operation_not_started": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False}
         if _embedding_operation is not None:
             expected_operation = "query" if query is True else "document" if query is False else None
             if _embedding_operation not in {"query", "document"} or _embedding_operation != expected_operation:
@@ -318,6 +411,24 @@ class ServiceRepositoryMixin:
         except BudgetExceededError as error:
             return error.result()
 
+        # Queue waits must share the enclosing request deadline, including
+        # direct SDK calls without a server execution budget.
+        from .monotonic_deadline import current_deadline
+
+        parent_deadline = current_deadline()
+        budget = current_execution_budget()
+        limits = ([float(wait_timeout)] if wait_timeout is not None else [])
+        if parent_deadline is not None:
+            limits.append(parent_deadline.remaining_seconds)
+        if budget is not None:
+            limits.append(budget.deadline.remaining_seconds)
+        if limits:
+            wait_timeout = max(0.0, min(limits))
+            if wait_timeout <= 0:
+                return {"success": False, "timed_out": True, "error_code": "embedding_wait_timeout",
+                        "request_not_sent": True, "operation_not_started": True,
+                        "terminal": True, "retryable": False}
+
         def reject_uncertain(result: Any) -> Any:
             flags = ("outcome_unknown", "timed_out", "cancelled", "preempted",
                      "cleanup_unconfirmed", "_lah_partial_response", "in_progress",
@@ -329,7 +440,9 @@ class ServiceRepositoryMixin:
             return result
 
         def encode_uncached(batch: list[str]) -> dict[str, Any]:
-            if backend in {"auto", "sentence-transformers", "openvino"}:
+            device = str(models.get("embedding_device", "auto") or "auto").strip().lower()
+            ollama_tag = backend == "auto" and ":" in model and "/" not in model and device == "auto"
+            if backend in {"auto", "sentence-transformers", "openvino"} and not ollama_tag:
                 from .client import CURRENT_REQUEST_CANCEL_EVENT
 
                 inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
@@ -350,47 +463,86 @@ class ServiceRepositoryMixin:
                 finally:
                     CURRENT_REQUEST_CANCEL_EVENT.reset(token)
             batch_size = max(1, int(self.config.get("rag", {}).get("embedding_batch_size", 12)))
+            from .async_jobs import capture_job_cancellation
+            from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+            inherited = CURRENT_REQUEST_CANCEL_EVENT.get()
+            job_stop = capture_job_cancellation()
             job_cancel = None
-            if cancel_event is not None:
-                # Scheduler timeouts must signal this job without cancelling the parent request.
-                job_cancel = _LinkedCancelEvent(threading.Event(), cancel_event.is_set)
+            if cancel_event is not None or inherited is not None or job_stop is not None:
+                # A scheduler timeout signals only this job, never the parent.
+                job_cancel = _LinkedCancelEvent(threading.Event(), lambda: bool(
+                    (cancel_event is not None and cancel_event.is_set())
+                    or (inherited is not None and inherited.is_set())
+                    or (job_stop is not None and job_stop())))
             elif wait_timeout is not None:
                 job_cancel = threading.Event()
 
             def run() -> dict[str, Any]:
                 all_vectors: list[list[float]] = []
+                observed_digest = None
+                dimension = None
                 for start in range(0, len(batch), batch_size):
                     if job_cancel is not None and job_cancel.is_set():
                         return cancelled
                     selected = batch[start:start + batch_size]
                     payload = {"model": model, "input": selected}
-                    if installed_policy(self.config):
-                        payload["truncate"] = False
-                    if installed_policy(self.config) and str(self.config.get("models", {}).get("embedding_device", "")).lower() == "cpu":
-                        payload["options"] = {"num_gpu": 0}
+                    payload["truncate"] = False
+                    # Preserve the scheduler's verified context when Ollama handles
+                    # /api/embed. Omitting it can reload the runner at its default
+                    # context, invalidating subsequent VRAM admission.
+                    from .model_policy import ollama_embedding_options
+
+                    payload["options"] = ollama_embedding_options(
+                        self.config, model, self.config.get("models", {}).get("embedding_device", "")
+                    )
                     try:
                         check_auxiliary_budget("embedding handoff")
-                        if installed_policy(self.config):
-                            execution = ollama_auxiliary_execution(self.runtime, model, payload, "embedding-v1")
-                            admit_auxiliary(self.config, kind="embedding", model=model,
-                                purpose="query" if query else "document", payload=payload, execution=execution,
-                                input_tokens=auxiliary_tokens(selected), resource_counts={"items": len(selected)})
+                        # The transport validates the final payload at dispatch, including retries.
                         from .monotonic_deadline import current_deadline
 
                         deadline = current_deadline()
-                        options = {} if deadline is None else {"timeout": auxiliary_timeout(), "deadline": deadline.deadline,
-                            "should_stop": job_cancel.is_set if job_cancel is not None else None}
+                        options = {}
+                        if deadline is not None:
+                            options.update(timeout=auxiliary_timeout(), deadline=deadline.deadline)
+                        if job_cancel is not None:
+                            options["should_stop"] = job_cancel.is_set
                         with auxiliary_boundary(self.config, "query" if query else "document"), auxiliary_call(model=model, kind="embedding", input_tokens=auxiliary_tokens(selected), completed=False):
                             response = self.runtime.request("/api/embed", payload, **options)
                     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
                         return error.result()
                     response = reject_uncertain(response)
-                    if isinstance(response, dict) and response.get("success") is False:
+                    if not isinstance(response, dict):
+                        return {"success": False, "error_code": "invalid_embedding_response",
+                                "error": "The embedding backend returned an invalid response.",
+                                "terminal": True, "retryable": False}
+                    if response.get("success") is False:
                         return response
                     if "error" in response:
                         return {"success": False, "error": response["error"], "model": model}
-                    all_vectors.extend(response.get("embeddings", []))
-                return {"success": True, "model": model, "backend": "ollama", "embeddings": all_vectors}
+                    vectors = response.get("embeddings")
+                    dimension = _ollama_embedding_dimension(vectors, len(selected), dimension)
+                    if dimension is None:
+                        return {"success": False, "error_code": "invalid_embedding_vectors",
+                                "error": "The embedding backend returned invalid vectors.",
+                                "terminal": True, "retryable": False}
+                    # A mutable Ollama tag may change while a batch is running.
+                    # Publish vectors only with a freshly observed stable identity.
+                    dispatch_digest = _normalize_ollama_embedding_digest(response.get("_lah_embedding_model_digest"))
+                    digest = _observed_ollama_embedding_digest(self.runtime, model) if dispatch_digest is not None else None
+                    if digest is None:
+                        return {"success": False, "error_code": "embedding_identity_unavailable",
+                                "error": "The embedding model identity could not be verified.",
+                                "terminal": True, "retryable": False}
+                    if dispatch_digest != digest or (observed_digest is not None and observed_digest != digest):
+                        return {"success": False, "error_code": "embedding_identity_changed",
+                                "error": "The embedding model changed during the request.",
+                                "terminal": True, "retryable": False}
+                    observed_digest = digest
+                    all_vectors.extend(vectors)
+                device = "cpu" if str(self.config.get("models", {}).get("embedding_device", "")).lower() == "cpu" else "unknown"
+                return {"success": True, "model": model, "backend": "ollama", "device": device,
+                        "model_digest": observed_digest, "embedding_dimension": dimension, "embeddings": all_vectors}
 
             is_bg = background if background is not None else (priority <= 1)
             submit_options = {"cancel_event": job_cancel} if job_cancel is not None else {}
@@ -399,9 +551,9 @@ class ServiceRepositoryMixin:
                     model, source="embed", execute=run, priority=priority,
                     background=is_bg, wait_timeout=wait_timeout, **submit_options,
                 ))
+            except SchedulerAdmissionTimeoutError as exc:
+                return exc.result(model)
             except (SchedulerCancelledError, SchedulerTimeoutError) as exc:
-                if job_cancel is None:
-                    raise
                 pending = exc.state == "pending"
                 outcome = "cancelled" if isinstance(exc, SchedulerCancelledError) else "timed_out"
                 result = {"success": False, outcome: True, "error": str(exc), "error_code": exc.error_code,
@@ -778,8 +930,11 @@ class ServiceRepositoryMixin:
             canonical = {"query": query, "terms": sorted(set(self.code_index._query_terms(query))), "limit": limit, "offset": offset, "include_code": include_code}
         except Exception:
             canonical = {"query": " ".join(query.lower().split()), "limit": limit, "offset": offset, "include_code": include_code}
+        # Refresh before selecting the cache key because a successful refresh
+        # can advance the index generation.
+        refreshed = self._refresh_changed_intelligence(root)
+        canonical["index_generation"] = self._code_index_generation()
         def compute() -> dict[str, Any]:
-            refreshed = self._refresh_changed_intelligence(root)
             res = self.code_index.query(root, query, limit=limit, offset=offset)
             if isinstance(res, dict):
                 if refreshed is False:
@@ -795,6 +950,8 @@ class ServiceRepositoryMixin:
                             if slice_res.get("success"):
                                 sym["code"] = slice_res.get("text")
             return res
+        if refreshed is False:
+            return self._repo_cached("code-index", root, canonical, compute, cache_results=False)
         return self._repo_cached("code-index", root, canonical, compute)
 
     def repo_investigate(
@@ -994,29 +1151,33 @@ class ServiceRepositoryMixin:
         entry_points = [e for e in common_entries if (base / e).is_file()]
 
         branch = "unknown"
-        dirty_files = 0
+        dirty_files: int | None = None
+        dirty_status_complete = False
         recent_commits: list[str] = []
         try:
-            from .process_utils import hidden_run_kwargs
-            cp_branch = subprocess.run(
+            cp_branch = run_hidden(
                 ["git", "branch", "--show-current"],
-                cwd=str(base), capture_output=True, text=True, check=False, timeout=2, **hidden_run_kwargs()
+                cwd=str(base), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                check=False, timeout=2, max_output_bytes=8_000, **hidden_run_kwargs(),
             )
             if cp_branch.returncode == 0:
                 branch = cp_branch.stdout.strip()
 
-            cp_status = subprocess.run(
+            cp_status = run_hidden(
                 ["git", "status", "--porcelain"],
-                cwd=str(base), capture_output=True, text=True, check=False, timeout=2, **hidden_run_kwargs()
+                cwd=str(base), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                check=False, timeout=2, max_output_bytes=1_000_000, **hidden_run_kwargs(),
             )
-            if cp_status.returncode == 0:
+            if cp_status.returncode == 0 and not getattr(cp_status, "stdout_truncated", False):
                 dirty_files = len([l for l in cp_status.stdout.splitlines() if l.strip()])
+                dirty_status_complete = True
 
-            cp_log = subprocess.run(
+            cp_log = run_hidden(
                 ["git", "log", "-n", "3", "--oneline"],
-                cwd=str(base), capture_output=True, text=True, check=False, timeout=2, **hidden_run_kwargs()
+                cwd=str(base), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                check=False, timeout=2, max_output_bytes=8_000, **hidden_run_kwargs(),
             )
-            if cp_log.returncode == 0:
+            if cp_log.returncode == 0 and not getattr(cp_log, "stdout_truncated", False):
                 recent_commits = [l.strip() for l in cp_log.stdout.splitlines() if l.strip()]
         except Exception:
             pass
@@ -1029,8 +1190,9 @@ class ServiceRepositoryMixin:
             except Exception:
                 active_task = None
 
+        dirty_summary = f"{dirty_files} dirty" if dirty_status_complete else "dirty count unknown"
         brief_card = (
-            f"**Repo**: {base.name} | **Branch**: {branch} ({dirty_files} dirty)\n"
+            f"**Repo**: {base.name} | **Branch**: {branch} ({dirty_summary})\n"
             f"**Stack**: {', '.join(stack_types) or 'Generic'} | **Manifests**: {', '.join(manifests) or 'None'}\n"
             f"**Test Runner**: {', '.join(test_commands) or 'None'}\n"
             f"**Entrypoints**: {', '.join(entry_points) or 'None'}\n"
@@ -1048,6 +1210,7 @@ class ServiceRepositoryMixin:
             "git": {
                 "branch": branch,
                 "dirty_files": dirty_files,
+                "status_complete": dirty_status_complete,
                 "recent_commits": recent_commits,
             },
             "active_task": active_task,
@@ -1096,8 +1259,8 @@ class ServiceRepositoryMixin:
             self.deterministic_operation,
         )
 
-    def test_matrix(self, root: str) -> dict[str, Any]:
-        return self._repository_test_impact_service().test_matrix(root)
+    def test_matrix(self, root: str, changed_paths: list[str] | None = None) -> dict[str, Any]:
+        return self._repository_test_impact_service().test_matrix(root, changed_paths=changed_paths)
 
     def affected_tests(
         self,
@@ -1977,7 +2140,7 @@ class ServiceRepositoryMixin:
         return self.commands.lint_fix(root, command=command, paths=paths,  timeout=timeout)
 
     def security_audit(self, root: str, limit: int = 200) -> dict[str, Any]:
-        return self.deterministic_operation("security-audit", root, {"limit": int(limit)}, lambda: self.deterministic.security_audit(root, int(limit)))
+        return self.deterministic_operation("security-audit", root, {"limit": int(limit), "scan_scope_version": 2}, lambda: self.deterministic.security_audit(root, int(limit)))
 
     def ast_outline(self, root: str, path: str) -> dict[str, Any]:
         return self.deterministic_operation("ast-outline", root, {"path": path}, lambda: self.deterministic.ast_outline(root, path))
@@ -1992,7 +2155,7 @@ class ServiceRepositoryMixin:
         lease_id: str | None = None,
         lease_store: Any | None = None,
     ) -> dict[str, Any]:
-        if not rollout_feature_enabled(self.config, "batch_replacement"):
+        if not feature_allowed(self.config, "batch_replacement"):
             return {
                 "success": False,
                 "unsupported": True,
@@ -2239,6 +2402,8 @@ class ServiceRepositoryMixin:
         return self.deterministic_operation("extract-api-spec", root, {"framework": framework}, lambda: self.deterministic.extract_api_spec(root, framework))
 
     def slice_dependency_graph(self, root: str, symbol: str, path: str | None = None, depth: int = 2) -> dict[str, Any]:
+        if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 5:
+            return {"success": False, "status_code": 400, "error": "depth must be between 1 and 5"}
         if not isinstance(symbol, str) or not symbol.isidentifier() or keyword.iskeyword(symbol):
             return {"success": False, "status_code": 400, "error": "symbol must be a valid Python identifier"}
         return self.deterministic_operation("slice-dependency-graph", root, {"symbol": symbol, "path": path, "depth": depth}, lambda: self.deterministic.slice_dependency_graph(root, symbol, path, depth))
@@ -2311,8 +2476,10 @@ class ServiceRepositoryMixin:
             lambda: self.deterministic.find_hotspots(root, days=days, limit=limit),
         )
 
-    def generate_tests_for_diff(self, root: str, diff: str | None = None, path: str | None = None) -> dict[str, Any]:
-        return self.deterministic_operation("generate-tests-for-diff", root, {"diff": bool(diff), "path": path}, lambda: self.deterministic.generate_tests_for_diff(root, diff=diff, path=path))
+    def generate_tests_for_diff(self, root: str, diff: str | None = None, path: str | None = None,
+                                *, cancel_event: Any = None) -> dict[str, Any]:
+        from .service_code_assist import generate_tests_for_diff
+        return generate_tests_for_diff(self, root, diff=diff, path=path, cancel_event=cancel_event)
 
     def cross_repo_contract(self, backend_root: str, frontend_root: str) -> dict[str, Any]:
         return self.deterministic_operation("cross-repo-contract", backend_root, {"frontend_root": frontend_root}, lambda: self.deterministic.cross_repo_contract(backend_root, frontend_root))

@@ -171,11 +171,11 @@ def test_invalid_project_task_contract_returns_validation_error(isolated_hub):
     _, roots, post, _ = isolated_hub
     status, result = post("/api/agent-state/tasks", {
         "root": str(roots[0]), "action": "create", "task_id": "task_invalid_project_task",
-        "contract": {"goal": "Missing acceptance criteria", "acceptance_criteria": []},
+        "contract": {"goal": "", "acceptance_criteria": []},
     })
 
     assert status == 400
-    assert result["error"] == "new tasks require a nonempty verified_execution contract with explicit evidence types"
+    assert "goal" in result["error"]
 
 
 def _assert_unbound(result, own_root, foreign_root):

@@ -35,7 +35,7 @@ def _store(
     return RAGStore(
         {
             "server": {"state_dir": str(tmp_path / "state")},
-            "models": {},
+            "models": {"embedding": "test-embedding-model"},
             "cpu_retrieval": {},
             "workspace_cache": {},
             "rag": {
@@ -297,6 +297,8 @@ def test_incremental_index_retries_uncertain_path_when_metadata_matches_old_snap
 def test_incremental_preemption_publishes_uncertainty_from_prior_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    import threading
+
     store = _store(tmp_path, max_file_bytes=256)
     root = tmp_path / "project"
     root.mkdir()
@@ -309,23 +311,23 @@ def test_incremental_preemption_publishes_uncertainty_from_prior_read(
     initial = store.search("private_old_marker", use_reranker=False, workspace=workspace)
     assert any(row["path"] == "unreadable.py" for row in initial["results"])
     unreadable.write_text("private_new_marker = 2\n", encoding="utf-8")
+    next_path.write_text("next_value = 2\n", encoding="utf-8")
     original_open = os.open
+    read_failed = threading.Event()
 
     def fail_selected_read(candidate, *args, **kwargs):
         if isinstance(candidate, (str, os.PathLike)) and Path(candidate) == unreadable:
+            read_failed.set()
             raise PermissionError("forced source read failure")
         return original_open(candidate, *args, **kwargs)
 
     monkeypatch.setattr("local_ai_hub.rag.os.open", fail_selected_read)
-    yield_checks = 0
-
     def yield_before_next_path():
-        nonlocal yield_checks
-        yield_checks += 1
-        return yield_checks == 2
+        return read_failed.is_set()
 
     result = store.index_paths_step(str(root), should_yield=yield_before_next_path, workspace=workspace, paths=["unreadable.py", "next.py"])
 
     assert result["preempted"] is True
+    assert read_failed.is_set()
     exposed = store.search("private_old_marker", use_reranker=False, workspace=workspace)
     assert all(row["path"] != "unreadable.py" for row in exposed["results"])

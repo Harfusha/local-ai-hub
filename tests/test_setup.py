@@ -29,14 +29,32 @@ def isolated_agent_config_roots(monkeypatch, tmp_path):
     test_home = tmp_path / "user-home"
     test_home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: test_home)
+    monkeypatch.setattr(setup, "verify_installed_runtime", lambda *_args: None)
+    monkeypatch.setattr(setup, "verify_service_ready", lambda *_args: None)
     for name in ("XDG_CONFIG_HOME", "OPENCODE_HOME", "COPILOT_HOME", "CODEX_HOME", "APPDATA"):
         monkeypatch.delenv(name, raising=False)
 
 
-def _copy_candidate_config(destination, source, *, after_swap=None, **_kwargs):
+def _copy_candidate_config(
+    destination, source, *, after_swap=None, before_rollback=None, after_rollback=None, **_kwargs
+):
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, destination / "config.toml")
-    return after_swap()[0] if after_swap is not None else True
+    if after_swap is None:
+        return True
+    accepted, _detail = after_swap()
+    if accepted:
+        return True
+    if before_rollback is not None:
+        safe_to_restore, _reason = before_rollback()
+        if not safe_to_restore:
+            return False
+    if after_rollback is not None:
+        try:
+            after_rollback()
+        except (Exception, KeyboardInterrupt):
+            return False
+    return False
 
 
 @pytest.fixture
@@ -227,7 +245,7 @@ def test_setup_update_routes_legacy_dashboard_cleanup_through_transaction(tmp_pa
 @pytest.mark.parametrize(
     "config_text,expected",
     [
-        ("", True),
+        ("", False),
         ("[models]\nallow_hf_downloads = false\n", False),
     ],
 )
@@ -2013,9 +2031,7 @@ def test_codex_plugin_packages_skills_and_all_configured_hook_surfaces():
     assert manifest["skills"] == "./skills/"
     onboarding = plugin_root / manifest["extensions"]["com.openai"]["onboardingSkill"].removeprefix("./")
     assert onboarding.is_file()
-    assert set(hook_config["hooks"]) >= {
-        "SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-    }
+    assert set(hook_config["hooks"]) == {"SessionStart", "SubagentStart"}
 
 
 @pytest.mark.parametrize("existing_state", [
@@ -2027,6 +2043,8 @@ def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependen
     config_source = tmp_path / "config.toml"
     config_source.write_text(('[local_ai_hub]\nconfig_schema_version = 1\n\n' + ("[hardware]\nprofile = \"auto\"\n")), encoding="utf-8")
     install_dir = tmp_path / "install"
+    install_dir.mkdir()
+    setup.write_install_manifest(install_dir)
     config = {
         "setup": {
             "install_agent_configs": False,
@@ -2107,7 +2125,10 @@ def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependen
                 for name in tuple(sys.modules):
                     if name == "jsonschema" or name.startswith("jsonschema."):
                         sys.modules.pop(name, None)
-        return {"status": "completed"}
+        backups = []
+        if kwargs.get("create_backup"):
+            backups.append(str(setup._state_migrations_module._make_backup(_state, 23)))
+        return {"status": "completed", "backups": backups}
 
     monkeypatch.setattr(setup, "migrate_release_state", migrate_release_state)
     monkeypatch.setattr(
@@ -2122,11 +2143,12 @@ def test_setup_skip_service_bootstraps_migration_runtime_before_project_dependen
         if before_commit is not None:
             assert before_commit()[0] is True
         if after_swap is not None:
-            assert after_swap()[0] is True
+            after_swap_result = after_swap()
+            assert after_swap_result[0] is True, after_swap_result
         return True
 
     monkeypatch.setattr(setup, "copy_install_tree", copy_install_tree)
-    monkeypatch.setattr(setup, "load_hub_config", lambda _path: config)
+    monkeypatch.setattr(setup, "load_hub_config", lambda _path, **_kwargs: config)
 
     def ensure_candidate_runtime(venv):
         python = setup.venv_python(venv)
@@ -2209,6 +2231,49 @@ def test_setup_stop_failure_skips_runtime_setup_and_service_start(tmp_path, monk
     assert events == []
 
 
+def test_fresh_target_stop_check_preserves_existing_state_supervisor_marker(tmp_path, monkeypatch):
+    config_source = tmp_path / "config.toml"
+    install_dir = tmp_path / "fresh-install"
+    old_install = tmp_path / "old-install"
+    state_dir = old_install / "state"
+    state_dir.mkdir(parents=True)
+    active_marker = state_dir / "service.managed"
+    active_marker.write_text("old supervisor owns this state\n", encoding="utf-8")
+    config = {"setup": {"install_dir": str(install_dir)}, "server": {"state_dir": str(state_dir)}}
+    config_source.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n'
+        f'[setup]\ninstall_dir="{install_dir.as_posix()}"\n'
+        f'[server]\nstate_dir="{state_dir.as_posix()}"\n', encoding="utf-8",
+    )
+    stop_attempts = []
+    transaction_attempts = []
+    stop_results = []
+
+    monkeypatch.setattr(setup, "select_config_source", lambda _path: (config_source, config, install_dir))
+
+    def fresh_target_has_no_runtime(target, *_args, **_kwargs):
+        stop_attempts.append(target)
+        return True, "no existing managed runtime at fresh target"
+
+    def observe_transaction(_destination, _source, *, before_commit=None, **_kwargs):
+        transaction_attempts.append(True)
+        assert before_commit is not None
+        stop_results.append(before_commit())
+        return False
+
+    monkeypatch.setattr(setup, "stop_existing_runtime", fresh_target_has_no_runtime)
+    monkeypatch.setattr(setup, "copy_install_tree", observe_transaction)
+    monkeypatch.setattr(sys, "argv", ["setup.py", "--config", str(config_source), "--profile", "cpu"])
+
+    assert setup.main() == 1
+    assert stop_attempts == [install_dir]
+    assert transaction_attempts == [True]
+    assert stop_results and stop_results[0][0] is True
+    assert active_marker.read_text(encoding="utf-8") == "old supervisor owns this state\n"
+    assert list(state_dir.iterdir()) == [active_marker]
+    assert transaction_attempts == [True]
+
+
 def test_token_economy_launchers_and_trim_run_allowlist(tmp_path, monkeypatch):
     scripts = tmp_path / '.venv' / ('Scripts' if setup.os.name == 'nt' else 'bin')
     scripts.mkdir(parents=True)
@@ -2285,12 +2350,12 @@ def test_global_policy_has_explicit_read_only_and_fallback_contract() -> None:
         "git worktree add",
         "terminal=true",
         "retryable=false",
-        "Use the host's advertised native subagent tools and permissions",
+        "When delegation is requested or useful, use the host's advertised native subagent tools and permissions",
         "do not assume a tool name or parameter signature",
         "Bound each task's scope, write access and isolation",
         "preserving existing user authorization and approval boundaries",
         "Use native subagents only for independent bounded implementation or an explicit user request",
-        "Authorized independent subagents remain permission- and scope-controlled; main agent integrates",
+        "The primary agent reviews and integrates directly",
     ):
         assert phrase in policy
 
@@ -2434,6 +2499,39 @@ def test_codex_hub_plugin_refreshes_cache_from_its_selected_local_marketplace(tm
     assert success is True
     assert "8.1.0" in detail
     assert calls[1][1:] == ["plugin", "add", "local-ai-hub@local-ai-hub", "--json"]
+
+
+def test_codex_plugin_transport_preserves_setup_owned_http_when_probe_unavailable(tmp_path, monkeypatch):
+    source_plugin = tmp_path / "source" / "plugins" / "codex" / "local-ai-hub"
+    target_plugin = tmp_path / "install" / "plugins" / "codex" / "local-ai-hub"
+    for plugin in (source_plugin, target_plugin):
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.json").write_text(
+            '{"name":"local-ai-hub","version":"8.2.1"}\n', encoding="utf-8",
+        )
+        (plugin / "mcp.json").write_text(
+            '{"mcpServers":{"local-ai":{"type":"stdio","command":"python"}}}\n',
+            encoding="utf-8",
+        )
+    monkeypatch.setattr(setup, "SOURCE_ROOT", tmp_path / "source")
+    seal_plugin(source_plugin)
+
+    http_manifest = (
+        '{\n  "mcpServers": {\n    "local-ai": {\n'
+        '      "type": "streamable-http",\n'
+        '      "url": "http://127.0.0.1:11436/mcp"\n'
+        '    }\n  }\n}\n'
+    )
+    (target_plugin / "mcp.json").write_text(http_manifest, encoding="utf-8")
+    seal_plugin(target_plugin)
+
+    success, detail = setup._configure_codex_plugin_mcp_transport(
+        target_plugin.parents[2], None, False, preserve_existing_http=True,
+    )
+
+    assert success is True
+    assert "preserving the existing setup-owned Codex MCP route" in detail
+    assert (target_plugin / "mcp.json").read_text(encoding="utf-8") == http_manifest
 
 
 def test_codex_hub_plugin_refresh_does_not_replace_foreign_marketplace_source(tmp_path, monkeypatch):
@@ -3108,7 +3206,10 @@ def test_v8_setup_migration_clears_active_vectors_without_backup(tmp_path: Path,
         "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);"
         "CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
     )
-    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
+    config = {
+        "models": {}, "cpu_retrieval": {}, "rag": {},
+        "setup": {"backup_existing_configs": False},
+    }
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
         con.executescript(schema)
         con.execute("INSERT INTO chunks VALUES('[0.1,0.2]','old-space')")
@@ -3123,7 +3224,7 @@ def test_v8_setup_migration_clears_active_vectors_without_backup(tmp_path: Path,
     result = setup.migrate_release_state(state, config=config)
 
     assert result["embedding_reset"] == "migrated"
-    assert Path(result["embedding_reset_backup"]).is_dir()
+    assert result["embedding_reset_backup"] is None
     assert setup.run_state_migrations(state)["status"] == "current"
     assert verify_embedding_reset(state)
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
@@ -3143,7 +3244,10 @@ def test_v8_setup_migration_clears_active_vectors_with_backup(tmp_path: Path, mo
         "CREATE TABLE chunks(embedding TEXT NOT NULL,embedding_space TEXT NOT NULL);"
         "CREATE TABLE rag_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);"
     )
-    config = {"models": {}, "cpu_retrieval": {}, "rag": {}}
+    config = {
+        "models": {}, "cpu_retrieval": {}, "rag": {},
+        "setup": {"backup_existing_configs": True},
+    }
     with closing(sqlite3.connect(state / "rag.sqlite3")) as con:
         con.executescript(schema)
         con.execute("INSERT INTO chunks VALUES('[0.1,0.2]','old-space')")
@@ -3273,6 +3377,7 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
     source.mkdir()
     install.mkdir()
     config_text = (
+        "[local_ai_hub]\nconfig_schema_version = 1\n"
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=false\ninstall_optional_tools=false\n"
         f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
@@ -3316,15 +3421,43 @@ def test_skip_service_does_not_restart_global_hub_without_managed_service(tmp_pa
     )
 
 
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({}, False),
+        ({"models": {"reranker_backend": "onnx-cpu"}}, True),
+        ({"models": {"reranker_backend": "auto", "reranker_device": "directml"}}, True),
+        ({"models": {"reranker_backend": "onnx-cpu"}, "features": {"reranker": False}}, False),
+    ],
+)
+def test_setup_selects_onnx_requirements_only_for_an_enabled_onnx_reranker(config, expected):
+    assert setup.needs_onnx_reranker_for_setup(config) is expected
+
+
+def test_setup_onnx_requirement_file_uses_sentence_transformers_onnx_extra():
+    requirements = (ROOT / "requirements-local-nlp-onnx.txt").read_text(encoding="utf-8")
+    assert "sentence-transformers[onnx]>=5.4,<6" in requirements
+    assert "transformers>=4.57.4,<4.58" in requirements
+
+
 @pytest.mark.parametrize("service_ok", [True, False])
 @pytest.mark.parametrize("restart_ok", [True, False])
-def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatch, service_ok: bool, restart_ok: bool):
+@pytest.mark.parametrize("ready_ok", [True, False])
+@pytest.mark.parametrize("previous_service_registered", [False, True])
+@pytest.mark.parametrize("previous_service_start_ok", [True, False])
+@pytest.mark.parametrize("previous_service_ready", [True, False])
+def test_setup_starts_hub_before_configuring_http_mcp(
+    tmp_path: Path, monkeypatch, service_ok: bool, restart_ok: bool, ready_ok: bool,
+    previous_service_registered: bool, previous_service_start_ok: bool,
+    previous_service_ready: bool,
+):
     source = tmp_path / "source"
     install = tmp_path / "installed"
     state = tmp_path / "state"
     source.mkdir()
     install.mkdir()
     config_text = (
+        "[local_ai_hub]\nconfig_schema_version = 1\n"
         f'[setup]\ninstall_dir="{install.as_posix()}"\n'
         "install_agent_configs=true\ninstall_service=true\ninstall_optional_tools=false\n"
         "[agents]\ncodex=true\n"
@@ -3332,15 +3465,29 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
         f'[server]\nstate_dir="{state.as_posix()}"\nauto_start_ollama=false\n'
         "[features]\ninstall_local_nlp_dependencies=false\n"
         "install_openvino_dependencies=false\npull_models_during_setup=false\n"
-        '[laya.runtime]\nhf_repo_id=""\n'
+        '[laya.runtime]\nhf_repo_id=""\nhf_revision=""\nhf_sha256={}\n'
     )
     (source / "config.toml").write_text(config_text, encoding="utf-8")
     (install / "config.toml").write_text(config_text, encoding="utf-8")
     (install / "tools").mkdir()
     (install / "tools" / "service.py").write_text("# existing Hub entrypoint\n", encoding="utf-8")
+    if previous_service_registered:
+        setup.write_install_manifest(install)
+        old_python = setup.venv_python(install / ".venv")
+        old_python.parent.mkdir(parents=True)
+        old_python.touch()
+        state.mkdir(parents=True)
+        (state / "service.managed").write_text("fixture\n", encoding="utf-8")
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
     monkeypatch.setattr(setup, "copy_install_tree", _copy_candidate_config)
-    monkeypatch.setattr(setup, "migrate_release_state", lambda *_args, **_kwargs: {"status": "current", "version": 23, "backups": []})
+    def migrate_state(_state, **kwargs):
+        backups = []
+        if kwargs.get("create_backup"):
+            backup = setup._state_migrations_module._make_backup(Path(_state), 23)
+            backups.append(str(backup))
+        return {"status": "current", "version": 23, "backups": backups}
+
+    monkeypatch.setattr(setup, "migrate_release_state", migrate_state)
     monkeypatch.setattr(setup, "ensure_venv", lambda _venv: tmp_path / "python.exe")
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "ensure_ollama_for_setup", lambda *_args, **_kwargs: None)
@@ -3348,27 +3495,48 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
     monkeypatch.setattr(setup, "ensure_llama_cpp_for_setup", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)
     events = []
+    candidate_restart_succeeded = [False]
+    candidate_readiness_checked = [False]
 
     def install_service(*_args, **_kwargs):
         events.append("service-ready")
         return service_ok
 
     def configure_agents(*_args, **_kwargs):
-        assert events == ["service-ready", "hub-restarted"]
+        assert events == ["service-ready", "hub-restarted", "readiness-checked"]
         events.append("agents-configured")
         return []
 
     def run(command, **_kwargs):
+        if command[-1:] == ["start"] and any(
+            part.endswith("tools/service.py") or part.endswith("tools\\service.py") for part in command
+        ):
+            events.append("previous-service-started")
+            return subprocess.CompletedProcess(command, 0 if previous_service_start_ok else 1, stdout="", stderr="")
         if command[-1:] == ["restart"] and any(
             part.endswith("tools/hubctl.py") or part.endswith("tools\\hubctl.py") for part in command
         ):
             events.append("hub-restarted")
             if not restart_ok:
                 raise RuntimeError("Hub restart failed")
+            candidate_restart_succeeded[0] = True
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    def verify_ready(*_args):
+        events.append("readiness-checked")
+        if candidate_restart_succeeded[0] and not candidate_readiness_checked[0]:
+            candidate_readiness_checked[0] = True
+            if not ready_ok:
+                raise RuntimeError("Hub readiness failed")
+            return
+        if previous_service_registered and not previous_service_ready:
+            raise RuntimeError("Hub readiness failed")
 
     monkeypatch.setattr(setup, "install_persistent_service", install_service)
     monkeypatch.setattr(setup, "configure_agents", configure_agents)
     monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup._update_transaction_module, "stop_existing_runtime", lambda *_args, **_kwargs: (True, "stopped"))
+    monkeypatch.setattr(setup, "verify_service_ready", verify_ready)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -3378,14 +3546,32 @@ def test_setup_starts_hub_before_configuring_http_mcp(tmp_path: Path, monkeypatc
         ],
     )
 
-    expected_status = 0 if service_ok and restart_ok else 1
+    expected_status = 0 if service_ok and restart_ok and ready_ok else 1
     assert setup.main() == expected_status
+    if expected_status:
+        report = json.loads((install / "setup-report.json").read_text(encoding="utf-8"))
+        rollback_ok = (
+            not previous_service_registered
+            or (previous_service_start_ok and previous_service_ready)
+        )
+        assert report["recovery"]["automatic_rollback"] == ("completed" if rollback_ok else "unconfirmed")
+        assert report["recovery"]["core_transaction"] == ("restored" if rollback_ok else "rollback_unconfirmed")
+        assert report["recovery"]["external_setup_effects"] == "may_remain"
+        assert any("may remain" in item for item in report["manual_actions"])
     if not service_ok:
-        assert events == ["service-ready"]
+        expected = ["service-ready"]
     elif not restart_ok:
-        assert events == ["service-ready", "hub-restarted"]
+        expected = ["service-ready", "hub-restarted"]
+    elif not ready_ok:
+        expected = ["service-ready", "hub-restarted", "readiness-checked"]
     else:
-        assert events == ["service-ready", "hub-restarted", "agents-configured"]
+        expected = ["service-ready", "hub-restarted", "readiness-checked", "agents-configured"]
+    if expected_status:
+        if previous_service_registered:
+            expected.append("previous-service-started")
+            if previous_service_start_ok:
+                expected.append("readiness-checked")
+    assert events == expected
 
 
 def test_copy_install_tree_copies_only_current_package_roots(tmp_path: Path, monkeypatch):
@@ -3563,6 +3749,53 @@ def test_payload_swap_refuses_unowned_same_path_collision_before_stopping(tmp_pa
     assert installed.read_bytes() == b"operator data"
 
 
+def test_failed_upgrade_preserves_independent_install_then_retries(tmp_path, monkeypatch):
+    from local_ai_hub import generated_assets
+
+    source = tmp_path / "source"
+    first, second = tmp_path / "first", tmp_path / "second"
+    config = tmp_path / "config.toml"
+    config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
+    asset = _generation_payload_root(source, b"source v1")
+    relative = asset.relative_to(source).as_posix()
+    monkeypatch.setattr(setup, "UPDATE_SOURCE_ROOT", source)
+    monkeypatch.setattr(setup, "VERIFIED_SOURCE_REVISION", "a" * 40)
+    monkeypatch.setattr(setup, "verify_source_revision", lambda revision, *, source_root: revision)
+
+    generations = []
+    for install in (first, second):
+        assert setup.copy_install_tree(install, config)
+        (install / "state").mkdir()
+        (install / "state" / "owner").write_text(install.name, encoding="utf-8")
+        generations.append(generated_assets.publish_generation(
+            install, {relative: b"installed v1"}, capability_generation="one",
+        )["generation_id"])
+
+    asset.write_bytes(b"source v2")
+    events = []
+
+    def reject_candidate():
+        events.append("rejected")
+        return False, "injected activation failure"
+
+    assert not setup.copy_install_tree(
+        first, config, after_swap=reject_candidate,
+        after_rollback=lambda: events.append("restored"),
+    )
+    assert events == ["rejected", "restored"]
+    for install, generation in zip((first, second), generations):
+        assert (install / relative).read_bytes() == b"installed v1"
+        assert generated_assets.generation_matches(install, generation)
+        assert (install / "state" / "owner").read_text(encoding="utf-8") == install.name
+
+    assert setup.copy_install_tree(first, config)
+    assert (first / relative).read_bytes() == b"source v2"
+    assert (second / relative).read_bytes() == b"installed v1"
+    assert generated_assets.generation_matches(second, generations[1])
+    assert (first / "state" / "owner").read_text(encoding="utf-8") == "first"
+    assert (second / "state" / "owner").read_text(encoding="utf-8") == "second"
+
+
 def test_payload_swap_rollback_restores_generation_manifest_and_assets(tmp_path, monkeypatch):
     from local_ai_hub import generated_assets
 
@@ -3698,13 +3931,17 @@ def test_devin_setup_uses_native_windows_config_and_pre_tool_hook(tmp_path, monk
 
 def test_setup_skip_service_does_not_restart_hub_without_service_registration_on_legacy_config(tmp_path, monkeypatch):
     config_source = tmp_path / "config.toml"
-    config_source.write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+    config_source.write_text(
+        "[local_ai_hub]\nconfig_schema_version = 1\n\n[hardware]\nprofile = \"auto\"\n",
+        encoding="utf-8",
+    )
     install_dir = tmp_path / "install"
     config = {
         "setup": {
             "install_agent_configs": False,
             "install_optional_tools": False,
             "install_service": True,
+            "backup_existing_configs": False,
         },
         "hardware": {"profile": "cpu"},
         "_hardware": {"gpus": [], "npus": [], "profile": "cpu", "os": "Windows", "arch": "AMD64"},
@@ -3729,13 +3966,17 @@ def test_setup_skip_service_does_not_restart_hub_without_service_registration_on
 
     def copy_install_tree(destination, _source, *, before_commit=None, after_swap=None, before_rollback=None, after_rollback=None):
         destination.mkdir(parents=True, exist_ok=True)
-        (destination / "config.toml").write_text("[hardware]\nprofile = \"auto\"\n", encoding="utf-8")
+        (destination / "config.toml").write_text(
+            "[local_ai_hub]\nconfig_schema_version = 1\n\n[hardware]\nprofile = \"auto\"\n",
+            encoding="utf-8",
+        )
         if after_swap is not None:
-            assert after_swap()[0] is True
+            after_swap_result = after_swap()
+            assert after_swap_result[0] is True, after_swap_result
         return True
 
     monkeypatch.setattr(setup, "copy_install_tree", copy_install_tree)
-    monkeypatch.setattr(setup, "load_hub_config", lambda _path: config)
+    monkeypatch.setattr(setup, "load_hub_config", lambda _path, **_kwargs: config)
     monkeypatch.setattr(setup, "ensure_venv", lambda _path: tmp_path / "python.exe")
     monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(setup, "write_generated_agent_manifests", lambda *_args, **_kwargs: None)

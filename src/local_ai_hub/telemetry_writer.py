@@ -26,7 +26,7 @@ class TelemetryWriterMixin:
         for e in events:
             day = datetime.fromtimestamp(e["created_at"], tz=timezone.utc).strftime("%Y-%m-%d")
             key = (day, e["event_type"], e["action"], e["agent"], e["model"], e["cache_layer"], e["success"])
-            agg = grouped.setdefault(key, [0, 0.0, 0.0] + [0] * 19)
+            agg = grouped.setdefault(key, [0, 0.0, 0.0] + [0] * 22)
             agg[0] += 1; agg[1] += e["duration_ms"]; agg[2] += e["queue_wait_ms"]
             agg[3] += e["input_tokens"]; agg[4] += e["cache_read_tokens"]; agg[5] += e["output_tokens"]; agg[6] += e["avoided_cloud_tokens"]
             agg[7] += e["cache_hit"]; agg[8] += e["fallback_used"]; agg[9] += e["degraded"]
@@ -37,9 +37,14 @@ class TelemetryWriterMixin:
             agg[16] += e["tool_request_tokens"]; agg[17] += e["tool_response_tokens"]
             agg[18] += e["net_cloud_token_delta"]; agg[19] += e["cloud_token_overhead"]
             agg[20] += e["net_after_schema_token_delta"]; agg[21] += e["schema_adjusted_overhead"]
+            if e["success_measured"]:
+                agg[22] += 1
+                agg[24] += int(e["success"] == 0)
+            else:
+                agg[23] += 1
         con.executemany(
-            """INSERT INTO daily_rollups(day,event_type,action,agent,model,cache_layer,success,events,duration_ms,queue_wait_ms,input_tokens,cache_read_tokens,output_tokens,avoided_cloud_tokens,cache_hits,fallback_count,degraded_count,gross_avoided_cloud_tokens,gross_input_tokens_avoided,gross_output_tokens_avoided,agent_protocol_tokens,tool_schema_tokens,local_compute_tokens_avoided,tool_request_tokens,tool_response_tokens,net_cloud_token_delta,cloud_token_overhead,net_after_schema_token_delta,schema_adjusted_overhead)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO daily_rollups(day,event_type,action,agent,model,cache_layer,success,events,duration_ms,queue_wait_ms,input_tokens,cache_read_tokens,output_tokens,avoided_cloud_tokens,cache_hits,fallback_count,degraded_count,gross_avoided_cloud_tokens,gross_input_tokens_avoided,gross_output_tokens_avoided,agent_protocol_tokens,tool_schema_tokens,local_compute_tokens_avoided,tool_request_tokens,tool_response_tokens,net_cloud_token_delta,cloud_token_overhead,net_after_schema_token_delta,schema_adjusted_overhead,outcomes_observed,outcomes_unknown,failures_observed)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(day,event_type,action,agent,model,cache_layer,success) DO UPDATE SET
                  events=events+excluded.events, duration_ms=duration_ms+excluded.duration_ms,
                  queue_wait_ms=queue_wait_ms+excluded.queue_wait_ms, input_tokens=input_tokens+excluded.input_tokens,
@@ -58,7 +63,10 @@ class TelemetryWriterMixin:
                  net_cloud_token_delta=net_cloud_token_delta+excluded.net_cloud_token_delta,
                  cloud_token_overhead=cloud_token_overhead+excluded.cloud_token_overhead,
                  net_after_schema_token_delta=net_after_schema_token_delta+excluded.net_after_schema_token_delta,
-                 schema_adjusted_overhead=schema_adjusted_overhead+excluded.schema_adjusted_overhead""",
+                 schema_adjusted_overhead=schema_adjusted_overhead+excluded.schema_adjusted_overhead,
+                 outcomes_observed=outcomes_observed+excluded.outcomes_observed,
+                 outcomes_unknown=outcomes_unknown+excluded.outcomes_unknown,
+                 failures_observed=failures_observed+excluded.failures_observed""",
             [key + tuple(vals) for key, vals in grouped.items()],
         )
 
@@ -70,8 +78,8 @@ class TelemetryWriterMixin:
             self._insert_event_batch(con, events)
             if errors:
                 con.executemany(
-                    """INSERT INTO errors(created_at,request_id,agent,component,operation,error_type,fingerprint,safe_message,retryable,recovered)
-                       VALUES(:created_at,:request_id,:agent,:component,:operation,:error_type,:fingerprint,:safe_message,:retryable,:recovered)""",
+                    """INSERT INTO errors(created_at,request_id,request_id_exact,agent,component,operation,error_type,fingerprint,safe_message,retryable,recovered)
+                       VALUES(:created_at,:request_id,:request_id_exact,:agent,:component,:operation,:error_type,:fingerprint,:safe_message,:retryable,:recovered)""",
                     errors,
                 )
             if snapshots:
@@ -79,6 +87,9 @@ class TelemetryWriterMixin:
                     "INSERT INTO snapshots(created_at,name,metrics_json) VALUES(:created_at,:name,:metrics_json)", snapshots
                 )
             con.commit()
+        if events:
+            with self._summary_cache_lock:
+                self._summary_cache.clear()
         with self._stats_lock:
             self._stats["processed"] += len(batch)
             self._stats["written"] += len(batch)
@@ -121,13 +132,15 @@ class TelemetryWriterMixin:
                 try:
                     with con:
                         remaining()
-                        resolved_events = con.execute("UPDATE events SET success=1, error_type='' WHERE success=0;").rowcount
+                        resolved_events = con.execute(
+                            "UPDATE events SET success=1, error_type='' WHERE success_measured=1 AND success=0;"
+                        ).rowcount
                         remaining()
                         cleared_errors = con.execute("DELETE FROM errors;").rowcount
                         remaining()
                         cleaned_sessions = con.execute("UPDATE process_sessions SET exit_clean=1 WHERE exit_clean=0;").rowcount
                         remaining()
-                        con.execute("DELETE FROM daily_rollups WHERE success=0;")
+                        con.execute("UPDATE daily_rollups SET failures_observed=0 WHERE success=0;")
                         remaining()
                 finally:
                     con.set_progress_handler(None, 0)
@@ -156,6 +169,19 @@ class TelemetryWriterMixin:
         batch: list[tuple[str, dict[str, Any]]] = []
         busy_retries = 0
         while not self._stop.is_set() or not self._queue.empty() or batch:
+            if self.storage_unavailable:
+                if self._stop.wait(0.1):
+                    abandoned = len(batch)
+                    batch.clear()
+                    while True:
+                        try:
+                            self._queue.get_nowait()
+                            abandoned += 1
+                        except queue.Empty:
+                            break
+                    self._record_writer_abandonment(abandoned)
+                    return
+                continue
             try:
                 if not batch:
                     try:

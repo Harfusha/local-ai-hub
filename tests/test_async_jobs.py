@@ -233,6 +233,64 @@ def test_progress_persistence_uses_short_sqlite_busy_timeout(tmp_path):
         manager.close()
 
 
+def test_tick_recovers_legacy_cancelled_job_without_waiting_for_original_lease(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    try:
+        job_id = manager.submit("reason", {"task": "cancel recovery"}, dispatch_delay_seconds=30)["job_id"]
+        now = time.time()
+        with manager._lock, closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state='running',cancel_requested=1,attempts=1,"
+                "updated_at=?,lease_until=? WHERE job_id=?",
+                (now - 121, now + 3600, job_id),
+            )
+            con.commit()
+        manager.tick()
+        assert manager.status(job_id)["state"] == "outcome_unknown"
+    finally:
+        manager.close()
+
+
+def test_long_running_async_job_renews_its_lease(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    manager.lease_seconds = 3.0
+    payload = {"task": "lease heartbeat"}
+    submitted = manager.submit("reason", payload, dispatch_delay_seconds=30.0)
+    job_id = submitted["job_id"]
+    renewed = threading.Event()
+    renewals = []
+    original_renew = manager._renew_job_lease
+
+    def observe_renewal(*args):
+        before = manager._row(job_id)
+        result = original_renew(*args)
+        after = manager._row(job_id)
+        if result is True and before is not None and after is not None:
+            renewals.append((float(before["lease_until"]), float(after["lease_until"])))
+            renewed.set()
+        return result
+
+    manager._renew_job_lease = observe_renewal
+
+    def slow_executor(_action, _payload):
+        assert renewed.wait(timeout=15)
+        row = manager._row(job_id)
+        assert row is not None
+        assert float(row["lease_until"]) > time.time()
+        return {"success": True}
+
+    manager.inference_admission = lambda *_args, **_kwargs: nullcontext(None)
+    manager.executor = slow_executor
+    try:
+        result = manager._execute(job_id)
+        assert renewed.is_set(), result
+        assert any(after > before for before, after in renewals)
+        assert result["success"] is True
+        assert manager.status(job_id)["state"] == "done"
+    finally:
+        manager.close()
+
+
 def test_async_job_schema_initialization_uses_bounded_transaction(tmp_path, monkeypatch):
     observed = []
     original_transaction = async_jobs_module.write_transaction
@@ -700,6 +758,50 @@ def test_async_job_inventory_rejects_unscoped_or_unbounded_filters(tmp_path):
             scoped_root = args.pop("root", str(tmp_path.resolve()))
             with pytest.raises(ValueError):
                 manager.inventory(scoped_root, **args)
+    finally:
+        manager.close()
+
+
+def test_mcp_retry_reaches_http_handler_and_durable_manager(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub.http_api_auth import HttpAuthorizationMixin
+    from local_ai_hub.http_api_post import HttpPostHelpersMixin
+
+    manager, _scheduler = _manager(tmp_path)
+    root = str(tmp_path.resolve())
+    try:
+        original = manager.submit("review", {"root": root, "task": "review patch"}, dispatch_delay_seconds=30)
+        with closing(manager._connect()) as con:
+            con.execute("UPDATE async_jobs SET state='failed',error=?,result_json=? WHERE job_id=?", (
+                "scheduler full", json.dumps({"success": False, "state": "failed",
+                "error_code": "scheduler_queue_full", "safe_to_retry": True, "retryable": False}), original["job_id"],
+            ))
+            con.commit()
+        monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=manager))
+        monkeypatch.setattr(mcp_server.FEATURES, "async_jobs", True)
+        monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "off"}})
+        monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *a, **k: tmp_path)
+        monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_: {})
+        monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *a, **k: None)
+
+        class Handler(HttpPostHelpersMixin):
+            def _send(self, status, body):
+                self.status, self.body = status, body
+
+        class Client:
+            def post(self, path, payload, **kwargs):
+                assert path == "/api/async-jobs"
+                HttpAuthorizationMixin._validate_payload(path, payload)
+                handler = Handler()
+                handler._handle_post_async_jobs(payload)
+                return handler.body
+
+        monkeypatch.setattr(mcp_server, "CLIENT", Client())
+        result = mcp_server.local_ai_task(action="retry", job_id=original["job_id"], root=root)
+        assert result["success"] is True
+        assert result["job_id"] != original["job_id"]
+        assert result["retried_from_job_id"] == original["job_id"]
     finally:
         manager.close()
 
@@ -1307,6 +1409,65 @@ def test_submit_coalesces_active_job_without_outer_scheduler_enqueue(tmp_path):
         manager.close()
 
 
+@pytest.mark.parametrize("state", ["queued", "running", "done", "failed", "cancelled", "outcome_unknown", "expired"])
+def test_request_replay_counts_only_active_jobs_as_coalesced(tmp_path, state):
+    manager, _ = _manager(tmp_path)
+    payload = {"task": "replay outcome", "request_id": "stable-replay"}
+    try:
+        submitted = manager.submit("reason", payload, dispatch_delay_seconds=30)
+        job_id = submitted["job_id"]
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET state=?,artifact_id=?,error=?,result_json=? WHERE job_id=?",
+                (state, "artifact-1" if state == "done" else "",
+                 "fixture failed" if state == "failed" else "", json.dumps({"success": state == "done"}), job_id),
+            )
+            con.commit()
+        replay = manager.submit("reason", payload, dispatch_delay_seconds=30)
+        active = state in {"queued", "running"}
+        assert replay["job_id"] == job_id and replay["state"] == state
+        assert replay["success"] is (active or state == "done")
+        assert replay["idempotent_replay"] is True
+        assert replay["coalesced"] is active
+        assert replay["admission_state"] == ("coalesced" if active else "replayed")
+        if not active:
+            assert replay["terminal"] is True and replay["retryable"] is False
+            assert "queue_age_ms" not in replay["admission"]
+        stats = manager.stats()
+        assert stats["submitted"] == 1 and stats["counts"] == {state: 1}
+        assert stats["coalesced"] == int(active)
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("with_key", [False, True])
+@pytest.mark.parametrize(("state", "attempts"), [("queued", 0), ("queued", 1), ("running", 1)])
+def test_queue_age_excludes_execution_and_previous_attempts(tmp_path, state, attempts, with_key):
+    manager, _ = _manager(tmp_path)
+    payload = {"task": "inspect queue age"}
+    if with_key:
+        payload["request_id"] = "age-check"
+    try:
+        job_id = manager.submit("reason", payload, dispatch_delay_seconds=30)["job_id"]
+        with closing(manager._connect()) as con:
+            con.execute(
+                "UPDATE async_jobs SET created_at=created_at-60,state=?,attempts=? WHERE job_id=?",
+                (state, attempts, job_id),
+            )
+            con.commit()
+        status = manager.status(job_id)
+        duplicate = manager.submit("reason", payload, dispatch_delay_seconds=30)
+        assert duplicate["coalesced"] and duplicate["job_id"] == job_id
+        assert status["job_age_ms"] >= 60_000
+        for sample in (status, status["admission"], duplicate["admission"]):
+            if state == "queued" and not attempts:
+                assert sample["queue_age_ms"] >= 60_000
+            else:
+                assert "queue_age_ms" not in sample
+    finally:
+        manager.close()
+
+
 def test_request_id_replay_uses_existing_partial_lookup_index(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     statements = []
@@ -1328,7 +1489,8 @@ def test_request_id_replay_uses_existing_partial_lookup_index(tmp_path):
         lookup = next(
             statement
             for statement in reversed(statements)
-            if statement.startswith("SELECT job_id,action,request_hash,state,trace_id,task_id,expires_at,created_at,error,artifact_id,result_json FROM async_jobs WHERE")
+            if statement.startswith("SELECT ") and " FROM async_jobs WHERE " in statement
+            and "json_extract(payload_json,'$.request_id')=" in statement
         )
         with closing(original_connect()) as con:
             plan = [str(row[3]) for row in con.execute(f"EXPLAIN QUERY PLAN {lookup}")]
@@ -1458,14 +1620,12 @@ def test_wait_rechecks_terminal_status_after_tick_evicts_old_event(tmp_path, mon
         status_calls += 1
         if status_calls == 1:
             running = original_status(current_job_id)
-            artifact_id = manager.artifacts.put(
-                json.dumps({"success": True, "task": "interleaved"}),
-                kind="async-job",
-            )
+            result_json = json.dumps({"success": True, "task": "interleaved"})
+            artifact_id = manager.artifacts.put(result_json, kind="async-job")
             with closing(manager._connect()) as con:
                 con.execute(
-                    "UPDATE async_jobs SET state='done',artifact_id=?,updated_at=? WHERE job_id=?",
-                    (artifact_id, time.time(), current_job_id),
+                    "UPDATE async_jobs SET state='done',artifact_id=?,result_json=?,updated_at=? WHERE job_id=?",
+                    (artifact_id, result_json, time.time(), current_job_id),
                 )
                 con.commit()
             manager.tick()
@@ -1858,6 +2018,7 @@ def test_terminal_status_and_result_flags_are_consistent(tmp_path):
 
         assert status["terminal"] is True
         assert status["in_progress"] is False
+        assert "queue_age_ms" not in status and "queue_age_ms" not in status["admission"]
         assert status["retryable"] is False
         assert result["terminal"] is True
         assert result["retryable"] is False
@@ -2016,7 +2177,7 @@ def test_expired_result_matches_expired_status(tmp_path):
         manager.close()
 
 
-def test_expired_running_job_with_cancel_request_reconciles_as_cancelled(tmp_path):
+def test_expired_running_job_with_cancel_request_remains_unknown(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     now = time.time()
     with closing(manager._connect()) as con:
@@ -2032,7 +2193,8 @@ def test_expired_running_job_with_cancel_request_reconciles_as_cancelled(tmp_pat
         assert reopened.recover() == 0
         status = reopened.status("cancelled-on-restart")
 
-        assert status["state"] == "cancelled"
+        assert status["state"] == "outcome_unknown"
+        assert status["outcome_unknown"] is True
         assert status["terminal"] is True
         assert status["retryable"] is False
         assert scheduler.calls == []
@@ -2074,14 +2236,15 @@ def test_recovery_wakes_real_waiter_blocked_on_cancellation(tmp_path):
         waiter.join(1)
 
         assert not waiter.is_alive()
-        assert waited[0]["state"] == "cancelled"
+        assert waited[0]["state"] == "outcome_unknown"
+        assert waited[0]["outcome_unknown"] is True
         assert waited[0]["terminal"] is True
         assert waited[0]["retryable"] is False
     finally:
         manager.close()
 
 
-def test_tick_keeps_cancelled_job_cancelled_after_execution_lease_expires(tmp_path):
+def test_tick_marks_cancelled_running_job_unknown_after_execution_lease_expires(tmp_path):
     manager, _scheduler = _manager(tmp_path)
     try:
         now = time.time()
@@ -2096,7 +2259,8 @@ def test_tick_keeps_cancelled_job_cancelled_after_execution_lease_expires(tmp_pa
 
         status = manager.status("cancelled-lease")
         result = manager.result("cancelled-lease")
-        assert status["state"] == result["state"] == "cancelled"
+        assert status["state"] == result["state"] == "outcome_unknown"
+        assert status["outcome_unknown"] is result["outcome_unknown"] is True
         assert status["terminal"] is result["terminal"] is True
         assert status["retryable"] is result["retryable"] is False
     finally:
@@ -2429,5 +2593,199 @@ def test_executor_uncertain_outcome_never_replays(tmp_path, reply):
         assert status["attempts"] == 1
         assert calls == ["reason"]
         assert manager.retry(submitted["job_id"], str(tmp_path))["outcome_unknown"] is True
+    finally:
+        manager.close()
+
+
+def test_deferred_review_does_not_signal_completion_waiters(tmp_path):
+    def reject_review(_action, _payload):
+        raise async_jobs_module.QueueFullError("scheduler queue limit reached")
+
+    class Traces:
+        def __init__(self):
+            self.events = []
+            self.finished = []
+            self.updates = []
+
+        def start(self, **kwargs):
+            return "trace-test"
+
+        def update(self, *args, **kwargs):
+            self.updates.append(kwargs)
+
+        def link(self, *args, **kwargs):
+            pass
+
+        def event(self, trace_id, kind, payload):
+            self.events.append((trace_id, kind, payload))
+
+        def finish(self, trace_id, **kwargs):
+            self.finished.append((trace_id, kwargs))
+
+    traces = Traces()
+    manager = AsyncJobManager(
+        {"server": {"state_dir": str(tmp_path / "state")}, "async_jobs": {"max_attempts": 3}},
+        _Scheduler(), _Artifacts(), reject_review,
+    )
+    manager.debug_traces = traces
+    try:
+        submitted = manager.submit(
+            "review_diff", {"root": str(tmp_path.resolve()), "task": "review patch",
+                            "request_id": "deferred-review-cancel"},
+            dispatch_delay_seconds=30,
+        )
+        job_id = submitted["job_id"]
+        manager._delayed_dispatch.pop(job_id).cancel()
+        manager._execute(job_id)
+        assert manager.status(job_id)["state"] == "queued"
+        assert not manager._event(job_id).is_set()
+        assert not traces.finished
+        assert any(update.get("state") == "queued" for update in traces.updates)
+        assert any(kind == "deferred" for _, kind, _ in traces.events)
+        assert json.loads(manager._row(job_id)["result_json"]).get("safe_to_retry") is True
+        manager._delayed_dispatch.pop(job_id).cancel()
+        assert manager.cancel(job_id)["state"] == "cancelled"
+        assert manager.wait(job_id, 1)["state"] == "cancelled"
+    finally:
+        manager.close()
+
+
+def test_successful_async_job_does_not_invent_source_review_receipt(tmp_path):
+    class VerificationStore:
+        def __init__(self):
+            self.receipts = []
+
+        def record(self, receipt):
+            self.receipts.append(receipt)
+
+    manager, _scheduler = _manager(tmp_path)
+    verification = VerificationStore()
+    manager.verification_store = verification
+    try:
+        submitted = manager.submit(
+            "reason", {"task": "answer", "task_id": "task-example"},
+            dispatch_delay_seconds=30,
+        )
+        job_id = submitted["job_id"]
+        manager._delayed_dispatch.pop(job_id).cancel()
+        assert manager._row(job_id)["task_id"] == "task-example"
+        manager._execute(job_id)
+        assert manager.status(job_id)["state"] == "done"
+        assert verification.receipts == []
+    finally:
+        manager.close()
+
+
+def test_queued_job_stops_before_executor_when_models_are_disabled(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    try:
+        submitted = manager.submit("reason", {"task": "fixture"}, dispatch_delay_seconds=30)
+        assert submitted["success"] is True
+        manager.config["features"] = {"local_models": False}
+
+        def unexpected(*args, **kwargs):
+            raise AssertionError("disabled job must not execute")
+
+        manager.executor = unexpected
+        manager._execute(submitted["job_id"])
+        result = manager.result(submitted["job_id"])
+        assert result["success"] is False
+        assert result["error_code"] == "capability_feature_disabled"
+        assert result["operation_not_started"] is True
+    finally:
+        manager.close()
+
+
+def test_progress_orphan_sweep_runs_only_on_start_or_job_purge(tmp_path, monkeypatch):
+    manager, _scheduler = _manager(tmp_path)
+    statements = []
+    connect = manager._connect
+
+    def traced_connect():
+        con = connect()
+        con.set_trace_callback(statements.append)
+        return con
+
+    monkeypatch.setattr(manager, "_connect", traced_connect)
+    try:
+        with closing(connect()) as con:
+            con.execute(
+                "INSERT INTO async_job_progress(job_id,attempt,updated_at) VALUES ('orphan',1,0)"
+            )
+            con.commit()
+        manager.tick()
+        assert any("DELETE FROM async_job_progress" in sql for sql in statements)
+        with closing(connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_job_progress").fetchone()[0] == 0
+
+        statements.clear()
+        manager.tick()
+        assert not any("DELETE FROM async_job_progress" in sql for sql in statements)
+
+        job_id = manager.submit("reason", {"task": "purge fixture"}, dispatch_delay_seconds=30)["job_id"]
+        with closing(connect()) as con:
+            con.execute("UPDATE async_jobs SET state='expired',updated_at=0 WHERE job_id=?", (job_id,))
+            con.execute(
+                "INSERT INTO async_job_progress(job_id,attempt,updated_at) VALUES (?,1,0)", (job_id,)
+            )
+            con.commit()
+        statements.clear()
+        manager.tick()
+        assert any("DELETE FROM async_job_progress" in sql for sql in statements)
+        with closing(connect()) as con:
+            assert con.execute("SELECT COUNT(*) FROM async_job_progress").fetchone()[0] == 0
+    finally:
+        manager.close()
+
+
+@pytest.mark.parametrize("selection", [
+    {"model": "chosen", "profile": "reviewer"}, {"model_role": "fast_code"},
+])
+def test_async_job_preserves_selected_model_and_profile(tmp_path, selection):
+    manager, _scheduler = _manager(tmp_path)
+    observed = {}
+    def execute(action, payload):
+        observed.update(payload)
+        return {"success": True, "action": action}
+    manager.executor = execute
+    try:
+        submitted = manager.submit("compress", {"task": "Explain", **selection})
+        assert submitted["success"] is True
+        manager.wait(submitted["job_id"], 5)
+        result = manager.result(submitted["job_id"])
+        assert result["success"] is True, result
+        row = manager._row(submitted["job_id"])
+        stored = json.loads(row["payload_json"])
+        for key, value in selection.items():
+            assert observed[key] == value
+            assert stored[key] == value
+    finally:
+        manager.close()
+
+
+def test_rag_index_preserves_document_languages_in_durable_request(tmp_path):
+    manager, _scheduler = _manager(tmp_path)
+    payload = {"root": str(tmp_path), "workspace": "workspace-1",
+               "document_languages": {"a.md": "en", "b.md": None}}
+    try:
+        submitted = manager.submit("rag_index", payload, dispatch_delay_seconds=30.0)
+        assert submitted["success"] is True
+        stored = json.loads(manager._row(submitted["job_id"])["payload_json"])
+        assert stored["document_languages"] == payload["document_languages"]
+        from types import SimpleNamespace
+        from local_ai_hub.app_runtime import AppRuntimeMixin
+
+        calls = []
+        rag = SimpleNamespace(
+            require_workspace_root=lambda **kwargs: None,
+            index=lambda root, **kwargs: calls.append((root, kwargs)) or {"success": True},
+        )
+        runtime = SimpleNamespace(config={}, rag=rag)
+        result = AppRuntimeMixin._execute_async_task_admitted(runtime, "rag_index", stored)
+        assert result["success"] is True
+        assert calls[0][1]["document_languages"] == payload["document_languages"]
+        changed = {**payload, "document_languages": {"a.md": "cs", "b.md": None}}
+        other = manager.submit("rag_index", changed, dispatch_delay_seconds=30.0)
+        assert other["job_id"] != submitted["job_id"]
     finally:
         manager.close()

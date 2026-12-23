@@ -22,6 +22,9 @@ class RecordingEmbedder:
             "success": True,
             "embeddings": [[float(len(text)), 1.0] for text in texts],
             "backend": "test",
+            "model": "qwen3-embedding:0.6b",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embedding_space_id": self.space_id,
         }
 

@@ -12,7 +12,41 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import source_slice
-from local_ai_hub.source_slice import MAX_SOURCE_BYTES, read_source_slice
+from local_ai_hub.source_slice import MAX_SOURCE_BYTES, locate_source_quotes, read_source_slice
+
+
+@pytest.mark.parametrize("grow", [False, True])
+def test_source_read_allocates_for_observed_size_and_rejects_growth(tmp_path, monkeypatch, grow):
+    target = tmp_path / "small.py"
+    target.write_bytes(b"x = 1\n")
+    original_fdopen = os.fdopen
+    requested = []
+
+    class ObservedStream:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def fileno(self):
+            return self.stream.fileno()
+
+        def read(self, size):
+            requested.append(size)
+            if grow:
+                with target.open("ab") as writer:
+                    writer.write(b"extra")
+            return self.stream.read(size)
+
+    @contextmanager
+    def observed_fdopen(*args, **kwargs):
+        with original_fdopen(*args, **kwargs) as stream:
+            yield ObservedStream(stream)
+
+    monkeypatch.setattr(source_slice.os, "fdopen", observed_fdopen)
+    result = source_slice.read_source_document(str(tmp_path), "small.py")
+    assert requested == [len(b"x = 1\n") + 1]
+    assert result["success"] is (not grow)
+    if grow:
+        assert "changed while reading" in result["error"]
 
 
 def _wire(monkeypatch, tmp_path, tool, arguments):
@@ -101,6 +135,21 @@ def test_empty_source_accepts_first_line_and_rejects_later_lines(tmp_path):
     assert later_line["success"] is False
     assert later_line["terminal"] is True and later_line["retryable"] is False
     assert later_line["error"] == "line_start exceeds the source line count"
+
+
+def test_internal_quote_locator_scans_full_bounded_source_without_returning_content(tmp_path):
+    source = tmp_path / "large.py"
+    data = ("# filler\n" * 205 + "if order.paid:\n").encode("utf-8")
+    source.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+
+    result = locate_source_quotes(str(tmp_path), "large.py", ["if order.paid:"], expected_file_sha256=digest)
+
+    assert result["success"] is True
+    assert result["matches"] == [{"start_line": 206, "end_line": 206}]
+    assert "text" not in result and "_content" not in result
+    assert locate_source_quotes(str(tmp_path), "large.py", ["if order.paid:"],
+                                expected_file_sha256="0" * 64)["success"] is False
 
 
 def test_source_budget_trimming_returns_partial_page_with_cursor(tmp_path, monkeypatch):
@@ -303,3 +352,20 @@ def test_compact_diagnostic_projection_keeps_only_recovery_protocol_metadata():
         "response_budget": {"requested_tokens": 1024, "returned_tokens": 50}}, enabled=False)
     assert recovered["task_context_artifact_id"] == "artifact_fixture"
     assert "response_budget" not in recovered
+
+
+def test_source_slice_line_metadata_uses_source_newlines(tmp_path):
+    source = tmp_path / "newlines.py"
+    source.write_bytes(b"first\rsecond\r\nthird\nvertical\x0btab\n")
+    whole = read_source_slice(str(tmp_path), source.name, line_start=1, line_end=4)
+    assert whole["total_lines"] == 4
+    assert whole["line_end"] == 4
+    single = read_source_slice(str(tmp_path), source.name, line_start=4, line_end=4)
+    assert single["line_end"] == 4
+    first = read_source_slice(str(tmp_path), source.name, line_start=1, line_end=4, max_chars=7)
+    assert first["text"] == "first\rs"
+    assert first["line_end"] == 2
+    second = read_source_slice(str(tmp_path), source.name, line_start=1, line_end=4,
+                               max_chars=3, offset=first["next_offset"],
+                               expected_file_sha256=first["file_sha256"])
+    assert second["line_end"] == 2

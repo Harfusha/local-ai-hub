@@ -283,6 +283,12 @@ def operational_mode_gate_error(
     mode = snapshot.mode if snapshot is not None else "maintenance"
     degraded = snapshot is None or snapshot.degraded
     clean_action = action if type(action) is str else ""
+    # Existing async jobs must remain inspectable and cancellable in every
+    # mode, including when mode state is unavailable. These actions admit no work.
+    if not requires_heavy_work and clean_action in {
+        "async_job_status", "async_job_wait", "async_job_result", "async_job_cancel",
+    }:
+        return None
     safe_job_actions = {"status", "wait", "result", "cancel", "evaluation_report"}
     if not degraded and mode == "gaming" and clean_action in safe_job_actions:
         return None

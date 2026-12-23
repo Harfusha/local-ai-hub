@@ -28,6 +28,8 @@ class TieredOllamaRuntime:
     runtime and serializes model residency across both endpoints.
     """
 
+    supports_task_strategy_routing = True
+
     def __init__(
         self,
         config: dict[str, Any],
@@ -86,10 +88,19 @@ class TieredOllamaRuntime:
         execution["parallel"] = 1
         return cfg
 
-    def _runtime_for_model(self, model: str) -> tuple[str, Any, Any]:
-        if self.policy.tier_for(model) == "smart":
+    def _runtime_for_model(self, model: str, task_strategy: str | None = None) -> tuple[str, Any, Any]:
+        strategy = str(task_strategy or "").strip().lower()
+        if (strategy == "smart" if strategy else self.policy.tier_for(model) == "smart"):
             return "smart", self.smart, self.fast
         return "fast", self.fast, self.smart
+
+    def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
+        _, runtime, _ = self._runtime_for_model(model, task_strategy)
+        provider = getattr(runtime, "adaptive_moe_fit_for_model", None)
+        try:
+            return provider(model, task_strategy=task_strategy) is True if callable(provider) else False
+        except Exception:
+            return False
 
     def model_digest(self, model: str, *, force_refresh: bool = False) -> str | None:
         """Read identity from the serving tier without initiating a handoff."""
@@ -99,9 +110,32 @@ class TieredOllamaRuntime:
             return None
         return reader(model, force_refresh=True) if force_refresh else reader(model)
 
+    def _recheck_expected_model_digest(
+        self, endpoint: str, payload: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        model = payload.get("model") if isinstance(payload, dict) else None
+        if not isinstance(model, str) or not model.strip():
+            return None, {
+                "success": False, "error_code": "model_identity_unknown", "status_code": 503,
+                "error": "the selected model runtime cannot verify identity without a model name",
+                "request_not_sent": True, "operation_not_started": True,
+                "terminal": True, "retryable": False,
+            }
+        _tier, runtime, _peer = self._runtime_for_model(model)
+        checker = getattr(runtime, "_recheck_expected_model_digest", None)
+        if not callable(checker):
+            return None, {
+                "success": False, "error_code": "model_identity_unknown", "status_code": 503,
+                "error": "the selected provider cannot verify the current model digest",
+                "request_not_sent": True, "operation_not_started": True,
+                "terminal": True, "retryable": False,
+            }
+        return checker(endpoint, payload)
+
     def model_listing_digest(self, model: str) -> str | None:
-        """Expose optional digest only when fast-tier inventory can read it cheaply."""
-        reader = getattr(self.fast, "model_listing_digest", None)
+        """Expose a listing digest only from the tier selected for this identity."""
+        _tier, runtime, _peer = self._runtime_for_model(model)
+        reader = getattr(runtime, "model_listing_digest", None)
         return reader(model) if callable(reader) else None
 
     def execution_identity(self, model: str, *, provider: str, payload: Any = None) -> dict[str, Any] | None:
@@ -268,8 +302,9 @@ class TieredOllamaRuntime:
         )
 
     def _target(self, model: str, *, payload: Mapping[str, Any] | None = None,
+                task_strategy: str | None = None,
                 should_stop: Any = None, deadline: float | None = None) -> tuple[Any, str]:
-        name, target, peer = self._runtime_for_model(model)
+        name, target, peer = self._runtime_for_model(model, task_strategy)
         options = payload.get("options", {}) if isinstance(payload, Mapping) else {}
         if isinstance(options, Mapping) and options.get("num_gpu") == 0:
             self._check_handoff(should_stop, deadline if deadline is not None else float("inf"))
@@ -295,11 +330,12 @@ class TieredOllamaRuntime:
 
     def request(self, endpoint: str, payload: dict[str, Any] | None = None, timeout: float | None = None, *,
                 should_stop: Any = None, deadline: float | None = None,
-                on_request_attempt: Any | None = None) -> dict[str, Any]:
+                on_request_attempt: Any | None = None,
+                task_strategy: str | None = None) -> dict[str, Any]:
         limits = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
             name = (payload or {}).get("model", (payload or {}).get("name"))
-            runtime = self._runtime_for_model(name)[1] if isinstance(name, str) and name else self.fast
+            runtime = self._runtime_for_model(name, task_strategy)[1] if isinstance(name, str) and name else self.fast
             return runtime.request(endpoint, payload, timeout, **limits)
         model = str((payload or {}).get("model", ""))
         if not model:
@@ -316,7 +352,8 @@ class TieredOllamaRuntime:
             return {**failure, "operation_not_started": True, "terminal": True, "retryable": False}
         try:
             try:
-                target, _ = self._target(model, payload=payload, should_stop=should_stop, deadline=effective_deadline)
+                target, _ = self._target(model, payload=payload, task_strategy=task_strategy,
+                                         should_stop=should_stop, deadline=effective_deadline)
             except _CPUDispatchRejected as exc:
                 return exc.result()
             except _HandoffCancelled as exc:
@@ -337,7 +374,8 @@ class TieredOllamaRuntime:
                 and getattr(target, "_supports_http_attempt_telemetry", False) is True
                 else {}
             )
-            return target.request(endpoint, payload, target_timeout, **limits, **attempt_telemetry)
+            strategy = {"task_strategy": task_strategy} if task_strategy is not None else {}
+            return target.request(endpoint, payload, target_timeout, **limits, **attempt_telemetry, **strategy)
         finally:
             self._lock.release()
 
@@ -352,9 +390,11 @@ class TieredOllamaRuntime:
         should_stop: Any | None = None,
         deadline: float | None = None,
         on_request_attempt: Any | None = None,
+        task_strategy: str | None = None,
     ) -> dict[str, Any]:
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
-            return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline)
+            return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline,
+                                task_strategy=task_strategy)
         cancellation = {"should_stop": should_stop, "deadline": deadline} if should_stop is not None or deadline is not None else {}
         model = str((payload or {}).get("model", ""))
         if not model:
@@ -367,6 +407,7 @@ class TieredOllamaRuntime:
             return self.fast.request_stream(
                 endpoint, payload, on_chunk, timeout, on_thinking=on_thinking,
                 **cancellation, **attempt_telemetry,
+                **({"task_strategy": task_strategy} if task_strategy is not None else {}),
             )
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
         failure = self._acquire_request_lock(should_stop, lock_deadline)
@@ -376,7 +417,8 @@ class TieredOllamaRuntime:
             if callable(should_stop) and should_stop():
                 return {"success": False, "preempted": True, "error": "request cancelled before model handoff"}
             try:
-                target, _ = self._target(model, payload=payload, should_stop=should_stop, deadline=lock_deadline)
+                target, _ = self._target(model, payload=payload, task_strategy=task_strategy,
+                                         should_stop=should_stop, deadline=lock_deadline)
             except _CPUDispatchRejected as exc:
                 return exc.result()
             except _HandoffCancelled as exc:
@@ -400,6 +442,7 @@ class TieredOllamaRuntime:
             return target.request_stream(
                 endpoint, payload, on_chunk, target_timeout, on_thinking=on_thinking,
                 **cancellation, **attempt_telemetry,
+                **({"task_strategy": task_strategy} if task_strategy is not None else {}),
             )
         finally:
             self._lock.release()
@@ -413,9 +456,11 @@ class TieredOllamaRuntime:
         timeout: float | None = None,
         deadline: float | None = None,
         on_request_attempt: Any | None = None,
+        task_strategy: str | None = None,
     ) -> dict[str, Any]:
         if endpoint in {"/api/show", "/api/tags", "/api/version", "/api/ps"}:
-            return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline)
+            return self.request(endpoint, payload, timeout, should_stop=should_stop, deadline=deadline,
+                                task_strategy=task_strategy)
         model = str((payload or {}).get("model", ""))
         lock_deadline = min(deadline, time.monotonic() + timeout) if deadline is not None and timeout is not None else deadline if deadline is not None else time.monotonic() + timeout if timeout is not None else None
         failure = self._acquire_request_lock(should_stop, lock_deadline)
@@ -425,7 +470,8 @@ class TieredOllamaRuntime:
             if callable(should_stop) and should_stop():
                 return {"success": False, "preempted": True, "error": "request cancelled before model handoff"}
             try:
-                target, _ = self._target(model, payload=payload, should_stop=should_stop, deadline=lock_deadline)
+                target, _ = self._target(model, payload=payload, task_strategy=task_strategy,
+                                         should_stop=should_stop, deadline=lock_deadline)
             except _CPUDispatchRejected as exc:
                 return exc.result()
             except _HandoffCancelled as exc:
@@ -449,6 +495,7 @@ class TieredOllamaRuntime:
             return target.request_interruptible(
                 endpoint, payload, should_stop, timeout=target_timeout,
                 deadline=deadline, **attempt_telemetry,
+                **({"task_strategy": task_strategy} if task_strategy is not None else {}),
             )
         finally:
             self._lock.release()
@@ -478,6 +525,7 @@ class TieredOllamaRuntime:
         should_stop: Any | None = None,
         deadline: float | None = None,
         execution_admission: Mapping[str, Any] | None = None,
+        task_strategy: str | None = None,
     ) -> list[str]:
         failure = self._acquire_request_lock(should_stop, deadline)
         if failure is not None:
@@ -491,16 +539,22 @@ class TieredOllamaRuntime:
                                                                "operation_not_started": True})
                     error.operation_not_started = True
                     raise error
-                name, target, _peer = self._runtime_for_model(model)
+                name, target, _peer = self._runtime_for_model(model, task_strategy)
                 self._cpu_dispatch.pop((name, model), None)
-                prepared = target.prepare_model(model, unload_others=False, execution_admission=execution_admission,
-                                                should_stop=should_stop, deadline=deadline)
+                prepare_kwargs: dict[str, Any] = {
+                    "unload_others": False, "execution_admission": execution_admission,
+                    "should_stop": should_stop, "deadline": deadline,
+                }
+                if task_strategy is not None:
+                    prepare_kwargs["task_strategy"] = task_strategy
+                prepared = target.prepare_model(model, **prepare_kwargs)
                 if not isinstance(prepared, list) or prepared:
                     raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "cpu_execution_prepare_unconfirmed"})
                 self._cpu_dispatch[(name, model)] = (target, copy.deepcopy(dict(execution_admission)))
                 return prepared
             try:
-                target, _ = self._target(model, should_stop=should_stop, deadline=deadline)
+                target, _ = self._target(model, task_strategy=task_strategy,
+                                         should_stop=should_stop, deadline=deadline)
             except _HandoffCancelled as exc:
                 raise ModelPreparationCancelled(str(exc)) from exc
             kwargs: dict[str, Any] = {"unload_others": unload_others}
@@ -508,12 +562,18 @@ class TieredOllamaRuntime:
                 kwargs["post_unload_admission"] = post_unload_admission
             if should_stop is not None or deadline is not None:
                 kwargs.update(should_stop=should_stop, deadline=deadline)
+            if task_strategy is not None:
+                kwargs["task_strategy"] = task_strategy
             return target.prepare_model(model, **kwargs)
         finally:
             self._lock.release()
 
-    def supports_post_unload_admission(self, model: str) -> bool:
-        _, target, _ = self._runtime_for_model(model)
+    def prepare_model_for_strategy(self, model: str, *, task_strategy: str, **kwargs: Any) -> list[str]:
+        """Prepare through task intent when one model serves multiple roles."""
+        return self.prepare_model(model, task_strategy=task_strategy, **kwargs)
+
+    def supports_post_unload_admission(self, model: str, *, task_strategy: str | None = None) -> bool:
+        _, target, _ = self._runtime_for_model(model, task_strategy)
         capability = getattr(target, "supports_post_unload_admission", None)
         if not callable(capability):
             return False
@@ -628,7 +688,58 @@ class TieredOllamaRuntime:
         return self.fast.version()
 
     def installed_models(self) -> list[str]:
-        return self.fast.installed_models()
+        inventory = self.model_listing_inventory()
+        return [row["name"] for row in inventory["models"]]
+
+    def model_listing_details(self) -> list[dict[str, Any]]:
+        return self.model_listing_inventory()["models"]
+
+    def model_listing_inventory(self) -> dict[str, Any]:
+        """List installed models from the tier selected for each exact identity."""
+        complete = True
+        models: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for tier, runtime in (("fast", self.fast), ("smart", self.smart)):
+            inventory_reader = getattr(runtime, "model_listing_inventory", None)
+            reader = getattr(runtime, "model_listing_details", None)
+            try:
+                if callable(inventory_reader):
+                    snapshot = inventory_reader()
+                    if not isinstance(snapshot, Mapping) or not isinstance(snapshot.get("models"), list):
+                        complete = False
+                        continue
+                    complete = complete and snapshot.get("complete") is True
+                    rows = snapshot["models"]
+                elif callable(reader):
+                    rows = reader()
+                else:
+                    installed_reader = getattr(runtime, "installed_models", None)
+                    names = installed_reader() if callable(installed_reader) else None
+                    if (not isinstance(names, list)
+                            or any(not isinstance(name, str) or not name.strip() for name in names)):
+                        complete = False
+                        continue
+                    rows = [{"name": name, "installed": True} for name in names]
+            except Exception:
+                complete = False
+                continue
+            if not isinstance(rows, list):
+                complete = False
+                continue
+            for row in rows:
+                if not isinstance(row, Mapping) or not isinstance(row.get("name"), str):
+                    complete = False
+                    continue
+                name = row["name"].strip()
+                key = name.casefold()
+                if not name or key in seen:
+                    continue
+                selected_tier, selected_runtime, _peer = self._runtime_for_model(name)
+                if selected_runtime is not runtime:
+                    continue
+                seen.add(key)
+                models.append({**dict(row), "name": name, "tier": selected_tier})
+        return {"complete": complete, "models": models}
 
     def loaded_model_details(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
@@ -638,6 +749,16 @@ class TieredOllamaRuntime:
                 item["endpoint"] = endpoint
                 rows.append(item)
         return rows
+
+    def loaded_model_details_for_strategy(
+        self, model: str, *, task_strategy: str | None = None, force_refresh: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Return resident rows only from the runtime selected for this request strategy."""
+        endpoint, runtime, _peer = self._runtime_for_model(model, task_strategy)
+        return [
+            {**row, "endpoint": endpoint}
+            for row in self._details(runtime, force_refresh=force_refresh)
+        ]
 
     def loaded_model_inventory(
         self,

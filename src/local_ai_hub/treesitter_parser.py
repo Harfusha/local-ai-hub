@@ -6,10 +6,13 @@ JavaScript, Python, Go, and Rust. Falls back when grammars are missing.
 from __future__ import annotations
 
 import logging
+import hashlib
+import json
 import os
 import re
 import sys
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor, TimeoutError
 from concurrent.futures.process import BrokenProcessPool
@@ -36,7 +39,12 @@ _TREE_CACHE_BYTES = 0
 _TREE_CACHE_MAX_ENTRIES = 32
 _TREE_CACHE_MAX_BYTES = 8 * 1024 * 1024
 _TREE_CACHE_MAX_SOURCE_BYTES = 2 * 1024 * 1024
-_MAX_TREE_SITTER_SOURCE_BYTES = 1_048_576
+_MAX_TREE_SITTER_SOURCE_BYTES = 8_388_608
+_MODULE_LINK_CACHE: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+_MODULE_LINK_CACHE_LOCK = threading.Lock()
+_MODULE_LINK_CACHE_BYTES = 0
+_MODULE_LINK_CACHE_MAX_BYTES = 32 * 1024 * 1024
+_MODULE_LINK_CACHE_MAX_ENTRIES = 8192
 
 
 def _discard_tree(source_key: str | None, language: str) -> None:
@@ -280,7 +288,7 @@ def _init_treesitter_once() -> bool:
     try:
         import tree_sitter_language_pack as tslp
         mapping = {
-            "csharp": "c_sharp",
+            "csharp": "csharp",
             "typescript": "typescript",
             "tsx": "tsx",
             "javascript": "javascript",
@@ -470,6 +478,8 @@ def is_treesitter_available(lang: str) -> bool:
         return "rust" in _PARSERS
     if norm == "java":
         return "java" in _PARSERS
+    if norm == "php":
+        return "php" in _PARSERS
     if norm in ("cpp", "c++", "c"):
         return "cpp" in _PARSERS
     return False
@@ -503,7 +513,9 @@ def parse_treesitter(
     return parse_treesitter_with_status(text, language)["result"]
 
 
-def _parse_treesitter_internal(text: str, language: str, *, source_key: str | None = None) -> dict[str, Any]:
+def _parse_treesitter_internal(text: str, language: str, *, source_key: str | None = None,
+                               include_business_guards: bool = False, full_business: bool = False,
+                               module_links_only: bool = False) -> dict[str, Any]:
     """Internal synchronous parser execution."""
     if not text or not text.strip():
         return {"result": ([], [], []), "status": "empty", "parser": "tree_sitter", "syntax_error_count": 0}
@@ -571,6 +583,30 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
                 error_count = 1
                 error_count_truncated = True
 
+        if module_links_only:
+            if has_syntax_errors or key not in ("javascript", "typescript", "tsx", "csharp", "rust", "go"):
+                return {"status": "syntax_error" if has_syntax_errors else "unavailable", "module_links": None}
+            try:
+                if key == "go":
+                    from .source_business_go_modules import extract_go_calls
+
+                    links = extract_go_calls(root, source_bytes)
+                elif key == "rust":
+                    from .source_business_rust_modules import extract_rust_calls
+
+                    links = extract_rust_calls(root, source_bytes)
+                elif key == "csharp":
+                    from .source_business_csharp_modules import extract_csharp_calls
+
+                    links = extract_csharp_calls(root, source_bytes)
+                else:
+                    from .source_business_js_modules import extract_module_calls
+
+                    links = extract_module_calls(root, source_bytes)
+                return {"status": "ok", "module_links": links}
+            except (ValueError, UnicodeError, RecursionError):
+                return {"status": "failed", "module_links": None}
+
         try:
             if key == "csharp":
                 result = _extract_csharp(root, lines, source_bytes)
@@ -595,10 +631,61 @@ def _parse_treesitter_internal(text: str, language: str, *, source_key: str | No
             _discard_tree(source_key, key)
             return {"result": None, "status": "failed", "parser": key, "fallback_reason": "parser_error", "error_type": type(exc).__name__, "syntax_error_count": 0}
 
+        guards = []
+        transitions = []
+        decisions = []
+        sequences = []
+        conditional_flows = []
+        cucumber_steps = []
+        cucumber_status = "not_applicable"
+        business_status = "syntax_error" if has_syntax_errors else "unavailable"
+        if include_business_guards and key in ("javascript", "typescript", "tsx", "csharp", "java", "go", "rust", "cpp", "php") and not has_syntax_errors:
+            try:
+                observation_limit = 4096 if full_business else 16
+                node_limit = 1000000 if full_business else 10000
+                if full_business and root.descendant_count >= node_limit:
+                    raise ValueError("business traversal limit")
+                if key in ("javascript", "typescript", "tsx", "csharp", "java"):
+                    guards = _extract_entry_guards(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
+                extra_guards = _extract_failure_guards(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
+                existing_quotes = {item["quote"] for item in guards}
+                guards.extend(item for item in extra_guards if item["quote"] not in existing_quotes)
+                decisions = _extract_return_decisions(root, source_bytes, limit=observation_limit, node_limit=node_limit)
+                transitions = _extract_state_transitions(root, source_bytes, limit=observation_limit if full_business else 4, node_limit=node_limit)
+                sequences = _extract_call_sequences(root, source_bytes, key, limit=observation_limit, node_limit=node_limit)
+                if key in ("javascript", "typescript", "tsx"):
+                    from .source_business_parsed_flows import extract_conditional_return_flows
+
+                    conditional_flows = extract_conditional_return_flows(root, source_bytes, limit=observation_limit, node_limit=node_limit)
+                business_status = ("limited" if full_business and any(
+                    len(items) >= observation_limit for items in (guards, extra_guards, decisions, transitions, sequences, conditional_flows)
+                ) else "ok")
+            except Exception:
+                guards, decisions, transitions, sequences, conditional_flows = [], [], [], [], []
+                business_status = "failed"
+                logger.debug("Tree-sitter guard extraction failed for %s", language, exc_info=True)
+        if (include_business_guards and business_status == "ok" and key in ("javascript", "typescript", "tsx")
+                and b"@cucumber/cucumber" in source_bytes):
+            try:
+                from .source_cucumber_links import extract_cucumber_steps
+
+                cucumber_steps = extract_cucumber_steps(root, source_bytes)
+                cucumber_status = "ok"
+            except Exception:
+                cucumber_status = "failed"
+                logger.debug("Tree-sitter Cucumber extraction failed for %s", language, exc_info=True)
         return {
             "result": result,
             "status": "syntax_error" if has_syntax_errors else "ok",
             "parser": key,
+            **({"business_guards": guards} if include_business_guards else {}),
+            **({"business_decisions": decisions} if include_business_guards else {}),
+            **({"business_transitions": transitions} if include_business_guards else {}),
+            **({"business_sequences": sequences, "business_conditional_flows": conditional_flows}
+               if include_business_guards else {}),
+            **({"cucumber_steps": cucumber_steps} if include_business_guards else {}),
+            **({"cucumber_status": cucumber_status} if include_business_guards else {}),
+            **({"business_status": business_status} if include_business_guards else {}),
             "syntax_error_count": error_count,
             "syntax_error_count_truncated": error_count_truncated,
             **incremental,
@@ -614,7 +701,9 @@ def _worker_available(language: str) -> bool:
     return is_treesitter_available(language)
 
 
-def _worker_parse(text: str, language: str, source_key: str | None = None) -> dict[str, Any]:
+def _worker_parse(text: str, language: str, source_key: str | None = None,
+                  include_business_guards: bool = False, full_business: bool = False,
+                  module_links_only: bool = False) -> dict[str, Any]:
     """Entrypoint executed in isolated worker subprocess."""
     global _IN_WORKER, _INIT_ATTEMPTED
     if not _IN_WORKER:
@@ -622,6 +711,10 @@ def _worker_parse(text: str, language: str, source_key: str | None = None) -> di
         _INIT_ATTEMPTED = False
     _init_treesitter()
     try:
+        if module_links_only:
+            return _parse_treesitter_internal(text, language, source_key=source_key, module_links_only=True)
+        if include_business_guards:
+            return _parse_treesitter_internal(text, language, source_key=source_key, include_business_guards=True, full_business=full_business)
         return (_parse_treesitter_internal(text, language, source_key=source_key)
                 if source_key is not None else _parse_treesitter_internal(text, language))
     except Exception as exc:
@@ -634,7 +727,121 @@ def _worker_parse(text: str, language: str, source_key: str | None = None) -> di
         }
 
 
-def parse_treesitter_with_status(text: str, language: str, *, source_key: str | None = None) -> dict[str, Any]:
+def _worker_module_links(items: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    return [_worker_parse(text, language, module_links_only=True) if text.strip() else
+            {"status": "ok", "module_links": ({"package": "", "imports": [], "functions": []} if language == "go" else
+                                             {"modules": [], "imports": [], "functions": []} if language == "rust" else
+                                             {"types": [], "callers": []} if language == "csharp" else
+                                              {"imports": [], "exports": [], "callers": []})}
+            for text, language in items]
+
+
+def _parse_module_links_uncached(items: list[tuple[str, str]], *, timeout: float) -> dict[str, Any]:
+    """Use a disposable worker so a bounded graph scan cannot trip the shared parser breaker."""
+    if not items:
+        return {"status": "ok", "results": []}
+    if timeout <= 0 or len(items) > 512 or sum(len(text.encode("utf-8")) for text, _ in items) > 32 * 1024 * 1024:
+        return {"status": "scan_limit", "results": []}
+    pool = None
+    completed = False
+    try:
+        pool = ProcessPoolExecutor(max_workers=1, initializer=_initialize_isolated_worker)
+        future = pool.submit(_worker_module_links, items)
+        results = future.result(timeout=min(timeout, 25.0))
+        completed = True
+        return {"status": "ok", "results": results}
+    except TimeoutError:
+        return {"status": "scan_limit", "results": []}
+    except Exception:
+        return {"status": "parser_unavailable", "results": []}
+    finally:
+        if pool is not None:
+            if completed:
+                pool.shutdown(wait=True, cancel_futures=True)
+            else:
+                workers = list((getattr(pool, "_processes", None) or {}).values())
+                pool.shutdown(wait=False, cancel_futures=True)
+                for worker in workers:
+                    try:
+                        if worker.is_alive():
+                            worker.terminate()
+                            worker.join(timeout=0.5)
+                            if worker.is_alive():
+                                worker.kill()
+                                worker.join(timeout=0.5)
+                    except (OSError, ValueError):
+                        logger.warning("Could not stop the disposable module parser worker")
+
+
+def parse_module_links_batch(items: list[tuple[str, str]], *, timeout: float) -> dict[str, Any]:
+    """Reuse content-addressed syntax observations and parse misses in bounded batches."""
+    global _MODULE_LINK_CACHE_BYTES
+    deadline = time.monotonic() + timeout
+    if timeout <= 0 or len(items) > 4096:
+        return {"status": "scan_limit", "results": []}
+    keys, missing, resolved = [], {}, {}
+    source_bytes = 0
+    for text, language in items:
+        if len(text) > 256 * 1024:
+            return {"status": "scan_limit", "results": []}
+        encoded = text.encode("utf-8")
+        if len(encoded) > 256 * 1024:
+            return {"status": "scan_limit", "results": []}
+        source_bytes += len(encoded)
+        if source_bytes > 64 * 1024 * 1024 or time.monotonic() >= deadline:
+            return {"status": "scan_limit", "results": []}
+        key = (language, hashlib.sha256(encoded).hexdigest())
+        keys.append(key)
+        if key in resolved or key in missing:
+            continue
+        with _MODULE_LINK_CACHE_LOCK:
+            cached = _MODULE_LINK_CACHE.get(key)
+            if cached is not None:
+                _MODULE_LINK_CACHE.move_to_end(key)
+        if cached is None:
+            missing[key] = (text, language, len(encoded))
+        else:
+            resolved[key] = cached
+
+    pending = list(missing.items())
+    offset = 0
+    while offset < len(pending):
+        batch, size = [], 0
+        while offset < len(pending) and len(batch) < 128:
+            key, (text, language, length) = pending[offset]
+            if batch and size + length > 32 * 1024 * 1024:
+                break
+            if length > 32 * 1024 * 1024:
+                return {"status": "scan_limit", "results": []}
+            batch.append((key, text, language))
+            size += length
+            offset += 1
+        result = _parse_module_links_uncached([(text, language) for _, text, language in batch],
+                                              timeout=deadline - time.monotonic())
+        if result["status"] != "ok" or len(result["results"]) != len(batch):
+            return {"status": result["status"] if result["status"] != "ok" else "parser_unavailable", "results": []}
+        for (key, _, _), observation in zip(batch, result["results"]):
+            payload = json.dumps(observation, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            resolved[key] = payload
+            if observation.get("status") not in {"ok", "syntax_error"} or len(payload) > _MODULE_LINK_CACHE_MAX_BYTES:
+                continue
+            with _MODULE_LINK_CACHE_LOCK:
+                previous = _MODULE_LINK_CACHE.pop(key, None)
+                if previous is not None:
+                    _MODULE_LINK_CACHE_BYTES -= len(previous)
+                _MODULE_LINK_CACHE[key] = payload
+                _MODULE_LINK_CACHE_BYTES += len(payload)
+                while (_MODULE_LINK_CACHE_BYTES > _MODULE_LINK_CACHE_MAX_BYTES
+                       or len(_MODULE_LINK_CACHE) > _MODULE_LINK_CACHE_MAX_ENTRIES):
+                    _, evicted = _MODULE_LINK_CACHE.popitem(last=False)
+                    _MODULE_LINK_CACHE_BYTES -= len(evicted)
+    if time.monotonic() >= deadline:
+        return {"status": "scan_limit", "results": []}
+    return {"status": "ok", "results": [json.loads(resolved[key]) for key in keys]}
+
+
+def parse_treesitter_with_status(text: str, language: str, *, source_key: str | None = None,
+                                 include_business_guards: bool = False, full_business: bool = False) -> dict[str, Any]:
     """Return extracted syntax data and an explicit, bounded parser outcome."""
     if not isinstance(text, str) or not text.strip():
         return {"result": ([], [], []), "status": "empty", "parser": "tree_sitter", "syntax_error_count": 0}
@@ -671,8 +878,12 @@ def parse_treesitter_with_status(text: str, language: str, *, source_key: str | 
             if disabled is not None:
                 return disabled
             pool = _get_worker_pool()
-            future = (pool.submit(_worker_parse, text, language, source_key)
-                      if source_key is not None else pool.submit(_worker_parse, text, language))
+            if include_business_guards:
+                future = (pool.submit(_worker_parse, text, language, source_key, True, True) if full_business
+                          else pool.submit(_worker_parse, text, language, source_key, True))
+            else:
+                future = (pool.submit(_worker_parse, text, language, source_key)
+                          if source_key is not None else pool.submit(_worker_parse, text, language))
             result = future.result(timeout=parse_timeout_seconds)
             if isinstance(result, dict) and result.get("fallback_reason") == "worker_error":
                 cleanup = _disable_worker_pool(
@@ -719,6 +930,9 @@ def parse_treesitter_with_status(text: str, language: str, *, source_key: str | 
         finally:
             _WORKER_DISPATCH_LOCK.release()
 
+    if include_business_guards:
+        return _parse_treesitter_internal(text, language, source_key=source_key,
+                                         include_business_guards=True, full_business=full_business)
     return (_parse_treesitter_internal(text, language, source_key=source_key)
             if source_key is not None else _parse_treesitter_internal(text, language))
 
@@ -727,6 +941,733 @@ def _node_text(node: Any, source_bytes: bytes) -> str:
     if node is None:
         return ""
     return source_bytes[node.start_byte:node.end_byte].decode("utf-8", errors="replace").strip()
+
+
+def _switch_return_observations(statement: Any, name: Any, source_bytes: bytes) -> list[dict[str, Any]]:
+    """Observe direct returns in switch cases without inferring fallthrough."""
+    if statement.type not in {"switch_statement", "switch_expression", "expression_switch_statement"}:
+        return []
+    subject = statement.child_by_field_name("value") or statement.child_by_field_name("condition")
+    block = statement.child_by_field_name("body")
+    if block is None and statement.type == "expression_switch_statement":
+        block = statement
+    if subject is None or block is None:
+        return []
+    function = _node_text(name, source_bytes)
+    subject_text = _node_text(subject, source_bytes)
+    if not 0 < len(function) <= 100 or not 0 < len(subject_text) <= 100:
+        return []
+    results = []
+    flow_complete = True
+    case_types = {"switch_case", "switch_default", "switch_section", "switch_block_statement_group",
+                  "expression_case", "default_case", "case_statement", "default_statement"}
+    for arm in (child for child in block.named_children if child.type in case_types):
+        before_arm = len(results)
+        label_count = sum(
+            child.type in {"switch_label", "case_switch_label", "default_switch_label", "case_label", "default_label"}
+            for child in arm.named_children
+        )
+        if label_count > 1:
+            flow_complete = False
+        quote = _node_text(arm, source_bytes)
+        if re.match(r"^default\s*:", quote):
+            pattern = "default"
+        else:
+            label_node = arm.child_by_field_name("value")
+            if label_node is None and arm.named_children:
+                label_node = arm.named_children[0]
+            if label_node is None:
+                flow_complete = False
+                continue
+            pattern = _node_text(label_node, source_bytes)
+            if label_node.type == "switch_label":
+                if not pattern.startswith("case "):
+                    flow_complete = False
+                    continue
+                pattern = pattern[5:].strip()
+            if not re.match(r"^case\s+" + re.escape(pattern) + r"\s*:", quote):
+                flow_complete = False
+                continue
+        children = list(arm.named_children)
+        children.extend(grandchild for child in arm.named_children if child.type == "statement_list"
+                        for grandchild in child.named_children)
+        for child in children:
+            if child.type != "return_statement":
+                continue
+            terminal = _node_text(child, source_bytes).strip().rstrip(";").strip()
+            bounded_quote = quote[:240].rstrip()
+            if (not terminal.startswith("return ") or len(terminal) > 140 or len(pattern) > 100
+                    or terminal not in bounded_quote):
+                continue
+            results.append({"field": "business_rules", "source_kind": "parsed_switch_decision",
+                "line_start": arm.start_point[0] + 1,
+                "value": f"In {function}, switch on {subject_text} has case {pattern} with {terminal}. Verify its domain meaning.",
+                "quote": bounded_quote, "switch_pattern": pattern,
+                "switch_return": terminal.removeprefix("return").strip()})
+            break
+        if len(results) == before_arm:
+            flow_complete = False
+    if results and flow_complete:
+        steps = [{"id": "check", "title": f"Switch on {subject_text}", "kind": "decision"}]
+        transitions = []
+        for index, item in enumerate(results):
+            step_id = f"case{index}"
+            steps.append({"id": step_id, "title": f"Return {item['switch_return']}", "kind": "action"})
+            transitions.append({"from": "check", "to": step_id, "condition": item["switch_pattern"]})
+        has_default = any(item["switch_pattern"] == "default" for item in results)
+        if not has_default:
+            steps.append({"id": "unmatched", "title": "No case matches", "kind": "terminal"})
+            transitions.append({"from": "check", "to": "unmatched", "condition": "otherwise"})
+        if len(steps) <= 16:
+            quote = _node_text(statement, source_bytes)
+            if 4 <= len(quote) <= 500:
+                results[0]["process_flow"] = {"entry": "check", "steps": steps, "transitions": transitions}
+                results[0]["process_quote"] = quote
+    return results
+
+
+def _extract_call_sequences(root: Any, source_bytes: bytes, language: str, *, limit: int = 16,
+                            node_limit: int = 10000) -> list[dict[str, Any]]:
+    """Observe consecutive named and member calls within a function body."""
+    functions = {"function_declaration", "method_definition", "arrow_function", "function_expression",
+                 "method_declaration", "local_function_statement", "function_item", "function_definition"}
+    calls = {"call_expression", "function_call_expression", "invocation_expression",
+             "method_invocation", "member_call_expression"}
+    members = {"member_expression", "member_access_expression", "selector_expression", "field_expression"}
+    named_callees = {"identifier", "name", "qualified_name", "qualified_identifier", "scoped_identifier"}
+    builtin_calls = {
+        "javascript": {"Array", "BigInt", "Boolean", "Date", "Error", "Map", "Number", "Object",
+                       "Promise", "RegExp", "Set", "String", "alert", "clearInterval", "clearTimeout",
+                       "eval", "fetch", "isFinite", "isNaN", "parseFloat", "parseInt", "print", "require",
+                       "setInterval", "setTimeout"},
+        "typescript": {"Array", "BigInt", "Boolean", "Date", "Error", "Map", "Number", "Object",
+                       "Promise", "RegExp", "Set", "String", "alert", "clearInterval", "clearTimeout",
+                       "eval", "fetch", "isFinite", "isNaN", "parseFloat", "parseInt", "print", "require",
+                       "setInterval", "setTimeout"},
+        "tsx": {"Array", "BigInt", "Boolean", "Date", "Error", "Map", "Number", "Object", "Promise",
+                "RegExp", "Set", "String", "alert", "clearInterval", "clearTimeout", "eval", "fetch",
+                "isFinite", "isNaN", "parseFloat", "parseInt", "print", "require", "setInterval", "setTimeout"},
+        "go": {"append", "cap", "close", "complex", "copy", "delete", "imag", "len", "make", "new",
+               "panic", "print", "println", "real", "recover"},
+        "rust": {"drop"},
+        "cpp": {"abort", "assert", "exit", "fclose", "fopen", "fprintf", "free", "fwrite", "malloc",
+                "printf", "puts", "scanf"},
+        "php": {"count", "defined", "empty", "floatval", "function_exists", "intval", "is_array", "is_bool",
+                "is_float", "is_int", "is_numeric", "is_string", "print_r", "sprintf", "strlen", "strpos",
+                "strval", "substr", "trigger_error", "var_dump"},
+    }.get(language, set())
+    results: list[dict[str, Any]] = []
+
+    def named_target(node: Any) -> str | None:
+        if node is None or node.type not in named_callees:
+            return None
+        name = _node_text(node, source_bytes)
+        leaf = name.replace("->", ".").replace("\\", ".").split(".")[-1].split("::")[-1]
+        return name if name and leaf not in builtin_calls else None
+
+    def is_test_function(function: Any) -> bool:
+        """Exclude calls inside syntactically identified test functions/scopes."""
+        name_node = function.child_by_field_name("name")
+        name = _node_text(name_node, source_bytes) if name_node is not None else ""
+        if language == "go" and re.match(r"^Test[A-Z]", name):
+            return True
+        if language == "php" and re.match(r"(?i)^test[A-Z_]", name):
+            return True
+
+        prefix = source_bytes[max(0, function.start_byte - 512):function.start_byte].decode("utf-8", errors="ignore")
+        declaration = source_bytes[function.start_byte:min(function.end_byte, function.start_byte + 256)].decode(
+            "utf-8", errors="ignore"
+        )
+        attached = "\n".join(prefix.splitlines()[-8:]) + "\n" + "\n".join(declaration.splitlines()[:4])
+        marker_patterns = {
+            "rust": r"(?m)^\s*#\[\s*(?:(?:tokio|async_std)::)?(?:test|cfg\s*\(\s*test\s*\))\s*\]\s*$",
+            "java": r"(?m)^\s*@(?:Test|ParameterizedTest|RepeatedTest|TestFactory)\b",
+            "csharp": r"(?m)^\s*\[(?:Fact|Theory|Test|TestMethod)(?:\s*\(|\s*\])",
+        }
+        marker = marker_patterns.get(language)
+        if marker is not None and re.search(marker, attached):
+            return True
+
+        ancestor = getattr(function, "parent", None)
+        while ancestor is not None:
+            if language == "rust" and ancestor.type == "mod_item":
+                module_name = ancestor.child_by_field_name("name")
+                module_header = source_bytes[max(0, ancestor.start_byte - 512):ancestor.start_byte].decode(
+                    "utf-8", errors="ignore"
+                )
+                if ((module_name is not None and _node_text(module_name, source_bytes) == "tests")
+                        or re.search(r"(?m)^\s*#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*$",
+                                     "\n".join(module_header.splitlines()[-4:]))):
+                    return True
+            if language in {"javascript", "typescript", "tsx"} and ancestor.type in calls:
+                callee = ancestor.child_by_field_name("function")
+                callee_name = _node_text(callee, source_bytes).split(".")[-1] if callee is not None else ""
+                if callee_name in {"test", "it", "specify"}:
+                    return True
+            ancestor = getattr(ancestor, "parent", None)
+        return False
+
+    def target(statement: Any) -> str | None:
+        node = statement
+        if node.type in {"expression_statement", "return_statement", "await_expression"}:
+            if len(node.named_children) != 1:
+                return None
+            node = node.named_children[0]
+        if node.type == "await_expression" and len(node.named_children) == 1:
+            node = node.named_children[0]
+        if node.type not in calls:
+            return None
+        if node.type in {"method_invocation", "member_call_expression"}:
+            receiver, name = node.child_by_field_name("object"), node.child_by_field_name("name")
+            if receiver is not None and name is not None:
+                return _node_text(receiver, source_bytes) + "." + _node_text(name, source_bytes)
+            return named_target(name)
+        member = node.child_by_field_name("function") or node.child_by_field_name("name")
+        if member is not None and member.type in members:
+            return _node_text(member, source_bytes)
+        return named_target(member)
+
+    def emit(run: list[tuple[Any, str]]) -> None:
+        if len(results) >= limit or len(run) < 2 or len({name for _, name in run}) < 2:
+            return
+        first, last = run[0][0], run[-1][0]
+        quote = source_bytes[first.start_byte:last.end_byte].decode("utf-8")
+        titles = [" ".join(_node_text(node, source_bytes).split()) for node, _ in run]
+        if 4 <= len(quote) <= 500 and all(0 < len(title) <= 160 for title in titles):
+            results.append({"quote": quote, "line_start": first.start_point[0] + 1, "titles": titles})
+
+    pending = [root]
+    visited = 0
+    while pending and visited < node_limit and len(results) < limit:
+        node = pending.pop()
+        visited += 1
+        pending.extend(reversed(node.named_children))
+        if node.type not in functions:
+            continue
+        if is_test_function(node):
+            continue
+        body = node.child_by_field_name("body")
+        if body is None or body.type not in {"block", "statement_block", "compound_statement"}:
+            continue
+        statements = list(body.named_children)
+        if len(statements) == 1 and statements[0].type == "statement_list":
+            statements = list(statements[0].named_children)
+        run: list[tuple[Any, str]] = []
+        for statement in statements:
+            name = target(statement)
+            if name is None:
+                emit(run)
+                run = []
+                continue
+            run.append((statement, name))
+            if len(run) == 6 or statement.type == "return_statement":
+                emit(run)
+                run = []
+            if statement.type == "return_statement":
+                break
+        emit(run)
+    return results
+
+
+def _extract_return_decisions(root: Any, source_bytes: bytes, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
+    """Observe direct comparison, logical and arithmetic return expressions."""
+    results = []
+    pending = [root]
+    visited = 0
+    functions = {"function_declaration", "method_definition", "arrow_function", "function_expression",
+                 "method_declaration", "local_function_statement", "function_item", "function_definition"}
+    operators = {"==", "===", "!=", "!==", "<", "<=", ">", ">=", "&&", "||", "and", "or"}
+    arithmetic = {"+", "-", "*", "/", "%", "**"}
+    while pending and visited < node_limit and len(results) < limit:
+        node = pending.pop()
+        visited += 1
+        pending.extend(reversed(node.named_children))
+        if node.type not in functions:
+            continue
+        name = node.child_by_field_name("name")
+        if name is None and node.type == "function_definition":
+            name = node.child_by_field_name("declarator")
+            for _ in range(8):
+                if name is None:
+                    break
+                inner = name.child_by_field_name("declarator")
+                if inner is None:
+                    break
+                name = inner
+        if name is None and node.parent is not None and node.parent.type == "variable_declarator":
+            name = node.parent.child_by_field_name("name")
+        body = node.child_by_field_name("body")
+        if name is None or body is None:
+            continue
+        statements = list(body.named_children) if body.type in {"block", "statement_block", "compound_statement"} else [body]
+        if len(statements) == 1 and statements[0].type == "statement_list":
+            statements = list(statements[0].named_children)
+        for statement in statements:
+            if statement.type == "return_statement" and len(statement.named_children) == 1:
+                expression = statement.named_children[0]
+                block = expression.child_by_field_name("body") if expression.type == "match_expression" else None
+                if block is not None and block.type == "match_block":
+                    function = _node_text(name, source_bytes)
+                    for arm in block.named_children[:64]:
+                        if arm.type not in {"match_conditional_expression", "match_default_expression"}:
+                            continue
+                        conditions = arm.child_by_field_name("conditional_expressions")
+                        value = arm.child_by_field_name("return_expression")
+                        if value is None or (conditions is None and arm.type != "match_default_expression"):
+                            continue
+                        label = _node_text(conditions, source_bytes) if conditions is not None else "default"
+                        returned = _node_text(value, source_bytes)
+                        quote = _node_text(arm, source_bytes)
+                        if (0 < len(function) <= 100 and 0 < len(label) <= 100
+                                and 0 < len(returned) <= 120 and 4 <= len(quote) <= 500):
+                            results.append({"field": "business_rules", "source_kind": "parsed_match_decision",
+                                "line_start": arm.start_point[0] + 1,
+                                "value": f"In {function}, a match arm for {label} returns {returned}. Verify its domain meaning.",
+                                "quote": quote})
+                            if len(results) >= limit:
+                                return results
+                    continue
+            switch = statement
+            if (switch.type == "expression_statement" and len(switch.named_children) == 1
+                    and switch.named_children[0].type in {"switch_statement", "switch_expression"}):
+                switch = switch.named_children[0]
+            switch_rows = _switch_return_observations(switch, name, source_bytes)
+            if switch_rows:
+                results.extend(switch_rows[:limit - len(results)])
+                if len(results) >= limit:
+                    return results
+                continue
+            match = statement
+            if (match.type == "expression_statement" and len(match.named_children) == 1
+                    and match.named_children[0].type == "match_expression"):
+                match = match.named_children[0]
+            if match.type == "match_expression":
+                subject = match.child_by_field_name("value")
+                block = match.child_by_field_name("body")
+                function = _node_text(name, source_bytes)
+                subject_text = _node_text(subject, source_bytes) if subject is not None else ""
+                if block is None or not 0 < len(function) <= 100 or not 0 < len(subject_text) <= 100:
+                    continue
+                arms = [child for child in block.named_children if child.type == "match_arm"]
+                match_rows = []
+                flow_complete = True
+                steps = [{"id": "check", "title": f"Match on {subject_text}", "kind": "decision"}]
+                transitions = []
+                for index, arm in enumerate(arms):
+                    pattern = arm.child_by_field_name("pattern")
+                    if pattern is None:
+                        flow_complete = False
+                        continue
+                    pattern_text = _node_text(pattern, source_bytes)
+                    start = match.start_byte if index == 0 else arm.start_byte
+                    end = min(arm.end_byte, start + 240)
+                    quote = source_bytes[start:end].decode("utf-8", errors="ignore").rstrip()
+                    if (not 0 < len(pattern_text) <= 100 or len(quote) < 4
+                            or pattern_text not in quote or "=>" not in quote):
+                        flow_complete = False
+                        continue
+                    value_node = arm.child_by_field_name("value")
+                    expression = _node_text(value_node, source_bytes) if value_node is not None else ""
+                    if not expression:
+                        flow_complete = False
+                    arm_prefix = _node_text(arm, source_bytes).split("=>", 1)[0].strip()
+                    guarded_pattern = arm_prefix != pattern_text
+                    detail = (f" with expression {expression}" if 0 < len(expression) <= 120
+                              and "\n" not in expression and expression in quote else "")
+                    row = {"field": "business_rules", "source_kind": "parsed_match_decision",
+                        "line_start": match.start_point[0] + 1 if index == 0 else arm.start_point[0] + 1,
+                        "value": f"In {function}, match on {subject_text} includes arm {pattern_text}{detail}. Verify its domain meaning.",
+                        "quote": quote, "match_pattern": pattern_text, "match_result": expression,
+                        "match_guarded": guarded_pattern}
+                    match_rows.append(row)
+                    step_id = f"case{len(match_rows) - 1}"
+                    steps.append({"id": step_id, "title": f"Result {expression}"[:160], "kind": "action"})
+                    transitions.append({"from": "check", "to": step_id, "condition": pattern_text})
+                has_wildcard = any(
+                    row["match_pattern"] == "_" and not row["match_guarded"] for row in match_rows
+                )
+                if not has_wildcard:
+                    steps.append({"id": "unmatched", "title": "No arm matches", "kind": "terminal"})
+                    transitions.append({"from": "check", "to": "unmatched", "condition": "otherwise"})
+                whole_quote = _node_text(match, source_bytes)
+                if (match_rows and flow_complete and len(match_rows) == len(arms)
+                        and len(results) + len(match_rows) <= limit and len(steps) <= 16
+                        and 4 <= len(whole_quote) <= 500):
+                    match_rows[0]["process_flow"] = {
+                        "entry": "check", "steps": steps, "transitions": transitions,
+                    }
+                    match_rows[0]["process_quote"] = whole_quote
+                results.extend(match_rows[:limit - len(results)])
+                continue
+            if (statement.type == "expression_statement" and len(statement.named_children) == 1
+                    and statement.named_children[0].type == "if_expression"):
+                statement = statement.named_children[0]
+            if statement.type in {"if_statement", "if_expression"}:
+                condition = statement.child_by_field_name("condition")
+                branch = statement.child_by_field_name("consequence") or statement.child_by_field_name("body")
+                if condition is None or branch is None:
+                    continue
+                children = ([child for child in branch.named_children if child.type != "comment"]
+                            if branch.type in {"block", "statement_block", "compound_statement"} else [branch])
+                if len(children) == 1 and children[0].type == "statement_list":
+                    children = list(children[0].named_children)
+                terminal = _node_text(children[0], source_bytes) if len(children) == 1 else ""
+                if not re.fullmatch(r"return\s+(true|false)\s*;?", terminal):
+                    continue
+                function, condition_text, quote = (_node_text(part, source_bytes) for part in (name, condition, statement))
+                if 0 < len(function) <= 100 and 0 < len(condition_text) <= 150 and 4 <= len(quote) <= 500:
+                    results.append({"field": "business_rules", "source_kind": "parsed_return_decision",
+                        "line_start": statement.start_point[0] + 1,
+                        "value": f"In {function}, condition {condition_text} executes {terminal}. Verify its domain meaning.",
+                        "quote": quote})
+                    if len(results) >= limit:
+                        return results
+                continue
+            expression = statement
+            if statement.type in {"return_statement", "return_expression"}:
+                if len(statement.named_children) != 1:
+                    continue
+                expression = statement.named_children[0]
+            elif statement is not body and not (body.type == "block" and statement == statements[-1]):
+                continue
+            while expression.type in {"expression_list", "parenthesized_expression"} and len(expression.named_children) == 1:
+                expression = expression.named_children[0]
+            if expression.type != "binary_expression":
+                continue
+            left, right = expression.child_by_field_name("left"), expression.child_by_field_name("right")
+            if left is None or right is None:
+                continue
+            operator = source_bytes[left.end_byte:right.start_byte].decode("utf-8").strip()
+            if operator not in operators and operator not in arithmetic:
+                continue
+            function, value, quote = (_node_text(part, source_bytes) for part in (name, expression, statement))
+            if 0 < len(function) <= 100 and 0 < len(value) <= 150 and 4 <= len(quote) <= 500:
+                results.append({"field": "business_rules",
+                    "source_kind": "parsed_return_expression" if operator in arithmetic else "parsed_return_decision",
+                    "line_start": statement.start_point[0] + 1,
+                    "value": f"In {function}, a return evaluates {value}. Verify its domain meaning.", "quote": quote})
+                if len(results) >= limit:
+                    return results
+    return results
+
+
+def _extract_state_transitions(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000) -> list[dict[str, Any]]:
+    """Observe direct conditional state assignments without inferring execution."""
+    results: list[dict[str, Any]] = []
+    pending = [root]
+    visited = 0
+    functions = {"function_declaration", "method_definition", "arrow_function", "function_expression",
+                 "method_declaration", "constructor_declaration", "function_item", "function_definition"}
+    members = {"member_expression", "member_access_expression", "field_access", "selector_expression", "field_expression"}
+    literals = {"string", "string_literal", "interpreted_string_literal"}
+
+    def is_literal(node):
+        return (node.type in literals or
+                (node.type == "encapsed_string" and bool(node.named_children)
+                 and all(child.type == "string_content" for child in node.named_children)))
+
+    def branch_assignment(branch, left, unchanged_value):
+        wrappers = {"else_clause", "else_statement"}
+        while branch.type in wrappers:
+            children = [child for child in branch.named_children
+                        if child.type not in {"comment", "line_comment", "block_comment"}]
+            if len(children) != 1:
+                return None
+            branch = children[0]
+        statements = ([child for child in branch.named_children
+                       if child.type not in {"comment", "line_comment", "block_comment"}]
+                      if branch.type in {"block", "statement_block", "compound_statement"} else [branch])
+        if statements and statements[0].type == "statement_list":
+            statements = [child for child in statements[0].named_children
+                          if child.type not in {"comment", "line_comment", "block_comment"}]
+        if not statements:
+            return None
+        assignment = statements[0]
+        if assignment.type == "expression_statement" and len(assignment.named_children) == 1:
+            assignment = assignment.named_children[0]
+        if assignment.type not in {"assignment_expression", "assignment_statement"}:
+            return None
+        target, value = assignment.child_by_field_name("left"), assignment.child_by_field_name("right")
+        if target is not None and target.type == "expression_list" and len(target.named_children) == 1:
+            target = target.named_children[0]
+        if value is not None and value.type == "expression_list" and len(value.named_children) == 1:
+            value = value.named_children[0]
+        if (target is None or value is None or not is_literal(value)
+                or source_bytes[target.end_byte:value.start_byte].strip() != b"="
+                or _node_text(target, source_bytes) != _node_text(left, source_bytes)
+                or (unchanged_value is not None
+                    and _node_text(value, source_bytes) == _node_text(unchanged_value, source_bytes))):
+            return None
+        return assignment
+
+    def unwrap_alternative(branch):
+        wrappers = {"else_clause", "else_statement"}
+        while branch is not None and branch.type in wrappers:
+            children = [child for child in branch.named_children
+                        if child.type not in {"comment", "line_comment", "block_comment"}]
+            if len(children) != 1:
+                return None
+            branch = children[0]
+        return branch
+
+    def comparison_parts(if_node):
+        condition = if_node.child_by_field_name("condition")
+        if condition is None:
+            return None
+        comparison = condition
+        while comparison.type in {"parenthesized_expression", "condition_clause"} and len(comparison.named_children) == 1:
+            comparison = comparison.named_children[0]
+        if comparison.type != "binary_expression":
+            return None
+        left, right = comparison.child_by_field_name("left"), comparison.child_by_field_name("right")
+        operator = comparison.child_by_field_name("operator")
+        if (left is None or left.type not in members or right is None or not is_literal(right)
+                or operator is None or _node_text(operator, source_bytes) not in {"==", "==="}):
+            return None
+        name = left.child_by_field_name("property") or left.child_by_field_name("name") or left.child_by_field_name("field")
+        if name is None or _node_text(name, source_bytes).casefold() not in {"state", "status", "phase"}:
+            return None
+        return left, right, _node_text(comparison, source_bytes)
+
+    def collect_if_chain(root_node):
+        branch_nodes = [root_node]
+        final_else = None
+        current = root_node
+        valid = True
+        while len(branch_nodes) <= 4:
+            first = current.child_by_field_name("alternative")
+            alternatives = [first] if first is not None else []
+            alternatives.extend(child for child in current.named_children
+                                if child.type in {"else_clause", "else_statement", "else_if_clause", "elseif_clause"}
+                                and child not in alternatives)
+            if not alternatives:
+                break
+            next_nodes = []
+            for alternative in alternatives:
+                if alternative.type in {"else_if_clause", "elseif_clause"}:
+                    next_nodes.append(alternative)
+                    continue
+                unwrapped = unwrap_alternative(alternative)
+                if unwrapped is None:
+                    valid = False
+                    break
+                if unwrapped.type in {"if_statement", "if_expression"}:
+                    next_nodes.append(unwrapped)
+                elif final_else is None:
+                    final_else = unwrapped
+                else:
+                    valid = False
+                    break
+            if not valid:
+                break
+            if len(branch_nodes) + len(next_nodes) > 4:
+                valid = False
+                break
+            branch_nodes.extend(next_nodes)
+            if len(alternatives) > 1 or len(next_nodes) != 1:
+                break
+            current = next_nodes[0]
+        if len(branch_nodes) > 4:
+            valid = False
+        return branch_nodes, final_else, valid
+
+    while pending and visited < node_limit and len(results) < limit:
+        node = pending.pop()
+        visited += 1
+        pending.extend(reversed(node.named_children))
+        if node.type not in {"if_statement", "if_expression"}:
+            continue
+        parent = node.parent
+        # An else-if is already included in its enclosing chain. Treating it
+        # independently drops the preceding branch conditions.
+        if parent is not None and (parent.type in {"else_clause", "else_statement"}
+                or (parent.type in {"if_statement", "if_expression"}
+                    and parent.child_by_field_name("alternative") == node)):
+            continue
+        for _ in range(100):
+            if parent is None or parent.type in functions:
+                break
+            parent = parent.parent
+        if parent is None or parent.type not in functions:
+            continue
+        observations = []
+        path_conditions = []
+        branch_nodes, final_else, valid = collect_if_chain(node)
+        left = None
+        quote = _node_text(node, source_bytes)
+        for branch_node in branch_nodes:
+            parts = comparison_parts(branch_node)
+            body = branch_node.child_by_field_name("consequence") or branch_node.child_by_field_name("body")
+            if parts is None or body is None:
+                valid = False
+                break
+            branch_left, right, comparison_text = parts
+            if left is None:
+                left = branch_left
+            elif _node_text(branch_left, source_bytes) != _node_text(left, source_bytes):
+                valid = False
+                break
+            condition_text = " and ".join(
+                [*(f"not ({previous})" for previous in path_conditions), comparison_text]
+            )
+            assignment = branch_assignment(body, left, right)
+            action = _node_text(assignment, source_bytes) if assignment is not None else ""
+            if not (0 < len(condition_text) <= 180 and 0 < len(action) <= 150 and 4 <= len(quote) <= 500):
+                observations = []
+                valid = False
+                break
+            observations.append({"field": "business_rules", "value":
+                f"A branch comparing {condition_text} contains {action}. Verify its domain meaning.",
+                "line_start": node.start_point[0] + 1,
+                "quote": quote, "condition": condition_text, "assignment": action})
+            path_conditions.append(comparison_text)
+        if valid and final_else is not None:
+            condition_text = " and ".join(f"not ({previous})" for previous in path_conditions)
+            assignment = branch_assignment(final_else, left, None)
+            action = _node_text(assignment, source_bytes) if assignment is not None else ""
+            if not (0 < len(condition_text) <= 180 and 0 < len(action) <= 150 and 4 <= len(quote) <= 500):
+                observations = []
+                valid = False
+            else:
+                observations.append({"field": "business_rules", "value":
+                    f"A branch comparing {condition_text} contains {action}. Verify its domain meaning.",
+                    "line_start": node.start_point[0] + 1,
+                    "quote": quote, "condition": condition_text, "assignment": action})
+        if not valid or len(results) + len(observations) > limit:
+            continue
+        results.extend(observations)
+    return results
+
+
+def _extract_failure_guards(root: Any, source_bytes: bytes, language: str, *, limit: int = 16, node_limit: int = 10000) -> list[dict[str, Any]]:
+    """Observe direct function guards with explicit failure exits when reached."""
+    def children(node):
+        return [child for child in node.named_children if child.type not in {"comment", "line_comment", "block_comment"}]
+
+    def unwrap(node, wrapper):
+        items = children(node)
+        return items[0] if node.type == wrapper and len(items) == 1 else node
+
+    evidence = []
+    pending = [root]
+    visited = 0
+    while pending and visited < node_limit and len(evidence) < limit:
+        node = pending.pop()
+        visited += 1
+        if node.type in {"function_declaration", "method_declaration", "function_item", "function_definition",
+                         "method_definition", "arrow_function", "function_expression", "constructor_declaration"}:
+            name = node.child_by_field_name("name")
+            if name is None and node.parent is not None and node.parent.type == "variable_declarator":
+                name = node.parent.child_by_field_name("name")
+            if name is None and language == "cpp":
+                declarator = node.child_by_field_name("declarator")
+                if declarator is not None:
+                    name = declarator.child_by_field_name("declarator")
+            body = node.child_by_field_name("body")
+            if name is not None and body is not None:
+                body = unwrap(body, "block") if language == "go" else body
+                for statement in children(body):
+                    guard = unwrap(statement, "expression_statement")
+                    if guard.type not in {"if_statement", "if_expression"}:
+                        continue
+                    if guard.child_by_field_name("alternative") is not None:
+                        continue
+                    condition = guard.child_by_field_name("condition")
+                    consequence = guard.child_by_field_name("consequence")
+                    if consequence is None and language == "php":
+                        consequence = guard.child_by_field_name("body")
+                    if condition is None or consequence is None:
+                        continue
+                    consequence = unwrap(consequence, "block") if language == "go" else consequence
+                    exits = children(consequence) if consequence.type in {
+                        "block", "compound_statement", "statement_block", "statement_list",
+                    } else [consequence]
+                    if len(exits) != 1:
+                        continue
+                    terminal = unwrap(exits[0], "expression_statement")
+                    outcome = _node_text(terminal, source_bytes).strip().rstrip(";").strip()
+                    if language == "rust":
+                        failure = bool(re.match(r"^(?:return\s+Err\s*\(|(?:panic|unreachable)!\s*\()", outcome))
+                    elif language == "go":
+                        failure = bool(re.match(
+                            r"^return\s+(?:nil|false|err)\b|^return\s+(?:errors\.New|fmt\.Errorf)\s*\("
+                            r"|^return\s+.+,\s*(?:err\b|(?:errors\.New|fmt\.Errorf)\s*\()", outcome,
+                        ))
+                    elif language == "cpp":
+                        failure = terminal.type == "throw_statement" or outcome in {"return false", "return nullptr"}
+                    elif language == "php":
+                        failure = terminal.type in {"throw_expression", "throw_statement"} or outcome.lower() in {
+                            "return false", "return null",
+                        }
+                    else:
+                        failure = terminal.type == "throw_statement" or outcome in {
+                            "return false", "return null", "return undefined",
+                        }
+                    if not failure:
+                        continue
+                    function = _node_text(name, source_bytes)
+                    expression = _node_text(condition, source_bytes)
+                    quote = _node_text(guard, source_bytes)
+                    if 0 < len(function) <= 100 and 0 < len(expression) <= 180 and 4 <= len(quote) <= 500:
+                        evidence.append({"field": "business_rules", "value":
+                            f"In {function}, when reached, condition {expression}: {outcome[:90]}. Verify its domain meaning.",
+                            "line_start": guard.start_point[0] + 1, "quote": quote})
+                        if len(evidence) >= limit:
+                            break
+        pending.extend(reversed(node.named_children))
+    return evidence
+
+
+def _extract_entry_guards(root: Any, source_bytes: bytes, *, limit: int = 4, node_limit: int = 10000) -> list[dict[str, Any]]:
+    """Collect explicit entry guards inside the supervised parser worker."""
+    evidence: list[dict[str, Any]] = []
+    pending = [root]
+    visited = 0
+    while pending and visited < node_limit and len(evidence) < limit:
+        node = pending.pop()
+        visited += 1
+        if node.type in {"function_declaration", "method_definition", "arrow_function", "function_expression",
+                         "method_declaration", "constructor_declaration"}:
+            name = node.child_by_field_name("name")
+            if name is None and node.parent is not None and node.parent.type == "variable_declarator":
+                name = node.parent.child_by_field_name("name")
+            body = node.child_by_field_name("body")
+            if name is not None and body is not None and body.type in {"statement_block", "block"}:
+                function = _node_text(name, source_bytes)
+                for guard in body.named_children:
+                    if guard.type == "comment":
+                        continue
+                    if guard.type != "if_statement" or guard.child_by_field_name("alternative") is not None:
+                        break
+                    condition = guard.child_by_field_name("condition")
+                    consequence = guard.child_by_field_name("consequence")
+                    if condition is None or consequence is None:
+                        break
+                    statements = ([child for child in consequence.named_children if child.type != "comment"]
+                                  if consequence.type in {"statement_block", "block"} else [consequence])
+                    if len(statements) != 1:
+                        break
+                    terminal = statements[0]
+                    terminal_text = _node_text(terminal, source_bytes).rstrip(";").strip()
+                    if terminal.type == "throw_statement":
+                        outcome = "throws"
+                    elif terminal.type == "return_statement" and terminal_text in {
+                        "return false", "return null", "return undefined",
+                    }:
+                        outcome = terminal_text
+                    else:
+                        break
+                    expression = _node_text(condition, source_bytes)
+                    quote = _node_text(guard, source_bytes)
+                    if 0 < len(function) <= 100 and 0 < len(expression) <= 180 and 4 <= len(quote) <= 500:
+                        evidence.append({"field": "business_rules", "value":
+                            f"In {function}, condition {expression}: {outcome}. Verify its domain meaning.",
+                            "line_start": guard.start_point[0] + 1,
+                            "quote": quote})
+                        if len(evidence) >= limit:
+                            break
+        pending.extend(reversed(node.named_children))
+    return evidence
 
 
 def _first_line_sig(node: Any, lines: list[str]) -> str:
@@ -880,6 +1821,7 @@ def _extract_csharp(
                 if leaf_name and leaf_name[0].isalpha():
                     refs.append({
                         "name": leaf_name,
+                        "call_target": fn_text,
                         "line": node.start_point[0] + 1,
                         "kind": "call",
                     })
@@ -906,6 +1848,7 @@ def _extract_java(
     edges: list[dict[str, Any]] = []
     containers: list[str] = []
     current_function = ""
+    current_package = ""
     type_kinds = {
         "class_declaration": "class",
         "interface_declaration": "interface",
@@ -914,8 +1857,26 @@ def _extract_java(
     }
 
     def visit(node: Any) -> None:
-        nonlocal current_function
+        nonlocal current_function, current_package
         ntype = node.type
+
+        if ntype == "package_declaration":
+            name_node = node.child_by_field_name("name")
+            if name_node is None:
+                name_node = next((child for child in node.children
+                                  if child.type in {"identifier", "scoped_identifier"}), None)
+            current_package = _node_text(name_node, source_bytes) if name_node else ""
+            return
+
+        if ntype == "import_declaration":
+            import_text = _node_text(node, source_bytes).strip()
+            match = re.fullmatch(r"import\s+(?P<static>static\s+)?(?P<target>[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*;", import_text)
+            if match:
+                edges.append({
+                    "src": "<module>", "dst": match.group("target"), "kind": "imports",
+                    "line": node.start_point[0] + 1, "static": bool(match.group("static")),
+                })
+            return
 
         if ntype in type_kinds:
             name_node = node.child_by_field_name("name")
@@ -930,6 +1891,7 @@ def _extract_java(
                     "end_line": node.end_point[0] + 1,
                     "container": container,
                     "name_path": name_path,
+                    "package": current_package,
                     "signature": _first_line_sig(node, lines),
                     "access": "public",
                     "docstring": "",
@@ -953,6 +1915,7 @@ def _extract_java(
                     "end_line": node.end_point[0] + 1,
                     "container": container,
                     "name_path": name_path,
+                    "package": current_package,
                     "signature": _first_line_sig(node, lines),
                     "access": "public",
                     "docstring": "",
@@ -968,7 +1931,11 @@ def _extract_java(
             name_node = node.child_by_field_name("name")
             name = _node_text(name_node, source_bytes) if name_node else ""
             if name and re.fullmatch(r"[A-Za-z_$][\w$]*", name):
-                refs.append({"name": name, "line": node.start_point[0] + 1, "kind": "call"})
+                object_node = node.child_by_field_name("object")
+                object_text = _node_text(object_node, source_bytes) if object_node else ""
+                call_target = f"{object_text}.{name}" if object_text else name
+                refs.append({"name": name, "call_target": call_target,
+                             "line": node.start_point[0] + 1, "kind": "call"})
                 edges.append({
                     "src": current_function or "<module>",
                     "dst": name,
@@ -1524,10 +2491,22 @@ def _extract_rust(
     edges: list[dict[str, Any]] = []
     curr_impl = ""
     curr_func = ""
+    curr_modules: list[str] = []
 
     def visit(node: Any) -> None:
         nonlocal curr_impl, curr_func
         ntype = node.type
+
+        if ntype == "mod_item":
+            name_node = node.child_by_field_name("name")
+            name = _node_text(name_node, source_bytes) if name_node else ""
+            body = node.child_by_field_name("body")
+            if name and body is not None:
+                curr_modules.append(name)
+                for child in body.children:
+                    visit(child)
+                curr_modules.pop()
+            return
 
         if ntype in ("struct_item", "enum_item", "trait_item", "type_item"):
             name_node = node.child_by_field_name("name")
@@ -1542,6 +2521,7 @@ def _extract_rust(
                     "end_line": node.end_point[0] + 1,
                     "container": "",
                     "name_path": name,
+                    "module_path": "::".join(curr_modules),
                     "signature": sig,
                     "access": "public" if "pub" in sig.split()[:2] else "private",
                     "docstring": "",
@@ -1573,6 +2553,18 @@ def _extract_rust(
                 container = curr_impl
                 name_path = f"{container}::{name}" if container else name
                 sig = _first_line_sig(node, lines)
+                start_row = node.start_point[0]
+                attribute_lines: list[str] = []
+                for previous in reversed(lines[max(0, start_row - 8):start_row]):
+                    stripped = previous.strip()
+                    if not stripped or stripped.startswith("//"):
+                        continue
+                    if stripped.startswith("#["):
+                        attribute_lines.append(stripped)
+                        continue
+                    break
+                is_test = any(re.match(r"#\[\s*(?:[A-Za-z_][\w]*::)*test(?:\s*(?:\(|\]))", line)
+                              for line in attribute_lines)
                 syms.append({
                     "name": name,
                     "kind": "method" if container else "function",
@@ -1580,6 +2572,8 @@ def _extract_rust(
                     "end_line": node.end_point[0] + 1,
                     "container": container,
                     "name_path": name_path,
+                    "module_path": "::".join(curr_modules),
+                    "is_test": is_test,
                     "signature": sig,
                     "access": "public" if "pub" in sig.split()[:2] else "private",
                     "docstring": "",
@@ -1599,6 +2593,7 @@ def _extract_rust(
                 if leaf_name and leaf_name[0].isalpha():
                     refs.append({
                         "name": leaf_name,
+                        "call_target": fn_text,
                         "line": node.start_point[0] + 1,
                         "kind": "call",
                     })

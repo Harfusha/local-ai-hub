@@ -34,6 +34,60 @@ def release_controller(tmp_path, monkeypatch):
     return _controller(tmp_path, monkeypatch, release_updates, "ReleaseUpdates")
 
 
+def test_desktop_release_check_bounds_capture_and_rejects_truncated_json(monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(
+            stdout='{"success": true, "status": "up_to_date"}',
+            stderr="", returncode=0, stdout_truncated=False,
+        )
+
+    monkeypatch.setattr(desktop_updates, "run_hidden", run)
+    result = desktop_updates._check_release(["python", "auto_update.py"])
+    assert result["status"] == "up_to_date"
+    assert calls[0][1]["timeout"] == 70
+    assert calls[0][1]["max_output_bytes"] == 1_000_000
+
+    monkeypatch.setattr(desktop_updates, "run_hidden", lambda *_args, **_kwargs: SimpleNamespace(
+        stdout='{"success": true', stderr="", returncode=0, stdout_truncated=True,
+    ))
+    with pytest.raises(ValueError, match="output limit"):
+        desktop_updates._check_release(["python", "auto_update.py"])
+
+    monkeypatch.setattr(desktop_updates, "run_hidden", lambda *_args, **_kwargs: SimpleNamespace(
+        stdout='{"success": true, "status": "up_to_date"}', stderr="partial",
+        returncode=0, stdout_truncated=False, stderr_truncated=True,
+    ))
+    with pytest.raises(ValueError, match="output limit"):
+        desktop_updates._check_release(["python", "auto_update.py"])
+
+
+def test_desktop_git_status_bounds_capture_and_rejects_truncated_status(tmp_path, monkeypatch):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return SimpleNamespace(
+            stdout="# branch.upstream origin/master\n# branch.ab +2 -4\n",
+            stderr="", returncode=0, stdout_truncated=False,
+        )
+
+    monkeypatch.setattr(desktop_updates, "run_hidden", run)
+    result = desktop_updates._check_checkout(tmp_path)
+    assert (result["upstream"], result["ahead"], result["behind"]) == ("origin/master", 2, 4)
+    assert calls[0][1]["timeout"] == 10
+    assert calls[0][1]["max_output_bytes"] == 1_000_000
+
+    monkeypatch.setattr(desktop_updates, "run_hidden", lambda *_args, **_kwargs: SimpleNamespace(
+        stdout="# branch.upstream origin/master\n", stderr="", returncode=0,
+        stdout_truncated=True,
+    ))
+    with pytest.raises(ValueError, match="output limit"):
+        desktop_updates._check_checkout(tmp_path)
+
+
 def _candidate(control, module, path, extra_args, monkeypatch):
     started = []
     monkeypatch.setattr(module, "_launch", lambda root, args, job: started.append(args))

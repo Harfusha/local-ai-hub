@@ -17,6 +17,14 @@ def test_windows_options_cover_the_console_wizard():
     assert set(windows_setup.option_labels()) == set(setup_wizard.BOOLEAN_CHOICES)
 
 
+def test_transcription_is_enabled_by_default_but_weight_downloads_are_not():
+    defaults = tomllib.loads((Path(__file__).resolve().parents[1] / "defaults.toml").read_text(encoding="utf-8"))
+    settings, _descriptions = windows_setup._effective_settings(defaults)
+
+    assert settings["transcription"] is True
+    assert settings["transcription_downloads"] is False
+
+
 def test_fresh_projection_migration_runs_before_runtime_dependencies(tmp_path):
     root = Path(__file__).resolve().parents[1]
     script = (
@@ -148,8 +156,8 @@ def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeyp
     options = plan["recommended_choices"]
     assert plan["recommended_backend"] == expected_backend
     assert plan["hardware"]["cpu"]["name"] == "Test CPU"
-    assert options["pull_ollama_models"] is (expected_backend == "ollama")
-    assert options["download_hf_models"] is True
+    assert options["pull_ollama_models"] is False
+    assert options["download_hf_models"] is False
     assert options["openvino"] is openvino
     assert options["laya_runtime"] is laya
     assert options["serena"] and options["token_economy"] and options["companion_skills"]
@@ -186,7 +194,7 @@ def test_advanced_controls_change_the_review_and_staged_config(paths):
     assert plan["settings"]["semantic_search"] is False
     assert plan["settings"]["codex_http_port"] == 12601
     assert any(model["model"] == "custom-coder:7b" and model["selected"] for model in plan["models"])
-    assert any(model["model"] == "custom-coder:7b" and not model["runtime_admitted"] for model in plan["models"])
+    assert any(model["model"] == "custom-coder:7b" and model["runtime_admitted"] is None for model in plan["models"])
     cfg = tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8"))
     assert cfg["models"]["fast_code"] == "custom-coder:7b"
     assert cfg["mcp_http"]["enabled"] is True
@@ -260,7 +268,7 @@ def test_setup_run_mock_does_not_intercept_macos_ioreg(monkeypatch):
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(host_identity.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(host_identity.subprocess, "run", fake_ioreg)
+    monkeypatch.setattr(host_identity, "run_hidden", fake_ioreg)
     _mock_windows_setup_run(monkeypatch, fake_setup)
 
     assert host_identity._read_machine_id() == "12345678123412341234123456789abc"
@@ -268,7 +276,7 @@ def test_setup_run_mock_does_not_intercept_macos_ioreg(monkeypatch):
     assert ioreg_calls[0][0] == ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
     assert setup_calls == []
     assert windows_setup.subprocess.run is fake_setup
-    assert host_identity.subprocess.run is fake_ioreg
+    assert host_identity.run_hidden is fake_ioreg
 
 
 def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(paths, monkeypatch):
@@ -283,6 +291,9 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
     assert not initial["choices"]["download_hf_models"]
     assert not initial["choices"]["pull_ollama_models"]
     assert not (home / ".local-ai-hub").exists()
+    unselected = windows_setup.review_installation({"backend": "ollama", "profile": "high"}, scratch)
+    assert not unselected["choices"]["pull_ollama_models"]
+    assert not unselected["choices"]["download_hf_models"]
     request = {
         "backend": "ollama", "profile": "high", "choices": {
             "pull_ollama_models": True, "download_hf_models": True,
@@ -294,7 +305,7 @@ def test_clean_preview_uses_hardware_profile_and_requires_opt_in_for_models(path
     ollama_models = [item for item in plan["models"] if item["source"] == "Ollama"]
     assert ollama_models
     assert names.issuperset(item["model"] for item in ollama_models)
-    assert all(item["selected"] and not item["runtime_admitted"] for item in ollama_models)
+    assert all(item["selected"] and item["runtime_admitted"] is None for item in ollama_models)
     assert any(item["source"] == "Hugging Face" for item in plan["models"])
 
 
@@ -391,7 +402,7 @@ def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths
     plan = windows_setup.review_installation(request, scratch)
     model = next(item["model"] for item in plan["models"] if item["source"] == "Ollama" and item["selected"])
     row = next(item for item in plan["models"] if item["source"] == "Ollama" and item["model"] == model)
-    assert row["runtime_admitted"] is False
+    assert row["runtime_admitted"] is None
     changed_selection = {**request, "ollama_models": [], "review_id": plan["review_id"]}
     with pytest.raises(ValueError, match="plan changed"):
         windows_setup.verify_review(changed_selection, scratch)
@@ -448,7 +459,8 @@ def test_clean_setup_review_provisions_candidate_without_runtime_admission(paths
 
     runtime_cfg = windows_setup.setup.load_hub_config(str(config_source))
     assert "_setup_ollama_models" not in runtime_cfg
-    assert model not in windows_setup.setup.configured_ollama_models(runtime_cfg)
+    assert runtime_cfg["features"]["pull_models_during_setup"] is True
+    assert model in windows_setup.setup.configured_ollama_models(runtime_cfg)
     with pytest.raises(ValueError, match="configured models"):
         invalid = argparse.Namespace(
             profile="high", ollama_model=["arbitrary-unconfigured:tag"],

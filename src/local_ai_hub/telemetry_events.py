@@ -7,52 +7,37 @@ import os
 from pathlib import Path
 import queue
 import re
+import sqlite3
 import time
 from typing import Any
 
 from .json_utils import dumps as json_dumps
+from .telemetry_cache import cache_flag_measured
 from .trace_context import current as current_trace_context
 from .telemetry_contracts import normalize_laya_decision_metadata
-from .telemetry import (
-    _LAYA_DECISION_FIELDS,
-    _LAYA_DECISION_OPTIONS,
-    _LAYA_DECISION_STATUSES,
-    _LAYA_IDENTIFIER,
-    _LAYA_REASON_CODES,
-    _LIVE_OMIT_EMPTY,
-    _SAFE_ERROR_CODE_MESSAGES,
-    _SAFE_HTTP_ROUTE_LABELS,
-    _SAFE_REQUEST_ID_RE,
-    _bounded_number,
-    _clean_savings_breakdown,
-    _clean_savings_source,
-    _error_fingerprint,
-    _outcome_flag,
-    _phase_timing,
-    _receipt_count,
-    _retired_tenant_field,
-    _safe_error_code,
-    _safe_error_message,
-    _safe_error_metadata,
-    _safe_metadata,
-    _safe_operation_metadata,
-    _safe_request_id,
-)
 
 
+# Import telemetry helpers inside methods: telemetry imports this mixin.
 class TelemetryEventMixin:
     @staticmethod
     def _clean_event(event: dict[str, Any]) -> dict[str, Any]:
-        retired = _retired_tenant_field(event)
+        from . import telemetry as _telemetry
+        retired = _telemetry._retired_tenant_field(event)
         if retired:
             raise ValueError(retired)
-        created = float(event.get("created_at", time.time()))
-        queue_wait_ms, queue_wait_measured = _phase_timing(event, "queue_wait_ms")
-        service_ms, service_measured = _phase_timing(event, "service_ms")
-        event_type = _safe_metadata(event.get("event_type", "inference"), 40)
-        db_wait_ms, db_wait_measured = _phase_timing(event, "db_wait_ms")
-        exec_ms, exec_measured = _phase_timing(event, "exec_ms")
-        serialization_ms, serialization_measured = _phase_timing(event, "serialization_ms")
+        received_at = time.time()
+        try:
+            created = float(event.get("created_at", received_at))
+        except (TypeError, ValueError, OverflowError):
+            created = received_at
+        if not math.isfinite(created) or not 0 <= created <= 253402300799:
+            created = received_at
+        queue_wait_ms, queue_wait_measured = _telemetry._phase_timing(event, "queue_wait_ms")
+        service_ms, service_measured = _telemetry._phase_timing(event, "service_ms")
+        event_type = _telemetry._safe_metadata(event.get("event_type", "inference"), 40)
+        db_wait_ms, db_wait_measured = _telemetry._phase_timing(event, "db_wait_ms")
+        exec_ms, exec_measured = _telemetry._phase_timing(event, "exec_ms")
+        serialization_ms, serialization_measured = _telemetry._phase_timing(event, "serialization_ms")
         # Route labels are safe only when exact-listed, regardless of event kind.
         # This keeps useful action labels in tool-result events without exposing IDs.
         preserve_route = True
@@ -65,70 +50,80 @@ class TelemetryEventMixin:
             raw_root = str(event["root"]).replace("\\", "/").rstrip("/")
             safe_root = Path(raw_root).name if raw_root else ""
         raw_request_id = event.get("request_id", "")
-        safe_request_id = _safe_request_id(raw_request_id, 96)
+        safe_request_id = _telemetry._safe_request_id(raw_request_id, 96)
+        success_measured = int(type(event.get("success")) in (bool, int) and event.get("success") in (0, 1))
+        retry_count = event.get("retry_count")
+        retry_count_measured = int(type(retry_count) is int and 0 <= retry_count <= 2 ** 31 - 1)
         return {
             "created_at": created,
             "event_type": event_type,
-            "agent": _safe_metadata(event.get("agent", ""), 80),
+            "agent": _telemetry._safe_metadata(event.get("agent", ""), 80),
             "request_id": safe_request_id,
             "request_id_exact": (
                 isinstance(raw_request_id, str)
-                and bool(_SAFE_REQUEST_ID_RE.fullmatch(raw_request_id))
+                and bool(_telemetry._SAFE_REQUEST_ID_RE.fullmatch(raw_request_id))
                 and raw_request_id == safe_request_id
             ),
-            "trace_id": _safe_metadata(event.get("trace_id", ""), 96),
-            "action": _safe_metadata(event.get("action", "unknown"), preserve_route=preserve_action_route),
-            "stage": _safe_metadata(event.get("stage", ""), 80),
-            "task_type": _safe_metadata(event.get("task_type", ""), 80),
-            "complexity": _safe_metadata(event.get("complexity", ""), 40),
-            "route": _safe_metadata(event.get("route", ""), 120, preserve_route=preserve_route),
-            "model": _safe_metadata(event.get("model", "") or ""),
-            "cache_hit": 1 if event.get("cache_hit") else 0,
-            "coalesced": 1 if event.get("coalesced") else 0,
-            "cache_layer": _safe_metadata(event.get("cache_layer", ""), 80),
-            "input_tokens": max(0, int(event.get("input_tokens", 0) or 0)),
-            "cache_read_tokens": max(0, int(event.get("cache_read_tokens", 0) or 0)),
-            "output_tokens": max(0, int(event.get("output_tokens", 0) or 0)),
-            "avoided_cloud_tokens": max(0, int(event.get("avoided_cloud_tokens", 0) or 0)),
-            "duration_ms": _bounded_number(event.get("duration_ms", 0)),
+            "trace_id": _telemetry._safe_metadata(event.get("trace_id", ""), 96),
+            "action": _telemetry._safe_metadata(event.get("action", "unknown"), preserve_route=preserve_action_route),
+            "stage": _telemetry._safe_metadata(event.get("stage", ""), 80),
+            "task_type": _telemetry._safe_metadata(event.get("task_type", ""), 80),
+            "complexity": _telemetry._safe_metadata(event.get("complexity", ""), 40),
+            "route": _telemetry._safe_metadata(event.get("route", ""), 120, preserve_route=preserve_route),
+            "model": _telemetry._safe_metadata(event.get("model", "") or ""),
+            "cache_hit_measured": cache_flag_measured(event.get("cache_hit")),
+            "coalesced_measured": cache_flag_measured(event.get("coalesced")),
+            "cache_hit": 1 if cache_flag_measured(event.get("cache_hit")) and event.get("cache_hit") else 0,
+            "coalesced": 1 if cache_flag_measured(event.get("coalesced")) and event.get("coalesced") else 0,
+            "cache_layer": _telemetry._safe_metadata(event.get("cache_layer", ""), 80),
+            "input_tokens": _telemetry._telemetry_counter(event.get("input_tokens")),
+            "cache_read_tokens": _telemetry._telemetry_counter(event.get("cache_read_tokens")),
+            "output_tokens": _telemetry._telemetry_counter(event.get("output_tokens")),
+            "avoided_cloud_tokens": _telemetry._telemetry_counter(event.get("avoided_cloud_tokens")),
+            "duration_ms": _telemetry._bounded_number(event.get("duration_ms", 0)),
             "queue_wait_ms": queue_wait_ms,
-            "queue_age_ms": _bounded_number(event.get("queue_age_ms", queue_wait_ms)),
-            "wait_count": max(0, int(event.get("wait_count", 0) or 0)),
-            "wait_duration_ms": max(0.0, float(event.get("wait_duration_ms", 0) or 0)),
+            "queue_age_ms": _telemetry._bounded_number(event.get("queue_age_ms", queue_wait_ms)),
+            "wait_count": _telemetry._telemetry_counter(event.get("wait_count")),
+            "wait_duration_ms": _telemetry._bounded_number(event.get("wait_duration_ms")),
             "service_ms": service_ms,
-            "load_duration_ms": max(0.0, float(event.get("load_duration_ms", 0) or 0)),
-            "success": 1 if event.get("success", True) else 0,
-            "status_code": max(0, int(event.get("status_code", 0) or 0)),
+            "load_duration_ms": _telemetry._bounded_number(event.get("load_duration_ms")),
+            "success_measured": success_measured,
+            # Keep the NOT NULL storage bit neutral when the operation outcome
+            # is unknown. Readers use success_measured to distinguish that from
+            # an observed success.
+            "success": int(bool(event.get("success"))) if success_measured else 1,
+            "status_code": _telemetry._telemetry_counter(event.get("status_code")),
             "degraded": 1 if event.get("degraded") else 0,
-            "retry_count": max(0, int(event.get("retry_count", 0) or 0)),
+            "retry_count": _telemetry._telemetry_counter(retry_count) if retry_count_measured else 0,
+            "retry_count_measured": retry_count_measured,
             "fallback_used": 1 if event.get("fallback_used") else 0,
-            "bypass_reason": _safe_metadata(event.get("bypass_reason", ""), 80),
-            "terminal": _outcome_flag(event, "terminal"),
-            "retryable": _outcome_flag(event, "retryable"),
-            "receipt_count": _receipt_count(event),
-            "error_type": _safe_metadata(event.get("error_type", ""), 120),
-            "error_fingerprint": _safe_metadata(event.get("error_fingerprint", ""), 32),
-            "tool_calls": max(0, int(event.get("tool_calls", 0) or 0)),
-            "evidence_count": max(0, int(event.get("evidence_count", 0) or 0)),
-            "response_bytes": max(0, int(event.get("response_bytes", 0) or 0)),
-            "gross_avoided_cloud_tokens": max(0, int(event.get("gross_avoided_cloud_tokens", 0) or 0)),
-            "gross_input_tokens_avoided": max(0, int(event.get("gross_input_tokens_avoided", 0) or 0)),
-            "gross_output_tokens_avoided": max(0, int(event.get("gross_output_tokens_avoided", 0) or 0)),
-            "agent_protocol_tokens": max(0, int(event.get("agent_protocol_tokens", 0) or 0)),
-            "tool_request_tokens": max(0, int(event.get("tool_request_tokens", 0) or 0)),
-            "tool_response_tokens": max(0, int(event.get("tool_response_tokens", 0) or 0)),
-            "tool_schema_tokens": max(0, int(event.get("tool_schema_tokens", 0) or 0)),
-            "local_compute_tokens_avoided": max(0, int(event.get("local_compute_tokens_avoided", 0) or 0)),
-            "net_cloud_token_delta": int(event.get("net_cloud_token_delta", 0) or 0),
-            "cloud_token_overhead": max(0, int(event.get("cloud_token_overhead", 0) or 0)),
-            "net_after_schema_token_delta": int(event.get("net_after_schema_token_delta", 0) or 0),
-            "schema_adjusted_overhead": max(0, int(event.get("schema_adjusted_overhead", 0) or 0)),
-            "savings_source": _clean_savings_source(event.get("savings_source", "")),
-            "input_savings_source": _clean_savings_source(event.get("input_savings_source", "")),
-            "output_savings_source": _clean_savings_source(event.get("output_savings_source", "")),
-            "savings_breakdown_json": _clean_savings_breakdown(event.get("savings_breakdown_json", ""))[:2000],
+            "bypass_reason": _telemetry._safe_metadata(event.get("bypass_reason", ""), 80),
+            "terminal": _telemetry._outcome_flag(event, "terminal"),
+            "retryable": _telemetry._outcome_flag(event, "retryable"),
+            "receipt_count": _telemetry._receipt_count(event),
+            "error_type": _telemetry._safe_metadata(event.get("error_type", ""), 120),
+            "error_fingerprint": _telemetry._safe_metadata(event.get("error_fingerprint", ""), 32),
+            "tool_calls": _telemetry._telemetry_counter(event.get("tool_calls")),
+            "evidence_count": _telemetry._telemetry_counter(event.get("evidence_count")),
+            "response_bytes": _telemetry._telemetry_counter(event.get("response_bytes")),
+            "gross_avoided_cloud_tokens": _telemetry._telemetry_counter(event.get("gross_avoided_cloud_tokens")),
+            "gross_input_tokens_avoided": _telemetry._telemetry_counter(event.get("gross_input_tokens_avoided")),
+            "gross_output_tokens_avoided": _telemetry._telemetry_counter(event.get("gross_output_tokens_avoided")),
+            "agent_protocol_tokens": _telemetry._telemetry_counter(event.get("agent_protocol_tokens")),
+            "tool_request_tokens": _telemetry._telemetry_counter(event.get("tool_request_tokens")),
+            "tool_response_tokens": _telemetry._telemetry_counter(event.get("tool_response_tokens")),
+            "tool_schema_tokens": _telemetry._telemetry_counter(event.get("tool_schema_tokens")),
+            "local_compute_tokens_avoided": _telemetry._telemetry_counter(event.get("local_compute_tokens_avoided")),
+            "net_cloud_token_delta": _telemetry._telemetry_counter(event.get("net_cloud_token_delta"), signed=True),
+            "cloud_token_overhead": _telemetry._telemetry_counter(event.get("cloud_token_overhead")),
+            "net_after_schema_token_delta": _telemetry._telemetry_counter(event.get("net_after_schema_token_delta"), signed=True),
+            "schema_adjusted_overhead": _telemetry._telemetry_counter(event.get("schema_adjusted_overhead")),
+            "savings_source": _telemetry._clean_savings_source(event.get("savings_source", "")),
+            "input_savings_source": _telemetry._clean_savings_source(event.get("input_savings_source", "")),
+            "output_savings_source": _telemetry._clean_savings_source(event.get("output_savings_source", "")),
+            "savings_breakdown_json": _telemetry._clean_savings_breakdown(event.get("savings_breakdown_json", ""))[:2000],
             "preprocessed_hit": 1 if event.get("preprocessed_hit") else 0,
-            "root": _safe_metadata(safe_root, 64) if safe_root else "",
+            "root": _telemetry._safe_metadata(safe_root, 64) if safe_root else "",
             "db_wait_ms": db_wait_ms,
             "exec_ms": exec_ms,
             "serialization_ms": serialization_ms,
@@ -140,7 +135,8 @@ class TelemetryEventMixin:
         }
 
     def _publish_live(self, kind: str, payload: dict[str, Any]) -> None:
-        retired = _retired_tenant_field(payload)
+        from . import telemetry as _telemetry
+        retired = _telemetry._retired_tenant_field(payload)
         if retired:
             raise ValueError(retired)
         allowed = {
@@ -148,7 +144,7 @@ class TelemetryEventMixin:
             "action", "stage", "task_type", "complexity", "route", "model",
             "cache_hit", "coalesced", "cache_layer", "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms",
             "service_ms", "load_duration_ms", "success", "status_code", "degraded",
-            "retry_count", "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
+            "retry_count", "retry_count_measured", "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
             "error_type", "error_fingerprint",
             "tool_calls", "evidence_count", "response_bytes", "component", "operation",
             "fingerprint", "retryable", "recovered", "name", "metrics_json",
@@ -167,10 +163,17 @@ class TelemetryEventMixin:
                 self._active_requests[request_id] = event
             elif request_id and event.get("event_type") == "http":
                 self._active_requests.pop(request_id, None)
+            # Keep the retained-window count exact when the bounded deque evicts.
+            if (len(self._live_events) == self._live_events.maxlen
+                    and self._live_events[0].get("event_type") == "inference"):
+                self._live_inference_count -= 1
+            if event.get("event_type") == "inference":
+                self._live_inference_count += 1
             self._live_events.append(event)
 
     def live(self, after: int = 0, limit: int = 200, compact: bool = True,
              before: int | None = None) -> dict[str, Any]:
+        from . import telemetry as _telemetry
         limit = max(1, min(int(limit), 1000))
         if type(after) is not int or not 0 <= after < (1 << 63):
             raise ValueError("live event cursor must be non-negative")
@@ -186,7 +189,7 @@ class TelemetryEventMixin:
             oldest = int(self._live_events[0].get("seq", 0)) if self._live_events else cursor
         if compact:
             events = [
-                {k: v for k, v in e.items() if not (k in _LIVE_OMIT_EMPTY and (v in ("", 0, 0.0, -1, None)))}
+                {k: v for k, v in e.items() if not (k in _telemetry._LIVE_OMIT_EMPTY and (v in ("", 0, 0.0, -1, None)))}
                 for e in raw_events
             ]
         else:
@@ -219,7 +222,8 @@ class TelemetryEventMixin:
             return True
 
     def record_live(self, kind: str = "live", **event: Any) -> None:
-        retired = _retired_tenant_field(event)
+        from . import telemetry as _telemetry
+        retired = _telemetry._retired_tenant_field(event)
         if retired:
             raise ValueError(retired)
         if not self.enabled:
@@ -243,19 +247,30 @@ class TelemetryEventMixin:
     _refresh_cached_event_report_writer = _refresh_telemetry_report_writer
 
     def record(self, **event: Any) -> bool:
-        retired = _retired_tenant_field(event)
+        from . import telemetry as _telemetry
+        retired = _telemetry._retired_tenant_field(event)
         if retired:
             raise ValueError(retired)
         if not self.enabled:
             return False
         if getattr(self, "mode", "full") == "minimal":
-            in_tok = max(0, int(event.get("input_tokens", 0) or 0))
-            out_tok = max(0, int(event.get("output_tokens", 0) or 0))
+            event_type = event.get("event_type")
+            inference = event_type == "inference"
+            in_tok = _telemetry._telemetry_counter(event.get("input_tokens")) if inference else 0
+            out_tok = _telemetry._telemetry_counter(event.get("output_tokens")) if inference else 0
             with self._stats_lock:
                 self._stats["attempted"] += 1
                 self._stats["accepted"] += 1
                 self._stats["processed"] += 1
-                self._minimal_stats["requests_total"] += 1
+                self._minimal_stats["requests_total"] += int(event_type == "http")
+                self._minimal_stats["inference_events"] += int(inference)
+                self._minimal_stats["inference_attempts_observed"] += int(
+                    event_type == "stage" and event.get("stage") == "inference_attempt"
+                    and event.get("error_type") != "http_redirect"
+                )
+                self._minimal_stats["cache_or_coalesced_events"] += int(
+                    inference and bool(event.get("cache_hit") or event.get("coalesced"))
+                )
                 self._minimal_stats["tokens_total"] += (in_tok + out_tok)
                 self._minimal_stats["input_tokens_total"] += in_tok
                 self._minimal_stats["output_tokens_total"] += out_tok
@@ -287,16 +302,17 @@ class TelemetryEventMixin:
         Gross savings, protocol cost and schema exposure remain separate so the
         operator reports can explain the accounting without double counting.
         """
+        from . import telemetry as _telemetry
         if not isinstance(event, dict):
             raise TypeError("tool accounting event must be an object")
-        retired = _retired_tenant_field(event)
+        retired = _telemetry._retired_tenant_field(event)
         if retired:
             raise ValueError(retired)
         tool_name = event.get("tool")
         if isinstance(tool_name, str) and tool_name[:160] == "local_ai_telemetry":
             return False
         breakdown = event.get("savings_breakdown") if isinstance(event.get("savings_breakdown"), dict) else {}
-        clean_breakdown_json = _clean_savings_breakdown(breakdown)
+        clean_breakdown_json = _telemetry._clean_savings_breakdown(breakdown)
         clean_breakdown = json.loads(clean_breakdown_json) if clean_breakdown_json else {}
         primary = max(clean_breakdown.items(), key=lambda kv: kv[1], default=("", 0))[0]
         operation = event.get("operation")
@@ -306,44 +322,48 @@ class TelemetryEventMixin:
             (tool == "local_ai_repo" and operation == "solve")
             or (tool == "local_ai_task" and operation == "reason")
         )
-        outcome_stage = ({
+        outcome_stages = {
             "used": "mcp_result_used",
             "fallback_used": "mcp_result_fallback_used",
             "failed": "mcp_result_failed",
             "blocked": "mcp_result_blocked",
             "outcome_unknown": "mcp_result_outcome_unknown",
-        }.get(operation_outcome, "mcp_result_unknown") if tracked_operation else None)
+            "in_progress": "mcp_result_in_progress",
+        }
+        outcome_stage = outcome_stages.get(operation_outcome) if isinstance(operation_outcome, str) else None
+        if tracked_operation and outcome_stage is None:
+            outcome_stage = "mcp_result_unknown"
         request_id = event.get("request_id", "") if tracked_operation else ""
-        gross = max(0, int(event.get("gross_cloud_tokens_avoided_est", 0) or 0))
-        input_source = _clean_savings_source(event.get("input_savings_source", ""))
-        output_source = _clean_savings_source(event.get("output_savings_source", ""))
-        gross_input = max(0, int(event.get("gross_input_tokens_avoided_est", 0) or 0))
-        gross_output = max(0, int(event.get("gross_output_tokens_avoided_est", 0) or 0))
+        gross = _telemetry._telemetry_counter(event.get("gross_cloud_tokens_avoided_est"))
+        input_source = _telemetry._clean_savings_source(event.get("input_savings_source", ""))
+        output_source = _telemetry._clean_savings_source(event.get("output_savings_source", ""))
+        gross_input = _telemetry._telemetry_counter(event.get("gross_input_tokens_avoided_est"))
+        gross_output = _telemetry._telemetry_counter(event.get("gross_output_tokens_avoided_est"))
         accepted = self.record(
             event_type="tool_accounting",
             agent=str(event.get("agent", ""))[:80],
             action=tool,
-            task_type=str(operation)[:80] if outcome_stage else "",
+            task_type=str(operation)[:80] if tracked_operation else "",
             stage=outcome_stage or "",
             request_id=request_id,
             trace_id=request_id if request_id else "",
             success=True,
             tool_calls=1,
-            input_tokens=max(0, int(event.get("agent_tool_request_tokens_est", 0) or 0)),
-            output_tokens=max(0, int(event.get("agent_tool_response_tokens_est", 0) or 0)),
+            input_tokens=_telemetry._telemetry_counter(event.get("agent_tool_request_tokens_est")),
+            output_tokens=_telemetry._telemetry_counter(event.get("agent_tool_response_tokens_est")),
             avoided_cloud_tokens=0,
             gross_avoided_cloud_tokens=gross,
             gross_input_tokens_avoided=gross_input,
             gross_output_tokens_avoided=gross_output,
-            agent_protocol_tokens=max(0, int(event.get("agent_protocol_tokens_est", 0) or 0)),
-            tool_request_tokens=max(0, int(event.get("agent_tool_request_tokens_est", 0) or 0)),
-            tool_response_tokens=max(0, int(event.get("agent_tool_response_tokens_est", 0) or 0)),
-            tool_schema_tokens=max(0, int(event.get("tool_schema_tokens_est", 0) or 0)),
-            local_compute_tokens_avoided=max(0, int(event.get("local_compute_tokens_avoided_est", 0) or 0)),
+            agent_protocol_tokens=_telemetry._telemetry_counter(event.get("agent_protocol_tokens_est")),
+            tool_request_tokens=_telemetry._telemetry_counter(event.get("agent_tool_request_tokens_est")),
+            tool_response_tokens=_telemetry._telemetry_counter(event.get("agent_tool_response_tokens_est")),
+            tool_schema_tokens=_telemetry._telemetry_counter(event.get("tool_schema_tokens_est")),
+            local_compute_tokens_avoided=_telemetry._telemetry_counter(event.get("local_compute_tokens_avoided_est")),
             net_cloud_token_delta=int(event.get("net_cloud_token_delta_est", 0) or 0),
-            cloud_token_overhead=max(0, int(event.get("cloud_token_overhead_est", 0) or 0)),
+            cloud_token_overhead=_telemetry._telemetry_counter(event.get("cloud_token_overhead_est")),
             net_after_schema_token_delta=int(event.get("net_after_schema_token_delta_est", 0) or 0),
-            schema_adjusted_overhead=max(0, int(event.get("schema_adjusted_overhead_est", 0) or 0)),
+            schema_adjusted_overhead=_telemetry._telemetry_counter(event.get("schema_adjusted_overhead_est")),
             savings_source=primary,
             input_savings_source=input_source,
             output_savings_source=output_source,
@@ -365,10 +385,12 @@ class TelemetryEventMixin:
         agent: str = "",
         error_type_override: str = "",
         error_code_override: str = "",
+        admission_reason: str = "",
         retryable: bool = False,
         recovered: bool = False,
     ) -> str:
-        retired = _retired_tenant_field({"component": component, "operation": operation})
+        from . import telemetry as _telemetry
+        retired = _telemetry._retired_tenant_field({"component": component, "operation": operation})
         if retired:
             raise ValueError(retired)
         if not self.enabled:
@@ -381,23 +403,29 @@ class TelemetryEventMixin:
         request_id = request_id or str(ctx.get("request_id") or "")
         agent = agent or str(ctx.get("agent") or "")
         error_type = error_type_override or (type(error).__name__ if isinstance(error, BaseException) else "Error")
-        safe_request_id = _safe_error_metadata(request_id, 96)
+        safe_request_id = _telemetry._safe_error_metadata(request_id, 96)
         request_id_exact = (
             isinstance(request_id, str)
-            and bool(_SAFE_REQUEST_ID_RE.fullmatch(request_id))
+            and bool(_telemetry._SAFE_REQUEST_ID_RE.fullmatch(request_id))
             and request_id == safe_request_id
         )
-        safe_agent = _safe_error_metadata(agent, 80)
-        safe_component = _safe_error_metadata(component, 120)
-        safe_operation = _safe_operation_metadata(operation)
-        safe_error_type = _safe_error_metadata(error_type, 120)
-        safe_error_code = error_code_override if error_code_override in _SAFE_ERROR_CODE_MESSAGES else _safe_error_code(error)
+        safe_agent = _telemetry._safe_error_metadata(agent, 80)
+        safe_component = _telemetry._safe_error_metadata(component, 120)
+        safe_operation = _telemetry._safe_operation_metadata(operation)
+        safe_error_type = _telemetry._safe_error_metadata(error_type, 120)
+        safe_error_code_override = error_code_override
+        if safe_error_type == "QueueFullError" and error_code_override in {"local_backend_transport", "local_model_error"}:
+            safe_error_code_override = "scheduler_admission_rejected"
+        safe_error_code = safe_error_code_override if safe_error_code_override in _telemetry._SAFE_ERROR_CODE_MESSAGES else _telemetry._safe_error_code(error)
         message = (
-            f"{safe_error_type}: {_SAFE_ERROR_CODE_MESSAGES[error_code_override]}"
-            if error_code_override in _SAFE_ERROR_CODE_MESSAGES
-            else _safe_error_message(error, error_type_override=safe_error_type)
+            f"{safe_error_type}: {_telemetry._SAFE_ERROR_CODE_MESSAGES[safe_error_code_override]}"
+            if safe_error_code_override in _telemetry._SAFE_ERROR_CODE_MESSAGES
+            else _telemetry._safe_error_message(error, error_type_override=safe_error_type)
         )[:96]
-        fp = _error_fingerprint(safe_error_type, safe_component, safe_operation, safe_error_code)
+        reason = _telemetry._safe_admission_reason(admission_reason)
+        if safe_error_code == "scheduler_admission_rejected" and reason:
+            message = f"{message} ({reason})"[:96]
+        fp = _telemetry._error_fingerprint(safe_error_type, safe_component, safe_operation, safe_error_code)
         payload = {
             "created_at": time.time(), "request_id": safe_request_id,
             "request_id_exact": int(request_id_exact), "agent": safe_agent,
@@ -410,7 +438,7 @@ class TelemetryEventMixin:
             event_type="error", agent=safe_agent, request_id=request_id,
             action=(
                 safe_operation
-                if safe_component == "http" and safe_operation in _SAFE_HTTP_ROUTE_LABELS
+                if safe_component == "http" and safe_operation in _telemetry._SAFE_HTTP_ROUTE_LABELS
                 else f"{safe_component}:{safe_operation}"
             ), success=False,
             error_type=safe_error_type, error_fingerprint=fp,
@@ -418,13 +446,35 @@ class TelemetryEventMixin:
         return fp
 
     def session_start(self, pid: int | None = None, version: str = "") -> int:
+        with self._storage_lock:
+            if self.storage_unavailable:
+                self._pending_session = (pid, str(version), time.time())
+                return 0
+            if not self.enabled:
+                return 0
+            try:
+                return self._start_session(pid, version)
+            except (OSError, sqlite3.DatabaseError) as exc:
+                if not self._allow_unavailable:
+                    raise
+                from .telemetry import _telemetry_storage_retryable
+
+                self._pending_session = (pid, str(version), time.time())
+                self.storage_unavailable = True
+                self.mode = "unavailable"
+                self.enabled = False
+                if _telemetry_storage_retryable(exc):
+                    self._schedule_storage_recovery()
+                return 0
+
+    def _start_session(self, pid: int | None, version: str, *, started_at: float | None = None) -> int:
         if not self.enabled:
             return 0
         if getattr(self, "mode", "full") == "minimal":
             self.process_started_at = time.time()
             self._current_session_id = 1
             return 1
-        now = time.time()
+        now = time.time() if started_at is None else started_at
         pid = os.getpid() if pid is None else int(pid)
         self._current_pid = pid
         self._current_version = str(version)
@@ -454,6 +504,11 @@ class TelemetryEventMixin:
             pass
 
     def session_stop(self) -> None:
+        with self._storage_lock:
+            self._pending_session = None
+            self._stop_session()
+
+    def _stop_session(self) -> None:
         if not self.enabled or not self._current_session_id or getattr(self, "mode", "full") == "minimal":
             return
         now = time.time()
@@ -468,10 +523,10 @@ class TelemetryEventMixin:
             pass
         self._current_session_id = None
 
-    def sessions(self, days: int = 30, limit: int = 100) -> list[dict[str, Any]]:
+    def sessions(self, days: int = 30, limit: int = 100, *, scope: str | None = None) -> list[dict[str, Any]]:
         if not self.enabled:
             return []
-        cutoff = time.time() - max(1, int(days)) * 86400
+        cutoff = self._scope_cutoff(days, scope)[0] if scope is not None else self._cutoff(days)
         now = time.time()
         session_limit = max(1, min(int(limit), 100))
         with closing(self._connect()) as con:
@@ -502,7 +557,11 @@ class TelemetryEventMixin:
                 "COALESCE(SUM(CASE WHEN event_type='inference' THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN event_type='inference' AND cache_hit=1 THEN 1 ELSE 0 END),0), "
                 "COALESCE(SUM(CASE WHEN event_type='tool_accounting' THEN net_cloud_token_delta ELSE 0 END),0), "
-                "COALESCE(SUM(CASE WHEN success=0 THEN 1 ELSE 0 END),0)"
+                "COALESCE(SUM(CASE WHEN success_measured=1 AND success=0 THEN 1 ELSE 0 END),0), "
+                "COALESCE(SUM(CASE WHEN cache_hit_measured=1 OR cache_hit=1 THEN 1 ELSE 0 END),0), "
+                "COALESCE(SUM(CASE WHEN event_type='inference' AND (cache_hit_measured=1 OR cache_hit=1) THEN 1 ELSE 0 END),0), "
+                "COALESCE(SUM(CASE WHEN event_type IN ('http','inference') AND success_measured=1 THEN 1 ELSE 0 END),0), "
+                "COALESCE(SUM(CASE WHEN event_type IN ('http','inference') AND success_measured=0 THEN 1 ELSE 0 END),0)"
             )
             branches = []
             parameters = []
@@ -522,7 +581,8 @@ class TelemetryEventMixin:
             (sid, pid, version, started_at, stopped_at, last_heartbeat, exit_clean,
              status, end_time) = session
             (total, total_cache_hits, inf_events, inf_cache_hits,
-             avoided_tokens, failures) = aggregates_by_position[position]
+             avoided_tokens, failures, total_observed, inf_observed,
+             outcomes_observed, outcomes_unknown) = aggregates_by_position[position]
             duration_seconds = max(0.0, float(end_time - started_at))
             total_events = int(total or 0)
             total_cache_hits = int(total_cache_hits or 0)
@@ -530,12 +590,9 @@ class TelemetryEventMixin:
             inf_cache_hits = int(inf_cache_hits or 0)
             avoided_tokens = int(avoided_tokens or 0)
             failures = int(failures or 0)
-            if inf_events > 0:
-                hit_rate = round(inf_cache_hits / inf_events, 4)
-            elif total_events > 0:
-                hit_rate = round(total_cache_hits / total_events, 4)
-            else:
-                hit_rate = 0.0
+            observed = int((inf_observed if inf_events > 0 else total_observed) or 0)
+            hits = inf_cache_hits if inf_events > 0 else total_cache_hits
+            hit_rate = round(hits / observed, 4) if observed else None
 
             result.append({
                 "session_id": sid,
@@ -550,13 +607,17 @@ class TelemetryEventMixin:
                 "events": total_events,
                 "cache_hits": inf_cache_hits if inf_events > 0 else total_cache_hits,
                 "cache_hit_rate": hit_rate,
+                "cache_observed_events": observed,
                 "tokens_saved": avoided_tokens,
                 "failures": failures,
+                "outcomes_observed": int(outcomes_observed or 0),
+                "outcomes_unknown": int(outcomes_unknown or 0),
             })
         return result
 
     def record_snapshot(self, name: str, metrics: dict[str, Any]) -> None:
-        retired = _retired_tenant_field(metrics)
+        from . import telemetry as _telemetry
+        retired = _telemetry._retired_tenant_field(metrics)
         if retired:
             raise ValueError(retired)
         if not self.enabled:
@@ -586,37 +647,38 @@ class TelemetryEventMixin:
         intentionally not an inference or candidate-text API. Identity arguments
         must come from the server-bound request context, never from caller payload.
         """
+        from . import telemetry as _telemetry
         metadata = normalize_laya_decision_metadata(metadata)
-        if not isinstance(metadata, dict) or set(metadata) != _LAYA_DECISION_FIELDS:
+        if not isinstance(metadata, dict) or set(metadata) != _telemetry._LAYA_DECISION_FIELDS:
             raise ValueError("invalid Laya decision metadata fields")
         server_task_id = task_id
         for field, value in (
             ("repository_id", repository_id),
             ("provider_label", provider_label),
         ):
-            if not isinstance(value, str) or not _LAYA_IDENTIFIER.fullmatch(value):
+            if not isinstance(value, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(value):
                 raise ValueError(f"invalid server-bound Laya {field}")
         if session_id is not None and (
-            not isinstance(session_id, str) or not _LAYA_IDENTIFIER.fullmatch(session_id)
+            not isinstance(session_id, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(session_id)
         ):
             raise ValueError("invalid server-bound Laya session_id")
         if server_task_id is not None and (
-            not isinstance(server_task_id, str) or not _LAYA_IDENTIFIER.fullmatch(server_task_id)
+            not isinstance(server_task_id, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(server_task_id)
         ):
             raise ValueError("invalid server-bound Laya task_id")
         for field in ("decision_id", "repository_id"):
             value = metadata[field]
-            if not isinstance(value, str) or not _LAYA_IDENTIFIER.fullmatch(value):
+            if not isinstance(value, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(value):
                 raise ValueError(f"invalid Laya {field}")
         metadata_session_id = metadata["session_id"]
         if metadata_session_id is not None and (
             not isinstance(metadata_session_id, str)
-            or not _LAYA_IDENTIFIER.fullmatch(metadata_session_id)
+            or not _telemetry._LAYA_IDENTIFIER.fullmatch(metadata_session_id)
         ):
             raise ValueError("invalid Laya session_id")
         task_id = metadata["task_id"]
         if task_id is not None and (
-            not isinstance(task_id, str) or not _LAYA_IDENTIFIER.fullmatch(task_id)
+            not isinstance(task_id, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(task_id)
         ):
             raise ValueError("invalid Laya task_id")
         if (
@@ -631,9 +693,9 @@ class TelemetryEventMixin:
         category = metadata["category"]
         if mode != "advisory":
             raise ValueError("invalid Laya mode")
-        if not isinstance(status, str) or status not in _LAYA_DECISION_STATUSES:
+        if not isinstance(status, str) or status not in _telemetry._LAYA_DECISION_STATUSES:
             raise ValueError("invalid Laya status")
-        if not isinstance(category, str) or category not in _LAYA_DECISION_OPTIONS:
+        if not isinstance(category, str) or category not in _telemetry._LAYA_DECISION_OPTIONS:
             raise ValueError("invalid Laya category")
         if type(metadata["success"]) is not bool:
             raise ValueError("invalid Laya success flag")
@@ -661,7 +723,7 @@ class TelemetryEventMixin:
 
         suggestion = metadata["suggestion"]
         if status == "success":
-            if not isinstance(suggestion, str) or suggestion not in _LAYA_DECISION_OPTIONS[category]:
+            if not isinstance(suggestion, str) or suggestion not in _telemetry._LAYA_DECISION_OPTIONS[category]:
                 raise ValueError("invalid Laya suggestion")
         elif suggestion is not None:
             raise ValueError("non-success Laya decision cannot include a suggestion")
@@ -672,13 +734,13 @@ class TelemetryEventMixin:
             raise ValueError("invalid Laya reason_codes")
         if not isinstance(evidence_ids, list) or len(evidence_ids) > 64:
             raise ValueError("invalid Laya evidence_ids")
-        if any(not isinstance(code, str) or code not in _LAYA_REASON_CODES for code in reason_codes):
+        if any(not isinstance(code, str) or code not in _telemetry._LAYA_REASON_CODES for code in reason_codes):
             raise ValueError("invalid Laya reason_codes")
         if len(set(reason_codes)) != len(reason_codes):
             raise ValueError("invalid Laya reason_codes")
         if status != "success" and not reason_codes:
             raise ValueError("non-success Laya decision requires a reason code")
-        if any(not isinstance(item, str) or not _LAYA_IDENTIFIER.fullmatch(item) for item in evidence_ids):
+        if any(not isinstance(item, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(item) for item in evidence_ids):
             raise ValueError("invalid Laya evidence_ids")
         if len(set(evidence_ids)) != len(evidence_ids):
             raise ValueError("invalid Laya evidence_ids")
@@ -695,7 +757,7 @@ class TelemetryEventMixin:
                 raise ValueError(f"invalid Laya {field}")
         backend = safe["backend"]
         if backend is not None and (
-            not isinstance(backend, str) or not _LAYA_IDENTIFIER.fullmatch(backend)
+            not isinstance(backend, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(backend)
         ):
             raise ValueError("invalid Laya backend")
         fallback_used = safe["fallback_used"]
@@ -728,13 +790,14 @@ class TelemetryEventMixin:
         provider_label: str = "generic_mcp",
     ) -> bool:
         """Record one validated Laya inference attempt before model execution."""
-        if not isinstance(decision_id, str) or not _LAYA_IDENTIFIER.fullmatch(decision_id):
+        from . import telemetry as _telemetry
+        if not isinstance(decision_id, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(decision_id):
             raise ValueError("invalid Laya decision_id")
         if mode != "advisory":
             raise ValueError("invalid Laya mode")
-        if not isinstance(category, str) or category not in _LAYA_DECISION_OPTIONS:
+        if not isinstance(category, str) or category not in _telemetry._LAYA_DECISION_OPTIONS:
             raise ValueError("invalid Laya category")
-        if not isinstance(provider_label, str) or not _LAYA_IDENTIFIER.fullmatch(provider_label):
+        if not isinstance(provider_label, str) or not _telemetry._LAYA_IDENTIFIER.fullmatch(provider_label):
             raise ValueError("invalid Laya provider_label")
         encoded = json_dumps(
             {"decision_id": decision_id, "mode": mode, "category": category, "provider_label": provider_label},

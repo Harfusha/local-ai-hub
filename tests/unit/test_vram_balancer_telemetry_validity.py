@@ -24,6 +24,7 @@ def _balanced_sample(**overrides: object) -> dict[str, object]:
 def _assert_conservative_unknown(result: dict[str, object], reason: str) -> None:
     assert result["available"] is False
     assert result["pressure_level"] == "unknown"
+    assert result["pressure_hysteresis_active"] is None
     assert result["context_budget_factor"] <= 0.25
     assert result["throttle_background"] is True
     speculative = result["speculative_inference"]
@@ -217,6 +218,45 @@ def test_integrated_unified_usage_can_be_assessed_when_measured() -> None:
     assert result["vram_used_pct"] is None
     assert result["policy_pressure_pct"] == 25.0
     assert result["policy_measurement_basis"] == "shared_unified_observed"
+
+
+def test_pressure_hysteresis_delays_recovery_but_escalates_immediately() -> None:
+    balancer = VRAMBalancer()
+
+    high = balancer._status_from_telemetry(
+        _balanced_sample(vram_used_mb=7000.0, vram_used_pct=85.0)
+    )
+    assert high["pressure_level"] == "high"
+
+    # A small improvement around the high/moderate cutoff retains the safer
+    # budget for the next request instead of flipping on every sample.
+    near_cutoff = balancer._status_from_telemetry(
+        _balanced_sample(vram_used_mb=6000.0, vram_used_pct=73.2)
+    )
+    assert near_cutoff["pressure_level"] == "high"
+    assert near_cutoff["pressure_hysteresis_active"] is True
+
+    # A new pressure increase is applied immediately; active work is not
+    # restarted by this status update, and the next request sees critical.
+    critical = balancer._status_from_telemetry(
+        _balanced_sample(vram_used_mb=7800.0, vram_used_pct=95.0)
+    )
+    assert critical["pressure_level"] == "critical"
+    assert critical["context_budget_factor"] == 0.25
+
+
+def test_pressure_hysteresis_releases_after_clear_resource_margin() -> None:
+    balancer = VRAMBalancer()
+    balancer._status_from_telemetry(
+        _balanced_sample(vram_used_mb=7000.0, vram_used_pct=85.0)
+    )
+
+    recovered = balancer._status_from_telemetry(
+        _balanced_sample(vram_used_mb=3500.0, vram_used_pct=42.7)
+    )
+
+    assert recovered["pressure_level"] == "nominal"
+    assert recovered["pressure_hysteresis_active"] is False
 
 
 def test_integrated_dedicated_zero_does_not_measure_unified_pool() -> None:

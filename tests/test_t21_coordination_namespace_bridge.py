@@ -19,6 +19,7 @@ from tests.agent_fixture_support import bootstrap_project, task_contract
 
 @pytest.fixture
 def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     state_dir = tmp_path / "hub-state"
     app_config = tmp_path / "hub.toml"
     app_config.write_text(
@@ -83,9 +84,11 @@ def coordination_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     requests = []
 
     class CapturingHubClient(HubClient):
-        def post(self, path: str, payload: dict):
+        def post(self, path: str, payload: dict, **kwargs):
+            if path == "/api/telemetry/tool-accounting":
+                return {"success": True}
             requests.append((path, payload))
-            return super().post(path, payload)
+            return super().post(path, payload, **kwargs)
 
         def coord(self, action: str, **payload):
             self.last_coord_result = super().coord(action, **payload)

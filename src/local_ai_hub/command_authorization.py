@@ -11,7 +11,7 @@ import subprocess
 from typing import Any
 
 from .command_models import CommandInvocation
-from .process_utils import hidden_run_kwargs
+from .process_utils import hidden_run_kwargs, run_hidden
 from .state_paths import configured_state_dir
 from .work_fencing import WorkAttemptFence
 
@@ -250,18 +250,24 @@ class CommandAuthorizationMixin:
 
         def git_output(cwd: Path, *args: str) -> str | None:
             try:
-                result = subprocess.run(
+                result = run_hidden(
                     ["git", "-C", str(cwd), *args],
                     capture_output=True,
                     text=True,
                     timeout=5,
+                    max_output_bytes=(
+                        1_000_000 if args == ("worktree", "list", "--porcelain") else 8_000
+                    ),
                     env=clean_env,
                     check=False,
                     **hidden_run_kwargs(),
                 )
             except (OSError, subprocess.SubprocessError):
                 return None
-            return result.stdout.strip() if result.returncode == 0 else None
+            if (result.returncode != 0 or getattr(result, "stdout_truncated", False)
+                    or getattr(result, "stderr_truncated", False)):
+                return None
+            return result.stdout.strip()
 
         registered_top = git_output(registered, "rev-parse", "--show-toplevel")
         registered_common = git_output(registered, "rev-parse", "--git-common-dir")
@@ -390,7 +396,10 @@ class CommandAuthorizationMixin:
                 }
 
         grant = None
-        if developer_authorized:
+        # The local development preference covers workspace and Git edits.
+        # It cannot authorize external dispatch or system configuration.
+        risk_class = AUXILIARY_ACTION_POLICIES[action_name][0]
+        if developer_authorized and risk_class in {RiskClass.WRITE, RiskClass.GIT_MUTATION}:
             grant = CapabilityGrant(
                 grant_id="configured-local-development-policy",
                 allowed=frozenset({action_name}),

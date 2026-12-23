@@ -332,10 +332,7 @@ def test_work_order_records_criterion_scoped_source_review_receipt(tmp_path: Pat
             if "Review exactly one acceptance obligation" in args["question"]:
                 result = {"criterion": criterion, "passed": True, "summary": "scoped review"}
             else:
-                result = {
-                    "passed": True, "summary": "whole task verified",
-                    "criteria": [{"criterion": criterion, "passed": True}], "risks": [],
-                }
+                raise AssertionError("source review must not request a generic verdict")
             return {"success": True, "text": json.dumps(result)}
 
         def repo_diff(self, root, base="HEAD", staged=False, max_tokens=5000, *, path=None):
@@ -532,8 +529,6 @@ def test_work_id_is_bounded_before_persistence(tmp_path):
     {"acceptance_criteria": ["done"], "mode": None},
     {"acceptance_criteria": ["done"], "mode": ""},
     {"acceptance_criteria": ["done"], "permissions": {"read": False}},
-    {"acceptance_criteria": ["done"], "permissions": {"tests": False}},
-    {"acceptance_criteria": ["done"], "permissions": {"build": False}},
     {"acceptance_criteria": ["done"], "keep_failed_workspace": "false"},
     {"acceptance_criteria": ["done"], "keep_failed_workspace": None},
     {"acceptance_criteria": ["done"], "keep_failed_workspace": 0},
@@ -610,9 +605,44 @@ def test_plan_only_accepts_disabled_validation_permissions(tmp_path, monkeypatch
         wo.close()
 
 
+@pytest.mark.parametrize("permissions", [{"tests": False}, {"build": False}, {"tests": False, "build": False}])
+def test_execute_accepts_selective_validation_permissions(tmp_path, monkeypatch, permissions):
+    wo = WorkOrchestrator({"work_orchestrator": {"enabled": True}}, tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    monkeypatch.setattr(wo, "_ensure_workers", lambda: None)
+    try:
+        result = wo.submit({"root": str(tmp_path.resolve()), "task": "inspect", "mode": "execute",
+                            "acceptance_criteria": ["done"], "permissions": permissions})
+        assert result["success"] is True
+        stored = wo._row(result["work_id"])
+        actual = json.loads(stored["payload_json"])["permissions"]
+        assert all(actual[key] is value for key, value in permissions.items())
+    finally:
+        wo.close()
+
+
+@pytest.mark.parametrize("command,kind,permissions,allowed", [
+    ("git diff --check", "read", {"tests": False, "build": False}, True),
+    ("python -m pytest", "validation", {"tests": False, "build": True}, False),
+    ("python -m pytest", "validation", {"tests": True, "build": False}, True),
+    ("cargo build", "build", {"tests": True, "build": False}, False),
+    ("cargo build", "build", {"tests": False, "build": True}, True),
+    ("unknown", "unknown", {"tests": False, "build": False}, False),
+])
+def test_work_validation_respects_selective_permissions(command, kind, permissions, allowed):
+    from local_ai_hub.work_executor import _check_work_validation_permissions
+    from types import SimpleNamespace
+
+    broker = SimpleNamespace(classify=lambda _: {"class": kind, "allowed": kind != "unknown"})
+    if allowed:
+        _check_work_validation_permissions(command, permissions, broker)
+    else:
+        with pytest.raises(PermissionError):
+            _check_work_validation_permissions(command, permissions, broker)
+
+
 @pytest.mark.parametrize('permissions, error', [
     ({'read':False, 'edit':True, 'tests':True, 'build':True, 'network':False, 'git_commit':False, 'create':True, 'delete':True}, 'read permission'),
-    ({'read':True, 'edit':True, 'tests':False, 'build':True, 'network':False, 'git_commit':False, 'create':True, 'delete':True}, 'test and build'),
+    ({'read':True, 'edit':True, 'tests':'false', 'build':True, 'network':False, 'git_commit':False, 'create':True, 'delete':True}, 'contract is invalid'),
     ({'read':True}, 'contract is invalid'),
 ])
 def test_resumed_work_rechecks_permissions_before_repository_access(tmp_path, permissions, error):
@@ -703,6 +733,9 @@ def test_fallback_plan_inspects_the_actual_task(tmp_path, monkeypatch):
         plan = wo._plan(str(tmp_path), task, {"acceptance_criteria": ["output is saved"]}, {})
         assert plan["steps"][0]["kind"] == "inspect"
         assert plan["steps"][0]["task"] == task
+        assert [step["kind"] for step in plan["steps"]] == ["inspect", "edit", "review"]
+        approved = wo._plan(str(tmp_path), task, {"acceptance_criteria": ["output is saved"], "approved_commands": ["python -m pytest"]}, {})
+        assert [step["kind"] for step in approved["steps"]] == ["inspect", "edit", "validate", "review"]
     finally:
         wo.close()
 
@@ -761,7 +794,8 @@ def test_validation_summary_distinguishes_not_run_from_passed_and_failed():
     assert _work_validation_summary([{"success": False}]) == {"passed": False, "state": "failed", "commands": 1}
 
 
-def test_work_order_executes_patch_validates_and_handoffs(tmp_path):
+@pytest.mark.parametrize("permissions", [{}, {"tests": False}, {"build": False}, {"tests": False, "build": False}])
+def test_work_order_executes_patch_validates_and_handoffs(tmp_path, permissions):
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     artifacts = FakeArtifacts(); services = FakeServices(patch)
@@ -771,9 +805,9 @@ def test_work_order_executes_patch_validates_and_handoffs(tmp_path):
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
-        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "compact"})
+        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "compact", "permissions": permissions, "approved_commands": ["git diff --check"]})
         res = wait_terminal(wo, sub["work_id"], timeout=30)
-        assert res["status"] == "needs_agent", res
+        assert res["status"] == "needs_agent", res.get("error") or res
         assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
         assert res["verification_receipts"] == []
         assert res["verification"]["receipt_gate"]["complete"] is False
@@ -799,6 +833,9 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
     root = init_repo(tmp_path)
 
     class Services(FakeServices):
+        def command(self, *args, **kwargs):
+            raise AssertionError("a model-planned command was not approved")
+
         def __init__(self):
             super().__init__("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
 
@@ -826,9 +863,9 @@ def test_execute_missing_receipt_preserves_patch_for_primary_review(tmp_path):
         submitted = wo.submit({"root": str(root), "task": "change old to new", "task_id": task_id,
                                "acceptance_criteria": ["pytest suite"], "response_profile": "debug"})
         result = wait_terminal(wo, submitted["work_id"], timeout=30)
-        assert result["status"] == "needs_agent", result
+        assert result["status"] == "needs_agent", json.dumps(result, indent=2)
         assert result["requires_primary_review"] is True
-        assert result["validation"]["receipt_status"] == "not_recorded"
+        assert result["validation"]["state"] == "not_run"
         assert result["verification"]["receipt_gate"]["complete"] is False
         assert result["verification_receipts"] == []
         assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
@@ -866,7 +903,8 @@ def test_execute_rejects_ambiguous_validation_without_repair(tmp_path, response)
                           FakeLeases(), artifacts, verification_store=store)
     try:
         submitted = wo.submit({"root": str(root), "task": "change old to new", "task_id": task_id,
-                               "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug"})
+                               "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug",
+                               "approved_commands": ["git diff --check"]})
         result = wait_terminal(wo, submitted["work_id"], timeout=30)
         assert result["status"] == "failed", result
         assert services.validation_calls == 1
@@ -884,7 +922,7 @@ def test_work_order_rolls_back_when_validation_fails(tmp_path):
     artifacts = FakeArtifacts(); services = FakeServices(patch, validation_ok=False)
     wo = WorkOrchestrator(config(tmp_path), state_dir, services, None, FakeLeases(), artifacts)
     try:
-        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug"})
+        sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug", "approved_commands": ["git diff --check"]})
         res = wait_terminal(wo, sub["work_id"])
         assert res["status"] == "failed"
         assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
@@ -1745,12 +1783,7 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
             return {"success": True, "text": "{}"}
 
         def second_opinion(self, args, *, cancel_event=None):
-            return {"success": True, "text": json.dumps({
-                "passed": True,
-                "summary": "suite verified",
-                "criteria": [{"criterion": "pytest suite", "passed": True}],
-                "risks": [],
-            })}
+            raise AssertionError("execution criteria must not require a generic model verdict")
 
         def command(self, args, *, request_cancel_event=None):
             if args.get("action") == "discover":
@@ -1777,6 +1810,7 @@ def test_final_validation_cannot_create_receipt_from_command_id_alone(tmp_path):
         submitted = wo.submit({
             "root": str(root.resolve()),
             "task": "verify the existing test suite",
+            "approved_commands": ["pytest -q tests"],
             "task_id": task_id,
             "acceptance_criteria": ["pytest suite"],
             "response_profile": "debug",
@@ -1879,7 +1913,7 @@ class BlockingReviewServices(FakeServices):
         return super().second_opinion(args, cancel_event=cancel_event)
 
 
-def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
+def test_missing_scoped_review_preserves_patch_for_primary_agent(tmp_path):
     root = init_repo(tmp_path)
     patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
     services = BlockingReviewServices(patch)
@@ -1893,15 +1927,11 @@ def test_needs_agent_rolls_back_then_continue_replans_with_answer(tmp_path):
         sub = wo.submit({"root": str(root.resolve()), "task": "change old to new", "task_id": task_id, "acceptance_criteria": ["a.txt contains new"], "response_profile": "debug"})
         blocked = wait_terminal(wo, sub["work_id"])
         assert blocked["status"] == "needs_agent"
-        assert blocked["rolled_back"] is True
-        assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
-        resumed = wo.continue_work(sub["work_id"], "Yes, preserve API shape")
-        assert resumed["success"] is True
-        final = wait_terminal(wo, sub["work_id"])
-        assert final["status"] == "needs_agent", final
-        assert final["verification"]["receipt_gate"]["complete"] is False
+        assert blocked["requires_primary_review"] is True
+        assert blocked["verification"]["receipt_gate"]["complete"] is False
+        assert blocked["verification_receipts"] == []
         assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
-        assert any("AGENT ANSWER TO PRIOR BLOCKER" in prompt and "preserve API shape" in prompt for prompt in services.prompts)
+        assert services.block_once  # No unscoped model verdict was requested.
     finally:
         wo.close()
 
@@ -1985,7 +2015,7 @@ def test_validation_failure_uses_bounded_repair_then_revalidates(tmp_path):
     )
     wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), artifacts, verification_store=verification_store)
     try:
-        sub = wo.submit({"root": str(root.resolve()), "task": "make a.txt fixed", "task_id": task_id, "acceptance_criteria": ["a.txt contains fixed"], "response_profile": "debug"})
+        sub = wo.submit({"root": str(root.resolve()), "task": "make a.txt fixed", "task_id": task_id, "acceptance_criteria": ["a.txt contains fixed"], "response_profile": "debug", "approved_commands": ["git diff --check"]})
         final = wait_terminal(wo, sub["work_id"])
         assert final["status"] == "needs_agent", final
         assert (root / "a.txt").read_text(encoding="utf-8") == "fixed\n"
@@ -2102,7 +2132,7 @@ def test_direct_http_model_routes_do_not_require_a_qualified_hardware_tier():
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, balanced) is None
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": "review_diff"}, low) is None
     assert _http_hardware_capability_error("/api/async-jobs", {"action": "status"}, low) is None
-    assert _http_hardware_capability_error("/api/task/automation", {}, high) is None
+    assert _http_hardware_capability_error("/api/task/automation", {}, high)["status_code"] == 403
     automation = {"automation": {"enabled": True}, "hardware": {"profile": "cpu"}}
     assert _http_hardware_capability_error("/api/task/automation", {}, automation) is None
     assert _http_hardware_capability_error("/api/work-orders", {"action": "status"}, low) is None
@@ -2111,6 +2141,27 @@ def test_direct_http_model_routes_do_not_require_a_qualified_hardware_tier():
     )
     assert mode_error["error_code"] == "bounded_mode_required"
     assert mode_error["status_code"] == 400
+
+
+def test_http_work_order_requires_enabled_bounded_orchestrator_feature():
+    from local_ai_hub.http_server import _http_hardware_capability_error
+
+    config = {
+        "features": {"bounded_local_work": True, "work_orchestrator": False},
+        "hardware": {"profile": "high"},
+    }
+
+    result = _http_hardware_capability_error(
+        "/api/work-orders", {"action": "submit", "mode": "bounded"}, config,
+    )
+
+    assert result is not None
+    assert result["success"] is False
+    assert result["status_code"] == 403
+    assert result["error_code"] == "bounded_work_disabled"
+    assert "disabled in configuration" in result["error"]
+    assert result["terminal"] is True
+    assert result["retryable"] is False
 
 def test_orchestrator_uses_verification_store_from_services(tmp_path):
     services = FakeServices("")
@@ -2240,6 +2291,7 @@ def test_stale_verification_receipt_cannot_complete_work_order(tmp_path):
         submitted = wo.submit({
             "root": str(root.resolve()),
             "task": "change old to new",
+            "approved_commands": ["git diff --check"],
             "task_id": task_id,
             "acceptance_criteria": [criterion],
             "response_profile": "debug",
@@ -2400,5 +2452,261 @@ def test_execute_does_not_apply_uncertain_edit_response(tmp_path):
         assert result["status"] == "failed", result
         assert "prompt_budget.truncated" in result.get("error", "")
         assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
+    finally:
+        wo.close()
+
+def test_untracked_execute_does_not_require_model_review(tmp_path, monkeypatch):
+    class NoReviewServices(FakeServices):
+        def command(self, *args, **kwargs):
+            raise AssertionError("unrequested validation command")
+
+        def second_opinion(self, *args, **kwargs):
+            raise AssertionError("unrequested model review")
+
+    root = init_repo(tmp_path)
+    patch = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    services = NoReviewServices(patch)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    def no_receipt_write(*args, **kwargs):
+        raise AssertionError("untracked work must not persist empty receipts")
+
+    monkeypatch.setattr(wo, "_persist_handoff_receipts", no_receipt_write)
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new", "mode": "execute"})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "complete", str(result.get("error") or result.get("summary"))
+        assert result["verification"]["state"] == "not_requested"
+        assert result["verification"]["receipt_gate"]["status"] == "not_requested"
+        assert result["verification"]["passed"] is None
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        wo.close()
+
+@pytest.mark.parametrize("mode", ["plan", "plan_only", "dry_run"])
+def test_untracked_planning_accepts_no_formal_criteria(tmp_path, mode):
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None, FakeLeases(), FakeArtifacts())
+    try:
+        plan = wo._plan(str(tmp_path), "inspect parser", {
+            "mode": mode, "acceptance_criteria": [], "budget": {"max_steps": 8},
+        }, {})
+        assert plan["steps"]
+    finally:
+        wo.close()
+
+def test_task_linked_work_without_criteria_does_not_invent_receipts(tmp_path, monkeypatch):
+    class NoReviewServices(FakeServices):
+        def second_opinion(self, *args, **kwargs):
+            raise AssertionError("no formal acceptance was requested")
+
+    root = init_repo(tmp_path)
+    artifacts = FakeArtifacts()
+    task_id = "routine-work"
+    state_store = AgentStateStore(tmp_path / "agent_state.sqlite")
+    tasks = TaskStore(state_store)
+    coordination_id = resolve_project_context(str(root), tmp_path / "project-state").coordination_id
+    tasks.create(GoalContract(goal="change old to new"), ScopeContext(repository_id=coordination_id),
+                 task_id=task_id, actor="work-order-owner", repo_root=str(root))
+    tasks.transition(task_id, TaskStatus.ACTIVE, reason="start work",
+                     actor="work-order-owner", idempotency_key="start-work")
+    store = VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
+    services = NoReviewServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
+                          FakeLeases(), artifacts, verification_store=store)
+    def no_receipt_write(*args, **kwargs):
+        raise AssertionError("no formal receipt requested")
+
+    monkeypatch.setattr(wo, "_persist_handoff_receipts", no_receipt_write)
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new",
+                               "task_id": task_id, "mode": "execute"})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "complete", str(result.get("error") or result.get("summary"))
+        assert result["verification"]["state"] == "not_requested"
+        assert result["verification_receipts"] == []
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        wo.close()
+
+def test_task_linked_work_inherits_real_contract_criteria(tmp_path, monkeypatch):
+    root = init_repo(tmp_path)
+    artifacts = FakeArtifacts()
+    task_id = "formal-work"
+    store = owned_verification_context(tmp_path, root, artifacts, task_id,
+                                       acceptance_criteria=("a.txt contains new",))
+    services = FakeServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
+                          FakeLeases(), artifacts, verification_store=store)
+    seen = []
+    original_plan = wo._plan
+
+    def plan(root, task, payload, context):
+        seen.append(list(payload["acceptance_criteria"]))
+        return original_plan(root, task, payload, context)
+
+    monkeypatch.setattr(wo, "_plan", plan)
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new", "task_id": task_id})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert seen == [["a.txt contains new"]], str(result.get("error"))
+        assert result["status"] in {"complete", "needs_agent"}, str(result.get("error"))
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        wo.close()
+
+def test_task_criteria_without_formal_execution_do_not_require_typed_receipts(tmp_path):
+    class NoReviewServices(FakeServices):
+        def command(self, *args, **kwargs):
+            raise AssertionError("unrequested validation command")
+
+        def second_opinion(self, *args, **kwargs):
+            raise AssertionError("ordinary criteria do not authorize a model verdict")
+
+    root = init_repo(tmp_path)
+    artifacts = FakeArtifacts()
+    state = AgentStateStore(tmp_path / "agent_state.sqlite")
+    tasks = TaskStore(state)
+    scope = resolve_project_context(str(root), tmp_path / "project-state").coordination_id
+    task_id = "ordinary-criteria"
+    tasks.create(GoalContract(goal="change old to new", acceptance_criteria=["a.txt contains new"]),
+                 ScopeContext(repository_id=scope), task_id=task_id,
+                 actor="work-order-owner", repo_root=str(root))
+    tasks.transition(task_id, TaskStatus.ACTIVE, reason="start work",
+                     actor="work-order-owner", idempotency_key="start-work")
+    store = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
+    services = NoReviewServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
+                          FakeLeases(), artifacts, verification_store=store)
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new", "task_id": task_id})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "complete", str(result.get("error") or result.get("summary"))
+        assert result["verification"]["state"] == "unverified"
+        assert result["verification"]["receipt_gate"]["status"] == "not_requested"
+        assert result["verification_receipts"] == []
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        wo.close()
+
+def test_untracked_explicit_criteria_handoff_without_model_verdict(tmp_path):
+    class NoReviewServices(FakeServices):
+        def second_opinion(self, *args, **kwargs):
+            raise AssertionError("criteria do not require a model verdict")
+
+    root = init_repo(tmp_path)
+    services = NoReviewServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None, FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new",
+                               "acceptance_criteria": ["a.txt contains new"]})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "needs_agent", str(result.get("error") or result.get("summary"))
+        assert result["verification"]["state"] == "pending_primary_review"
+        assert result["verification_receipts"] == []
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        wo.close()
+
+def test_untracked_criteria_do_not_bypass_task_scope(tmp_path):
+    root = init_repo(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    foreign = init_repo(other)
+    state = AgentStateStore(tmp_path / "agent_state.sqlite")
+    tasks = TaskStore(state)
+    scope = resolve_project_context(str(foreign), tmp_path / "project-state").coordination_id
+    tasks.create(GoalContract(goal="change foreign repository"), ScopeContext(repository_id=scope),
+                 task_id="foreign-task", actor="owner", repo_root=str(foreign))
+    tasks.transition("foreign-task", TaskStatus.ACTIVE, reason="start",
+                     actor="owner", idempotency_key="start-foreign")
+    artifacts = FakeArtifacts()
+    store = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
+    services = FakeServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
+                          FakeLeases(), artifacts, verification_store=store)
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new", "task_id": "foreign-task"})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "failed"
+        assert services.delegate_calls == 0
+        assert (root / "a.txt").read_text(encoding="utf-8") == "old\n"
+    finally:
+        wo.close()
+
+
+def test_bounded_order_does_not_invent_acceptance_criteria(tmp_path):
+    root = init_repo(tmp_path)
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", FakeServices(""), None,
+                          FakeLeases(), FakeArtifacts())
+    wo._ensure_workers = lambda: None
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new",
+                               "mode": "bounded", "allowed_paths": ["a.txt"]})
+        assert submitted["success"], submitted
+        payload = json.loads(wo._row(submitted["work_id"])["payload_json"])
+        assert payload["acceptance_criteria"] == []
+    finally:
+        wo.close()
+
+
+def test_bounded_untracked_work_hands_off_without_invented_review(tmp_path):
+    class NoReviewServices(FakeServices):
+        def second_opinion(self, *args, **kwargs):
+            raise AssertionError("unrequested model review")
+
+    root = init_repo(tmp_path)
+    services = NoReviewServices("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
+                          FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new",
+                               "mode": "bounded", "allowed_paths": ["a.txt"]})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "needs_agent", str(result.get("error") or result.get("summary"))
+        assert result["verification"]["state"] == "pending_primary_review"
+        assert result["verification"]["receipt_gate"]["unsatisfied_criteria"] == []
+        assert result["verification_receipts"] == []
+        assert (root / "a.txt").read_text(encoding="utf-8") == "new\n"
+    finally:
+        wo.close()
+
+
+def test_unchanged_work_reuses_successful_validation(tmp_path):
+    class Services(FakeServices):
+        def __init__(self, patch):
+            super().__init__(patch)
+            self.commands_run = []
+
+        def delegate_repo(self, args, *, cancel_event=None):
+            result = super().delegate_repo(args, cancel_event=cancel_event)
+            if self.delegate_calls == 1:
+                plan = json.loads(result["text"])
+                plan["steps"].insert(3, {"id": "s5", "kind": "validate", "task": "check again",
+                                         "depends_on": ["s3"], "acceptance": []})
+                plan["steps"][-1]["depends_on"] = ["s5"]
+                result["text"] = json.dumps(plan)
+            return result
+
+        def command(self, args, *, request_cancel_event=None):
+            if args.get("action") == "run":
+                self.commands_run.append(args["command"])
+            return super().command(args, request_cancel_event=request_cancel_event)
+
+    root = init_repo(tmp_path)
+    services = Services("--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n")
+    wo = WorkOrchestrator(config(tmp_path), tmp_path / "state", services, None,
+                          FakeLeases(), FakeArtifacts())
+    try:
+        submitted = wo.submit({"root": str(root), "task": "change old to new", "approved_commands": ["git diff --check"]})
+        assert submitted["success"], submitted
+        result = wait_terminal(wo, submitted["work_id"], timeout=30)
+        assert result["status"] == "complete", str(result.get("error") or result.get("summary"))
+        assert services.commands_run == ["git diff --check"]
     finally:
         wo.close()

@@ -30,10 +30,10 @@ def explicit_catalog_environment(
         "[features]\n"
         "status = true\nrepo = true\ncommands = true\ncoord = true\n"
         "artifacts = true\nrag = true\ntasks = true\nlocal_models = true\n"
-        "local_semantic_analysis = true\nlocal_code_generation = true\n"
-        "local_automation = true\nlocal_vision = true\n"
+        "local_code_generation = true\n"
         "search_summaries = true\n"
-        "vision = true\nwork_orchestrator = true\n",
+        "vision = true\nwork_orchestrator = true\n"
+        "[automation]\nenabled = true\n",
         encoding="utf-8",
     )
     env = (base_env if base_env is not None else os.environ).copy()

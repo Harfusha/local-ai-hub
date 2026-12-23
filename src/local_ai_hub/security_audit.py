@@ -7,6 +7,15 @@ from pathlib import Path, Path as _Path
 from typing import Any
 
 
+_SECURITY_AUDIT_BUDGET_SECONDS = 60.0
+_SECURITY_AUDIT_TOTAL_BYTES = 64 * 1024 * 1024
+_SECURITY_AUDIT_MAX_FILE_BYTES = 8 * 1024 * 1024
+_SECURITY_AUDIT_SUFFIXES = frozenset({
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".cs", ".go", ".rs",
+    ".php", ".phtml", ".inc", ".json", ".toml", ".yaml", ".yml", ".env",
+})
+
+
 def run_security_audit(
     engine: Any,
     root: str,
@@ -25,8 +34,11 @@ def run_security_audit(
     resolved_root = path_type(engine._root(root))
 
     findings: list[dict[str, Any]] = []
-    deadline = time_module.monotonic() + 30.0
-    raw_files, inventory = engine.repo_tools.security_inventory(str(resolved_root), deadline=deadline)
+    deadline = time_module.monotonic() + _SECURITY_AUDIT_BUDGET_SECONDS
+    max_file_bytes = _SECURITY_AUDIT_MAX_FILE_BYTES
+    raw_files, inventory = engine.repo_tools.security_inventory(
+        str(resolved_root), deadline=deadline, max_file_bytes=max_file_bytes,
+    )
     def _sec_priority(p: Path) -> int:
         try:
             parts = p.relative_to(resolved_root).parts
@@ -46,11 +58,11 @@ def run_security_audit(
     scanned_files = 0
     eligible_files = 0
     skipped_files = 0
+    unsupported_types: dict[str, int] = {}
     scan_complete = inventory.get("complete") is True
     limit_reached = False
     scanned_bytes = 0
     scan_errors: list[dict[str, str]] = []
-    max_file_bytes = min(2_000_000, max(1, int(getattr(engine.repo_tools, "max_file_bytes", 2_000_000))))
     stop_reason = "" if scan_complete else "inventory_incomplete"
 
 
@@ -60,12 +72,19 @@ def run_security_audit(
             scan_complete = False
             stop_reason = "findings_limit"
             break
-        if time_module.monotonic() >= deadline or scanned_bytes >= 32 * 1024 * 1024:
+        if time_module.monotonic() >= deadline:
             scan_complete = False
-            stop_reason = "time_or_byte_budget"
+            stop_reason = "time_budget"
             break
-        if f.suffix.lower() not in {".py", ".ts", ".js", ".cs", ".go", ".rs", ".json", ".toml", ".yaml", ".yml", ".env"}:
+        if scanned_bytes >= _SECURITY_AUDIT_TOTAL_BYTES:
+            scan_complete = False
+            stop_reason = "byte_budget"
+            break
+        suffix = f.suffix.lower()
+        if suffix not in _SECURITY_AUDIT_SUFFIXES:
             skipped_files += 1
+            key = suffix or "(no extension)"
+            unsupported_types[key] = unsupported_types.get(key, 0) + 1
             continue
         eligible_files += 1
         rel = str(f.relative_to(resolved_root)).replace("\\", "/")
@@ -82,7 +101,13 @@ def run_security_audit(
                 source = os_module.fdopen(descriptor, "rb")
                 descriptor = -1
                 with source:
-                    remaining_bytes = 32 * 1024 * 1024 - scanned_bytes
+                    remaining_bytes = _SECURITY_AUDIT_TOTAL_BYTES - scanned_bytes
+                    if opened.st_size > max_file_bytes:
+                        raise ValueError("security source exceeds per-file byte bound")
+                    if opened.st_size > remaining_bytes:
+                        scan_complete = False
+                        stop_reason = "byte_budget"
+                        break
                     read_bound = min(max_file_bytes, remaining_bytes)
                     raw = source.read(read_bound + 1)
                     after_read = os_module.fstat(source.fileno())
@@ -97,7 +122,7 @@ def run_security_audit(
                     os_module.close(descriptor)
             scanned_bytes += len(raw)
             if len(raw) > read_bound:
-                raise ValueError("security source exceeds file or aggregate byte bound")
+                raise ValueError("security source changed beyond byte bound")
             txt = raw.decode("utf-8", errors="replace")
             lines = txt.splitlines()
             scanned_files += 1
@@ -200,7 +225,9 @@ def run_security_audit(
     if not scan_complete and not stop_reason and scan_errors:
         stop_reason = "scan_errors"
     if scan_complete:
-        _final_files, final_inventory = engine.repo_tools.security_inventory(str(resolved_root), deadline=deadline)
+        _final_files, final_inventory = engine.repo_tools.security_inventory(
+            str(resolved_root), deadline=deadline, max_file_bytes=max_file_bytes,
+        )
         initial_identity = inventory.get("_identity")
         final_identity = final_inventory.get("_identity")
         if (final_inventory.get("complete") is not True or not isinstance(initial_identity, dict)
@@ -228,6 +255,10 @@ def run_security_audit(
                 reasons.append("inventory_evidence_missing")
             elif "workspace_changed" not in reasons:
                 reasons.append("workspace_changed")
+
+    if unsupported_types and scan_complete:
+        scan_complete = False
+        stop_reason = "unsupported_file_types"
 
     if scanned_files == 0 and scan_complete and not inventory.get("excluded_link_paths", 0):
         scan_complete = False
@@ -263,6 +294,8 @@ def run_security_audit(
         "eligible_files": eligible_files,
         "eligible_files_total": None,
         "skipped_files": skipped_files,
+        "unsupported_files": sum(unsupported_types.values()),
+        "unsupported_file_types": unsupported_types,
         "scanned_bytes": scanned_bytes,
         "scan_complete": scan_complete,
         "inventory_incomplete_reasons": inventory.get("reasons", []),
@@ -271,7 +304,7 @@ def run_security_audit(
         "limit_reached": limit_reached,
         "stop_reason": stop_reason,
         "scan_errors": scan_errors,
-        "coverage_scope": "project-filtered repository files; symlinks and reparse points excluded; counts cover visited entries",
+        "coverage_scope": "bounded credential and code-pattern scan of project-filtered files; unsupported formats, symlinks and reparse points excluded; not full language-specific security analysis",
         "is_clean": not findings and scan_complete,
         "findings": findings[:limit],
     }

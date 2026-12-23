@@ -515,6 +515,8 @@ jobs:
           tests/test_audit_action_guide_remediation.py
           tests/test_audit_pending_source_regressions.py
           tests/test_audit_quality_gates.py
+          tests/test_audit_critical_junit_gate.py
+          tests/test_semantic_job_pending.py
           tests/test_audit_release_inventory.py
           tests/test_async_jobs.py::test_success_finalization_checks_artifact_outside_async_job_write_lock
           tests/test_async_jobs.py::test_success_finalization_uses_bounded_write_transaction
@@ -580,6 +582,8 @@ jobs:
           tests/unit/test_rollback_quarantine_identity.py
           tests/unit/test_quality_floor_threshold_validation.py
           tests/unit/test_prompt_contracts_hardening_wave18.py
+      - name: Reject unexpected skipped or missing critical tests
+        run: python tools/check_critical_junit.py "${{ runner.temp }}/critical-junit.xml"
       - name: Preserve critical test outcomes
         if: always()
         uses: actions/upload-artifact@v7

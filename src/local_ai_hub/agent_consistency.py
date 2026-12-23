@@ -376,6 +376,9 @@ class ConsistencyRequest:
     project_config_digest: str = ""
     override_reason: str = ""
     approval: str | bool = ""
+    enforce_guard: bool = True
+    memory_revision_resolved: bool = False
+    memory_revision_unavailable: bool = False
 
     def __post_init__(self) -> None:
         if type(self.root) is not str or not self.root.strip() or "\x00" in self.root or len(self.root) > 400:
@@ -405,6 +408,12 @@ class ConsistencyRequest:
             digest = ""
         object.__setattr__(self, "project_config_digest", digest)
         object.__setattr__(self, "override_reason", _text(self.override_reason, 500))
+        if type(self.enforce_guard) is not bool:
+            raise ValueError("enforce_guard must be boolean")
+        if type(self.memory_revision_resolved) is not bool or type(self.memory_revision_unavailable) is not bool:
+            raise ValueError("memory revision state must be boolean")
+        if self.memory_revision_unavailable and not self.memory_revision_resolved:
+            raise ValueError("unavailable memory revision must have been resolved")
         if not isinstance(self.approval, bool):
             object.__setattr__(self, "approval", _text(self.approval, 240))
 
@@ -831,6 +840,7 @@ class AgentConsistencyGuard:
         value: Any,
         evidence_ids: Iterable[str] = (),
         repository_revision: str = "",
+        revision_resolved: bool = False,
         path_refs: Iterable[str] = (),
         symbol_refs: Iterable[str] = (),
         related_task: str = "",
@@ -847,7 +857,7 @@ class AgentConsistencyGuard:
         if isinstance(request, Mapping) and ("tenant" in request or "tenant_key" in request):
             return None
         request_obj = self._request_from_metadata(request, root=root, task_id=task_id, phase=phase, changed_paths=path_refs)
-        revision = self._revision(request_obj, repository_revision)
+        revision = repository_revision if revision_resolved else self._revision(request_obj, repository_revision)
         try:
             from .agent_identity import AgentScope
             from .agent_memory import MemoryKind, MemoryRecord, MemoryStatus
@@ -1288,14 +1298,18 @@ class AgentConsistencyGuard:
             "authoritative_evidence_ids": tuple(authoritative.keys())[:_MAX_ITEMS],
         }
 
-    def _current_claim_evidence(self, evidence: tuple[Any, ...], request: ConsistencyRequest | None) -> dict[str, Mapping[str, Any]]:
+    def _current_claim_evidence(self, evidence: tuple[Any, ...], request: ConsistencyRequest | None, revision: str | None = None) -> dict[str, Mapping[str, Any]]:
         """Return only deterministic evidence verified against this checkout."""
-        revision = ""
-        if request is not None:
+        # Without a request there is no trusted repository root or revision to
+        # verify caller-supplied paths and hashes against.
+        if request is None:
+            return {}
+        if revision is None:
+            revision = ""
             try:
                 revision = _text(self.repository_tools.git_snapshot(request.root).revision, 200)
             except Exception:
-                revision = ""
+                pass
         records: list[Mapping[str, Any]] = []
         by_id: dict[str, Mapping[str, Any]] = {}
         for item in evidence:
@@ -1306,7 +1320,7 @@ class AgentConsistencyGuard:
             if item.get("path") and item.get("file_sha256"):
                 records.append(item)
         statuses: dict[str, str] = {}
-        if request is not None and records:
+        if records:
             try:
                 checked = self.repository_tools.verify_evidence(request.root, list(records))
                 checked_rows = _bounded_sequence(checked.get("checked", ()), _MAX_ITEMS) if isinstance(checked, Mapping) else ()
@@ -1316,16 +1330,6 @@ class AgentConsistencyGuard:
             except Exception:
                 statuses = {}
         current: dict[str, Mapping[str, Any]] = {}
-        if request is None:
-            for evidence_id, item in by_id.items():
-                if _safe_bool(item.get("stale")):
-                    continue
-                status = _text(item.get("status"), 40).casefold()
-                if status in {"stale", "missing", "invalid", "invalid-path"}:
-                    continue
-                if item.get("path") and item.get("file_sha256"):
-                    current[evidence_id] = item
-            return current
         root_text = _text(request.root, 400)
         try:
             root_text = _text(Path(request.root).resolve(), 400)
@@ -1542,6 +1546,9 @@ class AgentConsistencyGuard:
     def check_claims(self, evidence: Iterable[Mapping[str, Any]] | Mapping[str, Any], claims: Iterable[Any], request: ConsistencyRequest | None = None) -> tuple[GuardWarning, ...]:
         if isinstance(evidence, Mapping):
             evidence = evidence.get("evidence") or evidence.get("results") or ()
+        bounded_claims = _bounded_sequence(claims, _MAX_ITEMS)
+        if not bounded_claims:
+            return ()
         bounded_evidence = _bounded_sequence(evidence, _MAX_ITEMS)
         inspected_ids = tuple(
             dict.fromkeys(
@@ -1550,9 +1557,23 @@ class AgentConsistencyGuard:
                 if isinstance(item, Mapping)
             )
         )[:_MAX_ITEMS]
-        authoritative = self._current_claim_evidence(bounded_evidence, request)
+        referenced_ids = {
+            evidence_id for claim in bounded_claims if isinstance(claim, Mapping)
+            for evidence_id in _tuple(claim.get("evidence_ids"))
+        }
+        relevant_evidence = tuple(
+            item for item in bounded_evidence
+            if isinstance(item, Mapping) and self._evidence_id(item) in referenced_ids
+        )
+        revision = ""
+        if request is not None and (relevant_evidence or self.memory_store is not None):
+            try:
+                revision = _text(self.repository_tools.git_snapshot(request.root).revision, 200)
+            except Exception:
+                pass
+        authoritative = self._current_claim_evidence(relevant_evidence, request, revision)
         warnings: list[GuardWarning] = []
-        for claim in _bounded_sequence(claims, _MAX_ITEMS):
+        for claim in bounded_claims:
             if isinstance(claim, Mapping):
                 text = _text(claim.get("claim") or claim.get("text"), 400)
                 ids = _tuple(claim.get("evidence_ids"))
@@ -1563,9 +1584,9 @@ class AgentConsistencyGuard:
                 warning_ids = (synthetic_id,)
                 warnings.append(GuardWarning("warning", "unknown_claim", f"unsupported claim: {text}; synthetic claim-evidence reference: {synthetic_id}", warning_ids, (), "verify the claim with deterministic repository evidence"))
                 self.record_metric("unknown_claims")
-                self._persist_claim_decision(request, text, warning_ids, "unknown")
+                self._persist_claim_decision(request, text, warning_ids, "unknown", revision)
             else:
-                self._persist_claim_decision(request, text, ids, "verified")
+                self._persist_claim_decision(request, text, ids, "evidence_linked", revision)
         return tuple(warnings)
 
     def _unmapped_goal_drift_paths(
@@ -1668,51 +1689,22 @@ class AgentConsistencyGuard:
                     break
         return tuple(path for path in code_paths if path in unmapped)
 
-    def _persist_claim_decision(self, request: ConsistencyRequest | None, claim: str, evidence_ids: tuple[str, ...], status: str) -> None:
+    def _persist_claim_decision(self, request: ConsistencyRequest | None, claim: str, evidence_ids: tuple[str, ...], status: str, revision: str) -> None:
         """Use existing stores when supplied; never create a parallel persistence layer."""
-        if request is None or (self.memory_store is None and self.verification_store is None):
+        if request is None or self.memory_store is None:
             return
-        try:
-            revision = self.repository_tools.git_snapshot(request.root).revision
-        except Exception:
-            revision = ""
         if not evidence_ids:
             evidence_ids = (self._synthetic_claim_evidence_id(claim, (), (revision,) if revision else ()),)
         compact_claim = _text(claim, 240)
         key_digest = hashlib.sha256(f"{request.task_id}:{status}:{compact_claim}:{','.join(evidence_ids)}".encode("utf-8")).hexdigest()[:16]
-        if status == "verified":
-            self.record_finding(
-                request,
-                finding={"status": status, "claim": compact_claim},
-                evidence_ids=evidence_ids,
-                repository_revision=revision,
-                path_refs=request.changed_paths,
-                stable_key=f"claim:{key_digest}",
-            )
-        else:
-            self.record_unknown(
-                request,
-                claim=compact_claim,
-                evidence_ids=evidence_ids,
-                repository_revision=revision,
-                path_refs=request.changed_paths,
-                stable_key=f"claim:{key_digest}",
-            )
-        if status == "verified" and request.task_id and evidence_ids and self.verification_store is not None and callable(getattr(self.verification_store, "record", None)):
-            try:
-                from .agent_verification import VerificationReceipt
-
-                receipt = VerificationReceipt.create(
-                    task_id=request.task_id,
-                    criterion=f"consistency claim:{key_digest}",
-                    evidence_id=evidence_ids[0],
-                    repository_revision=revision,
-                    evidence_type="source_review",
-                    details={"kind": "claim", "evidence_ids": list(evidence_ids)},
-                )
-                self.verification_store.record(receipt)
-            except Exception:
-                pass
+        linked = status == "evidence_linked"
+        self._record_memory(
+            "finding" if linked else "unknown", request,
+            stable_key=f"claim:{key_digest}",
+            value={"status": "evidence_linked" if linked else "unsupported", "claim": compact_claim},
+            evidence_ids=evidence_ids, repository_revision=revision, revision_resolved=True,
+            path_refs=request.changed_paths, confidence=1.0 if linked else 0.0,
+        )
 
     def check_drift(
         self,
@@ -1857,7 +1849,7 @@ class AgentConsistencyGuard:
         added_symbols = [match.group(1) for line in _text(diff_text, 12000).splitlines() if (match := _PUBLIC_SYMBOL.match(line))]
         if added_symbols and any(candidate.suitable for candidate in candidates):
             candidate_evidence_ids = tuple(evidence_id for candidate in candidates if candidate.suitable for evidence_id in candidate.evidence_ids)
-            warnings.append(GuardWarning("boundary", "new_public_symbol_despite_reuse", "new public symbol added while a suitable reuse candidate exists", candidate_evidence_ids or diff_evidence_ids or drift_trace_ids, tuple(paths), "approve the boundary or reuse the existing symbol", True))
+            warnings.append(GuardWarning("warning", "new_public_symbol_despite_reuse", "new public symbol added while a possible reuse candidate exists", candidate_evidence_ids or diff_evidence_ids or drift_trace_ids, tuple(paths), "consider reusing the existing symbol"))
         approved_paths = set(request.changed_paths) if request.changed_paths else None
         execution = contract.slo_profile.get("verified_execution")
         inventory = execution.get("inventory") if isinstance(execution, Mapping) else None
@@ -1869,7 +1861,12 @@ class AgentConsistencyGuard:
         if approved_paths is not None:
             outside = tuple(path for path in paths if path not in approved_paths)
             if outside:
-                warnings.append(GuardWarning("warning", "scope_drift", "changed paths exceed the approved scope", diff_evidence_ids or drift_trace_ids, outside, "explain the scope expansion or narrow the change", True))
+                formal_scope = isinstance(inventory, Mapping) and inventory.get("scope") in {"repository", "changes"}
+                warnings.append(GuardWarning(
+                    "warning", "scope_drift", "changed paths exceed the declared scope",
+                    diff_evidence_ids or drift_trace_ids, outside,
+                    "review the additional paths before modifying them", formal_scope,
+                ))
         if isinstance(inventory, Mapping) and inventory.get("scope") == "changes":
             drift_paths = self._unmapped_goal_drift_paths(
                 request.root, paths, raw_diff,

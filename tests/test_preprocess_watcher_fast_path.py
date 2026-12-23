@@ -106,6 +106,50 @@ def test_preprocess_watcher_fast_path(tmp_path: Path) -> None:
         prep.close()
 
 
+def test_fast_update_file_keeps_physical_newline_hash(tmp_path: Path) -> None:
+    import hashlib
+
+    root = tmp_path / "repo-crlf"
+    root.mkdir()
+    source = b"def hello():\r\n    return 'world'\r\n"
+    (root / "app.py").write_bytes(source)
+    state_dir = tmp_path / "state-crlf"
+    state_dir.mkdir()
+    repo_tools = MagicMock()
+    repo_tools.ignore_dirs = {".git", "node_modules", "venv"}
+    repo_tools.special_filenames = set()
+    repo_tools.extensions = {".py", ".ts", ".js"}
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace-test"
+    prep = ProjectPreprocessor(
+        config={"server": {"state_dir": str(state_dir)}, "preprocessing": {"enabled": True}},
+        services=MagicMock(),
+        rag=rag,
+        scheduler=MagicMock(),
+        runtime=MagicMock(),
+        repo_tools=repo_tools,
+        deterministic=MagicMock(update_file=MagicMock(return_value={"success": True})),
+    )
+    try:
+        prep.register(str(root))
+        result = prep.fast_update_file(str(root), "app.py")
+        assert result["success"] is True
+        assert result["content_hash"] == hashlib.sha256(source).hexdigest()
+        with closing(prep._connect()) as con:
+            row = con.execute(
+                "SELECT content_hash FROM file_refs WHERE root=? AND path='app.py'",
+                (str(root.resolve()),),
+            ).fetchone()
+            assert row[0] == hashlib.sha256(source).hexdigest()
+            text = con.execute(
+                "SELECT text FROM source_index WHERE root=? AND path='app.py'",
+                (str(root.resolve()),),
+            ).fetchone()[0]
+            assert text == source.decode("utf-8")
+    finally:
+        prep.close()
+
+
 def test_recent_watch_events_are_root_scoped_and_expire(tmp_path):
     import threading
 

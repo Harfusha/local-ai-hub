@@ -188,7 +188,10 @@ def test_missing_laya_checkpoint_fails_before_provider_load(tmp_path, monkeypatc
     adapter = laya_runtime.LayaRuntimeAdapter(
         checkpoint_path=tmp_path / "missing-revision",
         revision="missing-revision",
-        expected_sha256={"model.safetensors": "0" * 64},
+        expected_sha256={
+            "model.safetensors": "0" * 64,
+            "tokenizer/tokenizer.json": "1" * 64,
+        },
         device_candidates=(),
     )
     monkeypatch.setattr(

@@ -49,6 +49,8 @@ def _task_with_memory(tmp_path, task_id: str, monkeypatch, *, audited: bool = Tr
     coordination_id = "608c48ba-c68d-4551-8643-4a53b57b6510"
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
+    from tests.revision_support import GitHeadRevisionReader
+    tasks.repo_state = GitHeadRevisionReader()
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(state, task_store=tasks)
     verifier.artifact_store = artifacts

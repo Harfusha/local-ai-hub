@@ -1,5 +1,8 @@
 import re
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from local_ai_hub.async_jobs import AsyncJobManager
 from local_ai_hub.delivery import decide_delivery
@@ -22,7 +25,8 @@ def test_async_delivery_docs_match_supported_actions_and_cold_start_rules():
     assert "sparse history stays inline" in contract
     assert "fewer than five samples" in contract
     assert "`cold_start_review_diff`" in http and "`cold_start_rag_index`" in contract
-    assert "`POST /api/review/diff` defaults to `delivery=auto` with a 20-second latency budget" in http
+    assert ("`POST /api/review/diff` defaults to `delivery=sync` for deterministic AST mode, "
+            "and to `delivery=auto` otherwise with a 20-second latency budget") in http
     assert "`POST /api/rag/index` defaults to `delivery=auto` with a 30-second latency budget" in http
     assert "explicit `delivery=sync` remains synchronous" in http
 
@@ -168,8 +172,8 @@ def test_sync_is_default_even_when_tail_is_high():
 def test_http_latency_estimate_uses_bounded_endpoint_history(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
     try:
-        store.record_http(action="/api/reason", duration_ms=100)
-        store.record_http(action="/api/reason", duration_ms=200)
+        store.record_http(action="/api/reason", duration_ms=100, stage="sync_completed", success=True, status_code=200)
+        store.record_http(action="/api/reason", duration_ms=200, stage="sync_completed", success=True, status_code=200)
         store.flush(1)
         assert store.http_latency_estimate("/api/reason") == {
             "samples": 2, "p95_duration_ms": 200.0, "p99_duration_ms": 200.0,
@@ -474,8 +478,56 @@ def test_rag_index_defaults_to_bounded_async_delivery_but_keeps_explicit_sync(mo
         "reason": "p95_latency_budget_exceeded",
         "observed_p95_ms": 30_001.0,
         "samples": 12,
-        "queue_age_ms": 0.0,
     }
+
+
+@pytest.mark.parametrize("age", [None, 0, 100])
+def test_review_queue_limit_does_not_block_rag_or_invent_age(monkeypatch, age):
+    estimate = {"samples": 20, "p95_duration_ms": 31_000}
+    if age is not None:
+        estimate["queue_age_ms"] = age
+    app = SimpleNamespace(
+        config={"review": {"max_queue_age_ms": 50}},
+        telemetry=SimpleNamespace(http_latency_estimate=lambda path: estimate),
+        async_jobs=SimpleNamespace(submit=lambda *_: {"success": True, "job_id": "job1", "state": "queued"}),
+    )
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = object.__new__(http_server.Handler)
+    status, result = handler._async_delivery("/api/rag/index", {"root": "C:/project"})
+    assert status == 200 and result["job_id"] == "job1"
+    if age is None:
+        assert "queue_age_ms" not in result["delivery"]
+    else:
+        assert result["delivery"]["queue_age_ms"] == age
+    if age == 100:
+        status, result = handler._async_delivery("/api/rag/index", {"root": "C:/project", "max_queue_age_ms": 50})
+        assert status == 503 and result["delivery"]["reason"] == "queue_age_budget_exceeded"
+        status, result = handler._async_delivery("/api/review/diff", {"context": "diff"})
+        assert status == 503 and result["delivery"]["reason"] == "queue_age_budget_exceeded"
+
+
+def test_missing_history_keeps_cold_start_and_respects_caller_limit(monkeypatch):
+    calls = []
+
+    def unavailable(path):
+        raise TimeoutError("history unavailable")
+
+    def submit(action, payload):
+        calls.append(action)
+        return {"success": True, "job_id": "job1", "state": "queued"}
+
+    app = SimpleNamespace(telemetry=SimpleNamespace(http_latency_estimate=unavailable),
+                          async_jobs=SimpleNamespace(submit=submit))
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = object.__new__(http_server.Handler)
+    payload = {"root": "C:/project"}
+    status, result = handler._async_delivery("/api/rag/index", payload)
+    assert status == 200 and result["delivery"]["reason"] == "cold_start_rag_index"
+    status, result = handler._async_delivery("/api/rag/index", {
+        **payload, "queue_age_ms": 200, "max_queue_age_ms": 100,
+    })
+    assert status == 503 and result["delivery"]["reason"] == "queue_age_budget_exceeded"
+    assert calls == ["rag_index"]
 
 
 def test_async_delivery_keeps_journal_header_separate_from_body_idempotency(monkeypatch):
@@ -508,6 +560,43 @@ def test_async_delivery_keeps_journal_header_separate_from_body_idempotency(monk
     assert submitted["payload"]["request_id"] == "body-idempotency-id"
 
 
+@pytest.mark.parametrize(("reply", "event", "status"), [
+    ({"success": True, "state": "queued", "job_id": "job1"}, "async_job_submitted", 200),
+    ({"success": True, "state": "running", "job_id": "job1", "coalesced": True}, "async_job_coalesced", 200),
+    ({"success": False, "state": "cancelled", "job_id": "job1", "idempotent_replay": True}, "async_job_replayed", 409),
+    ({"success": False, "state": "rejected", "retryable": True}, "async_job_rejected", 429),
+    ({"success": False, "state": "conflict", "job_id": "other"}, "async_job_rejected", 409),
+])
+def test_async_delivery_trace_reflects_actual_admission(monkeypatch, reply, event, status):
+    events, links = [], []
+    traces = SimpleNamespace(
+        event=lambda trace, name, data: events.append(name),
+        link=lambda trace, async_job_id: links.append(async_job_id),
+    )
+    app = SimpleNamespace(async_jobs=SimpleNamespace(submit=lambda *_: dict(reply)), debug_traces=traces)
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = object.__new__(http_server.Handler)
+    handler._debug_trace_id = "trace"
+    code, response = handler._async_delivery("/api/reason", {"delivery": "async", "problem": "sample"})
+    assert code == status and response["success"] is reply["success"]
+    assert events == [event]
+    assert links == ([] if event == "async_job_rejected" else ["job1"])
+
+
+def test_async_delivery_trace_failure_preserves_admission(monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise TimeoutError("trace write timed out")
+
+    receipt = {"success": True, "state": "queued", "job_id": "job1"}
+    app = SimpleNamespace(async_jobs=SimpleNamespace(submit=lambda *_: dict(receipt)),
+                          debug_traces=SimpleNamespace(link=unavailable, event=unavailable))
+    monkeypatch.setattr(http_server, "APP", app)
+    handler = object.__new__(http_server.Handler)
+    handler._debug_trace_id = "trace"
+    code, result = handler._async_delivery("/api/reason", {"delivery": "async", "problem": "sample"})
+    assert code == 200 and result["job_id"] == "job1"
+
+
 def test_async_delivery_returns_http_429_for_retryable_queue_rejection(monkeypatch):
     class _Telemetry:
         def http_latency_estimate(self, _action):
@@ -538,3 +627,41 @@ def test_async_delivery_returns_http_429_for_retryable_queue_rejection(monkeypat
     assert response["state"] == "rejected"
     assert response["retryable"] is True
     assert response["delivery"]["reason"] == "cold_start_rag_index"
+
+def test_docset_index_uses_durable_rag_job_with_named_workspace(monkeypatch):
+    submitted = []
+
+    class Jobs:
+        def submit(self, action, payload):
+            submitted.append((action, payload))
+            return {"success": True, "job_id": "job-docset", "state": "queued"}
+
+    class Telemetry:
+        def http_latency_estimate(self, _path):
+            return {"samples": 0}
+
+    class App:
+        config = {}
+        async_jobs = Jobs()
+        telemetry = Telemetry()
+
+    monkeypatch.setattr(http_server, "APP", App())
+    handler = object.__new__(http_server.Handler)
+    handler.headers = {}
+    status, result = handler._async_delivery("/api/rag/docset/index", {
+        "name": "Developer Docs", "root": "C:/project", "delivery": "async",
+        "workspace": "ignored",
+    })
+    assert status == 200 and result["job_id"] == "job-docset"
+    assert submitted == [("rag_index", {"root": "C:/project", "workspace": "docset:developer_docs"})]
+    assert handler._async_delivery("/api/rag/docset/index", {
+        "name": "Developer Docs", "delivery": "sync",
+    }) is None
+    status, result = handler._async_delivery("/api/rag/docset/index", {"delivery": "async"})
+    assert status == 400 and result["terminal"] is True
+    status, result = handler._async_delivery("/api/rag/docset/index", {
+        "name": "Developer Docs", "root": "C:/project",
+    })
+    assert status == 200 and result["delivery"]["reason"] == "cold_start_rag_index"
+    assert submitted[-1] == ("rag_index", {"root": "C:/project", "workspace": "docset:developer_docs"})
+    assert len(submitted) == 2

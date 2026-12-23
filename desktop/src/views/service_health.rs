@@ -12,24 +12,18 @@ impl Desktop {
                 let registered = self.operator_catalog.iter().any(|operation| operation["name"] == AGENT_OPERATIONS[0].1);
                 if !registered {
                     theme::empty_state(ui, translations::text(self.locale, "Load the storage inspector"), translations::text(self.locale, "Agent storage inspection is unavailable until its action is present in the loaded catalog."));
-                    if ui.button(translations::text(self.locale, "Load agent storage actions")).clicked() {
+                    if theme::primary_button(ui, translations::text(self.locale, "Load agent storage actions")).clicked() {
                         self.refresh(ctx);
                     }
-                } else if ui.button(translations::text(self.locale, "Inspect agent storage")).clicked() {
+                } else if theme::primary_button(ui, translations::text(self.locale, "Inspect agent storage")).clicked() {
                     self.run_operator_operation(ctx, AGENT_OPERATIONS[0].1, json!({}));
                 }
             });
             return;
         }
         if self.current() == "Maintenance" {
-            theme::section_heading(
-                ui,
-                translations::text(self.locale, "Maintenance"),
-                translations::text(
-                    self.locale,
-                    "Keep the Hub's stored state and running services in order.",
-                ),
-            );
+            ui.label(egui::RichText::new(translations::text(self.locale,
+                "Keep the Hub's stored state and running services in order.")).color(theme::muted(ui)));
             if !MAINTENANCE_OPERATIONS.iter().all(|(_, name)| {
                 self.operator_catalog
                     .iter()
@@ -38,7 +32,7 @@ impl Desktop {
                 theme::card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     theme::empty_state(ui, translations::text(self.locale, "Maintenance catalog needed"), translations::text(self.locale, "One or more maintenance actions are missing from the catalog. Reload it before continuing."));
-                    if ui.button(translations::text(self.locale, "Load maintenance actions")).clicked() {
+                    if theme::primary_button(ui, translations::text(self.locale, "Load maintenance actions")).clicked() {
                         self.refresh(ctx);
                     }
                 });
@@ -48,15 +42,14 @@ impl Desktop {
                 theme::card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.strong(translations::text(self.locale, label));
                         let presentation_color = theme::status_color(ui, Some(true));
                         theme::badge(
                             ui,
                             translations::text(self.locale, "Available"),
                             presentation_color,
                         );
+                        ui.label(maintenance_description(self.locale, label));
                     });
-                    ui.small(maintenance_description(self.locale, label));
                     if ui.button(translations::text(self.locale, label)).clicked() {
                         self.run_operator_operation(ctx, operation, json!({}));
                     }
@@ -87,6 +80,12 @@ impl Desktop {
 }
 
 fn maintenance_description(locale: crate::settings::Locale, label: &str) -> &'static str {
+    match label {
+        "Clean build/cache files" => return translations::text(locale, "Remove build outputs and cache files. The next build may take longer."),
+        "Cleanup agent state and inspect ports" => return translations::text(locale, "Check port usage and clean up stale agent state."),
+        "Optimize offline databases" => return translations::text(locale, "Optimize offline databases and check the result in Activity."),
+        _ => {}
+    }
     let label = label.to_lowercase();
     if label.contains("clean") || label.contains("prune") {
         translations::text(

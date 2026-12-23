@@ -37,9 +37,10 @@ class CommandDaemonLifecycleMixin:
             info = self._daemons.get(daemon_id)
             if not info:
                 return {"success": False, "error": f"daemon not found: {daemon_id}"}
+            # An explicitly unbound daemon can be stopped by an unbound
+            # request. Missing ownership metadata and other tasks still fail.
             if expected_task_id is not None and (
-                not expected_task_id
-                or not info.get("task_id")
+                type(expected_task_id) is not str
                 or info.get("task_id") != expected_task_id
             ):
                 return {
@@ -202,6 +203,19 @@ class CommandDaemonLifecycleMixin:
                     "command": self._safe_label(info["command"]),
                 })
             return {"success": True, "daemons": items, "count": len(items)}
+    def _require_daemon_scope(self, task_id: str, cwd: str | Path, invocation: Any) -> str | None:
+        # Task-bound daemons retain their registered worktree fence. An
+        # authorized standalone daemon needs no synthetic task or worktree.
+        if task_id:
+            return self._require_task_worktree(task_id, cwd, invocation)
+        try:
+            root = Path(cwd).expanduser().resolve(strict=True)
+            if not root.is_dir():
+                return "daemon working directory is unavailable"
+            return self._reject_git_worktree_overrides(invocation, root, root)
+        except (OSError, ValueError, RuntimeError):
+            return "daemon working directory could not be verified"
+
     def spawn_daemon(
         self,
         command: str | Sequence[str],
@@ -232,7 +246,7 @@ class CommandDaemonLifecycleMixin:
             if isinstance(command, str)
             else CommandInvocation(argv=argv, cwd=cwd, shell=False)
         )
-        worktree_error = self._require_task_worktree(task_id, cwd, invocation)
+        worktree_error = self._require_daemon_scope(task_id, cwd, invocation)
         if worktree_error:
             return {
                 "success": False,
@@ -337,9 +351,7 @@ class CommandDaemonLifecycleMixin:
                     "terminal": True,
                     "retryable": False,
                 }
-            launch_worktree_error = self._require_task_worktree(
-                task_id, resolved_cwd, invocation
-            )
+            launch_worktree_error = self._require_daemon_scope(task_id, resolved_cwd, invocation)
             if launch_worktree_error:
                 raise OSError(
                     "registered task worktree changed before daemon launch: "
@@ -376,9 +388,7 @@ class CommandDaemonLifecycleMixin:
                 process._local_ai_job_handle = job_handle
                 if not assign_process_to_job(job_handle, process.pid):
                     raise OSError("unable to assign suspended daemon to its Job Object")
-                resume_worktree_error = self._require_task_worktree(
-                    task_id, resolved_cwd, invocation
-                )
+                resume_worktree_error = self._require_daemon_scope(task_id, resolved_cwd, invocation)
                 if resume_worktree_error:
                     raise OSError(
                         "registered task worktree changed before daemon resume: "
@@ -456,9 +466,7 @@ class CommandDaemonLifecycleMixin:
                         raise OSError("unable to persist daemon Job Object ownership before resume")
                 if not _duplicate_job_handle_into_process(job_handle, process):
                     raise OSError("unable to anchor named daemon Job Object in daemon process")
-                resume_worktree_error = self._require_task_worktree(
-                    task_id, resolved_cwd, invocation
-                )
+                resume_worktree_error = self._require_daemon_scope(task_id, resolved_cwd, invocation)
                 if resume_worktree_error:
                     raise OSError(
                         "registered task worktree changed before daemon resume: "

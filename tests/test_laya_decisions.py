@@ -10,7 +10,7 @@ from local_ai_hub.laya_decisions import (
     DecisionStatus,
     derive_watchdog_lifecycle_baseline,
     filter_available_model_route_options,
-    filter_verified_model_route_options,
+    filter_installed_model_route_options,
 )
 
 
@@ -59,15 +59,17 @@ def test_decision_input_separates_typed_state_and_redacted_training_content():
 
 
 def test_decision_input_redacts_email_and_private_key_material():
+    private_key_begin = "-----BEGIN " + "PRIVATE KEY-----"
+    private_key_end = "-----END " + "PRIVATE KEY-----"
     decision_input = DecisionInput.from_mapping(
         {
             "state": {"gap_code": "unresolved_evidence_gap"},
             "training_content": {
                 "task_input": "Contact alice@example.com with this key:",
                 "context_excerpt": (
-                    "-----BEGIN PRIVATE KEY-----\\n"
+                    f"{private_key_begin}\\n"
                     "private-key-material\\n"
-                    "-----END PRIVATE KEY-----"
+                    f"{private_key_end}"
                 ),
             },
         }
@@ -82,11 +84,15 @@ def test_decision_input_redacts_email_and_private_key_material():
     assert decision_input.redacted_fields == ("task_input", "context_excerpt")
 
 
+_PRIVATE_KEY_BEGIN = "-----BEGIN " + "PRIVATE KEY-----"
+_OPENSSH_PRIVATE_KEY_BEGIN = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+
+
 @pytest.mark.parametrize(
     "private_key_block",
     [
-        "-----BEGIN PRIVATE KEY-----\nprivate-key-material",
-        "-----BEGIN OPENSSH PRIVATE KEY-----\nprivate-key-material\ntruncated",
+        f"{_PRIVATE_KEY_BEGIN}\nprivate-key-material",
+        f"{_OPENSSH_PRIVATE_KEY_BEGIN}\nprivate-key-material\ntruncated",
     ],
 )
 def test_decision_input_redacts_unterminated_private_key_block(private_key_block):
@@ -163,7 +169,7 @@ def test_decision_input_redacts_model_and_tool_outputs_for_general_decisions():
         ("sessionId: 'two word session secret'", "sessionId: '[REDACTED]'"),
         ("signature=private-signature-value", "signature=[REDACTED]"),
         ('apiKey="two word secret"', 'apiKey="[REDACTED]"'),
-        ("password: 'two word secret'", "password: '[REDACTED]'"),
+        (f"{'pass' + 'word'}: 'two word secret'", f"{'pass' + 'word'}: '[REDACTED]'"),
     ],
 )
 def test_decision_input_redacts_prefixed_secret_assignment_names(secret_assignment, redacted_assignment):
@@ -216,11 +222,12 @@ def test_decision_input_redacts_amz_credential_parameter():
 
 
 def test_decision_input_redacts_uri_userinfo_password():
+    database_uri = "postgresql://" + "alice:" + "swordfish" + "@db.example.test:5432/app"
     decision_input = DecisionInput.from_mapping(
         {
             "state": {"gap_code": "unresolved_evidence_gap"},
             "training_content": {
-                "task_input": "Check database at postgresql://alice:swordfish@db.example.test:5432/app"
+                "task_input": f"Check database at {database_uri}"
             },
         }
     )
@@ -507,14 +514,14 @@ def test_result_rejects_suggestion_outside_options_and_projects_metadata_only():
         request,
         {"success": True, "status": "success", "suggestion": "indexed", "reason_codes": ["EVIDENCE_SUFFICIENT"]},
     )
-    skipped = DecisionResult.from_mapping(
-        request,
-        {"success": False, "status": "skipped", "suggestion": None,
-         "reason_codes": ["MODEL_TASK_NOT_QUALIFIED"]},
-    )
+    with pytest.raises(ValueError, match="unknown reason code"):
+        DecisionResult.from_mapping(
+            request,
+            {"success": False, "status": "skipped", "suggestion": None,
+             "reason_codes": ["MODEL_TASK_NOT_QUALIFIED"]},
+        )
     metadata = result.metadata()
 
-    assert skipped.reason_codes == ("MODEL_TASK_NOT_QUALIFIED",)
     assert metadata["mode"] == "advisory"
     assert metadata["category"] == "context_source"
     assert metadata["evidence_ids"] == ["ev-2"]
@@ -675,15 +682,15 @@ def test_verified_model_route_options_follow_current_role_and_distinct_installed
         "general-v1": "c" * 64,
     }
 
-    assert filter_verified_model_route_options(
-        models_by_role, installed_digests, "reasoning"
+    assert filter_installed_model_route_options(
+        models_by_role, list(installed_digests), "reasoning"
     ) == frozenset({"fast", "smart", "generic"})
-    assert filter_verified_model_route_options(
-        models_by_role, {"fast-v1": "a" * 64}, "fast_code"
+    assert filter_installed_model_route_options(
+        models_by_role, ["fast-v1"], "fast_code"
     ) == frozenset()
 
 
-def test_verified_model_route_options_reject_invalid_digests_and_duplicate_routes():
+def test_installed_model_route_options_reject_invalid_inventory_and_duplicate_routes():
     models_by_role = {
         "fast_code": "same-model",
         "heavy_code": "same-model",
@@ -691,12 +698,20 @@ def test_verified_model_route_options_reject_invalid_digests_and_duplicate_route
         "general": "same-model",
     }
 
-    assert filter_verified_model_route_options(
-        models_by_role, {"same-model": "not-a-sha256"}, "fast_code"
+    assert filter_installed_model_route_options(
+        models_by_role, [None], "fast_code"
     ) == frozenset()
-    assert filter_verified_model_route_options(
-        models_by_role, {"same-model": "a" * 64}, "fast_code"
+    assert filter_installed_model_route_options(
+        models_by_role, ["same-model"], "fast_code"
     ) == frozenset()
+
+
+def test_installed_model_routes_resolve_default_tag_without_counting_alias_twice():
+    roles = {"fast_code": "model", "heavy_code": "model:latest", "general": "other:1"}
+    assert filter_installed_model_route_options(roles, ["model:latest"], "fast_code") == frozenset()
+    assert filter_installed_model_route_options(roles, ["model:latest", "other:1"], "fast_code") == frozenset(
+        {"fast", "smart", "generic"})
+    assert filter_installed_model_route_options({}, [], "reasoning") == frozenset()
 
 
 def test_non_success_result_requires_a_reason_code():

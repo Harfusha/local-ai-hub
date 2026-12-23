@@ -132,3 +132,23 @@ def test_speculative_lint_service_marks_truncated_async_result_partial(tmp_path:
     assert result["requested_paths_count"] == 3
     assert result["accepted_paths_count"] == 2
     assert result["omitted_paths_count"] == 1
+
+
+def test_speculative_lint_keeps_previous_job_on_coalescing_or_rejection(tmp_path: Path) -> None:
+    class Jobs(_FakeAsyncJobs):
+        def submit(self, action, payload, *, dispatch_delay_seconds=0.0):
+            if payload["paths"] == ["rejected.py"]:
+                return {"success": False, "error": "queue full"}
+            if payload["paths"] == ["same.py"]:
+                return {"success": True, "job_id": "job-1", "coalesced": True}
+            return super().submit(action, payload, dispatch_delay_seconds=dispatch_delay_seconds)
+
+    jobs = Jobs()
+    queue = SpeculativeLintQueue(jobs, {"speculative_lint": {"enabled": True}})
+    root = str(tmp_path)
+    assert queue.submit(root, ["first.py"])["job_id"] == "job-1"
+    assert queue.submit(root, ["same.py"])["coalesced"] is True
+    assert queue.submit(root, ["rejected.py"])["success"] is False
+    assert jobs.cancelled == []
+    assert queue.submit(root, ["replacement.py"])["success"] is True
+    assert jobs.cancelled == ["job-1"]

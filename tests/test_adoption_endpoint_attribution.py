@@ -2,6 +2,22 @@ from local_ai_hub import mcp_server
 from local_ai_hub.endpoint_stats import EndpointStatsStore
 
 
+def test_mcp_process_shutdown_closes_endpoint_stats_writer(monkeypatch):
+    class Store:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    store = Store()
+    monkeypatch.setattr(mcp_server, "ENDPOINT_STATS", store)
+
+    mcp_server._close_endpoint_stats()
+
+    assert store.closed is True
+
+
 def test_bypass_signal_is_not_counted_as_target_tool_call(monkeypatch, mcp_diagnostics_enabled):
     class Collector:
         def __init__(self):
@@ -23,6 +39,30 @@ def test_bypass_signal_is_not_counted_as_target_tool_call(monkeypatch, mcp_diagn
     assert adoption.events[0][0][0:2] == ("local_ai_task", "review")
     assert endpoints.events[0]["item_name"] == "local_ai_status"
     assert endpoints.events[0]["success"] is True
+
+
+def test_optional_metrics_failure_does_not_change_completed_mcp_result(monkeypatch, mcp_diagnostics_enabled):
+    class BrokenMetrics:
+        def record(self, *args, **kwargs):
+            raise OSError("metrics storage unavailable")
+
+    class Endpoints:
+        def record_call(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", BrokenMetrics())
+    monkeypatch.setattr(mcp_server, "ENDPOINT_STATS", Endpoints())
+    mcp_server._record_adoption("local_ai_task", {"action": "review"}, {"success": True}, 1)
+
+
+def test_optional_endpoint_stats_failure_does_not_escape_adoption_recording(monkeypatch, mcp_diagnostics_enabled):
+    class BrokenStats:
+        def record_call(self, **kwargs):
+            raise OSError("endpoint stats storage unavailable")
+
+    monkeypatch.setattr(mcp_server, "ADOPTION_METRICS", None)
+    monkeypatch.setattr(mcp_server, "ENDPOINT_STATS", BrokenStats())
+    mcp_server._record_adoption("local_ai_task", {"action": "review"}, {"success": True}, 1)
 
 
 def test_event_identity_deduplicates_across_store_instances(tmp_path):
@@ -293,14 +333,12 @@ def test_actual_mcp_call_and_http_report_count_once_without_inference(tmp_path, 
         app.close()
 
 
-def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatch):
+def test_configured_model_overrides_through_mcp_and_http(tmp_path, monkeypatch):
     import asyncio
     import threading
     from local_ai_hub import http_server
-    from local_ai_hub import model_capability_matrix
     from local_ai_hub.app import LocalAIApp
     from local_ai_hub.client import HubClient
-    from capability_evidence_support import execution_manifest_for_task_actions
 
     state = tmp_path / "state"
     config = tmp_path / "config.toml"
@@ -308,7 +346,7 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
         '[ollama]\nenabled = false\n[smart_ollama]\nenabled = false\n'
         '[observability]\nenabled = false\n[background_gpu]\nenabled = false\n[preprocessing]\nenabled = false\n'
         '[hardware]\nprofile = "balanced"\n'
-        '[features]\nlocal_semantic_analysis = true\n'
+        '[features]\ntasks = true\n'
         '[models]\nfast_code = "qwen2.5-coder:1.5b"\nheavy_code = "qwen2.5-coder:3b"\n'
         'reasoning = "qwen2.5-coder:7b"\ngeneral = "qwen2.5-coder:1.5b"\n', encoding="utf-8")
     app = LocalAIApp(str(config))
@@ -322,12 +360,10 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-    manifest = execution_manifest_for_task_actions(("second_opinion",))
-    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", manifest)
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
+    # A configured second-opinion route is available without an evaluation receipt.
+    monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_a, **_kw: None)
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kw: None)
     complexities = []
@@ -338,7 +374,7 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
     calls = []
     def generate(model, *_args, **_kwargs):
         calls.append(model)
-        return {"success": True, "model": model, "text": "Synthetic response."}
+        return {"success": True, "model": model, "text": '{"verdict":"pass","findings":[]}'}
     monkeypatch.setattr(app.services, "_generate", generate)
     try:
         def call(model):
@@ -353,6 +389,14 @@ def test_second_opinion_model_override_through_mcp_and_http(tmp_path, monkeypatc
         assert also_allowed["advisory_only"] is True
         assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b"]
         assert complexities == ["fast", "fast"]
+
+        review = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+            "action": "review", "code": "def add(a, b): return a + b",
+            "task": "Review the supplied function", "model": "qwen2.5-coder:1.5b",
+            "complexity": "fast", "max_response_tokens": 1600,
+        }))[1]
+        assert calls == ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b", "qwen2.5-coder:1.5b"]
+        assert review.get("success") is True, review.get("error", review)
     finally:
         client.close()
         server.shutdown()

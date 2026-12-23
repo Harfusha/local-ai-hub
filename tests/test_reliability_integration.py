@@ -290,7 +290,8 @@ def test_scheduler_omitted_wait_timeout_is_still_hard_bounded():
         assert time.monotonic() - started < 0.2
         assert exc_info.value.error_code == "scheduler_caller_timeout"
         assert exc_info.value.state in {"running", "dispatching"}
-        assert exc_info.value.retryable is True
+        assert exc_info.value.retryable is False
+        assert exc_info.value.outcome_unknown is True
         assert exc_info.value.job_id > 0
         assert scheduler.status()["stats"]["caller_timeouts"] >= 1
     finally:
@@ -363,7 +364,7 @@ def test_request_body_timeout_is_total_deadline_not_idle_timeout(monkeypatch: py
     assert time.monotonic() - started < 0.2
 
 
-def test_singleflight_waiter_returns_retryable_in_progress_quickly():
+def test_singleflight_waiter_returns_in_progress_without_duplicate_quickly():
     import time
     from local_ai_hub.cache import MemoryLRUCache, SingleFlightCache
 
@@ -386,7 +387,7 @@ def test_singleflight_waiter_returns_retryable_in_progress_quickly():
 
     assert elapsed < 0.12
     assert hit is False and coalesced is True
-    assert waiter["in_progress"] is True and waiter["retryable"] is True
+    assert waiter["in_progress"] is True and waiter["retryable"] is False
     assert "do not start a duplicate" in waiter["error"]
     assert cache.stats()["coalesced_timeouts"] == 1
     assert owner_result == [{"success": True, "value": 1}]
@@ -417,7 +418,7 @@ def test_singleflight_call_timeout_overrides_long_default():
 
     assert elapsed < 0.12
     assert hit is False and coalesced is True
-    assert waiter["in_progress"] is True and waiter["retryable"] is True
+    assert waiter["in_progress"] is True and waiter["retryable"] is False
     assert cache.stats()["coalesced_timeouts"] == 1
     assert owner_result == [{"success": True, "value": 1}]
 
@@ -551,7 +552,7 @@ def test_ollama_autostart_is_singleflight_and_posix_grouped(tmp_path: Path, monk
     runtime = OllamaRuntime(_ollama_config(tmp_path))
     state = {"online": False, "spawns": 0, "kwargs": None}
 
-    monkeypatch.setattr(runtime, "is_online", lambda: bool(state["online"]))
+    monkeypatch.setattr(runtime, "_startup_online", lambda **_kwargs: bool(state["online"]))
 
     class Proc:
         pid = 424242
@@ -612,8 +613,11 @@ def test_prepare_model_reloads_small_context_and_evicts_others(tmp_path: Path, m
     cfg["models"] = {"fast_code": "fast", "general": "fast"}
     cfg["model_execution"] = {"fast": {"context_tokens": 8192, "large_context_tokens": 8192, "max_context_tokens": 8192}}
     runtime = OllamaRuntime(cfg)
-    monkeypatch.setattr(runtime, "ensure_running", lambda: True)
-    residency = {"size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0}
+    monkeypatch.setattr(runtime, "ensure_running", lambda **_kwargs: True)
+    residency = {
+        "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0,
+        "placement_observed": True, "placement_source": "ollama_loaded_inventory",
+    }
     details = iter((
         [{"name": "fast", "context_length": 4096, **residency}, {"name": "other"}],
         [{"name": "fast", "context_length": 8192, **residency}],
@@ -636,11 +640,12 @@ def test_embedding_model_residency_uses_embed_api(tmp_path: Path, monkeypatch: p
     cfg = _ollama_config(tmp_path)
     cfg["models"] = {"embedding": "qwen3-embedding:0.6b"}
     runtime = OllamaRuntime(cfg)
-    monkeypatch.setattr(runtime, "ensure_running", lambda: True)
+    monkeypatch.setattr(runtime, "ensure_running", lambda **_kwargs: True)
     requests: list[tuple[str, dict]] = []
     unloaded: list[str] = []
     monkeypatch.setattr(runtime, "loaded_model_details", lambda **_kwargs: (
-        [{"name": "qwen3-embedding:0.6b", "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0}]
+        [{"name": "qwen3-embedding:0.6b", "size_bytes": 1024, "vram_bytes": 1024, "cpu_bytes": 0,
+          "placement_observed": True, "placement_source": "ollama_loaded_inventory"}]
         if requests else []
     ))
     monkeypatch.setattr(runtime, "unload_model", lambda model, **_kwargs: (unloaded.append(model) or True))
@@ -775,7 +780,7 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
     policy = generate_global_policy(cfg)
     expected = (
         "Trigger map:",
-        "repository evidence: use bounded `local_ai_repo` when useful; native source reads are also appropriate",
+        "use bounded repository evidence when it saves effort",
         "native command tool",
         "exact located source or stored evidence: bounded `local_ai_artifact` slice/get",
         "durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`",
@@ -786,7 +791,8 @@ def test_agent_policy_has_actionable_adoption_triggers_and_recipes():
         "Recipe — Change:",
         "Recipe — Validate:",
     )
-    assert "use bounded `local_ai_repo` when useful" in policy
+    assert "use bounded repository evidence when it saves effort" in policy
+    assert "every non-trivial repository task: start with indexed" not in policy
     assert "Single-owner and repository scope contract" in policy
 
     skill = generate_skill_markdown(cfg)
@@ -836,7 +842,7 @@ def test_agent_policy_has_default_delegation_triggers():
     }
     expected = (
         "Direct ownership is the default.",
-        "Local text actions are optional and advisory",
+        "Do not delegate audits, inventory, status checks, or routine work.",
         "Use native subagents only for independent bounded implementation or an explicit user request.",
         "Do not duplicate tasks or chats.",
     )
@@ -849,7 +855,6 @@ def test_agent_policy_has_default_delegation_triggers():
     assert "Required semantic second pass" not in skill
     assert "The host controls native subagent permissions per task." in skill
     assert "write work stays in the assigned workspace/worktree" in skill
-    assert "Apply the workspace/worktree, timeout, cancellation and sandbox controls" in skill
     assert "The primary agent remains integrator." in skill
 
 

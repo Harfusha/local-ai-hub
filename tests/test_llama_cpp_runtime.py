@@ -4,6 +4,7 @@ import pytest
 
 import hashlib
 import io
+import os
 import socket
 import threading
 import time
@@ -25,6 +26,32 @@ from local_ai_hub.ollama import OllamaRuntime
 
 
 class LlamaCppRuntimeTests(unittest.TestCase):
+    def test_exact_managed_cuda_runner_reports_no_in_place_resize(self):
+        router = object.__new__(LlamaCppRouter)
+        router.managed_runtime = SimpleNamespace(
+            cuda_selected=True,
+            current_device=lambda: "CUDA0",
+        )
+
+        self.assertEqual(router._managed_runner_resize_capabilities(), {
+            "in_place_context_resize": False,
+            "in_place_moe_placement_resize": False,
+        })
+
+        router.managed_runtime.current_device = lambda: None
+        self.assertIsNone(router._managed_runner_resize_capabilities())
+
+    def test_cuda_runtime_pin_matches_upstream_b13584_attestation_subjects(self):
+        from local_ai_hub import llama_cpp_runtime
+
+        self.assertEqual(llama_cpp_runtime.CUDA_VERSION, "b13584")
+        self.assertEqual(llama_cpp_runtime.CUDA_WINDOWS_X64, (
+            ("llama-b13584-bin-win-cuda-13.5-x64.zip",
+             "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd", "zip"),
+            ("cudart-llama-bin-win-cuda-13.5-x64.zip",
+             "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba", "zip"),
+        ))
+
     def _prepared_fallback(self, runtime):
         port, _ = runtime.llama_cpp_managed._port_and_url()
         probe = socket.socket()
@@ -118,6 +145,76 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot["models"][0]["served_model"], "fp4-alias")
         self.assertNotIn("other", snapshot["endpoint_status"])
 
+    def test_runner_effective_memory_projects_observed_weight_placement(self):
+        from local_ai_hub.llama_cpp import LlamaCppRouter
+
+        router = LlamaCppRouter({"llama_cpp": {"mode": "on", "managed_with_ollama": True,
+            "managed_model_logical": "candidate", "models": {
+                "candidate": {"url": "http://127.0.0.1:12438", "served_model": "fp4-alias"},
+            }}}, managed_runtime=SimpleNamespace(status=lambda: {"mode": "CUDA0"}))
+        detail = {
+            "status": {"value": "loaded"},
+            "memory": {"status": "measured", "effective": {"n_ctx": 8192, "devices": [
+                {"kind": "device", "name": "CUDA0", "total": 16 * 1024**3,
+                 "free": 2 * 1024**3, "model": 9 * 1024**3,
+                 "context": 1024**3, "compute": 1024**3},
+                {"kind": "host", "name": "Host", "model": 24 * 1024**3,
+                 "context": 0, "compute": 256 * 1024**2},
+            ]}},
+        }
+        with patch.object(router, "_model_info", return_value={"fp4-alias": detail}):
+            snapshot = router.loaded_model_inventory()
+
+        row = snapshot["models"][0]
+        self.assertEqual(row["runner_memory_status"], "measured")
+        self.assertEqual(row["runner_memory_effective_state"], "observed")
+        self.assertEqual(row["runner_memory_effective"]["context_length"], 8192)
+        self.assertEqual(row["runner_memory_effective"]["devices"][1]["model_bytes"], 24 * 1024**3)
+        self.assertIs(row["placement_observed"], True)
+        self.assertEqual(row["placement_source"], "runner_memory_effective")
+        self.assertEqual(row["size_bytes"], 33 * 1024**3)
+        self.assertEqual(row["vram_bytes"], 9 * 1024**3)
+        self.assertEqual(row["cpu_bytes"], 24 * 1024**3)
+        self.assertEqual(row["context_length"], 8192)
+        self.assertAlmostEqual(row["gpu_fraction"], 9 / 33)
+        self.assertAlmostEqual(row["cpu_offload_fraction"], 24 / 33)
+
+    def test_runner_effective_memory_keeps_invalid_and_missing_values_unknown(self):
+        from local_ai_hub.llama_cpp import _runner_memory_fields
+
+        missing = _runner_memory_fields({"status": {"value": "loaded"}})
+        loaded_unknown = _runner_memory_fields({"status": {"value": "loaded"},
+            "memory": {"status": "measured", "effective": None}})
+        unloaded = _runner_memory_fields({"status": {"value": "unloaded"},
+            "memory": {"status": "measured", "effective": None}})
+        loading = _runner_memory_fields({"status": {"value": "loading"},
+            "memory": {"status": "measured", "effective": {"n_ctx": 8192, "devices": [
+                {"kind": "device", "name": "CUDA0", "total": 1024,
+                 "free": 512, "model": 256, "context": 128, "compute": 64},
+            ]}}})
+        invalid = _runner_memory_fields({"status": {"value": "loaded"},
+            "memory": {"status": "measured", "effective": {
+            "n_ctx": True, "devices": [{"kind": "device", "name": "CUDA0", "total": 1,
+                "free": 0, "model": 0, "context": 0, "compute": 0}],
+        }}})
+        self.assertEqual(missing["runner_memory_status"], "unavailable")
+        self.assertEqual(missing["runner_memory_effective_state"], "unknown")
+        self.assertIsNone(missing["runner_memory_effective"])
+        self.assertEqual(loaded_unknown["runner_memory_effective_state"], "unknown")
+        self.assertIs(loaded_unknown["placement_observed"], False)
+        self.assertIsNone(loaded_unknown["size_bytes"])
+        self.assertIsNone(loaded_unknown["vram_bytes"])
+        self.assertIsNone(loaded_unknown["cpu_bytes"])
+        self.assertEqual(unloaded["runner_memory_effective_state"], "not_loaded")
+        self.assertEqual(loading["runner_memory_effective_state"], "not_loaded")
+        self.assertIs(loading["placement_observed"], False)
+        self.assertIsNone(loading["size_bytes"])
+        self.assertEqual(invalid["runner_memory_status"], "measured")
+        self.assertEqual(invalid["runner_memory_effective_state"], "invalid")
+        self.assertIsNone(invalid["runner_memory_effective"])
+        self.assertIs(invalid["placement_observed"], False)
+        self.assertIsNone(invalid["size_bytes"])
+
     def test_mixed_fallback_never_replays_partial_cuda_output(self):
         from local_ai_hub.ollama import OllamaRuntime
 
@@ -158,15 +255,16 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                                   "fallback_to_ollama": fallback, "models": {"candidate": {"url": f"http://127.0.0.1:{port}"}}},
                 })
                 runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: None)
+                runtime.model_digest = lambda _model, **_kwargs: "a" * 64
                 if fallback:
                     self._prepared_fallback(runtime)
-                with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072}]}),
+                with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
                       patch("local_ai_hub.ollama.socket.create_connection", side_effect=ConnectionRefusedError),
                       patch("local_ai_hub.ollama.urlopen", return_value=io.BytesIO(b'{"message":{"content":"ok"},"done":true}\n')) as opener):
                     result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
                 self.addCleanup(runtime._release_mixed_fallback_guard, "candidate")
                 if expected == "ollama":
-                    self.assertEqual(result["message"]["content"], "ok")
+                    self.assertEqual(result.get("message", {}).get("content"), "ok", result)
                     self.assertEqual(result["_lah_provider"], "ollama")
                     self.assertTrue(opener.called)
                 else:
@@ -227,6 +325,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                               "fallback_to_ollama": True, "models": {"candidate": {"url": f"http://127.0.0.1:{port}"}}},
             })
             runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: {"_lah_backend_unavailable": "offline"})
+            runtime.model_digest = lambda _model, **_kwargs: "a" * 64
             self._prepared_fallback(runtime)
             def ollama_response(*_args, **_kwargs):
                 other = socket.socket()
@@ -236,10 +335,10 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 finally:
                     other.close()
                 return io.BytesIO(b'{"message":{"content":"fallback"},"done":true}\n')
-            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072}]}),
+            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
                   patch("local_ai_hub.ollama.urlopen", side_effect=ollama_response)):
                 result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
-            self.assertEqual(result["message"]["content"], "fallback")
+            self.assertEqual(result.get("message", {}).get("content"), "fallback", result)
             after = socket.socket()
             try:
                 with self.assertRaises(OSError):
@@ -287,7 +386,7 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: None)
             self._prepared_fallback(runtime)
             self.addCleanup(runtime._release_mixed_fallback_guard, "candidate")
-            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072}]}),
+            with (patch.object(runtime, "loaded_model_inventory", return_value={"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}),
                   patch("local_ai_hub.ollama.urlopen", side_effect=TimeoutError("unknown outcome")) as request):
                 result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
             self.assertIn("error", result)
@@ -484,12 +583,13 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                               "fallback_to_ollama": True, "models": {"candidate": {"url": "http://127.0.0.1:12438"}}},
             })
             runtime.llama_cpp = SimpleNamespace(request_stream=lambda *args, **kwargs: {"done": True})
-            inventory = {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072}]}
+            runtime.model_digest = lambda _model, **_kwargs: "a" * 64
+            inventory = {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}
             self._prepared_fallback(runtime)
             with (patch.object(runtime, "loaded_model_inventory", return_value=inventory),
                   patch("local_ai_hub.ollama.urlopen", return_value=io.BytesIO(b'{"message":{"content":"fallback"},"done":true}\n'))):
                 result = runtime.request_stream("/api/chat", {"model": "candidate", "messages": []}, None, timeout=10)
-            self.assertEqual(result["message"]["content"], "fallback")
+            self.assertEqual(result.get("message", {}).get("content"), "fallback", result)
             runtime._release_mixed_fallback_guard("candidate")
 
     def test_mixed_inventory_unloads_ollama_row_on_ollama_backend(self):
@@ -685,7 +785,8 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             guard = SimpleNamespace(close=lambda: None)
             events = []
             other = {"name": "other", "backend": "ollama", "context_length": 4096}
-            snapshots = [{"complete": False}, {"complete": True, "models": [other]}, {"complete": True, "models": []}]
+            snapshots = [{"complete": False}, {"complete": True, "models": [other]}, {"complete": True, "models": []},
+                         {"complete": True, "models": [{"name": "candidate", "backend": "ollama", "context_length": 131072, "digest": "a" * 64}]}]
             with (patch.object(runtime.llama_cpp_managed, "ensure_running", return_value=True),
                   patch.object(runtime, "loaded_model_inventory", side_effect=snapshots),
                   patch.object(runtime, "_reserve_mixed_cuda_endpoint", return_value=guard),
@@ -784,6 +885,31 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             self.assertIsNone(runtime.cpu_route_device_for_model("unmapped"))
             runtime.llama_cpp_managed._intel_windows_gpu_available = lambda: True
             self.assertIsNone(runtime.cpu_route_device_for_model("cpu-model"))
+
+    def test_adaptive_moe_fit_forwarding_is_bound_to_exact_managed_model_route(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = OllamaRuntime({
+                "server": {"state_dir": temp, "ollama_url": "http://127.0.0.1:11434"},
+                "ollama": {"enabled": False},
+                "llama_cpp": {
+                    "mode": "on", "backend": "cuda",
+                    "models": {
+                        "smart-model": {
+                            "url": "http://127.0.0.1:12438", "moe_cache_fit": True,
+                        },
+                        "unmapped": {"url": "http://127.0.0.1:12438"},
+                        "fixed-moe": {
+                            "url": "http://127.0.0.1:12438", "moe_cache_fit": True,
+                            "n_cpu_moe": 11, "moe_cache_mib": 1024,
+                        },
+                    },
+                },
+            })
+
+            self.assertTrue(runtime.adaptive_moe_fit_for_model("smart-model"))
+            self.assertFalse(runtime.adaptive_moe_fit_for_model("unmapped"))
+            self.assertFalse(runtime.adaptive_moe_fit_for_model("fixed-moe"))
+            self.assertFalse(runtime.adaptive_moe_fit_for_model("external"))
 
     def test_cpu_route_is_rejected_if_actual_managed_process_device_differs(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -947,8 +1073,9 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         for invalid in (None, "", " candidate", "missing", [], "vision-vl"):
             with self.subTest(logical=invalid), self.assertRaises(ConfigError):
                 validate_config(canonical({"llama_cpp": {"managed_model_sha256": "a" * 64, "managed_model_logical": invalid, "models": route}}))
-        with self.assertRaises(ConfigError):
-            validate_config(canonical({"llama_cpp": {"managed_model_logical": "candidate", "models": route}}))
+        validate_config(canonical({"llama_cpp": {"managed_model_logical": "candidate", "models": route}}))
+        local_asset_route = {"candidate": {"url": "http://127.0.0.1:12438", "model_filename": "candidate.gguf"}}
+        validate_config(canonical({"llama_cpp": {"managed_model_logical": "candidate", "models": local_asset_route}}))
         valid_mixed = {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
                        "managed_model_sha256": "a" * 64, "managed_model_logical": "candidate", "models": route}
         validate_config(canonical({"ollama": {"enabled": True}, "llama_cpp": valid_mixed}))
@@ -960,6 +1087,66 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 validate_config(canonical({"ollama": {"enabled": True}, "llama_cpp": {**valid_mixed, key: value}}))
         with self.assertRaises(ConfigError):
             validate_config(canonical({"ollama": {"enabled": True}, "smart_ollama": {"enabled": True}, "llama_cpp": valid_mixed}))
+
+    def test_config_validation_bounds_per_model_moe_runner_options(self):
+        from local_ai_hub.config import ConfigError, validate_config
+
+        def canonical(config):
+            return {"local_ai_hub": {"config_schema_version": 1}, **config}
+
+        base = {"mode": "on", "backend": "cuda", "models": {"candidate": {"url": "http://127.0.0.1:12438"}}}
+        validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+            "url": "http://127.0.0.1:12438", "n_cpu_moe": 11, "moe_cache_mib": 1024,
+            "load_mode": "dio", "no_repack": True, "cache_type_k": "q4_0", "cache_type_v": "q4_0",
+            "batch_size": 128, "ubatch_size": 32, "lazy_mode": "auto",
+            "spec_type": "draft-mtp", "spec_draft_n_max": 4,
+            "moe_cache_fit": True, "moe_cache_cpu_share": 0.25, "moe_ram_cache_mib": 1024,
+        }}}}))
+        validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+            "url": "http://127.0.0.1:12438", "spec_type": "draft-eagle3",
+            "spec_draft_model_filename": "draft.gguf",
+        }}}}))
+        validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+            "url": "http://127.0.0.1:12438", "moe_ram_cache_mib": 0,
+        }}}}))
+        for key, invalid in (("n_cpu_moe", True), ("n_cpu_moe", -1), ("n_cpu_moe", 1000),
+                             ("moe_cache_mib", False), ("moe_cache_mib", -1), ("moe_cache_mib", 262145),
+                             ("moe_cache_mib", "512"), ("load_mode", "direct-io"), ("load_mode", []),
+                             ("no_repack", 1), ("cache_type_k", "f16"), ("batch_size", 0),
+                             ("ubatch_size", 131073), ("lazy_mode", "sometimes"),
+                              ("spec_type", "draft-unknown"), ("spec_draft_n_max", 257),
+                              ("moe_cache_fit", 1), ("moe_cache_cpu_share", -0.01),
+                              ("moe_cache_cpu_share", 1.01), ("moe_cache_cpu_share", True),
+                              ("moe_ram_cache_mib", -1), ("moe_ram_cache_mib", 262145),
+                              ("moe_ram_cache_mib", True), ("moe_ram_cache_mib", "1024")):
+            with self.subTest(key=key, value=invalid), self.assertRaises(ConfigError):
+                validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                    "url": "http://127.0.0.1:12438", key: invalid,
+                }}}}))
+        with self.assertRaisesRegex(ConfigError, "must not exceed"):
+            validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                "url": "http://127.0.0.1:12438", "batch_size": 32, "ubatch_size": 128,
+            }}}}))
+        with self.assertRaises(ConfigError):
+            validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                "url": "http://127.0.0.1:12438", "spec_draft_n_max": 4,
+            }}}}))
+        with self.assertRaises(ConfigError):
+            validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                "url": "http://127.0.0.1:12438", "spec_type": "draft-dflash",
+            }}}}))
+        with self.assertRaisesRegex(ConfigError, "managed CUDA b13584 runner"):
+            validate_config(canonical({"llama_cpp": {"mode": "on", "models": {"candidate": {
+                "url": "http://127.0.0.1:12438", "moe_cache_mib": 512,
+            }}}}))
+        with self.assertRaisesRegex(ConfigError, "requires MoE CPU experts"):
+            validate_config(canonical({"llama_cpp": {**base, "models": {"candidate": {
+                "url": "http://127.0.0.1:12438", "moe_ram_cache_mib": 1024,
+            }}}}))
+        with self.assertRaisesRegex(ConfigError, "llama_cpp.backend must be auto or cuda"):
+            validate_config(canonical({"llama_cpp": {"mode": "on", "backend": "cpu", "models": {"candidate": {
+                "url": "http://127.0.0.1:12438", "n_cpu_moe": 11, "moe_ram_cache_mib": 1024,
+            }}}}))
 
     def test_custom_managed_model_requires_matching_existing_file_without_downloading_default(self):
         with (
@@ -987,6 +1174,54 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                     runtime.provision()
                 runtime.model_path.write_bytes(model_bytes)
                 self.assertEqual(runtime.provision(), binary)
+            download.assert_not_called()
+
+    def test_explicit_local_model_asset_needs_no_manual_digest_or_default_download(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(LlamaCppManagedRuntime, "_host_platform", return_value=("linux", "x86_64")),
+            patch("local_ai_hub.llama_cpp_runtime.platform.freedesktop_os_release", return_value={"ID": "ubuntu"}),
+        ):
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {
+                    "managed_model_logical": "candidate",
+                    "models": {"candidate": {
+                        "url": "http://127.0.0.1:12438", "model_filename": "candidate.gguf",
+                    }},
+                },
+            })
+            runtime.runtime_dir.mkdir(parents=True)
+            runtime.model_dir.mkdir(parents=True)
+            (runtime.model_dir / "candidate.gguf").write_bytes(b"operator supplied local model")
+            binary = runtime.runtime_dir / "llama-server"
+            binary.write_bytes(b"server")
+            _, asset_digest, _ = runtime.runtime_asset()
+            (runtime.runtime_dir / ".runtime-sha256").write_text(asset_digest, encoding="utf-8")
+            self.assertEqual(runtime._configured_routes()[1], [("candidate", "candidate")])
+            with patch.object(runtime, "_download") as download:
+                self.assertEqual(runtime.provision(), binary)
+            download.assert_not_called()
+
+    def test_custom_model_filename_without_digest_uses_only_existing_local_file(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.object(LlamaCppManagedRuntime, "_host_platform", return_value=("linux", "x86_64")),
+            patch("local_ai_hub.llama_cpp_runtime.platform.freedesktop_os_release", return_value={"ID": "ubuntu"}),
+        ):
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"managed_model_filename": "candidate.gguf"},
+            })
+            runtime.runtime_dir.mkdir(parents=True)
+            (runtime.runtime_dir / "llama-server").write_bytes(b"server")
+            (runtime.runtime_dir / ".runtime-sha256").write_text(runtime.runtime_asset()[1], encoding="utf-8")
+            runtime.model_dir.mkdir(parents=True)
+            with patch.object(runtime, "_download") as download:
+                with self.assertRaisesRegex(RuntimeError, "configured local managed model is missing"):
+                    runtime.provision()
+                runtime.model_path.write_bytes(b"local model")
+                self.assertTrue(runtime.provision().is_file())
             download.assert_not_called()
 
     def test_custom_model_refuses_symlink(self):
@@ -1190,11 +1425,120 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
             self.assertIn("device = none", preset)
 
+    def test_preset_emits_per_model_moe_runner_options(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"backend": "cuda", "models": {"gemma26": {
+                    "url": "http://127.0.0.1:12438", "served_model": "gemma26",
+                    "context_length": 8192, "n_cpu_moe": 11, "moe_cache_mib": 1024,
+                    "load_mode": "dio", "no_repack": True,
+                    "cache_type_k": "q4_0", "cache_type_v": "q4_0",
+                    "batch_size": 128, "ubatch_size": 32, "lazy_mode": "on",
+                    "spec_type": "draft-eagle3", "spec_draft_n_max": 4,
+                    "moe_cache_fit": True, "moe_cache_cpu_share": 0.25,
+                    "spec_draft_model_filename": "draft.gguf",
+                }}},
+            })
+            runtime.model_dir.mkdir(parents=True, exist_ok=True)
+            (runtime.model_dir / "draft.gguf").write_bytes(b"synthetic draft fixture")
+            runtime._write_preset(device="none")
+            preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+            self.assertIn("[gemma26]", preset)
+            self.assertIn("n-cpu-moe = 11", preset)
+            self.assertIn("moe-cache-mib = 1024", preset)
+            self.assertNotIn("moe-cache-fit", preset)
+            self.assertNotIn("moe-cache-cpu-share", preset)
+            runtime._write_preset(
+                device="CUDA0", supported_options=frozenset({
+                    "--n-cpu-moe", "--moe-cache-mib", "--load-mode", "--no-repack",
+                    "--cache-type-k", "--cache-type-v", "--batch-size", "--ubatch-size",
+                    "--lazy-mode", "--spec-type", "--spec-draft-n-max",
+                    "--model-draft", "--moe-cache-fit", "--moe-cache-cpu-share",
+                }), require_capabilities=True,
+            )
+            preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+            self.assertIn("moe-cache-fit = true", preset)
+            self.assertIn("moe-cache-cpu-share = 0.25", preset)
+            self.assertIn("model-draft = ", preset)
+            for expected in ("load-mode = dio", "no-repack = true", "cache-type-k = q4_0",
+                             "cache-type-v = q4_0", "batch-size = 128", "ubatch-size = 32",
+                              "lazy-mode = on", "spec-type = draft-eagle3", "spec-draft-n-max = 4"):
+                self.assertIn(expected, preset)
+            with self.assertRaisesRegex(ValueError, "does not advertise --no-repack"):
+                runtime._write_preset(
+                    device="CUDA0", supported_options=frozenset({
+                        "--n-cpu-moe", "--moe-cache-mib", "--load-mode",
+                        "--cache-type-k", "--cache-type-v", "--batch-size", "--ubatch-size",
+                        "--lazy-mode", "--spec-type", "--spec-draft-n-max", "--model-draft",
+                        "--moe-cache-fit", "--moe-cache-cpu-share",
+                    }), require_capabilities=True,
+                )
+
+    def test_dspark_requires_advertised_value_and_draft_asset(self):
+        from local_ai_hub.config import ConfigError, validate_config
+        model = {"url": "http://127.0.0.1:12438", "served_model": "vision",
+                 "spec_type": "draft-dspark", "spec_draft_n_max": 4,
+                 "spec_draft_model_filename": "draft.gguf"}
+        config = {"local_ai_hub": {"config_schema_version": 1},
+                  "llama_cpp": {"mode": "on", "backend": "cuda", "models": {"vision": model}}}
+        validate_config(config)
+        with self.assertRaises(ConfigError):
+            validate_config({**config, "llama_cpp": {**config["llama_cpp"], "models": {"vision": {
+                key: value for key, value in model.items() if key != "spec_draft_model_filename"
+            }}}})
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({**config, "server": {"state_dir": temp}})
+            runtime.model_dir.mkdir(parents=True, exist_ok=True)
+            (runtime.model_dir / "draft.gguf").write_bytes(b"synthetic draft fixture")
+            options = frozenset({"--spec-type", "--model-draft", "--spec-draft-n-max"})
+            with self.assertRaisesRegex(ValueError, "does not advertise spec-type:draft-dspark"):
+                runtime._write_preset(device="CUDA0", supported_options=options, require_capabilities=True)
+            runtime._write_preset(device="CUDA0", supported_options=options | {"spec-type:draft-dspark"}, require_capabilities=True)
+            preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+            self.assertIn("spec-type = draft-dspark", preset)
+            self.assertIn("spec-draft-n-max = 4", preset)
+            self.assertIn("model-draft = ", preset)
+
+    def test_runner_options_are_detected_from_exact_binary_help_and_cached(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({"server": {"state_dir": temp}, "llama_cpp": {"backend": "cuda"}})
+            binary = runtime.runtime_dir / "llama-server"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"fixture runner")
+            help_result = SimpleNamespace(
+                returncode=0,
+                stdout="--models-memory-margin N --lazy-mode MODE --moe-cache-fit --moe-cache-cpu-share F --spec-type none,draft-dspark\n(env: LLAMA_MOE_RAM_CACHE_MIB)",
+                stderr="",
+            )
+            with patch("local_ai_hub.llama_cpp_runtime.subprocess.run", return_value=help_result) as run:
+                options = runtime._runner_options(binary)
+                self.assertIn("--models-memory-margin", options)
+                self.assertIn("spec-type:draft-dspark", options)
+                self.assertIn("--moe-cache-fit", options)
+                self.assertIn("--moe-cache-cpu-share", options)
+                self.assertIn("env:LLAMA_MOE_RAM_CACHE_MIB", options)
+                self.assertNotIn("--moe-cache-mib", options)
+                self.assertIs(runtime._runner_options(binary), options)
+                run.assert_called_once()
+
+    def test_cpu_pinned_runner_rejects_unsupported_moe_cache_flag(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"models": {"gemma26": {
+                    "url": "http://127.0.0.1:12438", "served_model": "gemma26",
+                    "n_cpu_moe": 11, "moe_cache_mib": 512,
+                }}},
+            })
+            with self.assertRaisesRegex(ValueError, "b10964 runner does not support moe-cache-mib"):
+                runtime._write_preset(device="none")
+
     def test_vision_route_requires_explicit_feature_and_model_selection(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({
                 "server": {"state_dir": temp},
-                "features": {"local_vision": True},
+                "features": {"vision": True},
                 "models": {"vision": "qwen3-vl:4b"},
                 "llama_cpp": {"models": {
                     "qwen2.5-coder:1.5b": {"served_model": "hub-qwen-15"},
@@ -1206,6 +1550,19 @@ class LlamaCppRuntimeTests(unittest.TestCase):
 
             self.assertIn(("hub-qwen-vl", "qwen3-vl:4b"), routes)
             self.assertIn(("hub-qwen-15", "qwen2.5-coder:1.5b"), routes)
+
+    def test_disabled_vision_feature_omits_vision_projector_route(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "features": {"vision": False},
+                "models": {"vision": "qwen3-vl:4b"},
+                "llama_cpp": {"models": {"qwen3-vl:4b": {"served_model": "hub-qwen-vl"}}},
+            })
+
+            _port, routes = runtime._configured_routes()
+
+            assert ("hub-qwen-vl", "qwen3-vl:4b") not in routes
 
     def test_intel_start_retries_on_cpu_after_sycl_failure(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1254,7 +1611,8 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             self.assertEqual(popen.call_args_list[0].kwargs["env"]["GGML_SYCL_ENABLE_VMM"], "0")
             self.assertEqual(popen.call_args_list[1].args[0][-1], "none")
             self.assertNotIn("env", popen.call_args_list[1].kwargs)
-            self.assertEqual(write_preset.call_args_list, [call(device="SYCL0"), call(device="none")])
+            self.assertEqual([item.kwargs["device"] for item in write_preset.call_args_list], ["SYCL0", "none"])
+            self.assertTrue(all(item.kwargs["require_capabilities"] for item in write_preset.call_args_list))
             self.assertEqual(processes[0].wait_calls, 1)
             self.assertEqual(runtime.mode_path.read_text(encoding="utf-8"), "none")
 
@@ -1288,6 +1646,213 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 intel_gpu = runtime._intel_windows_gpu_available()
             self.assertTrue(intel_gpu)
             self.assertEqual(runtime._device_attempts(intel_gpu), [("SYCL0", 180.0), ("none", 240.0)])
+
+    def test_adaptive_cuda_auto_child_ignores_inherited_direct_io_disable(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen3-next:80b": {"moe_cache_fit": True},
+                }},
+            })
+            with patch.dict("os.environ", {"LLAMA_MOE_CACHE_DIRECT_IO": "0"}):
+                child_env = runtime._child_environment("CUDA0")
+                self.assertIsNotNone(child_env)
+                self.assertNotIn("LLAMA_MOE_CACHE_DIRECT_IO", child_env)
+                self.assertEqual(os.environ["LLAMA_MOE_CACHE_DIRECT_IO"], "0")
+                self.assertIsNone(runtime._child_environment("none"))
+
+    def test_memory_budget_requires_direct_io_by_exact_model_bytes(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        reserve = 4 * 1024**3
+        self.assertTrue(LlamaCppManagedRuntime._memory_budget_requires_direct_io(7, reserve + 6))
+        self.assertFalse(LlamaCppManagedRuntime._memory_budget_requires_direct_io(7, reserve + 7))
+        self.assertFalse(LlamaCppManagedRuntime._memory_budget_requires_direct_io(True, reserve))
+        self.assertFalse(LlamaCppManagedRuntime._memory_budget_requires_direct_io(7, None))
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows commit telemetry")
+    def test_adaptive_moe_selects_direct_io_when_windows_commit_cannot_hold_model(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen": {"model_filename": "qwen.gguf", "moe_cache_fit": True},
+                }},
+            })
+            runtime.model_dir.mkdir(parents=True, exist_ok=True)
+            (runtime.model_dir / "qwen.gguf").write_bytes(b"g")
+            capabilities = frozenset({"--moe-cache-fit", "--load-mode"})
+            commit_threshold = 4 * 1024**3 + 1
+            with (patch.dict("os.environ", {"LLAMA_MOE_CACHE_DIRECT_IO": "0"}),
+                  patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=commit_threshold - 1)):
+                child_env = runtime._child_environment("CUDA0", capabilities)
+                self.assertIsNotNone(child_env)
+                self.assertEqual(child_env["LLAMA_MOE_CACHE_DIRECT_IO"], "1")
+                self.assertEqual(os.environ["LLAMA_MOE_CACHE_DIRECT_IO"], "0")
+
+            with (patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=commit_threshold),
+                  patch("local_ai_hub.hardware.available_memory_mb", return_value=8192)):
+                self.assertFalse(runtime._adaptive_moe_prefers_direct_io())
+
+            with (patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=None),
+                  patch("local_ai_hub.hardware.available_memory_mb", return_value=None)):
+                self.assertFalse(runtime._adaptive_moe_prefers_direct_io())
+
+            # A large Windows page file is not free physical memory. Choose DIO,
+            # rather than reject the request, while the user is using RAM.
+            with (patch("local_ai_hub.hardware._windows_commit_available_bytes", return_value=commit_threshold * 8),
+                  patch("local_ai_hub.hardware.available_memory_mb", return_value=3072)):
+                self.assertTrue(runtime._adaptive_moe_prefers_direct_io())
+                child_env = runtime._child_environment("CUDA0", capabilities)
+                self.assertEqual(child_env["LLAMA_MOE_CACHE_DIRECT_IO"], "1")
+
+    def test_explicit_moe_ram_cache_is_scoped_to_selected_capable_cuda_child(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen": {"n_cpu_moe": 11, "moe_ram_cache_mib": 1024},
+                }},
+            })
+            capability = frozenset({"env:LLAMA_MOE_RAM_CACHE_MIB"})
+            with patch.dict("os.environ", {"LLAMA_MOE_RAM_CACHE_MIB": "7"}):
+                child_env = runtime._child_environment("CUDA0", capability)
+                self.assertIsNotNone(child_env)
+                self.assertEqual(child_env["LLAMA_MOE_RAM_CACHE_MIB"], "1024")
+                self.assertEqual(os.environ["LLAMA_MOE_RAM_CACHE_MIB"], "7")
+                self.assertIsNone(runtime._child_environment("CUDA0", frozenset()))
+                self.assertIsNone(runtime._child_environment("none", capability))
+
+    def test_moe_ram_cache_rejects_mixed_multi_route_values(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "first": {"n_cpu_moe": 2, "moe_ram_cache_mib": 512},
+                    "second": {"n_cpu_moe": 3},
+                }},
+            })
+            with self.assertRaisesRegex(ValueError, "same explicit value for every managed model route"):
+                runtime._configured_moe_ram_cache_mib()
+
+    def test_moe_ram_cache_accepts_same_explicit_value_for_every_route(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "first": {"n_cpu_moe": 2, "moe_ram_cache_mib": 512},
+                    "second": {"n_cpu_moe": 3, "moe_ram_cache_mib": 512},
+                }},
+            })
+            self.assertEqual(runtime._configured_moe_ram_cache_mib(), 512)
+
+    def test_explicit_zero_disables_inherited_moe_ram_cache_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen": {"moe_ram_cache_mib": 0},
+                }},
+            })
+            with patch.dict("os.environ", {"LLAMA_MOE_RAM_CACHE_MIB": "1024"}):
+                child_env = runtime._child_environment(
+                    "CUDA0", frozenset(),
+                )
+                self.assertIsNotNone(child_env)
+                self.assertEqual(child_env["LLAMA_MOE_RAM_CACHE_MIB"], "0")
+                self.assertEqual(os.environ["LLAMA_MOE_RAM_CACHE_MIB"], "1024")
+
+    def test_explicit_moe_ram_cache_refuses_runner_without_exact_help_capability(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen": {"n_cpu_moe": 11, "moe_ram_cache_mib": 1024},
+                }},
+            })
+            runtime.is_online = lambda: False
+            runtime.provision = lambda: None
+            runtime._find_server = lambda _directory: Path("llama-server.exe")
+            runtime.device_attempts = lambda: [("CUDA0", 1.0)]
+            runtime._runner_options = lambda _binary: frozenset()
+            with patch("local_ai_hub.llama_cpp_runtime.popen_managed") as popen:
+                self.assertFalse(runtime.ensure_running())
+            self.assertIn("advertises LLAMA_MOE_RAM_CACHE_MIB", runtime._last_error)
+            popen.assert_not_called()
+
+    def test_adaptive_cuda_auto_router_enables_runner_memory_reporting_when_supported(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen3-next:80b": {"moe_cache_fit": True},
+                }},
+            })
+            args = runtime._router_start_args(
+                Path("llama-server.exe"), 12438, "CUDA0",
+                frozenset({"--models-memory-margin"}),
+            )
+            self.assertEqual(args[-2:], ["--models-memory-margin", "1"])
+
+            unsupported = runtime._router_start_args(Path("llama-server.exe"), 12438, "CUDA0", frozenset())
+            self.assertNotIn("--models-memory-margin", unsupported)
+            self.assertNotIn("--models-memory-margin", runtime._router_start_args(
+                Path("llama-server.exe"), 12438, "none", frozenset({"--models-memory-margin"}),
+            ))
+
+    def test_fixed_moe_profile_enables_runner_memory_reporting_when_supported(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "gemma": {
+                        "n_cpu_moe": 11, "moe_cache_mib": 1024, "load_mode": "dio",
+                    },
+                }},
+            })
+            args = runtime._router_start_args(
+                Path("llama-server.exe"), 12438, "CUDA0",
+                frozenset({"--models-memory-margin"}),
+            )
+            self.assertEqual(args[-2:], ["--models-memory-margin", "1"])
+
+            cpu_args = runtime._router_start_args(
+                Path("llama-server.exe"), 12438, "none",
+                frozenset({"--models-memory-margin"}),
+            )
+            self.assertNotIn("--models-memory-margin", cpu_args)
+
+    def test_direct_io_override_is_preserved_for_fixed_or_ambiguous_routes(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            fixed = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen3-next:80b": {"moe_cache_fit": True, "load_mode": "dio"},
+                }},
+            })
+            with patch.dict("os.environ", {"LLAMA_MOE_CACHE_DIRECT_IO": "0"}):
+                self.assertIsNone(fixed._child_environment("CUDA0"))
+
+            ambiguous = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                    "qwen3-next:80b": {"moe_cache_fit": True},
+                    "other": {"moe_cache_fit": True},
+                }},
+            })
+            with patch.dict("os.environ", {"LLAMA_MOE_CACHE_DIRECT_IO": "0"}):
+                self.assertIsNone(ambiguous._child_environment("CUDA0"))
 
     def test_install_and_update_guidance_share_provider_selection_policy(self):
         for relative in ("docs/INSTALLATION.md", "docs/OPERATIONS.md", "docs/INSTALL_PROMPT.md", "docs/UPDATE_PROMPT.md", "docs/LLAMA_CPP_SYCL.md"):
@@ -1353,6 +1918,53 @@ class LlamaCppRuntimeTests(unittest.TestCase):
         unload.assert_not_called()
         self.assertIs(router._active_recoveries["candidate"], recovery)
         self.assertIs(router._models["__loaded_details__"], details)
+
+    def test_managed_cuda_unload_waits_for_child_exit(self):
+        router = LlamaCppRouter({"llama_cpp": {
+            "mode": "on",
+            "models": {"candidate": {"url": "http://127.0.0.1:12438", "served_model": "fp4"}},
+        }}, managed_runtime=SimpleNamespace(cuda_selected=True))
+        requested_urls = []
+
+        def capture_request(_runtime, request, *_args):
+            requested_urls.append(request.full_url)
+            return io.BytesIO(b'{"success": true}')
+
+        with patch("local_ai_hub.llama_cpp._open_managed_route_response", side_effect=capture_request):
+            self.assertTrue(router._unload_model_once("candidate", deadline=time.monotonic() + 2.0))
+
+        self.assertEqual(requested_urls, ["http://127.0.0.1:12438/models/unload?wait=1"])
+
+    def test_managed_stop_never_terminates_pid_file_process_without_owned_handle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {}},
+            })
+            runtime.pid_path.parent.mkdir(parents=True, exist_ok=True)
+            runtime.pid_path.write_text("8123", encoding="utf-8")
+            with patch("local_ai_hub.llama_cpp_runtime.pid_alive", return_value=True), patch(
+                "local_ai_hub.llama_cpp_runtime.terminate_tree",
+                side_effect=AssertionError("unowned PID must not be terminated"),
+            ):
+                self.assertFalse(runtime.stop())
+            self.assertTrue(runtime.pid_path.exists())
+
+    def test_managed_stop_refuses_pid_file_mismatch_with_owned_handle(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "models": {}},
+            })
+            runtime.pid_path.parent.mkdir(parents=True, exist_ok=True)
+            runtime.pid_path.write_text("8124", encoding="utf-8")
+            runtime._managed_process = SimpleNamespace(pid=8123)
+            with patch.object(
+                runtime, "_terminate_owned_process",
+                side_effect=AssertionError("mismatched PID must not be terminated"),
+            ):
+                self.assertFalse(runtime.stop())
+            self.assertTrue(runtime.pid_path.exists())
 
     def test_cpu_route_rejects_earlier_model_entry_on_different_port(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -10,6 +10,55 @@ from local_ai_hub import native_kernels
 from local_ai_hub import rag
 
 
+def test_optional_simhash_loaders_preserve_order_and_stop_on_runtime_error(monkeypatch):
+    calls = []
+
+    def missing_cython():
+        calls.append("cython")
+        raise ImportError("cython not installed")
+
+    def missing_package():
+        calls.append("package")
+        raise ImportError("package module not installed")
+
+    def missing_standalone():
+        calls.append("standalone")
+        raise ImportError("standalone module not installed")
+
+    def available():
+        calls.append("package")
+        return "native"
+
+    def available_standalone():
+        calls.append("standalone")
+        return "native"
+
+    def broken():
+        calls.append("cython")
+        raise RuntimeError("initialization failed")
+
+    monkeypatch.setattr(native_kernels, "_load_cython_simhash", missing_cython)
+    monkeypatch.setattr(native_kernels, "_load_package_simhash", available)
+    monkeypatch.setattr(native_kernels, "_load_standalone_simhash", broken)
+    assert native_kernels._load_optional_simhash() == ("native", None)
+    assert calls == ["cython", "package"]
+    calls.clear()
+    monkeypatch.setattr(native_kernels, "_load_cython_simhash", broken)
+    assert native_kernels._load_optional_simhash() == (None, "initialization failed")
+    assert calls == ["cython"]
+    monkeypatch.setattr(native_kernels, "_load_cython_simhash", missing_cython)
+    monkeypatch.setattr(native_kernels, "_load_package_simhash", missing_package)
+    monkeypatch.setattr(native_kernels, "_load_standalone_simhash", available_standalone)
+    calls.clear()
+    assert native_kernels._load_optional_simhash() == ("native", None)
+    assert calls == ["cython", "package", "standalone"]
+
+    monkeypatch.setattr(native_kernels, "_load_standalone_simhash", missing_standalone)
+    calls.clear()
+    assert native_kernels._load_optional_simhash() == (None, "standalone module not installed")
+    assert calls == ["cython", "package", "standalone"]
+
+
 def test_validate_uint64_buffer_valid():
     buf = array.array("Q", [1, 2, 3, 2**64 - 1])
     validated = native_kernels._validate_uint64_buffer(buf)

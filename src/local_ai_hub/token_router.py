@@ -8,7 +8,7 @@ from typing import Any
 
 from . import __version__
 from .budget import estimate_tokens
-from .cache import SQLiteCache, TieredCache, stable_hash
+from .cache import SQLiteCache, TieredCache, _completed_cache_result, stable_hash
 from .normalizer import tokenize_query_terms
 
 
@@ -309,10 +309,17 @@ class LosslessTokenRouter:
             "text": stable_hash(text), "query": query, "path": path,
             "cache_namespace": cache_namespace,
             "mode": mode, "model": fast_model, "force_local": force_local,
+            "selector_contract": 2,
             "selector_profile": {
                 "max_ranges": self.max_ranges,
                 "context_lines": self.context_lines,
                 "max_output_tokens": self.max_output_tokens,
+                "max_output_lines": self.max_output_lines,
+                "max_scan_lines": self.max_scan_lines,
+                "max_selector_chars": self.max_selector_chars,
+                "threshold": self.local_threshold_tokens,
+                "skip_score": self.deterministic_skip_score,
+                "skip_min_terms": self.deterministic_skip_min_terms,
             },
             "app_version": __version__,
         })
@@ -326,6 +333,7 @@ class LosslessTokenRouter:
         baseline = self._deterministic_ranges(lines, query, mode)
         ranges = baseline
         local_used = False
+        selector_attempted = False
         terms = self._terms(query)
         top_score = max((float(x[2]) for x in baseline), default=0.0)
         deterministic_sufficient = len(terms) >= self.deterministic_skip_min_terms and top_score >= self.deterministic_skip_score
@@ -347,6 +355,7 @@ class LosslessTokenRouter:
                 f"Return JSON only: {{\"ranges\":[{{\"start\":N,\"end\":N,\"score\":0-1}}]}}; max {self.max_ranges} ranges.\n\n"
                 f"TASK:\n{query}\n\nNUMBERED INPUT:\n{numbered}"
             )
+            selector_attempted = True
             local = self.services._generate(
                 fast_model, selector_prompt,
                 "You are a lossless context router. Your sole job is selecting relevant original line coordinates. JSON only.",
@@ -357,7 +366,7 @@ class LosslessTokenRouter:
             cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
             if local.get("cancelled") is True or (cancel_event is not None and cancel_event.is_set()):
                 return {"success": False, "cancelled": True, "reason": "cancelled"}
-            if local.get("success"):
+            if isinstance(local, dict) and _completed_cache_result(local):
                 parsed = self._parse_ranges(str(local.get("text", "")), len(lines), self.max_ranges, self.context_lines)
                 if parsed:
                     ranges = self._normalize_ranges(parsed, self.max_output_lines, len(lines))
@@ -374,12 +383,14 @@ class LosslessTokenRouter:
             "local_selector_used": local_used, "deterministic_selector_sufficient": deterministic_sufficient, "input_tokens_est": estimate_tokens(text),
             "estimated_tokens": estimate_tokens(context), "reduction_ratio": round(1.0 - min(1.0, len(context) / max(1, len(text))), 5),
             "cache_hit": False,
+            **({"degraded": True, "selector_fallback": True} if selector_attempted and not local_used else {}),
         }
         from .client import CURRENT_REQUEST_CANCEL_EVENT
         cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
-        self.cache.set(scope, result)
+        if not selector_attempted or local_used:
+            self.cache.set(scope, result)
         return result
 
     def route_file(

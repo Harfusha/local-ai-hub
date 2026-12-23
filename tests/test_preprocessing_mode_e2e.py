@@ -101,13 +101,16 @@ enabled=false
         # The mode gate rejects the POST before accepting a request body.
         status, blocked = _request(base, "/api/search", method="POST")
         assert status == 423 and blocked.get("operational_mode") == "preprocessing", blocked
-        # One bounded observation window; this is a real isolated server, with
-        # model inference disabled, not evidence of model quality or throughput.
-        time.sleep(3)
+        # Wait for the isolated workers to publish their first inventory.
+        deadline = time.monotonic() + 30
         for project in projects:
-            status, prep = _request(base, "/api/preprocess/status?" + urllib.parse.urlencode({"root": str(project)}))
-            assert status == 200 and len(prep.get("projects", [])) == 1, prep
-            assert prep["projects"][0].get("files", 0) >= 1, prep
+            while True:
+                status, prep = _request(base, "/api/preprocess/status?" + urllib.parse.urlencode({"root": str(project)}))
+                assert status == 200 and len(prep.get("projects", [])) == 1, prep
+                if prep["projects"][0].get("files", 0) >= 1:
+                    break
+                assert time.monotonic() < deadline and proc.poll() is None, prep
+                time.sleep(0.2)
         status, mode = _request(base, "/api/admin/mode", {"mode": "active"})
         assert status == 200 and mode.get("mode") == "active", mode
     finally:
@@ -182,6 +185,9 @@ enabled=false
         project = tmp_path / f"project-{index}"
         project.mkdir()
         (project / "inventory.md").write_text(f"Inventory {index} tracks products and quantities.\n", encoding="utf-8")
+        # This test exercises file-card fallback with an unavailable model.
+        # Keep unrelated embedding downloads and inference out of the fixture.
+        (project / ".local-ai.toml").write_text('skip_phases = ["rag"]\n', encoding="utf-8")
         projects.append(project)
     env = os.environ.copy()
     env["PYTHONPATH"] = str(root / "src")

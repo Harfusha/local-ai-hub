@@ -58,13 +58,13 @@ def test_command_diagnostic_accepts_explicit_successful_text():
 
 
 @pytest.mark.parametrize("quality", [{"usable": False}, {"usable": "true"}, {}, None])
-def test_command_diagnostic_rejects_unusable_or_ambiguous_quality(quality):
+def test_command_diagnostic_keeps_valid_text_without_semantic_quality_gate(quality):
     services = object.__new__(LocalAIServices)
     services.reason = lambda _args: {"success": True, "text": "unsupported conclusion", "semantic_quality": quality}
-    assert services.distill_command_error({"summary": "command failed"}) == ""
+    assert services.distill_command_error({"summary": "command failed"}) == "unsupported conclusion"
 
 
-def test_command_diagnostic_accepts_usable_quality():
+def test_command_diagnostic_accepts_valid_text_with_usable_quality():
     services = object.__new__(LocalAIServices)
     services.reason = lambda _args: {"success": True, "text": "Check failure.", "semantic_quality": {"usable": True}}
     assert services.distill_command_error({"summary": "command failed"}) == "Check failure."

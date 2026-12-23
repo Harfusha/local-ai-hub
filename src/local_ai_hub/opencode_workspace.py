@@ -12,9 +12,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Mapping
 
+from .process_utils import run_hidden
+
 
 _DEFAULT_MAX_FILES = 100_000
 _DEFAULT_MAX_BYTES = 4 * 1024 * 1024 * 1024
+_DEFAULT_GIT_OUTPUT_BYTES = 64_000_000
 
 
 class WorkspaceSnapshotError(RuntimeError):
@@ -47,7 +50,13 @@ def _git(root: Path | None, *args: str, env: Mapping[str, str]) -> bytes:
     if root is not None:
         command.extend(("-C", str(root)))
     command.extend(args)
-    result = subprocess.run(command, capture_output=True, check=False, env=dict(env), timeout=300)
+    result = run_hidden(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+        env=dict(env), timeout=300, max_output_bytes=_DEFAULT_GIT_OUTPUT_BYTES,
+    )
+    if (getattr(result, "stdout_truncated", False)
+            or getattr(result, "stderr_truncated", False)):
+        raise WorkspaceSnapshotError("Git output exceeds the configured capture limit")
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").strip()
         raise WorkspaceSnapshotError(f"git {' '.join(args[:3])} failed: {detail}")

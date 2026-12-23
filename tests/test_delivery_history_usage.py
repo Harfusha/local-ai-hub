@@ -35,12 +35,28 @@ def test_delivery_without_automatic_latency_budget_does_not_read_history(monkeyp
 def test_latency_history_is_read_only_and_never_drains_writer(tmp_path, monkeypatch):
     store = TelemetryStore(tmp_path / "telemetry")
     try:
-        store.record_http(action="/api/reason", duration_ms=25)
-        store.flush(1)
+        store.record_http(action="/api/reason", duration_ms=25, stage="sync_completed",
+                          success=True, status_code=200)
+        assert store.flush(1)
         monkeypatch.setattr(store, "flush", lambda *_args: pytest.fail("history must not drain writer"))
         assert store.http_latency_estimate("/api/reason")["samples"] == 1
         empty = store.http_latency_estimate("/api/other")
         assert empty["state"] == "empty" and empty["p95_duration_ms"] is None
+    finally:
+        store.close()
+
+
+def test_latency_estimate_keeps_unmeasured_success_unknown(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        store.record_http(
+            action="/api/reason", duration_ms=25, stage="sync_completed",
+            success=None, status_code=200,
+        )
+        assert store.flush(1)
+        assert store.http_latency_estimate("/api/reason") == {
+            "samples": 0, "p95_duration_ms": None, "p99_duration_ms": None, "state": "unknown",
+        }
     finally:
         store.close()
 

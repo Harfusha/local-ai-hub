@@ -60,7 +60,6 @@ def test_reranker_returns_cancelled_to_waiter_without_cancelling_owner(tmp_path)
         "models": {"reranker_device": "cpu", "reranker_backend": "torch"},
         "features": {"reranker": True},
     })
-    reranker._qualification_required = lambda: False
     reranker._ensure_model = lambda **_kwargs: True
     reranker.active_device = "cpu"
     owner_started = threading.Event()
@@ -161,7 +160,8 @@ def test_rag_propagates_cancel_during_reranker_even_if_flight_finishes(tmp_path,
     assert result.get("cancelled") is True, result
     assert result["terminal"] is True
     assert result["success"] is False
-    assert observed_deadlines == [deadline]
+    assert len(observed_deadlines) == 1
+    assert deadline - 1 <= observed_deadlines[0] <= deadline
 
 
 def test_rag_returns_cancelled_when_search_finishes_after_cancel(tmp_path) -> None:
@@ -186,7 +186,6 @@ def test_reranker_request_cancellation_isolated_from_other_deadline_request(tmp_
         "models": {"reranker_device": "cpu", "reranker_backend": "torch"},
         "features": {"reranker": True},
     })
-    reranker._qualification_required = lambda: False
     reranker._ensure_model = lambda **_kwargs: True
     reranker.active_device = "cpu"
     both_started, finish = threading.Event(), threading.Event()

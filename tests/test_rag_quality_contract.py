@@ -16,6 +16,7 @@ import pytest
 
 from local_ai_hub.embeddings import EmbeddingModel
 from local_ai_hub.rag import RAGStore
+from local_ai_hub.scheduler import QueueFullError
 
 
 class _QueryServices:
@@ -353,6 +354,59 @@ def test_document_ingest_does_not_report_zero_vector_as_embedded(tmp_path):
     assert all(not embedding and not embedding_space for embedding, embedding_space in rows)
 
 
+@pytest.mark.parametrize(
+    ("failure", "fallback", "failure_kind", "retryable"),
+    [
+        (lambda: QueueFullError("queue full", reason="gpu_reserved"),
+         "embedding_admission_rejected", "QueueFullError", True),
+        (lambda: TimeoutError("provider deadline"),
+         "document_embedding_timeout", "TimeoutError", True),
+        (lambda: RuntimeError("private provider detail"),
+         "document_embedding_failed", "RuntimeError", True),
+    ],
+)
+def test_document_ingest_publishes_lexically_when_embedding_fails(
+    tmp_path, failure, fallback, failure_kind, retryable,
+):
+    store = _store(tmp_path)
+
+    class _FailingServices:
+        calls = 0
+
+        def embed(self, *_args, **_kwargs):
+            self.calls += 1
+            raise failure()
+
+    services = _FailingServices()
+    store.services = services
+    result = store.ingest_document(
+        root=str(tmp_path), title="Transient embedding", workspace="transient-embedding-workspace",
+        content="RAGLEXICAL724 source remains searchable when embedding is deferred.",
+    )
+
+    assert result["success"] is True, result
+    assert result["embedded"] is False
+    assert result["degraded"] is True
+    assert result["retrieval_mode"] == "lexical_only"
+    assert result["fallback"] == fallback
+    assert result["embedding_failure_kind"] == failure_kind
+    assert result["embedding_retryable"] is retryable
+    assert services.calls == 1
+    assert "private provider detail" not in repr(result)
+    with closing(store._connect()) as con:
+        rows = con.execute(
+            "SELECT text,embedding,embedding_space FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no",
+            ("transient-embedding-workspace", "doc:Transient embedding"),
+        ).fetchall()
+        document = con.execute(
+            "SELECT content_hash FROM rag_documents WHERE workspace=? AND path=?",
+            ("transient-embedding-workspace", "doc:Transient embedding"),
+        ).fetchone()
+    assert rows and document is not None
+    assert any("RAGLEXICAL724" in text for text, _, _ in rows)
+    assert all(not embedding and not embedding_space for _, embedding, embedding_space in rows)
+
+
 def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_ties(tmp_path):
     store = _store(tmp_path)
     workspace = "zero-query-workspace"
@@ -371,6 +425,66 @@ def test_subthreshold_query_uses_degraded_lexical_fallback_instead_of_vector_tie
     assert result["fallback"] == "bm25_fts"
     assert result["reason"] == "invalid_query_embedding"
     assert result["results"] == []
+
+
+def test_query_embedding_admission_failure_preserves_retryability_without_provider_text(tmp_path):
+    store = _store(tmp_path)
+    workspace = "transient-query-workspace"
+    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.0, 1.0]], dtype=np.float32))
+
+    class _BusyQueryServices:
+        def embed(self, *_args, **_kwargs):
+            raise QueueFullError(
+                "private provider token=do-not-return", reason="gpu_capacity_deferred", retryable=True,
+            )
+
+    store.services = _BusyQueryServices()
+    result = store._search_uncached("fixture row", workspace, top_k=2, use_reranker=False)
+
+    assert result["success"] is True
+    assert result["degraded"] is True
+    assert result["fallback"] == "bm25_fts"
+    assert result["embedding_error_code"] == "gpu_capacity_deferred"
+    assert result["embedding_retryable"] is True
+    assert result["embedding_failure_kind"] == "QueueFullError"
+    assert result["reason"] == "gpu_capacity_deferred"
+    assert result["results"]
+    assert "do-not-return" not in repr(result)
+
+
+def test_mcp_rag_search_preserves_bounded_embedding_failure_metadata(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from local_ai_hub import mcp_server
+
+    response = {
+        "success": True,
+        "workspace": "retry-metadata-workspace",
+        "results": [],
+        "degraded": True,
+        "fallback": "bm25_fts",
+        "retrieval_mode": "lexical_fallback",
+        "lexical_backend": "fts5",
+        "reason": "gpu_capacity_deferred",
+        "embedding_error_code": "gpu_capacity_deferred",
+        "embedding_retryable": True,
+        "embedding_failure_kind": "QueueFullError",
+    }
+    monkeypatch.setattr(mcp_server, "FEATURES", SimpleNamespace(rag=True, reranking_enabled=False))
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_args, **_kwargs: response)
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
+
+    content, structured = asyncio.run(mcp_server.mcp.call_tool("local_ai_rag", {
+        "action": "search", "root": str(tmp_path), "workspace": "retry-metadata-workspace",
+        "query": "fixture query", "max_response_tokens": 1024,
+    }))
+
+    assert content[0].text
+    assert structured["success"] is True
+    assert structured["embedding_error_code"] == "gpu_capacity_deferred"
+    assert structured["embedding_retryable"] is True
+    assert structured["embedding_failure_kind"] == "QueueFullError"
 
 
 def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path):
@@ -394,6 +508,98 @@ def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path)
     assert result["fallback"] == "heuristic_rerank"
     assert "reranker" in result["fallbacks"]
     assert "heuristic_rerank" in result["fallbacks"]
+
+
+@pytest.mark.parametrize("overrun", [False, True])
+def test_optional_rerank_leaves_time_to_deliver_complete_search(tmp_path, monkeypatch, overrun):
+    store = _store(tmp_path)
+    workspace = "rerank-budget"
+    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
+    store.config["features"]["reranker"] = True
+    clock = [10.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+    cutoff = 15.0
+    observed = []
+
+    class SlowReranker:
+        device = "cuda"
+
+        def rerank(self, query, documents, *, deadline, **kwargs):
+            observed.append(deadline)
+            clock[0] = cutoff if overrun else deadline
+            return {"success": False, "error_code": "deadline_exceeded", "timed_out": True}
+
+    store.reranker = SlowReranker()
+    result = store._search_uncached("fixture", workspace, top_k=2, semantic_only=True, deadline=cutoff)
+    if overrun:
+        assert not result["success"] and result["timed_out"] and not result["results"]
+        assert result["component_status"]["stopped_at"] == "reranker"
+    else:
+        assert result["success"] and result["degraded"] and not result["reranked"]
+        assert len(result["results"]) == 2
+        assert result["component_status"]["reranker"] == "deadline_exceeded"
+        assert "reranker" in result["fallbacks"]
+    assert 10.0 < observed[0] < cutoff
+
+
+def test_search_reports_unsettled_reranker_after_wait_expires(tmp_path, monkeypatch):
+    from local_ai_hub.reranker import Reranker
+
+    store = _store(tmp_path)
+    workspace = "rerank-unsettled"
+    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
+    store.config["features"]["reranker"] = True
+    store.reranker = Reranker({"server": {"state_dir": str(tmp_path)}, "models": {"reranker_device": "cpu"}})
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def slow_load(**kwargs):
+        started.set()
+        try:
+            release.wait(5)
+            return False
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(store.reranker, "_ensure_model", slow_load)
+    try:
+        result = store.search("fixture", workspace=workspace, top_k=2, semantic_only=True,
+                              deadline=time.perf_counter() + 1.0)
+        assert started.is_set() and not finished.is_set()
+        assert not result["success"] and not result["results"]
+        assert result["outcome_unknown"] and result["cleanup_unconfirmed"]
+        assert result["terminal"] is False and result["retryable"] is False
+    finally:
+        release.set()
+        assert finished.wait(5)
+
+
+def test_search_retries_failed_reranker_then_caches_recovered_ranking(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    workspace = "rerank-recovery"
+    _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
+    store.config["features"]["reranker"] = True
+    monkeypatch.setattr(store, "_embedding_space_cache_identity_known", lambda: True)
+    monkeypatch.setattr(store, "_embedding_space_id", lambda result=None: "quality-space")
+
+    class RecoveringReranker:
+        device = "cpu"
+        calls = 0
+
+        def rerank(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {"success": False, "error": "model load failed"}
+            return {"success": True, "results": [{"index": 1, "score": 0.99}]}
+
+    store.reranker = RecoveringReranker()
+    first, second, third = [
+        store.search("fixture", workspace=workspace, top_k=1, semantic_only=True)
+        for _ in range(3)
+    ]
+    assert first["fallback"] == "heuristic_rerank"
+    assert second["reranked"] and second["results"][0]["chunk_no"] == 1
+    assert third["search_cache"]["hit"] and third["results"] == second["results"]
+    assert store.reranker.calls == 2
 
 
 def test_fallback_embedding_reports_identity_of_backend_that_produced_vectors():
@@ -446,7 +652,8 @@ def test_fallback_embedding_reports_identity_of_backend_that_produced_vectors():
     model._batch_deduplicated = 0
     model._load_error = None
     model._execution_local = threading.local()
-    model._encode_ollama = lambda _texts: None
+    model._encode_ollama = lambda _texts, **_kwargs: None
+    model._auxiliary_ollama_runtime = type("Runtime", (), {"model_digest": lambda *_a, **_k: "a" * 64})()
     model._candidate_specs = lambda: [("sentence-transformers", "cpu")]
 
     def _encode_fallback(texts, **_kwargs):
@@ -633,6 +840,71 @@ def test_search_uses_larger_bounded_vector_batches_when_configured(
 
     assert result["success"] is True
     assert fetch_sizes and max(fetch_sizes) == expected_batch_size
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_stopped_vector_scan_skips_metadata_and_partial_ranking(tmp_path, monkeypatch, cancelled):
+    from local_ai_hub import rag_retrieval
+
+    store = _store(tmp_path)
+    workspace = "interrupted-vector-scan"
+    store.config["rag"]["search_batch_size"] = 32
+    _insert_vectors(store, workspace, np.ones((64, 2), dtype=np.float32))
+    stop = threading.Event()
+    score = rag_retrieval._fine_cosine_scores
+    limit_reached = rag_retrieval._search_limit_reached
+
+    def score_one_page(matrix, vector):
+        assert not stop.is_set()
+        stop.set()
+        return score(matrix, vector)
+
+    monkeypatch.setattr(rag_retrieval, "_fine_cosine_scores", score_one_page)
+    monkeypatch.setattr(rag_retrieval, "_search_limit_reached",
+                        lambda deadline, event: stop.is_set() or limit_reached(deadline, event))
+    monkeypatch.setattr(store, "_workspace_has_stale_vectors",
+                        lambda *_: pytest.fail("metadata scan after stop"))
+    result = store._search_uncached("query", workspace, semantic_only=True,
+                                    deadline=time.perf_counter() + 5,
+                                    cancel_event=stop if cancelled else None)
+    assert result["success"] is False and result["results"] == []
+    assert result["cancelled"] is cancelled
+    assert result["timed_out"] is not cancelled
+    assert result["fallback"] == ("cancelled" if cancelled else "deadline_exceeded")
+    assert result["component_status"]["stopped_at"] == "vector_scan"
+
+
+def test_vector_pages_seek_without_rescanning_earlier_chunks(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    store.config["rag"]["search_batch_size"] = 33
+    connect = store._connect
+    steps = 0
+
+    def count_steps():
+        nonlocal steps
+        steps += 1
+        return 0
+
+    def instrumented_connect():
+        con = connect()
+        con.set_progress_handler(count_steps, 100)
+        return con
+
+    monkeypatch.setattr(store, "_connect", instrumented_connect)
+    costs = []
+    for size in (1024, 4096):
+        workspace = f"seek-{size}"
+        vectors = np.tile(np.array([0.0, 1.0], dtype=np.float32), (size, 1))
+        vectors[-1] = [1.0, 0.0]
+        _insert_vectors(store, workspace, vectors)
+        steps = 0
+        result = store._search_uncached("seek", workspace, top_k=1, use_reranker=False)
+        assert result["success"] is True
+        assert result["results"][0]["content_hash"] == f"hash-{size - 1}"
+        costs.append(steps)
+    # Four times the data should need roughly four times the SQLite
+    # instructions. A prefix rescan per page approaches sixteen times.
+    assert 0 < costs[1] < 7 * costs[0]
 
 
 def test_vector_cursor_closes_before_scoring_and_after_search(tmp_path, monkeypatch):

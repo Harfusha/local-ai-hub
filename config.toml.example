@@ -21,8 +21,8 @@ auto_tune = true
 model = "qwen2.5-coder-prep-v4:3b"
 
 [models]
-# The pinned local Laya checkpoint may be fetched on first eligible inference.
-allow_hf_downloads = true
+# Missing Hugging Face model files stay local-only unless explicitly enabled.
+allow_hf_downloads = false
 # Use 3B for quick/simple requests, 7B for ordinary work, and Qwen3.5 9B for hardest reasoning. Qwen 1.5B is preprocessing-only.
 # Check installed aliases with Ollama /api/tags or llama.cpp /models.
 # fast_code = "qwen2.5-coder:3b"

@@ -4,6 +4,42 @@
 
 ## Paired snapshot evaluation
 
+Declare thresholds with
+`curate_dataset` and `laya_operation={"action":"declare_evaluation_policy","evaluation_policy":{"min_test_groups":...,"min_pair_coverage":...,"min_accuracy_delta":...,"required_categories":["next_step","delegation"]}}`
+before recording the first runtime output for the intended test candidates.
+Pass the returned `evaluation_policy_id` to `prepare_splits`. Inline
+thresholds on `prepare_splits` are rejected. The Hub binds the declaration
+and snapshot to the repository and checks database insertion order on
+preparation and evaluation. The latest policy declared before each test
+candidate's first recorded output is required. Older outputs without ordering evidence cannot
+qualify for threshold assessment. Plain `prepare_splits` remains available
+for descriptive evaluation.
+
+Ordering establishes when the Hub recorded the policy and outputs. It does
+not prove independent labels, that the operator had no outside knowledge
+of results, or that a model is approved for promotion. Those require
+separate review and evidence.
+
+Use `required_categories` to predeclare every decision category that must
+have test coverage. Missing categories prevent thresholds from passing.
+Observed additional categories are assessed too. Without this field, the
+report identifies its scope as `observed_only` and cannot establish coverage
+of unobserved categories. Category names must be unique supported
+`DecisionCategory` values. Required languages apply to each assessed category.
+
+Threshold assessment also reports `promotion_review` readiness. Thresholds
+alone cannot qualify a runtime. Missing category declarations or unverified
+execution keep review at `NOT_READY`. `REVIEW_REQUIRED` still requires an
+operator to inspect the actual runtime and label evidence. It grants no
+promotion or rollout authority.
+Mixed runtime identities across categories or languages also keep promotion
+review at `NOT_READY`, even when each group's thresholds pass separately.
+
+Snapshot reports include overall and per-category pair coverage, excluded row
+counts and reasons, and paired correctness counts. Token totals are null when
+no token measurements exist. Check measurement counts before interpreting
+latencies or totals. These descriptive results do not authorize promotion.
+
 `local_ai_coord(action="curate_dataset", laya_operation={"action":"evaluate_snapshot","snapshot_id":...})`
 compares persisted Laya outputs with their recorded deterministic baselines on
 the same locally operator-labeled, verified `test` split rows. It rechecks
@@ -14,10 +50,11 @@ percentiles, adapter lock-wait percentiles, pure `predict()` latency percentiles
 token totals, and device classes. These measures stay separate so model time is
 not conflated with serialization delay. Output never returns example text or candidate,
 task, session, or evidence IDs. It consumes saved outcomes only: no inference,
-threshold decision, training, or promotion occurs. Results are
-`DESCRIPTIVE_ONLY`; promotion remains `NOT_EVALUATED` and thresholds
-`NOT_PREDECLARED` until authentic data and predeclared criteria support a
-separate decision.
+training, or promotion occurs. Results are `DESCRIPTIVE_ONLY` and promotion
+remains `NOT_EVALUATED`. A snapshot bound to a predeclared policy also reports
+`threshold_status` and per-category, per-language threshold results. Without
+a bound policy the status is `NOT_PREDECLARED`. Threshold results never
+authorize promotion.
 
 ## Active typed decisions
 

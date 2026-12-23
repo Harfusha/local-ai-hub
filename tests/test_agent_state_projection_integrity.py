@@ -14,8 +14,10 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.agent_memory import MemoryStore
 from local_ai_hub.agent_tasks import TaskStore
 from local_ai_hub.repo_agent_state import (
+    _ensure_projection_schema,
     ensure_agent_os_layout,
     ensure_agent_state_projection_current,
     rebuild_agent_state_projection,
@@ -24,6 +26,30 @@ from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from local_ai_hub.repo_project_incidents import build_project_incident_record
 from local_ai_hub.repo_project_memory import build_project_memory_record
 from local_ai_hub.repo_project_tasks import build_project_task_record
+
+
+def test_projection_schema_publishes_complete_memory_group(tmp_path: Path) -> None:
+    db = tmp_path / "agent_state.sqlite"
+    with closing(sqlite3.connect(db)) as con:
+        _ensure_projection_schema(con)
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"agent_memory_records", "agent_entity_relations"} <= tables
+    MemoryStore(AgentStateStore(db))
+
+
+def test_projection_schema_rolls_back_on_failure(tmp_path: Path) -> None:
+    with closing(sqlite3.connect(tmp_path / "agent_state.sqlite")) as con:
+        def deny_relation(action, name, *_):
+            if action == sqlite3.SQLITE_CREATE_TABLE and name == "agent_entity_relations":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(deny_relation)
+        with pytest.raises(sqlite3.DatabaseError):
+            _ensure_projection_schema(con)
+        con.set_authorizer(None)
+        assert not con.in_transaction
+        assert con.execute("SELECT name FROM sqlite_master WHERE name='agent_memory_records'").fetchone() is None
 
 
 def _init_git_checkout(root: Path) -> None:
@@ -111,9 +137,10 @@ def test_ensure_projection_reuses_fresh_checkout_preflight_on_rebuild(canonical_
 
     assert result["success"] is True, result
     assert result["rebuilt"] == {"tasks": 1, "memory": 1, "incidents": 1}
-    # One store pin, one current projection generation, one task source
-    # snapshot, and the final pre-commit generation fence.
-    assert len(probes) == 4
+    # Routine tasks do not require a source snapshot.
+    # One initial observation. The unchanged metadata sentinel makes the
+    # independent final generation fence a local read instead of another Git process.
+    assert len(probes) == 1
     assert all(path == root.resolve() for path in probes)
     assert inspect.signature(rebuild_agent_state_projection).parameters.keys() == {"repo_root", "state_dir"}
     assert inspect.signature(ensure_agent_state_projection_current).parameters.keys() == {"repo_root", "state_dir"}
@@ -134,6 +161,154 @@ def test_projection_rebuild_rejects_malformed_preflight_before_creating_database
 
     assert result == {"success": False, "error": "Projection rebuild preflight identity is invalid"}
     assert not (state / "agent_state.sqlite").exists()
+
+
+def test_projection_generation_caches_git_probe_but_rechecks_record_identity(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state
+
+    root, _, paths = canonical_project
+    _init_git_checkout(root)
+    original = repo_agent_state._git_checkout_generation
+    probes = []
+
+    def count_probe(path):
+        probes.append(Path(path))
+        return original(path)
+
+    monkeypatch.setattr(repo_agent_state, "_git_checkout_generation", count_probe)
+    first = repo_agent_state._projection_generation(root)
+    second = repo_agent_state._projection_generation(root)
+    assert first == second
+    assert len(probes) == 1
+
+    task_path = paths["tasks"]
+    task_path.write_text(task_path.read_text(encoding="utf-8") + " ", encoding="utf-8")
+    changed_record = repo_agent_state._projection_generation(root)
+    assert changed_record != second
+    assert len(probes) == 1
+
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "--allow-empty", "-q", "-m", "advance-ref"],
+        check=True, capture_output=True, timeout=15,
+    )
+    changed_ref = repo_agent_state._projection_generation(root)
+    assert changed_ref != changed_record
+    assert len(probes) == 2
+
+    subprocess.run(
+        ["git", "-C", str(root), "pack-refs", "--all"],
+        check=True, capture_output=True, timeout=15,
+    )
+    packed_ref = repo_agent_state._projection_generation(root)
+    assert packed_ref == changed_ref
+    assert len(probes) == 3
+
+
+def test_concurrent_projection_generation_shares_git_probe(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state
+
+    root, _, _ = canonical_project
+    _init_git_checkout(root)
+    original = repo_agent_state._git_checkout_generation
+    probes = []
+
+    def count_probe(path):
+        probes.append(Path(path))
+        return original(path)
+
+    monkeypatch.setattr(repo_agent_state, "_git_checkout_generation", count_probe)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        generations = list(pool.map(lambda _: repo_agent_state._projection_generation(root), range(16)))
+    assert all(generation == generations[0] for generation in generations)
+    assert len(probes) == 1
+
+
+def test_projection_generation_reprobes_when_tip_commit_object_disappears(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state
+    from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
+
+    root, _, _ = canonical_project
+    _init_git_checkout(root)
+    original = repo_agent_state._git_checkout_generation
+    probes = []
+
+    def count_probe(path):
+        probes.append(Path(path))
+        return original(path)
+
+    monkeypatch.setattr(repo_agent_state, "_git_checkout_generation", count_probe)
+    assert repo_agent_state._projection_generation(root)
+    commit = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        check=True, capture_output=True, text=True, timeout=15,
+    ).stdout.strip()
+    objects = root / ".git" / "objects"
+    loose_object = objects / commit[:2] / commit[2:]
+    if not loose_object.is_file():
+        # Git may pack a tiny fixture immediately after commit. Unpack only
+        # this disposable fixture object so the test exercises disappearance.
+        subprocess.run(
+            ["git", "-C", str(root), "unpack-objects"],
+            input=subprocess.run(
+                ["git", "-C", str(root), "pack-objects", "--stdout", "--revs"],
+                input=f"{commit}\n", check=True, capture_output=True, timeout=15,
+            ).stdout,
+            check=True, capture_output=True, timeout=15,
+        )
+    pack_dir = objects / "pack"
+    for pack_index in sorted(pack_dir.glob("*.idx")):
+        verified = subprocess.run(
+            ["git", "-C", str(root), "verify-pack", "-v", str(pack_index)],
+            check=True, capture_output=True, text=True, timeout=15,
+        ).stdout.splitlines()
+        if not any(line.split(" ", 1)[0] == commit for line in verified):
+            continue
+        for packed_file in (pack_index.with_suffix(".pack"), pack_index):
+            if packed_file.is_file():
+                os.chmod(packed_file, 0o666)
+                packed_file.unlink()
+    assert loose_object.is_file()
+    # Windows marks Git object files read-only; clear that bit before removing
+    # the fixture object so the test reaches its missing-object assertion.
+    os.chmod(loose_object, 0o666)
+    loose_object.unlink()
+    missing = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{commit}^{{commit}}"],
+        capture_output=True, timeout=15,
+    )
+    assert missing.returncode != 0
+
+    with pytest.raises(RepoPlanValidationError, match="Cannot verify repository checkout generation"):
+        repo_agent_state._projection_generation(root)
+    assert len(probes) == 2
+
+
+def test_projection_generation_bypasses_cache_for_per_worktree_config(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state
+
+    root, _, _ = canonical_project
+    _init_git_checkout(root)
+    subprocess.run(
+        ["git", "-C", str(root), "config", "extensions.worktreeConfig", "true"],
+        check=True, capture_output=True, timeout=15,
+    )
+    subprocess.run(
+        ["git", "-C", str(root), "config", "--worktree", "core.worktree", str(root)],
+        check=True, capture_output=True, timeout=15,
+    )
+    original = repo_agent_state._git_checkout_generation
+    probes = []
+
+    def count_probe(path):
+        probes.append(Path(path))
+        return original(path)
+
+    monkeypatch.setattr(repo_agent_state, "_git_checkout_generation", count_probe)
+    first = repo_agent_state._projection_generation(root)
+    second = repo_agent_state._projection_generation(root)
+    assert first == second
+    assert len(probes) == 2
 
 
 @pytest.mark.parametrize("phase", ["between_ensure_and_rebuild", "during_commit"])
@@ -174,8 +349,8 @@ def test_projection_rebuild_rejects_checkout_or_epoch_change_at_each_boundary(
 
         original_backfill = TaskStore._backfill_task_search_index
 
-        def mutate_during_backfill(cls, con):
-            result = original_backfill(con)
+        def mutate_during_backfill(cls, con, **kwargs):
+            result = original_backfill(con, **kwargs)
             mutate()
             return result
 
@@ -201,7 +376,7 @@ def test_projection_rebuild_rejects_checkout_or_epoch_change_at_each_boundary(
                 ).fetchone() is None
 
 
-def test_concurrent_projection_cache_checks_keep_preflight_call_local(canonical_project, monkeypatch):
+def test_concurrent_projection_cache_checks_share_stable_git_preflight(canonical_project, monkeypatch):
     from local_ai_hub import repo_agent_state, repo_knowledge
 
     root, state, _ = canonical_project
@@ -209,7 +384,6 @@ def test_concurrent_projection_cache_checks_keep_preflight_call_local(canonical_
     assert rebuild_agent_state_projection(root, state)["success"]
     original_probe = repo_knowledge._git_checkout_generation
     pinned_identity = original_probe(root)
-    barrier = Barrier(2)
     lock = Lock()
     calls_by_thread = {}
 
@@ -218,8 +392,6 @@ def test_concurrent_projection_cache_checks_keep_preflight_call_local(canonical_
         with lock:
             call_number = calls_by_thread.get(name, 0) + 1
             calls_by_thread[name] = call_number
-        if call_number == 1:
-            barrier.wait(timeout=5)
         return pinned_identity
 
     monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", concurrent_probe)
@@ -229,8 +401,9 @@ def test_concurrent_projection_cache_checks_keep_preflight_call_local(canonical_
         results = [future.result(timeout=15) for future in futures]
 
     assert all(result["success"] is True and result["rebuilt"] is False for result in results)
-    # Read-only stores skip their own Git pin; each cache check still needs its own generation snapshot.
-    assert sorted(calls_by_thread.values()) == [1, 1]
+    # Stable Git metadata coalesces the probe while canonical records and DB
+    # snapshots remain independently checked by each request.
+    assert sum(calls_by_thread.values()) == 1
 
 
 @pytest.mark.parametrize("kind", ["tasks", "memory", "incidents"])
@@ -397,6 +570,35 @@ def test_failed_projection_never_becomes_a_cached_complete_result(canonical_proj
     assert repaired["rebuilt"]["tasks"] == 1
 
 
+def test_concurrent_misses_rebuild_only_once(canonical_project, monkeypatch):
+    from local_ai_hub import repo_agent_state
+
+    root, state, _ = canonical_project
+    # This test exercises rebuild coalescing; keep the generation watcher out
+    # so all three callers reach the deliberately synchronized cold scan.
+    monkeypatch.setattr(repo_agent_state, "_projection_watching_supported", lambda: False)
+    gate = Barrier(3)
+    original = repo_agent_state._projection_generation
+    entered = set()
+    lock = Lock()
+
+    def synchronized_generation(path):
+        result = original(path)
+        name = current_thread().name
+        with lock:
+            first = name not in entered
+            entered.add(name)
+        if first:
+            gate.wait(timeout=10)
+        return result
+
+    monkeypatch.setattr(repo_agent_state, "_projection_generation", synchronized_generation)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda _: ensure_agent_state_projection_current(root, state), range(3)))
+    assert all(item["success"] for item in results)
+    assert sum(item["rebuilt"] is not False for item in results) == 1
+
+
 def test_retained_runtime_task_is_not_cached_as_complete_projection(canonical_project):
     import shutil
 
@@ -411,6 +613,14 @@ def test_retained_runtime_task_is_not_cached_as_complete_projection(canonical_pr
     first = ensure_agent_state_projection_current(root, state)
     assert first["success"] and first["retained_runtime_tasks"] == 1
     assert _projection_rows(state)["agent_tasks_projection"] == previous
+    cached = ensure_agent_state_projection_current(root, state)
+    assert cached["success"] and cached["rebuilt"] is False
+    assert cached["retained_runtime_tasks"] == 1
+    with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
+        con.execute("UPDATE agent_tasks_projection SET owner='runtime-agent-2'")
+    changed = ensure_agent_state_projection_current(root, state)
+    assert changed["success"] and changed["rebuilt"] is not False
+    assert changed["retained_runtime_tasks"] == 1
 
     with closing(sqlite3.connect(state / "agent_state.sqlite")) as con, con:
         con.execute("DELETE FROM agent_tasks_projection")

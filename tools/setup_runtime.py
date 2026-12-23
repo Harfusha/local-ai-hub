@@ -11,9 +11,24 @@ import re
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 from tools.setup_report import write_install_report
 from tools.update_transaction import _has_link_component, has_unexpected_python_link, update_recovery_path
+
+
+def validate_installed_runtime_identity(install: Path, expected_version: str, identity: Any) -> None:
+    """Require the candidate interpreter to import this installation's source."""
+    if not isinstance(identity, dict) or identity.get("version") != expected_version:
+        raise ValueError("installed Hub version differs from the candidate")
+    if not all(isinstance(identity.get(key), str) and identity[key] for key in ("prefix", "module")):
+        raise ValueError("installed Hub runtime identity is incomplete")
+    prefix = Path(identity["prefix"]).resolve(strict=True)
+    module = Path(identity["module"]).resolve(strict=True)
+    if prefix != (install / ".venv").resolve(strict=True):
+        raise ValueError("installed Hub interpreter belongs to a different environment")
+    if module != (install / "src" / "local_ai_hub" / "__init__.py").resolve(strict=True):
+        raise ValueError("installed Hub imports a different source tree")
 
 
 def _directory_identity(path: Path) -> tuple[int, int] | None:

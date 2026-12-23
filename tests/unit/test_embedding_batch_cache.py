@@ -60,6 +60,7 @@ def test_embedding_encode_cold_batch_uses_one_sqlite_batch_read(tmp_path: Path, 
     )
     model._model = DeterministicBackend()
     model._active_cache_identity = "sentence-transformers:cpu:test-model"
+    model._record_model_provenance(model._active_cache_identity, revision="a" * 40)
     model.active_backend = "sentence-transformers"
     model.active_device = "cpu"
     model._loaded_model_name = "test-model"
@@ -72,8 +73,8 @@ def test_embedding_encode_cold_batch_uses_one_sqlite_batch_read(tmp_path: Path, 
     sqlite_cache = model.cache.l2
     original_connect = sqlite_cache._connect
 
-    def traced_connect():
-        connection = original_connect()
+    def traced_connect(**kwargs):
+        connection = original_connect(**kwargs)
         connection.set_trace_callback(statements.append)
         return connection
 

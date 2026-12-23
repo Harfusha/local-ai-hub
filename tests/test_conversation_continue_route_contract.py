@@ -327,3 +327,15 @@ def test_gaming_skips_unload_when_conversation_ignores_cancellation(production_h
         finish_generation.set()
         continuation.join(timeout=3.0)
     assert not continuation.is_alive()
+
+
+def test_conversation_model_mismatch_does_not_dispatch_or_lose_turn(production_hub):
+    _app, client, calls = production_hub
+    started = _start_conversation(client)
+    rejected = client.continue_conversation(started["conversation_id"], "next", model="different")
+    assert rejected["success"] is False
+    assert rejected["error_code"] == "conversation_model_mismatch"
+    assert len(calls) == 1
+    continued = client.continue_conversation(started["conversation_id"], "next")
+    assert continued["success"] is True
+    assert len(calls) == 2

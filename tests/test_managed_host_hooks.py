@@ -72,11 +72,7 @@ def test_registration_real_schema_preserves_custom_and_rollback(tmp_path, host, 
     assert "host_hooks.py" in handler["command"]
     assert handler["timeout"] == (5 if host == "codex" else 5000)
     if host == "codex":
-        assert set(config["hooks"]) == {
-            "SessionStart", "SubagentStart", "PreToolUse",
-            "PermissionRequest",
-        }
-        assert config["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
+        assert set(config["hooks"]) == {"SessionStart", "SubagentStart"}
     assert manager.apply(expected_revision=manager.preview()["revision"])["changed"] is False
     # A later user's customization must survive owned rollback.
     config["later"] = 42
@@ -271,139 +267,34 @@ def test_payloads_do_not_cross_root_or_accept_invalid_shapes(tmp_path):
     assert not (tmp_path / ".local-ai-hub").exists()
 
 
-def test_tool_policy_denials_use_native_host_formats_without_allowing_safe_calls(tmp_path):
+@pytest.mark.parametrize("host,event", [("codex", "PreToolUse"), ("claude", "PreToolUse"),
+                                        ("copilot", "preToolUse"), ("devin", "PreToolUse")])
+def test_host_pre_tool_does_not_gate_routine_commands(tmp_path, host, event):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
-    command = "python -m pytest -q"
-    codex = {"hook_event_name": "PreToolUse", "session_id": "s", "cwd": str(tmp_path),
-             "tool_name": "Bash", "tool_input": {"command": command}}
-    expected_reason = "Unconstrained bare pytest"
-    result = handle_host_event(tmp_path, "codex", codex)
-    assert result["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert expected_reason in result["hookSpecificOutput"]["permissionDecisionReason"]
-
-    claude = {**codex, "tool_name": "Bash"}
-    result = handle_host_event(tmp_path, "claude", claude)
-    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert expected_reason in result["hookSpecificOutput"]["permissionDecisionReason"]
-
-    copilot = {"hook_event_name": "preToolUse", "session_id": "s", "cwd": str(tmp_path),
-               "tool_name": "shell", "tool_input": {"command": command}}
-    result = handle_host_event(tmp_path, "copilot", copilot)
-    assert result["permissionDecision"] == "deny"
-    assert expected_reason in result["permissionDecisionReason"]
-
-    # Copilot/VS Code hooks send camelCase fields. Configured event identity comes
-    # from the managed command because native payloads need not include event name.
-    copilot_native = {
-        "sessionId": "s",
-        "cwd": str(tmp_path),
-        "toolName": "shell",
-        "toolArgs": {"command": command},
-    }
-    result = handle_host_event(tmp_path, "copilot", copilot_native)
-    assert result["permissionDecision"] == "deny"
-    assert expected_reason in result["permissionDecisionReason"]
-
-    safe = {**copilot, "tool_input": {"command": "python -m pytest tests/test_one.py -q"}}
-    assert handle_host_event(tmp_path, "copilot", safe) == {}
+    for command in ("python -m pytest -q", "git status", "git diff", "git branch"):
+        payload = {"hook_event_name": event, "session_id": "s", "cwd": str(tmp_path),
+                   "tool_name": "Bash", "tool_input": {"command": command}}
+        assert handle_host_event(tmp_path, host, payload) == {}
 
 
-def test_codex_permission_request_hook_only_denies_policy_violations(tmp_path):
+@pytest.mark.parametrize("host", ["codex", "claude"])
+def test_permission_request_leaves_decision_to_host(tmp_path, host):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
-    blocked = handle_host_event(tmp_path, "codex", {
-        "hook_event_name": "PermissionRequest",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "Bash",
-        "tool_input": {"command": "python -m pytest -q"},
-    })
-    specific = blocked["hookSpecificOutput"]
-    assert specific["hookEventName"] == "PermissionRequest"
-    assert specific["decision"]["behavior"] == "deny"
-    assert "Unconstrained bare pytest" in specific["decision"]["message"]
-
-    safe = handle_host_event(tmp_path, "codex", {
-        "hook_event_name": "PermissionRequest",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "Bash",
-        "tool_input": {"command": "python -m pytest tests/test_one.py -q"},
-    })
-    assert safe == {}
-
-
-def test_claude_permission_request_hook_only_denies_policy_violations(tmp_path):
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    blocked = handle_host_event(tmp_path, "claude", {
-        "hook_event_name": "PermissionRequest",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "Bash",
-        "tool_input": {"command": "python -m pytest -q"},
-    })
-    specific = blocked["hookSpecificOutput"]
-    assert specific["hookEventName"] == "PermissionRequest"
-    assert specific["decision"]["behavior"] == "deny"
-    assert "Unconstrained bare pytest" in specific["decision"]["message"]
-
-    safe = handle_host_event(tmp_path, "claude", {
-        "hook_event_name": "PermissionRequest",
-        "session_id": "s",
-        "cwd": str(tmp_path),
-        "tool_name": "Bash",
-        "tool_input": {"command": "python -m pytest tests/test_one.py -q"},
-    })
-    assert safe == {}
-
-
-@pytest.mark.parametrize("host", ["codex", "claude", "devin", "opencode"])
-def test_post_tool_use_does_not_run_hidden_checks(tmp_path, monkeypatch, host):
-    from local_ai_hub import shadow_compiler
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda *a, **k: pytest.fail("hidden check"))
-    payload = {"hook_event_name": "PostToolUse", "session_id": "s", "cwd": str(tmp_path),
-               "tool_name": "edit", "tool_input": {"file_path": str(tmp_path / "changed.py")}}
+    payload = {"hook_event_name": "PermissionRequest", "session_id": "s", "cwd": str(tmp_path),
+               "tool_name": "Bash", "tool_input": {"command": "python -m pytest -q"}}
     assert handle_host_event(tmp_path, host, payload) == {}
 
 
-def test_opencode_post_tool_use_rejects_non_absolute_file_path(tmp_path):
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    with pytest.raises(ValueError, match="edited file path"):
-        handle_host_event(tmp_path, "opencode", {
-            "hook_event_name": "PostToolUse", "session_id": "s", "cwd": str(tmp_path),
-            "tool_name": "edit", "tool_input": {"file_path": "relative.py"},
-        })
-
-
-def test_opencode_post_tool_use_does_not_check_outside_workspace(tmp_path, monkeypatch):
-    from local_ai_hub import shadow_compiler
-    from local_ai_hub.repo_plan.host_hooks import handle_host_event
-
-    outside = tmp_path.parent / "outside.py"
-    monkeypatch.setattr(shadow_compiler, "shadow_check", lambda *_args, **_kwargs: pytest.fail("outside path checked"))
-    result = handle_host_event(tmp_path, "opencode", {
-        "hook_event_name": "PostToolUse", "session_id": "s", "cwd": str(tmp_path),
-        "tool_name": "write", "tool_input": {"file_path": str(outside)},
-    })
-    assert result == {}
-
-
-def test_opencode_permission_request_denies_only_bare_pytest(tmp_path):
+def test_opencode_permission_request_leaves_test_selection_to_host(tmp_path):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
     payload = {
         "hook_event_name": "PermissionRequest", "session_id": "s", "cwd": str(tmp_path),
         "tool_name": "Bash", "tool_input": {"command": "python -m pytest -q"},
     }
-    denied = handle_host_event(tmp_path, "opencode", payload)
-    assert denied["decision"] == "deny"
-    assert "Unconstrained bare pytest" in denied["reason"]
+    assert handle_host_event(tmp_path, "opencode", payload) == {}
 
     payload["tool_input"]["command"] = "python -m pytest tests/test_one.py -q"
     assert handle_host_event(tmp_path, "opencode", payload) == {}
@@ -456,7 +347,7 @@ def test_opencode_session_start_and_prompt_do_not_scan_plans(tmp_path):
     assert res_prompt == {}
 
 
-def test_opencode_pre_tool_use_denies_bare_pytest_and_outside_edits(tmp_path):
+def test_opencode_pre_tool_use_allows_tests_and_denies_outside_edits(tmp_path):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
     bare_pytest_payload = {
@@ -466,9 +357,7 @@ def test_opencode_pre_tool_use_denies_bare_pytest_and_outside_edits(tmp_path):
         "tool_name": "bash",
         "tool_input": {"command": "python -m pytest -q"},
     }
-    denied = handle_host_event(tmp_path, "opencode", bare_pytest_payload)
-    assert denied.get("decision") == "deny"
-    assert "Unconstrained bare pytest" in denied.get("reason", "")
+    assert handle_host_event(tmp_path, "opencode", bare_pytest_payload) == {}
 
     outside_target = tmp_path.parent / "outside.py"
     outside_edit_payload = {
@@ -527,7 +416,7 @@ def test_cursor_after_file_edit_does_not_run_hidden_check(tmp_path, monkeypatch)
     assert checked == []
 
 
-def test_cursor_shell_hook_denies_policy_violations_and_keeps_user_approval(tmp_path, monkeypatch, capsys):
+def test_cursor_shell_hook_leaves_approval_to_host(tmp_path, monkeypatch, capsys):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
     safe = {
@@ -537,26 +426,22 @@ def test_cursor_shell_hook_denies_policy_violations_and_keeps_user_approval(tmp_
         "sandbox": True,
     }
     allowed_by_policy = handle_host_event(tmp_path, "cursor", safe)
-    assert allowed_by_policy["permission"] == "ask"
-    assert "host approval is still required" in allowed_by_policy["agent_message"]
-
-    unsafe = {**safe, "command": "python -m pytest"}
-    denied = handle_host_event(tmp_path, "cursor", unsafe)
-    assert denied["permission"] == "deny"
-    assert "Unconstrained bare pytest" in denied["user_message"]
+    assert allowed_by_policy == {}
+    full_suite = {**safe, "command": "python -m pytest"}
+    assert handle_host_event(tmp_path, "cursor", full_suite) == {}
 
     import io
     import local_ai_hub.repo_plan.host_hooks as host_hooks
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(safe)))
     assert host_hooks.main(["--host", "cursor", "--event", "beforeShellExecution"]) == 0
-    assert json.loads(capsys.readouterr().out)["permission"] == "ask"
+    assert json.loads(capsys.readouterr().out) == {}
 
     oversized = {**safe, "command": "x" * 16001}
     with pytest.raises(ValueError, match="Cursor shell command"):
         handle_host_event(tmp_path, "cursor", oversized)
 
 
-def test_codex_read_hook_enforces_shared_80_line_limit(tmp_path, monkeypatch):
+def test_codex_read_hook_does_not_gate_file_length(tmp_path, monkeypatch):
     from local_ai_hub.repo_plan import host_hooks
     handle_host_event = host_hooks.handle_host_event
 
@@ -570,8 +455,7 @@ def test_codex_read_hook_enforces_shared_80_line_limit(tmp_path, monkeypatch):
         "tool_input": {"file_path": str(source)},
     }
     result = handle_host_event(tmp_path, "codex", payload)
-    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "> 80 lines" in result["hookSpecificOutput"]["permissionDecisionReason"]
+    assert result == {}
 
 
 def test_gemini_allows_bounded_native_reads_and_search_without_hub_probes(tmp_path, monkeypatch):
@@ -647,8 +531,7 @@ def test_copilot_cli_hook_reads_native_camel_case_payload(tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
     assert host_hooks.main(["--host", "copilot", "--event", "preToolUse"]) == 0
     decision = json.loads(capsys.readouterr().out)
-    assert decision["permissionDecision"] == "deny"
-    assert "Unconstrained bare pytest" in decision["permissionDecisionReason"]
+    assert decision == {}
 
 
 def test_copilot_post_tool_use_does_not_check_native_edit_payload(tmp_path, monkeypatch):
@@ -679,7 +562,7 @@ def test_copilot_post_tool_use_cli_accepts_configured_event_identity(tmp_path, m
     assert json.loads(capsys.readouterr().out) == {}
 
 
-def test_devin_native_pre_tool_hook_blocks_without_approving_clean_calls(tmp_path):
+def test_devin_native_pre_tool_hook_leaves_approval_to_host(tmp_path):
     from local_ai_hub.repo_plan.host_hooks import handle_host_event
 
     event = {
@@ -690,8 +573,7 @@ def test_devin_native_pre_tool_hook_blocks_without_approving_clean_calls(tmp_pat
         "cwd": str(tmp_path),
     }
     blocked = handle_host_event(tmp_path, "devin", event)
-    assert blocked["decision"] == "block"
-    assert "Unconstrained bare pytest" in blocked["reason"]
+    assert blocked == {}
 
     event["tool_input"]["command"] = "python -m pytest tests/test_one.py -q"
     assert handle_host_event(tmp_path, "devin", event) == {}
@@ -707,15 +589,15 @@ def test_devin_hook_cli_blocks_unreadable_events(monkeypatch, capsys, tmp_path):
     assert "could not evaluate" in result["reason"]
 
 
-def test_windsurf_hook_blocks_bare_pytest_but_keeps_clean_host_flow(monkeypatch, capsys):
+def test_windsurf_hook_leaves_test_selection_to_host(monkeypatch, capsys):
     import local_ai_hub.windsurf_hook as windsurf_hook
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
         "agent_action_name": "pre_run_command",
         "tool_info": {"command_line": "python -m pytest", "cwd": "."},
     })))
-    assert windsurf_hook.main() == 2
-    assert "Unconstrained bare pytest" in capsys.readouterr().err
+    assert windsurf_hook.main() == 0
+    assert capsys.readouterr().err == ""
 
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
         "agent_action_name": "pre_run_command",
@@ -725,7 +607,7 @@ def test_windsurf_hook_blocks_bare_pytest_but_keeps_clean_host_flow(monkeypatch,
     assert capsys.readouterr().err == ""
 
 
-def test_windsurf_pre_mcp_hook_validates_only_local_ai_hub_calls(monkeypatch, capsys):
+def test_windsurf_pre_mcp_hook_leaves_validation_to_server(monkeypatch, capsys):
     import local_ai_hub.windsurf_hook as windsurf_hook
 
     invalid_hub_call = {
@@ -737,8 +619,8 @@ def test_windsurf_pre_mcp_hook_validates_only_local_ai_hub_calls(monkeypatch, ca
         },
     }
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(invalid_hub_call)))
-    assert windsurf_hook.main() == 2
-    assert "Invalid Local AI Hub MCP request" in capsys.readouterr().err
+    assert windsurf_hook.main() == 0
+    assert capsys.readouterr().err == ""
 
     valid_hub_call = {
         "agent_action_name": "pre_mcp_tool_use",

@@ -51,6 +51,11 @@ def qualification_boundary(config: Mapping[str, Any], *, endpoint: str,
         _QUALIFICATION_TRANSPORT.reset(token)
 
 
+def qualification_transport_active() -> bool:
+    """Only explicit evaluation needs a physical identity at dispatch."""
+    return _QUALIFICATION_TRANSPORT.get() is not None
+
+
 def _pure_model_load(endpoint: str, payload: Mapping[str, Any]) -> bool:
     if endpoint != "/api/generate" or set(payload) - {"model", "prompt", "stream", "keep_alive", "options"}:
         return False
@@ -82,11 +87,12 @@ def explicit_evaluation_request(
     output = payload.get("options", {}).get("num_predict")
     if not isinstance(model, str) or not model or type(output) is not int or output < 1:
         raise ValueError("evaluation requires an explicit model and finite positive output limit")
+    from .model_policy import resource_device_for_model
     applied, profile = runtime.model_policy.apply_payload(
-        model, dict(payload), role="benchmark", input_tokens=model_input_tokens(payload),
+        model, dict(payload), role="benchmark", task_strategy="generic", input_tokens=model_input_tokens(payload),
         output_tokens=output, preserve_explicit_think=True,
         context_budget_factor=context_budget_factor,
-        vram_free_mb=vram_free_mb)
+        vram_free_mb=vram_free_mb, resource_device=resource_device_for_model(runtime, model))
     if model_input_tokens(applied) > profile.prompt_budget_tokens:
         return capability_rejection("The complete evaluation input exceeds the active context.")
     ticket = budget.reserve(model, model_input_tokens(applied), output)
@@ -108,7 +114,17 @@ def explicit_evaluation_request(
 def model_input_tokens(payload: Mapping[str, Any]) -> int:
     """Estimate tokens over the complete packed input; settle actual usage later."""
     if isinstance(payload.get("messages"), list):
-        total = estimate_tokens(json.dumps(payload["messages"], ensure_ascii=False)) + 32
+        # Ollama transports images as base64 alongside message text. Encoded
+        # bytes are not text tokens; the backend handles image tokenization.
+        messages = [
+            {**message, "images": ["<image>"] * len(message["images"])}
+            if isinstance(message, Mapping) and isinstance(message.get("images"), list)
+            else message
+            for message in payload["messages"]
+        ]
+        total = estimate_tokens(json.dumps(messages, ensure_ascii=False)) + 32
+        if isinstance(payload.get("system"), str) and payload["system"]:
+            total += estimate_tokens(payload["system"])
     else:
         total = estimate_tokens(str(payload.get("system", ""))) + estimate_tokens(str(payload.get("prompt", ""))) + 32
     for field in ("format", "tools"):
@@ -170,8 +186,8 @@ def advisory_text_generation(source: str, route: Mapping[str, Any]) -> bool:
             and route.get("purpose") == code_purpose
             and route.get("domain") == "code"
             and isinstance(route.get("language"), str) and bool(route["language"])
-            and route.get("prompt_contract") == (
-                "qwen-fim-v1" if source == "complete_code" else "code-scaffold-v1"
+            and route.get("prompt_contract") in (
+                ("qwen-fim-v1", "code-insertion-v1") if source == "complete_code" else ("code-scaffold-v1",)
             )
             and route.get("recipe_version") == "direct-v1"
             and isinstance(route.get("advisory_model"), str) and bool(route["advisory_model"])
@@ -320,6 +336,20 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
             workflow = function.__name__ if function.__name__ in {
                 "delegate", "reason", "review", "second_opinion", "task_scaffold", "review_diff", "vision", "transcribe", "benchmark",
             } else None
+            # Auxiliary entry points have their own bounded cold-start phases.
+            # Nested calls continue to share the enclosing request deadline.
+            if (function.__module__, function.__name__) in {
+                ("local_ai_hub.embeddings", "encode"),
+                ("local_ai_hub.embeddings", "prepare_document_chunking"),
+                ("local_ai_hub.service_repository", "embed"),
+                ("local_ai_hub.reranker", "rerank"),
+                ("local_ai_hub.app_laya_runtime", "evaluate_laya_context_source"),
+                ("local_ai_hub.app_laya_runtime", "evaluate_laya_decision"),
+            }:
+                workflow = ("laya_advice" if function.__module__ == "local_ai_hub.app_laya_runtime"
+                            else "auxiliary_inference")
+            if function.__module__ == "local_ai_hub.http_post_context" and function.__name__ == "_run_adaptive_context_pack":
+                workflow = "context"
             if function.__name__ == "solve_repo":
                 workflow = "solve_repo"
             elif function.__name__ == "compress":
@@ -377,7 +407,7 @@ def installed_policy(config: Mapping[str, Any]) -> bool:
 
 def capability_snapshot(config: Mapping[str, Any], manifest: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """One compact operator projection used by status, desktop and clients."""
-    from .features import FeatureSet
+    from .features import FeatureSet, evaluation_routes
     from .model_capability_matrix import TASK_ACTIONS
     from .operation_contracts import operation_actions, operation_enabled
 
@@ -392,6 +422,8 @@ def capability_snapshot(config: Mapping[str, Any], manifest: Mapping[str, Any] |
         if any(action in configured_actions[tool] for tool, action in operations)
     ]
     for kind, enabled in (
+        # Reranking is a mode of search, not a public MCP action.
+        ("reranking", features.reranking_enabled and "search" in configured_actions.get("local_ai_rag", set())),
         ("preprocess", features.preprocessing),
         ("embedding", features.embedding_retrieval_enabled),
         ("laya_advice", features.laya),
@@ -400,7 +432,7 @@ def capability_snapshot(config: Mapping[str, Any], manifest: Mapping[str, Any] |
             configured_kinds.append(kind)
     tasks = {}
     for kind, cell in manifest.get("tasks", {}).items():
-        routes = cell.get("routes", ())
+        routes = evaluation_routes(cell)
         tasks[kind] = {
             "state": cell["state"], "reason": cell["reason"], "quality": cell.get("quality", "unknown"),
             "configured": kind in configured_kinds,

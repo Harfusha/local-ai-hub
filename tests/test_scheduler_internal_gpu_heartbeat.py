@@ -46,3 +46,139 @@ def test_uncertain_internal_gpu_fence_expires_and_scheduler_recovers_when_idle(t
         scheduler._running = False
         heartbeat_stop.set()
         store.release_internal(digest)
+
+def test_digest_only_fence_never_authorizes_scheduler_or_release(tmp_path):
+    path = tmp_path / "external-gpu-reservation"
+    digest = "a" * 64
+    path.write_text(digest, encoding="ascii")
+    store = ExternalGpuReservationStore(path)
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._external_gpu_path = path
+    scheduler._external_gpu_store = store
+    scheduler._internal_gpu_digest = digest
+
+    assert not store.owns_internal_fence(digest)
+    assert not store.renew_internal(digest)
+    assert not store.release_internal(digest)
+    assert store.capacity_snapshot(expected_internal_digest=digest) is None
+    assert store.acquire_capacity_lease(
+        owner="test", requested_bytes=1, total_bytes=4, available_bytes=4,
+        expected_internal_digest=digest,
+    ) is None
+    assert scheduler._owned_internal_gpu_digest() is None
+    assert scheduler._external_gpu_blocks_scheduler()
+    assert scheduler._external_gpu_reserved()
+    assert path.read_text(encoding="ascii") == digest
+
+def test_foreign_internal_owner_cannot_be_admitted_or_released(tmp_path, monkeypatch):
+    path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(path)
+    digest = "b" * 64
+    with monkeypatch.context() as foreign:
+        foreign.setattr(store, "_internal_owner", lambda: "hub-scheduler:987654321")
+        assert store.claim_internal(digest)
+    assert not store.owns_internal_fence(digest)
+    assert not store.renew_internal(digest)
+    assert not store.release_internal(digest)
+    assert store.capacity_snapshot(expected_internal_digest=digest) is None
+    assert store.acquire_capacity_lease(
+        owner="test", requested_bytes=1, total_bytes=4, available_bytes=4,
+        expected_internal_digest=digest,
+    ) is None
+    assert path.read_text(encoding="ascii") == digest
+
+def test_missing_fence_does_not_confirm_release_of_remaining_metadata(tmp_path):
+    path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(path)
+    digest = "c" * 64
+    assert store.claim_internal(digest)
+    path.unlink()
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._external_gpu_path = path
+    scheduler._external_gpu_store = store
+    scheduler._internal_gpu_digest = digest
+    scheduler._internal_gpu_uncertain = False
+    scheduler._gpu_prepare_in_progress = False
+    scheduler._cond = threading.Condition()
+    with scheduler._cond:
+        assert not scheduler._release_internal_gpu()
+    assert scheduler._internal_gpu_digest == digest
+    assert store.metadata_path.exists()
+    assert scheduler._external_gpu_reserved()
+    scheduler._internal_gpu_digest = None
+    assert scheduler._external_gpu_reserved()
+
+def test_gpu_store_io_failure_preserves_fence_state(tmp_path, monkeypatch):
+    store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=0.1)
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._external_gpu_path = store.path
+    scheduler._external_gpu_store = store
+    scheduler._internal_gpu_digest = "d" * 64
+    scheduler._internal_gpu_uncertain = False
+    scheduler._gpu_prepare_in_progress = False
+    scheduler._running = True
+    scheduler._cond = threading.Condition()
+
+    def unavailable(*_args):
+        raise OSError("reservation store unavailable")
+
+    monkeypatch.setattr(store, "owns_internal_fence", unavailable)
+    monkeypatch.setattr(store, "release_internal", unavailable)
+    monkeypatch.setattr(store, "renew_internal", unavailable)
+    assert scheduler._owned_internal_gpu_digest() is None
+    assert scheduler._external_gpu_blocks_scheduler()
+    with scheduler._cond:
+        assert not scheduler._release_internal_gpu()
+    assert scheduler._internal_gpu_digest == "d" * 64
+    scheduler._start_internal_gpu_heartbeat(scheduler._internal_gpu_digest, store)
+    try:
+        with scheduler._cond:
+            assert scheduler._cond.wait_for(lambda: scheduler._internal_gpu_uncertain, timeout=2)
+    finally:
+        scheduler._internal_gpu_heartbeat_stop.set()
+
+
+def test_gpu_claim_io_failure_does_not_create_local_ownership(tmp_path, monkeypatch):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._external_gpu_path = store.path
+    scheduler._external_gpu_store = store
+    scheduler._internal_gpu_digest = None
+    scheduler._internal_gpu_uncertain = False
+
+    def unavailable(*_args):
+        raise OSError("reservation store unavailable")
+
+    monkeypatch.setattr(store, "claim_internal", unavailable)
+    assert not scheduler._claim_internal_gpu()
+    assert scheduler._internal_gpu_digest is None
+
+def test_owned_fence_observation_does_not_wait_for_mutation_lock(tmp_path, monkeypatch):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    digest = "e" * 64
+    assert store.claim_internal(digest)
+
+    def unexpected_lock():
+        raise AssertionError("read-only ownership check acquired the mutation lock")
+
+    monkeypatch.setattr(store, "_locked", unexpected_lock)
+    assert store.owns_internal_fence(digest)
+
+
+def test_owned_fence_observation_rejects_changed_generation(tmp_path, monkeypatch):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    digest = "f" * 64
+    assert store.claim_internal(digest)
+    read_metadata = store._read_metadata_unlocked
+    calls = 0
+
+    def changing_metadata():
+        nonlocal calls
+        calls += 1
+        record = read_metadata()
+        if calls > 1 and record:
+            return {**record, "generation": "changed"}
+        return record
+
+    monkeypatch.setattr(store, "_read_metadata_unlocked", changing_metadata)
+    assert not store.owns_internal_fence(digest)

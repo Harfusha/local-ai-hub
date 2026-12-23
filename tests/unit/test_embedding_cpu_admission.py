@@ -1,8 +1,15 @@
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+import pytest
 
 from local_ai_hub.embeddings import EmbeddingModel
+
+
+@pytest.fixture(autouse=True)
+def isolate_embedding_admission(monkeypatch):
+    # These tests cover physical device admission and locking with in-memory encoders.
+    monkeypatch.setattr(EmbeddingModel, "_admit_embedding_batch", lambda *_args, **_kwargs: {})
 
 
 def test_loaded_cpu_fallback_does_not_reserve_cuda(tmp_path, monkeypatch):
@@ -21,6 +28,65 @@ def test_loaded_cpu_fallback_does_not_reserve_cuda(tmp_path, monkeypatch):
     result = model.encode(['uncached'])
     assert result['success'] is True, result
     assert result['embeddings'] == [[1.0, 2.0]] and result['device'] == 'cpu'
+
+
+def test_cold_gpu_model_load_holds_priority_gates_and_reservation(tmp_path, monkeypatch):
+    model = EmbeddingModel({'server': {'state_dir': str(tmp_path)},
+                            'models': {'embedding': 'model', 'embedding_backend': 'sentence-transformers', 'embedding_device': 'cuda'},
+                            'cache': {'embeddings': False}})
+    model._gpu_reservation_store = None
+    events = []
+    gpu_slot = model._embedding_gpu_gate.slot
+
+    def ordered_gpu_slot(priority, timeout):
+        assert not model._encoder_lock._is_owned()
+        return gpu_slot(priority, timeout)
+
+    def claim():
+        assert model._embedding_gpu_gate.is_active
+        events.append('claim')
+        return ('digest', 'generation')
+
+    def load():
+        assert model._embedding_gpu_gate.is_active
+        assert model._cpu_gate.is_active
+        events.append('load')
+        return True
+
+    monkeypatch.setattr(model, '_claim_embedding_gpu', claim)
+    monkeypatch.setattr(model, '_release_embedding_gpu', lambda _reservation: events.append('release') or True)
+    monkeypatch.setattr(model, '_ensure_model', load)
+    monkeypatch.setattr(model._embedding_gpu_gate, 'slot', ordered_gpu_slot)
+
+    result = model._load_model_for_request(5, priority=4)
+
+    assert result['success'] is True, result
+    assert events == ['claim', 'load', 'release']
+    assert model._embedding_gpu_gate.is_active is False
+    assert model._cpu_gate.is_active is False
+
+
+def test_cold_gpu_model_gate_timeout_is_retryable_before_reservation(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    model = EmbeddingModel({'server': {'state_dir': str(tmp_path)},
+                            'models': {'embedding': 'model', 'embedding_backend': 'sentence-transformers', 'embedding_device': 'cuda'},
+                            'cache': {'embeddings': False}})
+
+    @contextmanager
+    def timed_out(*_args, **_kwargs):
+        raise TimeoutError
+        yield
+
+    monkeypatch.setattr(model._embedding_gpu_gate, 'slot', timed_out)
+    monkeypatch.setattr(model, '_claim_embedding_gpu', lambda: pytest.fail('reservation after gate timeout'))
+    monkeypatch.setattr(model, '_ensure_model', lambda: pytest.fail('model load after gate timeout'))
+
+    result = model._load_model_for_request(5)
+
+    assert result['error_code'] == 'embedding_admission_timeout'
+    assert result['retryable'] is True
+    assert result['operation_not_started'] is True
 
 
 def test_cpu_fallback_runs_while_external_gpu_owner_keeps_reservation(tmp_path):
@@ -104,6 +170,46 @@ def test_auto_device_uses_cpu_fallback_when_gpu_admission_is_denied(tmp_path, mo
     assert result['embedding_device'] == 'cpu'
     assert result['fallback_reason'] == 'GPU admission unavailable; used CPU fallback'
     assert loaded == [(1, False)]
+
+
+def test_cold_auto_model_load_uses_cpu_fallback_when_gpu_admission_is_denied(tmp_path, monkeypatch):
+    model = EmbeddingModel({'server': {'state_dir': str(tmp_path)},
+                            'models': {'embedding': 'model', 'embedding_backend': 'auto', 'embedding_device': 'auto'},
+                            'cache': {'embeddings': False}})
+    candidates = [('sentence-transformers', 'cuda:0'), ('sentence-transformers', 'cpu')]
+    loaded = []
+    monkeypatch.setattr(model, '_candidate_specs', lambda **_kwargs: candidates)
+    monkeypatch.setattr(model, '_claim_embedding_gpu', lambda: False)
+
+    def load_candidate(index, *, ollama_fallback=False):
+        assert model._embedding_gpu_gate.is_active, 'GPU gate was not acquired'
+        assert model._cpu_gate.is_active, 'CPU gate was not acquired'
+        loaded.append((index, ollama_fallback))
+        model._model = object()
+        model.active_backend = 'sentence-transformers'
+        model.active_device = 'cpu'
+        return True
+
+    monkeypatch.setattr(model, '_load_candidate', load_candidate)
+
+    result = model._load_model_for_request(5)
+
+    assert result['success'] is True, result
+    assert loaded == [(1, False)]
+
+
+def test_cold_explicit_gpu_model_load_stops_before_model_load_when_denied(tmp_path, monkeypatch):
+    model = EmbeddingModel({'server': {'state_dir': str(tmp_path)},
+                            'models': {'embedding': 'model', 'embedding_backend': 'sentence-transformers', 'embedding_device': 'cuda'},
+                            'cache': {'embeddings': False}})
+    monkeypatch.setattr(model, '_claim_embedding_gpu', lambda: False)
+    monkeypatch.setattr(model, '_ensure_model', lambda: pytest.fail('explicit GPU model loaded without reservation'))
+
+    result = model._load_model_for_request(5)
+
+    assert result['error_code'] == 'gpu_reserved'
+    assert result['operation_not_started'] is True
+    assert result['retryable'] is True
 
 
 def test_cpu_preflight_rechecks_device_before_unfenced_inference(tmp_path, monkeypatch):

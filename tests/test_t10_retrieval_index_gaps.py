@@ -105,7 +105,7 @@ def test_ripgrep_timeout_counter_does_not_count_python_fallback(monkeypatch, tmp
     def timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(args[0], kwargs.get("timeout"))
 
-    monkeypatch.setattr("local_ai_hub.repo_tools.subprocess.run", timeout)
+    monkeypatch.setattr("local_ai_hub.repo_tools_search_backend.run_hidden", timeout)
     candidates, failed = tools._ripgrep_candidates(tmp_path, ["needle"], 10)
 
     assert candidates is None

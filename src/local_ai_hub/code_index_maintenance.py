@@ -2,11 +2,17 @@ from __future__ import annotations
 
 from contextlib import closing, nullcontext
 import math
+from .json_utils import dumps as json_dumps
 from pathlib import Path
+import shutil
 import sqlite3
 import time
 from typing import Any, Iterable
 
+from .code_index_compact_graph import CompactCodeGraph
+from .code_index_parse_blobs import encode_parse_blob
+from .code_index_search import symbol_search_text
+from .code_index_trigrams import redundant_symbol_fields
 from .process_utils import canonical_root
 from .sqlite_support import incremental_vacuum, is_busy_error, write_transaction
 
@@ -15,6 +21,59 @@ CodeIndex = None
 
 
 class CodeIndexMaintenanceMixin:
+    def _migrate_symbol_search_batch(self, max_postings: int = 8192) -> dict[str, Any]:
+        """Move derived search postings to FTS without changing symbol evidence."""
+        if self._read_only or not 1 <= max_postings <= 8192:
+            return {"success": False, "removed": 0, "paths_completed": 0}
+        removed = completed = 0
+        try:
+            with self._lock, closing(self._connect()) as con, write_transaction(
+                con, max_duration_seconds=5.0, rollback_label="symbol search migration"
+            ):
+                paths = con.execute(
+                    "SELECT id,root,path,path_grams_shared FROM symbol_trigram_paths "
+                    "WHERE path_grams_shared<>2 OR redundant_grams_compacted=0 ORDER BY id LIMIT 16"
+                ).fetchall()
+                for path_id, root, path, layout in paths:
+                    postings = con.execute(
+                        "SELECT gram,symbol_rowid,field FROM symbol_trigram_postings "
+                        "WHERE path_id=? AND field<>'tool_entrypoint' LIMIT ?",
+                        (path_id, max_postings - removed),
+                    ).fetchall()
+                    con.executemany(
+                        "DELETE FROM symbol_trigram_postings WHERE path_id=? AND gram=? "
+                        "AND symbol_rowid=? AND field=?",
+                        ((path_id, row[0], row[1], row[2]) for row in postings),
+                    )
+                    removed += len(postings)
+                    if layout != 2:
+                        rows = con.execute(
+                            "SELECT rowid,name,name_path,container,path,docstring FROM symbols "
+                            "WHERE root=? AND path=?", (root, path)
+                        ).fetchall()
+                        con.executemany(
+                            "INSERT OR REPLACE INTO symbol_search(rowid,body) VALUES(?,?)",
+                            ((row[0], symbol_search_text(row[1:])) for row in rows),
+                        )
+                        con.execute(
+                            "UPDATE symbol_trigram_paths SET path_grams_shared=2,"
+                            "redundant_grams_compacted=0 WHERE id=?", (path_id,)
+                        )
+                    pending = con.execute(
+                        "SELECT 1 FROM symbol_trigram_postings WHERE path_id=? "
+                        "AND field<>'tool_entrypoint' LIMIT 1", (path_id,)
+                    ).fetchone()
+                    if pending is None:
+                        con.execute(
+                            "UPDATE symbol_trigram_paths SET redundant_grams_compacted=1 WHERE id=?", (path_id,)
+                        )
+                        completed += 1
+                    if removed >= max_postings:
+                        break
+            return {"success": True, "removed": removed, "paths_completed": completed}
+        except (sqlite3.DatabaseError, ValueError, UnicodeError) as exc:
+            return {"success": False, "removed": 0, "paths_completed": 0, "error": type(exc).__name__}
+
     def record_usage(self, root: str, paths: list[dict[str, Any]]) -> int:
         """Reconcile bounded usage evidence, keeping missing timestamps cold."""
         resolved_root = canonical_root(root)
@@ -95,6 +154,111 @@ class CodeIndexMaintenanceMixin:
             "reusable_bytes": freelist_count * page_size,
             "physical_bytes": physical_bytes,
         }
+
+    def _compact_symbol_grams_batch(self, max_postings: int = 8192) -> dict[str, Any]:
+        """Remove whole redundant fields in bounded batches; name_path covers their grams."""
+        if self._read_only or not 1 <= max_postings <= 8192:
+            return {"success": False, "removed": 0, "paths_completed": 0}
+        removed = completed = 0
+        try:
+            with self._lock, closing(self._connect()) as con, write_transaction(
+                con, max_duration_seconds=5.0, rollback_label="redundant symbol gram compaction"
+            ):
+                paths = con.execute(
+                    "SELECT id,root,path FROM symbol_trigram_paths "
+                    "WHERE redundant_grams_compacted=0 ORDER BY id LIMIT 16"
+                ).fetchall()
+                for path_id, root, path in paths:
+                    eligible = {"name": [], "container": []}
+                    for rowid, name, name_path, container in con.execute(
+                        "SELECT rowid,name,name_path,container FROM symbols WHERE root=? AND path=?", (root, path)
+                    ):
+                        for field in redundant_symbol_fields(name, name_path, container):
+                            eligible[field].append(rowid)
+                    sql = (
+                        "SELECT gram,symbol_rowid,field FROM symbol_trigram_postings WHERE path_id=? AND ("
+                        "(field='name' AND symbol_rowid IN (SELECT value FROM json_each(?))) OR "
+                        "(field='container' AND symbol_rowid IN (SELECT value FROM json_each(?)))) LIMIT ?"
+                    )
+                    args = (path_id, json_dumps(eligible["name"]), json_dumps(eligible["container"]))
+                    rows = con.execute(sql, (*args, max_postings - removed)).fetchall()
+                    con.executemany(
+                        "DELETE FROM symbol_trigram_postings WHERE path_id=? AND gram=? AND symbol_rowid=? AND field=?",
+                        ((path_id, row[0], row[1], row[2]) for row in rows),
+                    )
+                    removed += len(rows)
+                    if not con.execute(sql, (*args, 1)).fetchone():
+                        con.execute("UPDATE symbol_trigram_paths SET redundant_grams_compacted=1 WHERE id=?", (path_id,))
+                        completed += 1
+                    if removed >= max_postings:
+                        break
+            return {"success": True, "removed": removed, "paths_completed": completed}
+        except sqlite3.DatabaseError as exc:
+            return {"success": False, "removed": 0, "paths_completed": 0, "error": type(exc).__name__}
+
+    def _migrate_path_grams_batch(self, max_postings: int = 8192) -> dict[str, Any]:
+        """Share duplicate path grams while retaining the logical per-symbol view."""
+        if self._read_only or not 1 <= max_postings <= 8192:
+            return {"success": False, "converted": 0, "paths_completed": 0}
+        converted = completed = 0
+        try:
+            with self._lock, closing(self._connect()) as con, write_transaction(
+                con, max_duration_seconds=5.0, rollback_label="shared path gram migration"
+            ):
+                paths = con.execute(
+                    "SELECT id FROM symbol_trigram_paths WHERE path_grams_shared=0 ORDER BY id LIMIT 16"
+                ).fetchall()
+                for path in paths:
+                    path_id = int(path[0])
+                    rows = con.execute(
+                        "SELECT gram,symbol_rowid FROM symbol_trigram_postings "
+                        "WHERE path_id=? AND field='path' AND symbol_rowid!=-1 LIMIT ?",
+                        (path_id, max_postings + 1),
+                    ).fetchall()
+                    if len(rows) > max_postings:
+                        # Keep unusually large files in their original representation.
+                        con.execute("UPDATE symbol_trigram_paths SET path_grams_shared=-1 WHERE id=?", (path_id,))
+                        completed += 1
+                        continue
+                    if converted + len(rows) > max_postings:
+                        break
+                    con.executemany(
+                        "INSERT OR IGNORE INTO symbol_trigram_postings(path_id,symbol_rowid,field,gram) "
+                        "VALUES(?,-1,'path',?)", ((path_id, row[0]) for row in rows),
+                    )
+                    con.executemany(
+                        "DELETE FROM symbol_trigram_postings WHERE path_id=? AND gram=? "
+                        "AND symbol_rowid=? AND field='path'", ((path_id, row[0], row[1]) for row in rows),
+                    )
+                    converted += len(rows)
+                    con.execute("UPDATE symbol_trigram_paths SET path_grams_shared=1 WHERE id=?", (path_id,))
+                    completed += 1
+                    if converted >= max_postings:
+                        break
+            return {"success": True, "converted": converted, "paths_completed": completed}
+        except sqlite3.DatabaseError as exc:
+            return {"success": False, "converted": 0, "paths_completed": 0, "error": type(exc).__name__}
+
+    def _migrate_parse_blob_batch(self, max_blobs: int = 128) -> dict[str, Any]:
+        """Convert a bounded batch of old text entries without changing parser data."""
+        if self._read_only or not 1 <= max_blobs <= 256:
+            return {"success": False, "converted": 0}
+        try:
+            with self._lock, closing(self._connect()) as con, write_transaction(
+                con, max_duration_seconds=5.0, rollback_label="parse blob migration"
+            ):
+                rows = con.execute(
+                    "SELECT rowid,payload_json FROM parse_blobs "
+                    "WHERE typeof(payload_json)='text' LIMIT ?", (max_blobs,)
+                ).fetchall()
+                con.executemany(
+                    "UPDATE parse_blobs SET payload_json=? WHERE rowid=? "
+                    "AND typeof(payload_json)='text'",
+                    ((encode_parse_blob(row[1]), row[0]) for row in rows),
+                )
+            return {"success": True, "converted": len(rows)}
+        except (sqlite3.DatabaseError, ValueError, UnicodeError) as exc:
+            return {"success": False, "converted": 0, "error": type(exc).__name__}
 
     def prune_unreferenced_parse_blobs(
         self,
@@ -192,7 +356,7 @@ class CodeIndexMaintenanceMixin:
 
     def enforce_size_limit(
         self, *, max_bytes: int | None = None, dry_run: bool = False, max_files: int = 128,
-        protected_roots: Iterable[str] = (),
+        protected_roots: Iterable[str] = (), allow_overshoot_recovery: bool = False,
     ) -> dict[str, Any]:
         """Evict cold derived rows and reclaim SQLite pages in a bounded pass."""
         limit = self.max_index_bytes if max_bytes is None else max_bytes
@@ -225,9 +389,81 @@ class CodeIndexMaintenanceMixin:
                 "evicted_paths": [], "estimated_reclaimable_bytes": 0,
                 "protected_root_count": len(normalized_protected_roots),
             }
+        if (not dry_run and not allow_overshoot_recovery
+                and time.monotonic() < getattr(self, "_vacuum_retry_after", 0.0)):
+            return {
+                "success": False, "dry_run": False, "within_budget": False,
+                "max_bytes": limit, "before": before, "after": before,
+                "evicted_paths": [], "estimated_reclaimable_bytes": before["reusable_bytes"],
+                "physical_bytes_released": 0, "vacuum": {"success": False, "method": "vacuum_cooldown"},
+                "protected_root_count": len(normalized_protected_roots),
+            }
 
         live_physical_before = max(0, before["physical_bytes"] - before["reusable_bytes"])
         cache_need = max(0, live_physical_before - limit)
+        migration = {"success": True, "converted": 0}
+        path_migration = {"success": True, "converted": 0, "paths_completed": 0}
+        symbol_migration = {"success": True, "removed": 0, "paths_completed": 0}
+        if cache_need and not dry_run:
+            migration = self._migrate_parse_blob_batch()
+            if not migration["converted"]:
+                symbol_migration = self._migrate_symbol_search_batch()
+            if migration["converted"] or path_migration["converted"] or symbol_migration["removed"]:
+                # Checkpoint before measuring reusable pages, without waiting on readers.
+                try:
+                    with closing(self._connect()) as con:
+                        con.execute("PRAGMA busy_timeout=0")
+                        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.DatabaseError:
+                    pass
+                current = self.measure_storage()
+                live_physical_before = max(0, current["physical_bytes"] - current["reusable_bytes"])
+                cache_need = max(0, live_physical_before - limit)
+            if symbol_migration["removed"] or symbol_migration["paths_completed"]:
+                # Do not evict canonical file evidence or rewrite the whole database
+                # after each migration batch. The next admission continues migration.
+                return {
+                    "success": False, "within_budget": False, "dry_run": False,
+                    "reason": "symbol_search_migration_in_progress", "max_bytes": limit,
+                    "before": before, "after": self.measure_storage(), "evicted_paths": [],
+                    "symbol_search_migration": symbol_migration,
+                }
+        # Path deduplication can leave partially occupied B-tree pages. Once
+        # migration finishes, reclaim that fragmentation before evicting files.
+        if (not dry_run and not migration["converted"] and not path_migration["converted"]
+                and not path_migration["paths_completed"]
+                and not symbol_migration["removed"] and not symbol_migration["paths_completed"]
+                and self.max_index_bytes < before["physical_bytes"] <= self.max_index_bytes * 1.10):
+            try:
+                with closing(self._connect()) as con:
+                    pending = con.execute(
+                        "SELECT 1 FROM symbol_trigram_paths WHERE path_grams_shared<>2 LIMIT 1"
+                    ).fetchone()
+                    free = shutil.disk_usage(self.db_path.parent).free
+                    pending_symbols = con.execute(
+                        "SELECT 1 FROM symbol_trigram_paths WHERE redundant_grams_compacted=0 LIMIT 1"
+                    ).fetchone()
+                    if not pending and not pending_symbols and free >= 2 * before["physical_bytes"]:
+                        deadline = time.monotonic() + 5.0
+                        con.execute("PRAGMA busy_timeout=0")
+                        con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 2000)
+                        try:
+                            con.execute("VACUUM")
+                        finally:
+                            con.set_progress_handler(None, 0)
+                        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                        after = self.measure_storage()
+                        self._vacuum_retry_after = time.monotonic() + 30.0
+                        return {"success": after["physical_bytes"] <= limit,
+                                "within_budget": after["physical_bytes"] <= limit, "dry_run": False,
+                                "max_bytes": limit, "before": before, "after": after,
+                                "evicted_paths": [], "physical_bytes_released": max(0, before["physical_bytes"] - after["physical_bytes"]),
+                                "vacuum": {"success": True, "method": "bounded_migration_vacuum"}}
+            except (OSError, sqlite3.DatabaseError) as exc:
+                self._vacuum_retry_after = time.monotonic() + 300.0
+                return {"success": False, "within_budget": False, "dry_run": False,
+                        "max_bytes": limit, "before": before, "after": self.measure_storage(),
+                        "evicted_paths": [], "vacuum": {"success": False, "method": "bounded_migration_vacuum", "error": type(exc).__name__}}
         cache_cleanup = {
             "success": True,
             "dry_run": dry_run,
@@ -274,6 +510,11 @@ class CodeIndexMaintenanceMixin:
                 )
             else:
                 candidate_filter = ""
+            if (migration["converted"] or path_migration["converted"] or path_migration["paths_completed"]
+                    or symbol_migration["removed"] or symbol_migration["paths_completed"]):
+                # Reclaim the migrated cache pages before evicting indexed files.
+                # A later bounded pass can migrate more if pressure remains.
+                candidate_filter = "WHERE 0 "
             candidates = con.execute(
                 "SELECT f.root,f.path,COALESCE(u.use_count,0) AS use_count, "
                 "COALESCE(u.last_used_at,f.updated_at,0) AS last_used_at "
@@ -293,19 +534,23 @@ class CodeIndexMaintenanceMixin:
                         f"SELECT COUNT(*) FROM {table} WHERE root=? AND path=?",
                         (root_path, file_path),
                     ).fetchone()[0])
-                    for table in ("symbols", "refs", "edges", "symbol_trigrams")
+                    for table in ("symbols", "symbol_trigrams")
                 }
+                counts["refs"], counts["edges"] = CompactCodeGraph(con).file_counts(root_path, file_path)
                 selected.append((root_path, file_path))
                 # Source size_bytes is metadata only; source content is not stored here.
                 estimated += (
                     counts["symbols"] * 1024
                     + counts["refs"] * 384
                     + counts["edges"] * 384
-                    + counts["symbol_trigrams"] * 192
+                    + counts["symbol_trigrams"] * 32
                     + 65536
                 )
             if not dry_run and selected:
-                for table in ("symbol_trigrams", "symbols", "refs", "edges", "file_usage", "files"):
+                graph = CompactCodeGraph(con)
+                for root_path, file_path in selected:
+                    graph.remove_file(root_path, file_path)
+                for table in ("symbol_trigram_paths", "symbols", "file_usage", "files"):
                     con.executemany(f"DELETE FROM {table} WHERE root=? AND path=?", selected)
 
         if dry_run:
@@ -335,14 +580,37 @@ class CodeIndexMaintenanceMixin:
         # Prefer bounded incremental reclamation. A full VACUUM is allowed only
         # for databases no larger than the configured index budget; larger legacy
         # databases would monopolize the writer lock and need explicit maintenance.
-        if before["physical_bytes"] <= self.max_index_bytes:
+        if not selected and not cache_estimated and not before["reusable_bytes"] and not migration["converted"] and not path_migration["converted"] and not symbol_migration["removed"]:
+            # There are no reclaimed pages to compact. Checkpoint below can
+            # still reclaim WAL space without rewriting the entire database.
+            vacuum = {"success": True, "method": "checkpoint_only"}
+        elif (migration["converted"] or path_migration["converted"] or symbol_migration["removed"]) and auto_vacuum == 2:
+            vacuum = incremental_vacuum(
+                self.db_path, pages=2048, freelist_threshold=1, timeout_seconds=5.0,
+            )
+            vacuum["method"] = "incremental_vacuum"
+        elif auto_vacuum == 2 and before["reusable_bytes"]:
+            # Reclaim bounded free pages before considering a full rewrite.
+            # A pending write can request a limit below the configured cap.
+            pages = min(65536, max(128, math.ceil(
+                (before["physical_bytes"] - limit) / before["page_size"]
+            )))
+            vacuum = incremental_vacuum(
+                self.db_path, pages=pages, freelist_threshold=1, timeout_seconds=5.0,
+            )
+            vacuum["method"] = "incremental_vacuum"
+        elif before["physical_bytes"] <= self.max_index_bytes:
             compact_deadline = time.monotonic() + 5.0
             try:
                 with closing(self._connect()) as con:
                     con.set_progress_handler(lambda: int(time.monotonic() >= compact_deadline), 2000)
                     con.execute("VACUUM")
                 vacuum = {"success": True, "method": "bounded_vacuum"}
+                self._vacuum_retry_after = time.monotonic() + 30.0
             except sqlite3.DatabaseError as exc:
+                # Large databases can exceed the bounded VACUUM deadline.
+                # Avoid spending the same CPU budget on every write attempt.
+                self._vacuum_retry_after = time.monotonic() + 300.0
                 vacuum = {"success": False, "method": "bounded_vacuum", "error": type(exc).__name__}
         elif auto_vacuum == 2:
             vacuum = incremental_vacuum(
@@ -359,12 +627,16 @@ class CodeIndexMaintenanceMixin:
             vacuum["compaction_error"] = compact_error
         try:
             with closing(self._connect()) as con:
+                if vacuum["method"] in {"checkpoint_only", "vacuum_cooldown", "incremental_vacuum"}:
+                    # A busy reader must not turn a no-op budget check into
+                    # another blocking maintenance cycle.
+                    con.execute("PRAGMA busy_timeout=0")
                 con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except sqlite3.DatabaseError:
             pass
         after = self.measure_storage()
         return {
-            "success": bool(vacuum.get("success")),
+            "success": bool(vacuum.get("success") or after["physical_bytes"] <= limit),
             "dry_run": False,
             "within_budget": after["physical_bytes"] <= limit,
             "max_bytes": limit,
@@ -374,6 +646,9 @@ class CodeIndexMaintenanceMixin:
             "estimated_reclaimable_bytes": before["reusable_bytes"] + cache_estimated + estimated,
             "physical_bytes_released": max(0, before["physical_bytes"] - after["physical_bytes"]),
             "parse_cache_cleanup": cache_cleanup,
+            "parse_cache_migration": migration,
+            "path_gram_migration": path_migration,
+            "symbol_gram_compaction": symbol_migration,
             "vacuum": vacuum,
             "protected_root_count": len(normalized_protected_roots),
         }

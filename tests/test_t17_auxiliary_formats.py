@@ -228,10 +228,11 @@ def test_generated_typescript_mocks_parse_as_esm(tmp_path: Path) -> None:
 
     assert result["success"] is True
     assert result["language"] == "typescript"
-    for generated in (result["mock_code"], result["fixture_code"]):
+    for index, generated in enumerate((result["mock_code"], result["fixture_code"])):
+        module = tmp_path / f"generated_{index}.mts"
+        module.write_text(generated, encoding="utf-8")
         parsed = subprocess.run(
-            [node, "--check", "--input-type=module"],
-            input=generated,
+            [node, "--experimental-strip-types", "--check", str(module)],
             capture_output=True,
             text=True,
             check=False,

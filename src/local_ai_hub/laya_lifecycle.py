@@ -180,7 +180,7 @@ class LayaSessionLifecycle:
                     self._condition.notify_all()
                     return session
 
-    def poll_idle_unload(self, now: float | None = None) -> str:
+    def poll_idle_unload(self, now: float | None = None, *, force: bool = False) -> str:
         """Claim and close an idle session; safe to call from the existing scheduler loop."""
         current = self._clock() if now is None else now
         if isinstance(current, bool) or not isinstance(current, (int, float)):
@@ -194,15 +194,15 @@ class LayaSessionLifecycle:
         with self._condition:
             if self._shutdown:
                 return "shutdown"
-            if self.idle_unload_seconds == 0:
+            if self.idle_unload_seconds == 0 and not force:
                 return "disabled"
             if self._session is None:
                 return "no_session"
             if self._loading or self._closing or self._inflight:
                 return "busy"
-            if self._last_inference_completed is None:
+            if self._last_inference_completed is None and not force:
                 return "not_idle"
-            if current - self._last_inference_completed < self.idle_unload_seconds:
+            if not force and current - self._last_inference_completed < self.idle_unload_seconds:
                 return "not_idle"
             if self._close_failed_since_completion:
                 return "close_failed"

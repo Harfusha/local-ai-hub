@@ -77,7 +77,35 @@ OPERATIONS: dict[str, Operation] = {
     "Apply reviewed instructions": Operation(("compress-instructions", "apply-staged"), (MANIFEST, MANIFEST_DIGEST, STAGING_DIR), mutation=True, root=True),
     "Restore staged instructions": Operation(("compress-instructions", "restore-staged"), (MANIFEST, MANIFEST_DIGEST, STAGING_DIR), mutation=True, root=True),
     "Knowledge catalog": Operation(("knowledge", "catalog"), root=True),
-    "Knowledge query": Operation(("knowledge", "query"), (QUERY, LIMIT), root=True),
+    "Inspect business test receipt": Operation((), (
+        Field("kind", "Record kind", required=True),
+        Field("record-id", "Record ID", required=True),
+        Field("task-id", "Task ID", required=True),
+        Field("command-id", "Command ID", required=True),
+    ), root=True),
+    "Private chat list": Operation((), root=True),
+    "Private chat get": Operation((), (
+        Field("chat-id", "Conversation ID", required=True),
+        Field("offset", "Turn offset", "integer", True, min_value=-1),
+    ), root=True),
+    "Private chat ask": Operation((), (
+        Field("chat-id", "Conversation ID", required=True),
+        Field("expected-revision", "Conversation revision", "integer", True, min_value=0),
+        REQUIRED_OP, Field("question", "Private question", required=True),
+        Field("follow-up", "Use previous question", "bool"),
+    ), mutation=True, root=True),
+    "Private chat delete": Operation((), (
+        Field("chat-id", "Conversation ID", required=True),
+        Field("expected-revision", "Conversation revision", "integer", True, min_value=1),
+        REQUIRED_OP,
+    ), mutation=True, root=True),
+    # These operations are dispatched directly by desktop_dispatch.
+    "Refresh project business logic": Operation((), mutation=True, root=True),
+    "Export project business logic": Operation((), (Field("output", "New Markdown destination", required=True),), mutation=True, root=True, timeout=600),
+    "Knowledge query": Operation(("knowledge", "query"), (
+        Field("query", "Query", required=True),
+        Field("limit", "Maximum records (1–8)", "integer", min_value=1, max_value=8),
+    ), root=True),
     "Knowledge validate": Operation(("knowledge", "validate"), root=True),
     "Knowledge audit": Operation(("knowledge", "audit"), root=True),
     "Knowledge sync status": Operation(("knowledge", "sync-status"), root=True),

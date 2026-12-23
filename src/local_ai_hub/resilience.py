@@ -12,13 +12,15 @@ import threading
 import tempfile
 import time
 from collections import deque
-from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, retry_busy, quick_sanity_check, write_transaction
+from .sqlite_support import (
+    connect_sqlite, initialize_wal, is_busy_error, is_corruption_error,
+    retry_busy, quick_sanity_check, SQLiteStatementTimeout, sqlite_statement_deadline, write_transaction,
+)
 
 
 @dataclass
@@ -37,16 +39,6 @@ class CircuitBreakerAdmission:
     allowed: bool
     probe_generation: int | None = None
     epoch: int = 0
-
-    def __bool__(self) -> bool:
-        return self.allowed
-
-
-@dataclass(frozen=True)
-class ExecutionCircuitAdmission:
-    allowed: bool
-    scopes: tuple[tuple[str, str, CircuitBreakerAdmission], ...]
-    blocked_scope: str = ""
 
     def __bool__(self) -> bool:
         return self.allowed
@@ -218,68 +210,6 @@ class CircuitBreakerRegistry:
             if state.failures >= self.failure_threshold:
                 state.opened_at = time.monotonic()
 
-    def allow_execution(
-        self, identity: Mapping[str, Any], *, endpoint: str, resource_shape: str,
-    ) -> ExecutionCircuitAdmission:
-        """Use the same bounded registry for shared backend and exact resource health."""
-        fields = ("provider", "model_digest", "device", "execution_settings_hash")
-        if (not isinstance(identity, Mapping)
-                or any(not isinstance(identity.get(key), str) or not identity[key].strip()
-                       or len(identity[key]) > 512 or "\0" in identity[key] for key in fields)
-                or not isinstance(endpoint, str) or not endpoint.strip() or len(endpoint) > 2048 or "\0" in endpoint
-                or not isinstance(resource_shape, str) or not resource_shape.strip()
-                or len(resource_shape) > 512 or "\0" in resource_shape):
-            raise ValueError("execution recovery requires exact backend and resource identity")
-        backend = {"provider": identity["provider"], "endpoint": endpoint}
-        resource = {**backend, **{key: identity[key] for key in fields}, "shape": resource_shape}
-        scopes = (
-            ("backend", "backend:" + hashlib.sha256(json.dumps(backend, sort_keys=True).encode()).hexdigest()),
-            ("resource", "resource:" + hashlib.sha256(json.dumps(resource, sort_keys=True).encode()).hexdigest()),
-        )
-        admitted: list[tuple[str, str, CircuitBreakerAdmission]] = []
-        with self._lock:
-            for scope, key in scopes:
-                decision = self.allow(key)
-                if not decision.allowed:
-                    for _name, accepted_key, accepted in admitted:
-                        if accepted.probe_generation is not None:
-                            self.abandon_probe(accepted_key, probe_generation=accepted.probe_generation)
-                    return ExecutionCircuitAdmission(False, tuple(admitted), scope)
-                admitted.append((scope, key, decision))
-        return ExecutionCircuitAdmission(True, tuple(admitted))
-
-    def execution_success(self, admission: ExecutionCircuitAdmission) -> None:
-        if not isinstance(admission, ExecutionCircuitAdmission) or not admission.allowed:
-            return
-        for _scope, key, decision in admission.scopes:
-            self.success(key, probe_generation=decision.probe_generation, required_successes=2,
-                         admission_epoch=decision.epoch)
-
-    def execution_failure(self, admission: ExecutionCircuitAdmission, *, failure_kind: str) -> None:
-        """A confirmed backend outage or resource failure constrains only its scope."""
-        if failure_kind not in ("backend", "resource"):
-            raise ValueError("failure_kind must be backend or resource")
-        if not isinstance(admission, ExecutionCircuitAdmission) or not admission.allowed:
-            return
-        for scope, key, decision in admission.scopes:
-            if scope == failure_kind:
-                self.failure(key, probe_generation=decision.probe_generation, immediate=True,
-                             admission_epoch=decision.epoch)
-            elif scope == "backend" and failure_kind == "resource":
-                # An OOM establishes backend reachability, not capacity for that
-                # execution shape. Independent devices/shapes remain usable.
-                self.success(key, probe_generation=decision.probe_generation, required_successes=2,
-                             admission_epoch=decision.epoch)
-            elif decision.probe_generation is not None:
-                self.abandon_probe(key, probe_generation=decision.probe_generation)
-
-    def abandon_execution(self, admission: ExecutionCircuitAdmission) -> None:
-        if not isinstance(admission, ExecutionCircuitAdmission):
-            return
-        for _scope, key, decision in admission.scopes:
-            if decision.probe_generation is not None:
-                self.abandon_probe(key, probe_generation=decision.probe_generation)
-
     def status(self) -> dict[str, Any]:
         now = time.monotonic()
         with self._lock:
@@ -325,15 +255,23 @@ class RecoveryJournal:
         self.stale_seconds = max(30, int(stale_seconds))
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
+        self._active_requests: dict[str, threading.Thread] = {}
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._journal_unavailable_marker = self.path.with_suffix(".unavailable")
         self._journal_initialized_marker = self.path.with_suffix(".initialized")
         previously_initialized = self._journal_initialized_marker.is_file()
         database_missing = previously_initialized and not self.path.is_file()
+        corruption_backup = any(self.path.parent.glob("recovery.corrupt-*.sqlite3"))
+        unavailable_marker = self._journal_unavailable_marker.exists()
         self._journal_unavailable = (
-            self._journal_unavailable_marker.exists()
-            or any(self.path.parent.glob("recovery.corrupt-*.sqlite3"))
+            unavailable_marker
+            or corruption_backup
             or database_missing
+        )
+        self._journal_unavailable_code = (
+            "database_missing" if database_missing else
+            "corruption_backup_present" if corruption_backup else
+            "unavailable_marker_present" if unavailable_marker else None
         )
         self._journal_unavailable_reason: str | None = (
             "request journal database is missing" if database_missing else None
@@ -359,20 +297,30 @@ class RecoveryJournal:
         self._in_flight_writes: dict[int, tuple[str, str, float, str, int, str, int]] = {}
         self._write_batch_interval = 0.1
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, timeout_seconds: float = 5.0) -> sqlite3.Connection:
         # All post-initialization access must fail instead of recreating an empty
         # journal if its durable file disappears. Schema creation uses the normal
         # create-capable path explicitly in _create_schema.
         uri = f"{self.path.resolve().as_uri()}?mode=rw"
-        return connect_sqlite(uri, uri=True, timeout_seconds=5.0)
+        return connect_sqlite(uri, uri=True, timeout_seconds=timeout_seconds)
+
+    def _connect_status(self) -> sqlite3.Connection:
+        # Status must never create or change the journal.
+        return connect_sqlite(self.path, read_only=True, timeout_seconds=0.05, wal=False)
 
     @property
     def available(self) -> bool:
         """Return journal write-path readiness without reading request rows."""
         with self._changed:
+            try:
+                journal_exists = self.path.is_file()
+            except OSError:
+                # Windows can reject stat under resource pressure. Fail closed
+                # while keeping the health endpoint responsive.
+                journal_exists = False
             return not (
                 self._journal_unavailable
-                or not self.path.is_file()
+                or not journal_exists
                 or self._writer_error is not None
                 or self._writer_overflowed
                 or self._writer_closing
@@ -452,6 +400,7 @@ class RecoveryJournal:
             if not self._create_schema():
                 # Never reinterpret or rewrite outcomes from an unsupported journal schema.
                 self._journal_unavailable = True
+                self._journal_unavailable_code = "schema_incompatible"
                 try:
                     self._journal_unavailable_marker.touch(exist_ok=True)
                 except OSError:
@@ -465,11 +414,13 @@ class RecoveryJournal:
                     self._journal_initialized_marker.touch(exist_ok=True)
                 except OSError:
                     self._journal_unavailable = True
+                    self._journal_unavailable_code = "initialization_marker_failed"
                     self._journal_unavailable_reason = (
                         "request journal initialization marker could not be persisted"
                     )
         except _IncompatibleRecoveryJournalSchema as exc:
             self._journal_unavailable = True
+            self._journal_unavailable_code = "schema_incompatible"
             self._journal_unavailable_reason = str(exc)
             try:
                 self._journal_unavailable_marker.touch(exist_ok=True)
@@ -480,8 +431,17 @@ class RecoveryJournal:
             # another process is finishing its final transaction during startup.
             if is_busy_error(exc):
                 return
+            if not is_corruption_error(exc):
+                # Disk-full, I/O and permission errors do not establish corruption.
+                # Preserve the journal and allow a fresh process to reopen it once
+                # storage is healthy. Until then, refuse mutation dispatch.
+                self._journal_unavailable = True
+                self._journal_unavailable_code = "storage_unavailable"
+                self._journal_unavailable_reason = "request journal storage is unavailable"
+                return
             # Keep Hub startup available, but never claim a request after journal loss.
             self._journal_unavailable = True
+            self._journal_unavailable_code = "database_corrupt"
             self._journal_unavailable_reason = "request journal is unavailable after corruption"
             try:
                 self._journal_unavailable_marker.touch(exist_ok=True)
@@ -523,7 +483,10 @@ class RecoveryJournal:
             def write() -> None:
                 result.clear()
                 with closing(self._connect()) as con:
-                    with write_transaction(con, max_duration_seconds=5.0, rollback_label="recovery journal claim"):
+                    with (
+                        write_transaction(con, max_duration_seconds=None, rollback_label="recovery journal claim"),
+                        sqlite_statement_deadline(con, seconds=5.0),
+                    ):
                         row = con.execute(
                             "SELECT action,payload_fingerprint,state,status_code,response_json,updated_at "
                             "FROM requests WHERE request_id=?",
@@ -562,6 +525,8 @@ class RecoveryJournal:
                             if state == "abandoned" or (state in {"done", "failed"} and response is None):
                                 result["outcome_unknown"] = True
             retry_busy(write, retries=2)
+            if result.get("claimed") is True:
+                self._active_requests[request_id] = threading.current_thread()
         pending = self._pending_completions.get(request_id)
         if pending is not None and result.get("state") == "running":
             result.update(self._completion_result(pending))
@@ -598,6 +563,22 @@ class RecoveryJournal:
             + 512
         )
 
+    @staticmethod
+    def _same_completion(
+        existing: tuple[Any, Any, Any, Any], state: str, detail: str, status_code: int, response_json: str,
+    ) -> bool:
+        old_state, old_detail, old_status, old_response = existing
+        if str(old_state) != state or str(old_detail or "") != detail or int(old_status or 0) != status_code:
+            return False
+        if not old_response or not response_json:
+            return not old_response and not response_json
+        try:
+            return json_dumps(json.loads(str(old_response)), sort_keys=True, separators=(",", ":")) == json_dumps(
+                json.loads(response_json), sort_keys=True, separators=(",", ":"),
+            )
+        except (TypeError, ValueError):
+            return False
+
     def finish(self, request_id: str, success: bool, detail: str = "", *, status_code: int = 200, response: Any = None) -> None:
         request_id = self.validate_request_id(request_id)
         response_json = ""
@@ -614,6 +595,7 @@ class RecoveryJournal:
         with self._changed:
             if self._writer_closing or self._writer_error is not None or self._writer_overflowed:
                 self._journal_unavailable = True
+                self._journal_unavailable_code = self._journal_unavailable_code or "writer_unavailable"
                 self._journal_unavailable_reason = self._journal_unavailable_reason or (
                     "request journal writer is unavailable; refusing mutation dispatch"
                 )
@@ -621,28 +603,30 @@ class RecoveryJournal:
                 return
             pending = self._pending_completions.get(request_id)
             if pending is not None:
-                same_response = False
-                if pending[5] and response_json:
-                    try:
-                        same_response = json_dumps(
-                            json.loads(pending[5]), ensure_ascii=False, separators=(",", ":"), sort_keys=True,
-                        ) == json_dumps(
-                            json.loads(response_json), ensure_ascii=False, separators=(",", ":"), sort_keys=True,
-                        )
-                    except (TypeError, ValueError):
-                        same_response = False
-                same = (
-                    pending[1] == ("done" if success else "failed")
-                    and pending[3] == detail
-                    and pending[4] == int(status_code)
-                    and same_response
-                )
-                if same:
+                if self._same_completion(
+                    (pending[1], pending[3], pending[4], pending[5]),
+                    "done" if success else "failed", detail, int(status_code), response_json,
+                ):
                     return
                 raise ValueError("conflicting completion for request id")
+            if request_id not in self._active_requests:
+                # The writer may already have committed and removed the pending
+                # entry. Never enqueue a second completion for a finished ID:
+                # a conflict in the shared writer would disable unrelated work.
+                with closing(self._connect_status()) as con:
+                    row = con.execute(
+                        "SELECT state,detail,status_code,response_json FROM requests WHERE request_id=?",
+                        (request_id,),
+                    ).fetchone()
+                if row is not None and self._same_completion(
+                    tuple(row), "done" if success else "failed", detail, int(status_code), response_json,
+                ):
+                    return
+                raise ValueError("conflicting or unowned completion for request id")
             if len(self._pending_writes) >= self._write_queue_capacity:
                 self._writer_overflowed = True
                 self._journal_unavailable = True
+                self._journal_unavailable_code = "completion_queue_full"
                 self._journal_unavailable_reason = "request journal completion queue is full; refusing mutation dispatch"
                 self._changed.notify_all()
                 return
@@ -660,6 +644,7 @@ class RecoveryJournal:
             if self._retained_completion_bytes + retained_size > self._max_retained_completion_bytes:
                 self._writer_overflowed = True
                 self._journal_unavailable = True
+                self._journal_unavailable_code = "completion_budget_exceeded"
                 self._journal_unavailable_reason = "request journal completion byte budget exceeded; refusing mutation dispatch"
                 self._changed.notify_all()
                 return
@@ -667,6 +652,7 @@ class RecoveryJournal:
             self._completion_reservations[completion[6]] = retained_size
             self._retained_completion_bytes += retained_size
             self._pending_completions[request_id] = completion
+            self._active_requests.pop(request_id, None)
             self._changed.notify_all()
             self._pending_writes.append(completion)
             if not self._writer_running:
@@ -690,8 +676,17 @@ class RecoveryJournal:
         label = "recovery journal completion"
 
         def write(completions: list[tuple[str, str, float, str, int, str, int]]) -> None:
-            with closing(self._connect()) as con:
-                with write_transaction(con, max_duration_seconds=5.0, rollback_label=label):
+            with closing(self._connect(timeout_seconds=1.0)) as con:
+                # Bound lock acquisition separately from SQL execution. This
+                # timeout applies during connection/WAL initialization too.
+                # A single durable completion must survive scheduler pauses.
+                # SQLite lock acquisition remains bounded by _connect's timeout.
+                # Larger batches retain the rollback-and-split budget.
+                budget = None if len(completions) == 1 else 5.0
+                with (
+                    write_transaction(con, max_duration_seconds=budget, rollback_label=label),
+                    sqlite_statement_deadline(con, seconds=3.0),
+                ):
                     for request_id, state, updated_at, detail, status_code, response_json, _sequence in completions:
                         cursor = con.execute(
                             "UPDATE requests SET state=?, updated_at=?, detail=?, status_code=?, response_json=? "
@@ -756,12 +751,10 @@ class RecoveryJournal:
                 # The bounded writer has already rolled this transaction back.
                 # A single slow completion or any other failure still stops dispatch.
                 timeout_prefix = f"SQLite write transaction exceeded its duration budget ({label};"
-                if not str(exc).startswith(timeout_prefix):
+                if not isinstance(exc, SQLiteStatementTimeout) and not str(exc).startswith(timeout_prefix):
                     raise
                 if len(completions) < 2:
-                    # Preserve a safe diagnostic that distinguishes an individual
-                    # completion from a batch timeout without exposing request data.
-                    raise TimeoutError(f"{exc} completion_count=1") from exc
+                    raise
                 middle = len(completions) // 2
                 persist(completions[:middle])
                 persist(completions[middle:])
@@ -791,7 +784,8 @@ class RecoveryJournal:
                 with self._changed:
                     self._writer_error = exc
                     self._journal_unavailable = True
-                    self._journal_unavailable_reason = f"request journal completion write failed: {exc}"
+                    self._journal_unavailable_code = "completion_write_failed"
+                    self._journal_unavailable_reason = f"request journal completion write failed: {str(exc)[:160]}"
                     self._pending_writes.clear()
                     self._pending_completions.clear()
                     self._in_flight_writes.clear()
@@ -936,12 +930,23 @@ class RecoveryJournal:
     def mark_abandoned(self) -> int:
         cutoff = time.time() - self.stale_seconds
         with self._lock:
+            # A long-running request may outlive the stale interval. Its
+            # handler or queued completion still owns the durable claim.
+            self._active_requests = {
+                request_id: owner for request_id, owner in self._active_requests.items()
+                if owner.is_alive()
+            }
+            protected = set(self._active_requests) | set(self._pending_completions)
             changed = 0
             def write() -> None:
                 nonlocal changed
                 with closing(self._connect()) as con:
+                    con.execute("CREATE TEMP TABLE active_recovery_requests (request_id TEXT PRIMARY KEY)")
+                    con.executemany("INSERT INTO active_recovery_requests VALUES (?)", ((key,) for key in protected))
                     cur = con.execute(
-                        "UPDATE requests SET state='abandoned', updated_at=? WHERE state='running' AND updated_at<?",
+                        "UPDATE requests SET state='abandoned', updated_at=? WHERE state='running' AND updated_at<? "
+                        "AND NOT EXISTS (SELECT 1 FROM active_recovery_requests active "
+                        "WHERE active.request_id=requests.request_id)",
                         (time.time(), cutoff),
                     )
                     changed = int(cur.rowcount or 0)
@@ -952,10 +957,10 @@ class RecoveryJournal:
     def status(self, limit: int = 20) -> dict[str, Any]:
         metadata = self._status_metadata()
         if not metadata["journal_available"]:
-            return {"counts": {}, "recent": [], **metadata}
+            return {"counts": {}, "recent": [], **metadata, "status_available": False}
 
         try:
-            with closing(self._connect()) as con:
+            with closing(self._connect_status()) as con:
                 counts = {row[0]: int(row[1]) for row in con.execute("SELECT state,COUNT(*) FROM requests GROUP BY state")}
                 recent = [
                     {"request_id": r[0], "action": r[1], "state": r[2], "updated_at": r[3], "detail": r[4]}
@@ -964,23 +969,33 @@ class RecoveryJournal:
                         (max(1, min(int(limit), 100)),),
                     )
                 ]
-        except sqlite3.OperationalError:
-            # The file can disappear after the metadata check. The rw-only URI
-            # prevents recreation; report unavailable instead of surfacing a
-            # status exception or manufacturing a new journal.
-            if self.path.is_file():
-                raise
-            with self._changed:
-                self._journal_unavailable = True
-                self._journal_unavailable_reason = self._journal_unavailable_reason or (
-                    "request journal is unavailable"
-                )
-            return {"counts": {}, "recent": [], **self._status_metadata()}
+        except sqlite3.DatabaseError as exc:
+            # Status is observational. Never create or repair a journal here.
+            try:
+                missing = not self.path.is_file()
+            except OSError:
+                missing = True
+            invalid_schema = any(label in str(exc).casefold() for label in (
+                "no such table", "no such column",
+            ))
+            if missing or invalid_schema or is_corruption_error(exc):
+                with self._changed:
+                    self._journal_unavailable = True
+                    self._journal_unavailable_code = "database_missing" if missing else "schema_or_storage_unavailable"
+                    self._journal_unavailable_reason = (
+                        "request journal is unavailable" if missing
+                        else "request journal schema or storage is unavailable"
+                    )
+            return {
+                "counts": {}, "recent": [], **self._status_metadata(),
+                "status_available": False,
+            }
         metadata = self._status_metadata()
         if not metadata["journal_available"]:
             counts = {}
             recent = []
-        return {"counts": counts, "recent": recent, **metadata}
+        return {"counts": counts, "recent": recent, **metadata,
+                "status_available": bool(metadata["journal_available"])}
 
     def _status_metadata(self) -> dict[str, Any]:
         with self._changed:
@@ -994,6 +1009,7 @@ class RecoveryJournal:
         return {
             "journal_available": available,
             "journal_unavailable_reason": reason if not available else None,
+            "journal_unavailable_code": getattr(self, "_journal_unavailable_code", None) if not available else None,
             "writer_error_type": writer_error_type,
             "writer_pending": writer_pending,
             "writer_in_flight": writer_in_flight,

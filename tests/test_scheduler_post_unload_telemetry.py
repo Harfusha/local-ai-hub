@@ -175,6 +175,45 @@ def test_vram_measurement_must_cover_requested_context_and_all_runners():
     assert scheduler._model_vram_bytes == {"target-model": 2000}
 
 
+def test_background_admission_uses_its_own_calibrated_context():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    scheduler = scheduler_with_balancer(None)
+    scheduler.model_policy = ModelExecutionPolicy({
+        "model_execution": {"background": {
+            "context_tokens": 8192, "background_context_tokens": 8192,
+        }},
+    })
+    scheduler.config["scheduler"]["model_vram_estimate_calibrations"] = {
+        "target-model": {"bytes": 1024**3, "context_tokens": 8192},
+    }
+    scheduler._vram_context_gaps["target-model"] = "short"
+    assert scheduler._admission_estimates("target-model", background=True) == (None, 1024**3, False)
+    assert scheduler._admission_estimates("target-model", background=False) == (None, None, True)
+
+
+def test_model_vram_calibration_uses_explicit_task_strategy_context():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    scheduler = scheduler_with_balancer(None)
+    scheduler.model_policy = ModelExecutionPolicy({
+        "model_execution": {
+            "fast": {"context_tokens": 8192, "large_context_tokens": 8192},
+            "smart": {"context_tokens": 16384, "large_context_tokens": 16384},
+        },
+    })
+    scheduler.config["scheduler"]["model_vram_estimate_calibrations"] = {
+        "target-model": {"bytes": 1024**3, "context_tokens": 8192},
+    }
+
+    assert scheduler._admission_estimates("target-model", task_strategy="fast") == (
+        None, 1024**3, False,
+    )
+    assert scheduler._admission_estimates("target-model", task_strategy="smart") == (
+        None, None, True,
+    )
+
+
 def test_post_unload_rejects_unscoped_estimate_after_small_context_sample():
     class Balancer:
         def status(self, **kwargs):
@@ -264,10 +303,64 @@ def test_smaller_resident_measurement_cannot_override_configured_budget():
         assert result["vram_incremental_required_bytes"] == 1024**3
 
 
+@pytest.mark.parametrize("before,after,expected", [(256, 6144, "admitted"), (6144, 256, "rejected")])
+def test_post_unload_bypasses_cached_gpu_capacity(monkeypatch, before, after, expected):
+    from local_ai_hub import gpu_monitor, vram_balancer
+
+    def sample(free):
+        return {"available": True, "vendor": "nvidia", "gpu_name": "Test GPU",
+                "vram_total_mb": 8192, "vram_used_mb": 8192 - free,
+                "vram_available_mb": free, "timestamp": time.time()}
+
+    monkeypatch.setattr(gpu_monitor, "_GPU_CACHE", sample(before))
+    monkeypatch.setattr(gpu_monitor, "_GPU_CACHE_TIME", time.time())
+    monkeypatch.setattr(gpu_monitor, "_nvidia_live", lambda: sample(after))
+    monkeypatch.setattr(vram_balancer, "get_host_resource_telemetry", lambda: {})
+    assert gpu_monitor.get_gpu_telemetry()["vram_available_mb"] == before
+    result = scheduler_with_balancer(VRAMBalancer())._post_unload_vram_admission("target-model")
+    assert result["state"] == expected
+    assert result["vram_available_bytes"] == after * 1024**2
+    assert gpu_monitor.get_gpu_telemetry()["vram_available_mb"] == after
+
+
+def test_post_unload_discards_probe_started_before_unload(monkeypatch):
+    import threading
+    from local_ai_hub import vram_balancer
+
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def probe(*, refresh=False):
+        calls.append(refresh)
+        if not refresh:
+            started.set()
+            assert release.wait(2)
+        free = 256 if refresh else 6144
+        return {"available": True, "vendor": "nvidia", "gpu_name": "Test GPU",
+                "vram_total_mb": 8192, "vram_used_mb": 8192 - free,
+                "vram_available_mb": free, "timestamp": time.time()}
+
+    monkeypatch.setattr(vram_balancer, "get_gpu_telemetry", probe)
+    monkeypatch.setattr(vram_balancer, "get_host_resource_telemetry", lambda: {})
+    balancer = VRAMBalancer()
+    assert balancer.status()["telemetry_error"] == "sample_pending"
+    assert started.wait(1)
+    # Hold the condition until post-unload admission joins the first probe.
+    with balancer._condition:
+        release.set()
+        result = scheduler_with_balancer(balancer)._post_unload_vram_admission(
+            "target-model", deadline=time.monotonic() + 2,
+        )
+    assert calls == [False, True]
+    assert result["reason"] == "vram_budget_after_unload"
+    assert result["vram_available_bytes"] == 256 * 1024**2
+
+
 def test_post_unload_waits_for_actual_balancer_sample(monkeypatch):
     import local_ai_hub.vram_balancer as module
 
-    monkeypatch.setattr(module, "get_gpu_telemetry", lambda: {
+    monkeypatch.setattr(module, "get_gpu_telemetry", lambda *, refresh: {
         "available": True, "gpu_name": "Test GPU", "vendor": "nvidia",
         "vram_total_mb": 8192.0, "vram_used_mb": 2048.0,
         "vram_available_mb": 6144.0, "timestamp": time.time(),
@@ -390,6 +483,93 @@ def test_foreground_admission_coalesces_with_pending_gpu_sample_once():
     assert balancer.calls == [(False, None), (True, 1.5)]
 
 
+def test_pending_gpu_sample_uses_remaining_caller_budget():
+    class Balancer:
+        def __init__(self):
+            self.calls = []
+
+        def status(self, force=False, *, max_wait_seconds=None):
+            self.calls.append((force, max_wait_seconds))
+            return {
+                "available": True,
+                "telemetry_stale": False,
+                "sample_age_seconds": 0.1,
+                "vram_total_mb": 8192.0,
+                "vram_available_mb": 4096.0,
+            }
+
+    balancer = Balancer()
+    scheduler = scheduler_with_balancer(balancer)
+    pending = {"telemetry_error": "sample_pending"}
+
+    result = scheduler._wait_for_pending_gpu_sample(pending, 4.0)
+
+    assert result["telemetry_stale"] is False
+    assert balancer.calls == [(True, 4.0)]
+
+
+def test_foreground_join_accepts_nvidia_probe_that_finishes_after_old_wait_slice(monkeypatch):
+    import threading
+
+    from local_ai_hub import vram_balancer as vram_module
+
+    probe_started = threading.Event()
+
+    def delayed_gpu_probe():
+        probe_started.set()
+        time.sleep(1.7)
+        return {
+            "available": True,
+            "vendor": "nvidia",
+            "backend": "cuda",
+            "gpu_name": "synthetic-nvidia",
+            "vram_total_mb": 8192.0,
+            "vram_used_mb": 1024.0,
+            "vram_available_mb": 7168.0,
+            "timestamp": time.time(),
+        }
+
+    monkeypatch.setattr(vram_module, "get_gpu_telemetry", delayed_gpu_probe)
+    monkeypatch.setattr(vram_module, "get_host_resource_telemetry", lambda: {})
+    balancer = VRAMBalancer()
+    balancer._sample_wait_timeout_seconds = 3.0
+    pending = balancer.status()
+    assert pending["telemetry_error"] == "sample_pending"
+    assert probe_started.wait(timeout=1.0)
+
+    joined = scheduler_with_balancer(balancer)._wait_for_pending_gpu_sample(pending, 4.0)
+
+    assert joined["available"] is True
+    assert joined["telemetry_stale"] is False
+    assert joined["vram_available_mb"] == 7168.0
+
+
+def test_post_unload_sample_wait_uses_remaining_caller_deadline():
+    class Balancer:
+        def __init__(self):
+            self.calls = []
+
+        def status(self, force=False, *, max_wait_seconds=None):
+            self.calls.append((force, max_wait_seconds))
+            return {
+                "available": True,
+                "telemetry_stale": False,
+                "sample_age_seconds": 0.1,
+                "vram_total_mb": 8192.0,
+                "vram_available_mb": 7168.0,
+            }
+
+    balancer = Balancer()
+    scheduler = scheduler_with_balancer(balancer)
+    deadline = time.monotonic() + 4.0
+
+    result = scheduler._post_unload_vram_admission("target-model", deadline=deadline)
+
+    assert result["state"] == "admitted"
+    assert balancer.calls[0][0] is True
+    assert 3.9 <= balancer.calls[0][1] <= 4.0
+
+
 @pytest.mark.parametrize(
     ("telemetry", "expected_reason"),
     [
@@ -479,3 +659,98 @@ def test_post_unload_requests_refresh_without_changing_normal_status():
     scheduler._post_unload_vram_admission("target-model")
 
     assert calls == [False, True]
+
+
+def test_concurrent_cpu_counter_snapshots_are_serialized(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import local_ai_hub.scheduler as module
+
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler.runtime = object()
+    scheduler._cpu_sample_lock = threading.Lock()
+    scheduler._cpu_sample_previous = None
+    scheduler._cpu_sample_usage = None
+    first_entered = threading.Event()
+    second_attempted = threading.Event()
+    second_sampled = threading.Event()
+    order = []
+
+    def counters():
+        if not first_entered.is_set():
+            order.append("first_start")
+            first_entered.set()
+            assert second_attempted.wait(2)
+            second_sampled.wait(0.1)
+            order.append("first_end")
+            return (100, 50)
+        order.append("second_sample")
+        second_sampled.set()
+        return (200, 100)
+
+    def second():
+        second_attempted.set()
+        return scheduler._cpu_resource_status()
+
+    monkeypatch.setattr(module, "_cpu_time_counters", counters)
+    monkeypatch.setattr("local_ai_hub.hardware._memory_bytes", lambda: (1024, 512))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(scheduler._cpu_resource_status)
+        assert first_entered.wait(2)
+        other = pool.submit(second)
+        first.result(timeout=3)
+        other.result(timeout=3)
+    assert order == ["first_start", "first_end", "second_sample"]
+
+
+@pytest.mark.parametrize(("total", "available"), [
+    (None, 4096), (8192, None), (True, 4096), (8192, False),
+    (float("nan"), 4096), (8192, float("inf")), (8192, -1), (0, 0),
+])
+def test_gpu_admission_requires_numeric_capacity_even_with_fresh_sample(total, available):
+    class Balancer:
+        def status(self, **kwargs):
+            return {"available": True, "vram_total_mb": total, "vram_available_mb": available,
+                    "telemetry_stale": False, "sample_age_seconds": 0.1}
+
+    scheduler = scheduler_with_balancer(Balancer())
+    result = scheduler._admission(background=False, model="target-model")
+    assert result["state"] == "rejected"
+    assert result["reason"] == "vram_telemetry_unavailable"
+    assert result["vram_admission"] == "unknown"
+    assert result["retryable"] is True
+
+    post = scheduler._post_unload_vram_admission("target-model")
+    assert post["state"] == "rejected"
+    assert post["reason"] == "post_unload_vram_unavailable"
+    scheduler._external_gpu_store = object()
+    lease = scheduler.acquire_gpu_capacity_lease("test-owner", 1024)
+    assert lease == {"state": "rejected", "reason": "vram_telemetry_unavailable"}
+
+
+def test_post_unload_sample_respects_request_deadline_and_cancellation():
+    import time
+    from local_ai_hub.ollama_models import ModelPreparationCancelled
+
+    calls = []
+    cancelled = False
+
+    class Balancer:
+        def status(self, **kwargs):
+            nonlocal cancelled
+            calls.append(kwargs)
+            cancelled = True
+            return {"available": True, "vram_total_mb": 8192, "vram_available_mb": 4096,
+                    "telemetry_stale": False, "sample_age_seconds": 0.1}
+
+    scheduler = scheduler_with_balancer(Balancer())
+    with pytest.raises(ModelPreparationCancelled):
+        scheduler._post_unload_vram_admission(
+            "target-model", should_stop=lambda: cancelled, deadline=time.monotonic() + 0.1,
+        )
+    assert len(calls) == 1
+    assert calls[0]["force"] is True
+    assert 0 <= calls[0]["max_wait_seconds"] <= 0.1
+    with pytest.raises(ModelPreparationCancelled):
+        scheduler._post_unload_vram_admission("target-model", should_stop=lambda: True)
+    assert len(calls) == 1

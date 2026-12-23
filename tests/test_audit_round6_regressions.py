@@ -159,6 +159,8 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
     )
     cache = SimpleNamespace(cache=SimpleNamespace(stats=lambda: {}))
     pipeline = LocalAgentPipeline({"server": {"state_dir": str(tmp_path)}}, services, cache)
+    # Exercise explicit legacy critic failure handling; the normal planner no longer selects it.
+    pipeline.planner.plan = lambda *_: {"explorer": False, "worker": True, "critic": True, "confidence": 0.0}
 
     res = pipeline.solve_repo({"task": "Refactor pipeline", "root": str(tmp_path), "mode": "quality"})
     assert res.get("success") is False
@@ -169,12 +171,13 @@ def test_t6_02_critic_failure_in_quality_mode(tmp_path: Path):
     assert services._generate.call_count == 2
 
 
-def test_quality_review_plans_critic_only_when_worker_is_required():
+def test_complex_quality_review_uses_preparation_not_automatic_critic():
     planner = AdaptivePlanner()
 
     review = planner.plan({"complexity": "heavy", "task_type": "review"}, 2, {}, 0, mode="quality")
     assert review["worker"] is True
-    assert review["critic"] is True
+    assert review["explorer"] is True and review["preparation"] is True
+    assert review["critic"] is False
 
     assert planner.plan({"complexity": "heavy", "task_type": "review"}, 2, {}, 0)["critic"] is False
     assert planner.plan({"complexity": "heavy", "task_type": "code"}, 2, {}, 0, mode="quality")["critic"] is False
@@ -272,8 +275,9 @@ def test_t6_06_preprocess_transient_error_leaves_card_null(tmp_path: Path):
     ("output", "expected_success"),
     [("Not valid JSON!", False), ('```json\n{"purpose":"ok"}\n```', True)],
 )
-def test_t6_07_background_gpu_parses_generated_json(tmp_path: Path, output: str, expected_success: bool):
+def test_t6_07_background_gpu_parses_generated_json(tmp_path: Path, monkeypatch, output: str, expected_success: bool):
     """Background GPU accepts complete JSON fences and rejects malformed output."""
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
     scheduler = SimpleNamespace(
         acquire_background_gpu=lambda _: True,
         release_background_gpu=lambda: None,
@@ -283,9 +287,15 @@ def test_t6_07_background_gpu_parses_generated_json(tmp_path: Path, output: str,
         {"server": {"state_dir": str(tmp_path)}, "models": {"background_code": "model"}},
         scheduler,
     )
-    worker.runtime = SimpleNamespace(
-        request_interruptible=lambda *a, **kw: {"response": output, "done": True},
-    )
+    def request(endpoint, payload, *args, **kwargs):
+        from local_ai_hub.execution_admission import admit_transport
+
+        assert admit_transport(worker.runtime, endpoint, payload, provider="ollama") is None
+        assert admit_transport(worker.runtime, endpoint, {**payload, "model": "other"}, provider="ollama")["error_code"] == "model_route_mismatch"
+        assert admit_transport(worker.runtime, endpoint, payload, provider="openai-compatible")["error_code"] == "external_dispatch_not_allowed"
+        return {"response": output, "done": True}
+
+    worker.runtime = SimpleNamespace(request_interruptible=request)
     task = {
         "prompt": "describe",
         "system": "sys",
@@ -293,7 +303,7 @@ def test_t6_07_background_gpu_parses_generated_json(tmp_path: Path, output: str,
         "max_tokens": 100,
     }
     result = worker._generate_one(task, preemptible=False, preprocessing=True)
-    assert result["model"] == worker.model
+    assert result.get("model") == worker.model, result
     assert result["success"] is expected_success
     if expected_success:
         assert result["data"] == {"purpose": "ok"}
@@ -363,6 +373,11 @@ def test_t6_08_autotuner_observation_runtime_tracks_only_success(monkeypatch):
 
     class Profile:
         prompt_budget_tokens = 4096
+        num_ctx = 8192
+
+        @staticmethod
+        def to_dict():
+            return {"tier": "fast", "num_ctx": 8192}
 
         @staticmethod
         def cache_scope():

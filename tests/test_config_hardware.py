@@ -55,7 +55,7 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     def overrides(profile, detected):
         calls.append((profile, detected))
         return {
-            "features": {"local_semantic_analysis": True, "search_summaries": True},
+            "features": {"search_summaries": True},
             "models": {"general": "must-not-apply"},
         }
 
@@ -71,7 +71,7 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
 
     cfg = load_mcp_config(path)
 
-    assert cfg["features"]["local_semantic_analysis"] is True
+    assert "local_semantic_analysis" not in cfg["features"]
     assert cfg["features"]["search_summaries"] is True
     assert cfg["models"]["general"] != "must-not-apply"
     assert calls == [("high", {"profile": "high", "inventory_deferred": True})]
@@ -90,7 +90,7 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
         # Advisory availability and measured route qualification stay separate.
         assert status["available"] is expected_available
         assert status["state"] == "grey"
-        assert status["qualified"] is False
+        assert "qualified" not in status
         assert status["operational_state"] == (
             "available" if expected_available else "unqualified"
         )
@@ -167,11 +167,12 @@ def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_ap
         "reranker_host_results": [host_result],
     }), encoding="utf-8")
 
-    assert mcp_server._refresh_assist_capability_projection() is True
+    mcp_server._refresh_assist_capability_projection()
     assert probes == []
     assert mcp_server._refresh_assist_capability_projection(probe_host=True) is True
     assert mcp_server.FEATURES.assist_manifest["capabilities"]["reranking"]["state"] == "green"
     assert mcp_server.FEATURES.capability_status()["reranking"]["available"] is True
+    assert mcp_server.FEATURES.capability_status()["reranking"]["provider_readiness"] == "not_checked"
     assert probes == ["high"]
     assert mcp_server._refresh_assist_capability_projection(probe_host=True) is False
     assert probes == ["high"]
@@ -219,7 +220,7 @@ def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     assert cfg["models"]["reasoning"] == "mimo-v2.6:9b-q4_K_M"
     assert cfg["models"]["general"] == "qwen2.5-coder:7b"
     assert cfg["background_gpu"]["enabled"] is False
-    assert cfg["features"]["local_reranking"] is True
+    assert cfg["features"]["reranker"] is True
 
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
@@ -233,7 +234,7 @@ def test_hardware_profiles_do_not_use_preprocess_model_for_inference(profile: st
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
 def test_every_hardware_profile_enables_local_reranking(profile: str) -> None:
-    assert profile_overrides(profile, {})["features"]["local_reranking"] is True
+    assert profile_overrides(profile, {})["features"]["reranker"] is True
 
 
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
@@ -293,6 +294,18 @@ def test_config_rejects_unknown_llama_cpp_kv_cache_type(key: str):
     with pytest.raises(ConfigError, match=f"llama_cpp\\.{key}"):
         validate_config({"local_ai_hub": {"config_schema_version": 1}, "llama_cpp": {key: "q9_0"}})
 
+
+def test_config_accepts_legacy_coder_explicit_f16_flash_off():
+    validate_config({"local_ai_hub": {"config_schema_version": 1}, "llama_cpp": {
+        "models": {"coder": {"url": "http://127.0.0.1:12438", "served_model": "coder", "cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "off"}},
+    }})
+
+
+def test_config_rejects_flash_off_with_quantized_value_cache():
+    with pytest.raises(ConfigError, match="requires f16 cache_type_v"):
+        validate_config({"local_ai_hub": {"config_schema_version": 1}, "llama_cpp": {
+            "models": {"coder": {"url": "http://127.0.0.1:12438", "served_model": "coder", "flash_attention": "off"}},
+        }})
 
 def test_high_profile_without_nvidia_does_not_force_cuda_retrieval():
     overrides = profile_overrides("high", {"gpus": [], "ram": {"total_gb": 32}})
@@ -402,7 +415,6 @@ def test_fp4_detection_and_model_overrides():
     assert "qwen3.5:9b-q4_K_M" not in routes
     assert "qwen2.5-coder:14b" not in routes
 
-
 def test_mcp_startup_does_not_probe_hardware_for_historical_qualifications(tmp_path, monkeypatch):
     from local_ai_hub import hardware
 
@@ -420,3 +432,11 @@ def test_mcp_startup_does_not_probe_hardware_for_historical_qualifications(tmp_p
     monkeypatch.setattr(hardware, "detect_hardware", lambda *_: pytest.fail("unexpected hardware probe"))
     config = load_mcp_config(config_path)
     assert config["_hardware"].get("inventory_deferred") is True
+
+
+def test_presets_do_not_advertise_unused_capability_switches():
+    from local_ai_hub.hardware import PROFILE_OVERRIDES
+
+    retired = {"search_summaries", "cross_file_design", "code_generation", "automation"}
+    assert all(not (retired & set(profile.get("features", {})))
+               for profile in PROFILE_OVERRIDES.values())

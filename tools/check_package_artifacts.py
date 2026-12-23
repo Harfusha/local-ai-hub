@@ -8,8 +8,12 @@ provider source bundles before an installed-wheel smoke or release publication.
 from __future__ import annotations
 
 import argparse
+import ast
+import configparser
+import json
 from collections import Counter
 from collections.abc import Callable, Iterable
+from importlib.util import resolve_name
 from pathlib import Path
 import sys
 import tarfile
@@ -60,6 +64,9 @@ def _compare_contents(
         canonical = "src/" + name if name.startswith("local_ai_hub/") else name
         if canonical in FORBIDDEN_FILES or canonical.startswith("src/local_ai_hub/ui_static/"):
             errors.append(f"{label}: retired frontend payload: {name}")
+        if (name.startswith("local_ai_hub/") and not name.endswith("/")
+                or name.startswith("src/local_ai_hub/") and name.endswith(".py")) and name not in required:
+            errors.append(f"{label}: unexpected runtime file: {name}")
         if count != 1:
             errors.append(f"{label}: duplicate archive member: {name}")
     for name in required.keys() - counts.keys():
@@ -72,7 +79,194 @@ def _compare_contents(
     return errors
 
 
-def violations(root: Path, directory: Path) -> list[str]:
+def _check_console_scripts(names: Iterable[str], read: Callable[[str], bytes],
+                           expected: dict[str, str], label: str) -> list[str]:
+    entries = [name for name in names if name.endswith(".dist-info/entry_points.txt")]
+    if not entries and not expected:
+        return []
+    if len(entries) != 1:
+        return [f"{label}: expected one entry_points.txt, found {len(entries)}"]
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str
+    try:
+        parser.read_string(read(entries[0]).decode("utf-8"))
+        actual = dict(parser["console_scripts"]) if parser.has_section("console_scripts") else {}
+    except (UnicodeError, configparser.Error) as exc:
+        return [f"{label}: invalid entry points: {exc}"]
+    if actual != expected:
+        return [f"{label}: console scripts differ from pyproject.toml: expected {expected}, found {actual}"]
+    return []
+
+
+def _check_script_modules(names: Iterable[str], scripts: dict[str, str], label: str,
+                          read: Callable[[str], bytes]) -> list[str]:
+    members = set(names)
+    errors = []
+    for script, target in scripts.items():
+        module, separator, attribute = target.partition(":")
+        path = module.replace(".", "/")
+        candidates = [name for name in (path + ".py", path + "/__init__.py") if name in members]
+        if not separator or not attribute.isidentifier() or len(candidates) != 1:
+            errors.append(f"{label}: missing console script module for {script}: {target}")
+            continue
+        try:
+            tree = ast.parse(read(candidates[0]), filename=candidates[0])
+        except (SyntaxError, ValueError, UnicodeError) as exc:
+            errors.append(f"{label}: invalid console script module for {script}: {exc}")
+            continue
+        if not any(isinstance(node, ast.FunctionDef) and node.name == attribute
+                   for node in tree.body):
+            errors.append(f"{label}: console script function not declared for {script}: {target}")
+    return errors
+
+
+def _check_import_closure(names: Iterable[str], scripts: dict[str, str], label: str,
+                          read: Callable[[str], bytes], *, unresolved: set[str] | None = None) -> list[str]:
+    """Check literal and constant dynamic internal imports reachable from entry points."""
+    members = set(names)
+    roots = {target.partition(":")[0].split(".")[0] for target in scripts.values()}
+    pending = [target.partition(":")[0] for target in scripts.values()]
+    visited: set[str] = set()
+    errors = []
+
+    def member_for(module: str) -> str | None:
+        path = module.replace(".", "/")
+        matches = [name for name in (path + ".py", path + "/__init__.py") if name in members]
+        return matches[0] if len(matches) == 1 else None
+
+    while pending:
+        module = pending.pop()
+        if module in visited or module.split(".")[0] not in roots:
+            continue
+        visited.add(module)
+        member = member_for(module)
+        if member is None:
+            errors.append(f"{label}: missing or ambiguous internal module: {module}")
+            continue
+        parts = module.split(".")
+        pending.extend(".".join(parts[:index]) for index in range(1, len(parts)))
+        package = module if member.endswith("/__init__.py") else module.rpartition(".")[0]
+        try:
+            tree = ast.parse(read(member), filename=member)
+        except (SyntaxError, ValueError, UnicodeError) as exc:
+            errors.append(f"{label}: invalid internal module {member}: {exc}")
+            continue
+        module_constants: dict[str, str] = {}
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        module_constants[target.id] = node.value.value
+            elif (isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)
+                  and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)):
+                module_constants[node.target.id] = node.value.value
+
+        import_module_names: set[str] = set()
+        importlib_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                importlib_names.update(
+                    alias.asname or alias.name.partition(".")[0]
+                    for alias in node.names if alias.name == "importlib"
+                )
+            elif isinstance(node, ast.ImportFrom) and node.module == "importlib" and node.level == 0:
+                import_module_names.update(
+                    alias.asname or alias.name for alias in node.names if alias.name == "import_module"
+                )
+
+        def static_string(expression: ast.expr) -> str | None:
+            if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
+                return expression.value
+            if isinstance(expression, ast.Name):
+                return module_constants.get(expression.id)
+            return None
+
+        def runtime_nodes(node: ast.AST):
+            """Include conditional and local imports, excluding known type-only code."""
+            yield node
+            if isinstance(node, ast.If):
+                test = node.test
+                condition = test.operand if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) else test
+                type_only = (isinstance(condition, ast.Name) and condition.id == "TYPE_CHECKING") or (
+                    isinstance(condition, ast.Attribute) and condition.attr == "TYPE_CHECKING"
+                    and isinstance(condition.value, ast.Name) and condition.value.id == "typing"
+                )
+                known = False if type_only else (test.value if isinstance(test, ast.Constant)
+                                                 and isinstance(test.value, bool) else None)
+                if type_only and isinstance(test, ast.UnaryOp):
+                    known = True
+                if known is not None:
+                    yield from runtime_nodes(test)
+                    for child in (node.body if known else node.orelse):
+                        yield from runtime_nodes(child)
+                    return
+            for child in ast.iter_child_nodes(node):
+                yield from runtime_nodes(child)
+
+        reachable_nodes = list(runtime_nodes(tree))
+        for node in reachable_nodes:
+            if isinstance(node, ast.Import):
+                imports = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                try:
+                    base = resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
+                except (ImportError, ValueError):
+                    errors.append(f"{label}: invalid relative import in {member}:{node.lineno}")
+                    continue
+                imports = [base] if base else []
+                # Imported names may be attributes. Follow submodules only when present.
+                if base and member_for(base) and member_for(base).endswith("/__init__.py"):
+                    imports.extend(base + "." + alias.name for alias in node.names
+                                   if alias.name != "*" and member_for(base + "." + alias.name))
+            else:
+                continue
+            pending.extend(name for name in imports if name.split(".")[0] in roots)
+
+        for node in reachable_nodes:
+            if not isinstance(node, ast.Call):
+                continue
+            function = node.func
+            is_import_module = (
+                isinstance(function, ast.Name) and function.id in import_module_names
+            ) or (
+                isinstance(function, ast.Attribute) and function.attr == "import_module"
+                and isinstance(function.value, ast.Name) and function.value.id in importlib_names
+            ) or (isinstance(function, ast.Name) and function.id == "__import__")
+            if not is_import_module:
+                continue
+            module_expression = node.args[0] if node.args else next(
+                (keyword.value for keyword in node.keywords if keyword.arg == "name"), None
+            )
+            module_name = static_string(module_expression) if module_expression is not None else None
+            complex_builtin = (isinstance(function, ast.Name) and function.id == "__import__"
+                               and (len(node.args) > 1 or bool(node.keywords)))
+            if module_name is None or complex_builtin:
+                if unresolved is not None:
+                    unresolved.add(f"{member}:{node.lineno}")
+                continue
+            package_expression = next(
+                (keyword.value for keyword in node.keywords if keyword.arg == "package"), None
+            )
+            package_name = static_string(package_expression) if package_expression is not None else None
+            if package_expression is None or (
+                isinstance(package_expression, ast.Name) and package_expression.id == "__package__"
+            ):
+                package_name = package
+            if module_name.startswith("."):
+                if not package_name:
+                    errors.append(f"{label}: relative dynamic import lacks package in {member}:{node.lineno}")
+                    continue
+                try:
+                    module_name = resolve_name(module_name, package_name)
+                except (ImportError, ValueError):
+                    errors.append(f"{label}: invalid relative dynamic import in {member}:{node.lineno}")
+                    continue
+            if module_name.split(".")[0] in roots:
+                pending.append(module_name)
+    return sorted(set(errors))
+
+
+def violations(root: Path, directory: Path, *, unresolved: set[str] | None = None) -> list[str]:
     wheels = sorted(directory.glob("local_ai_hub-*.whl"))
     sources = sorted(directory.glob("local_ai_hub-*.tar.gz"))
     if len(wheels) != 1 or len(sources) != 1:
@@ -80,6 +274,13 @@ def violations(root: Path, directory: Path) -> list[str]:
     wheel_required, source_required = required_contents(root)
     with zipfile.ZipFile(wheels[0]) as wheel:
         errors = _compare_contents(wheel.namelist(), wheel.read, wheel_required, wheels[0].name)
+        project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        errors.extend(_check_console_scripts(wheel.namelist(), wheel.read,
+                                             project["project"].get("scripts", {}), wheels[0].name))
+        errors.extend(_check_script_modules(wheel.namelist(), project["project"].get("scripts", {}),
+                                            wheels[0].name, wheel.read))
+        errors.extend(_check_import_closure(wheel.namelist(), project["project"].get("scripts", {}),
+                                            wheels[0].name, wheel.read, unresolved=unresolved))
     with tarfile.open(sources[0], "r:gz") as source:
         prefix = sources[0].name.removesuffix(".tar.gz") + "/"
         files = [member for member in source.getmembers() if member.isfile()]
@@ -102,11 +303,17 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="directory containing the built Hub wheel and source archive")
     parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--import-report", action="store_true", help="Print unresolved dynamic import sites as JSON")
     args = parser.parse_args(argv)
+    unresolved: set[str] = set()
     try:
-        errors = violations(args.root.resolve(), args.directory.resolve())
+        errors = violations(args.root.resolve(), args.directory.resolve(), unresolved=unresolved if args.import_report else None)
     except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile) as exc:
         errors = [str(exc)]
+    if args.import_report:
+        print(json.dumps({"unresolved_count": len(unresolved), "sites": sorted(unresolved)[:256],
+                          "truncated": len(unresolved) > 256, "errors": errors}, ensure_ascii=False))
+        return int(bool(errors))
     if errors:
         print("\n".join(errors), file=sys.stderr)
         return 1

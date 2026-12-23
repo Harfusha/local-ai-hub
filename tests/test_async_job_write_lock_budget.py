@@ -6,6 +6,8 @@ import time
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
+import pytest
+
 import local_ai_hub.async_jobs as async_jobs_module
 from local_ai_hub.async_jobs import AsyncJobManager
 
@@ -68,10 +70,10 @@ def test_async_finalization_waits_for_short_external_writer_lock(tmp_path, monke
 
     @contextmanager
     def observe_finalization_start(connection, **kwargs):
-        finalization_started.set()
         is_finalization = kwargs.get("rollback_label") == "async job finalization"
         if is_finalization:
             finalization_active.set()
+            finalization_started.set()
         try:
             with original_write_transaction(connection, **kwargs) as active:
                 yield active
@@ -100,14 +102,19 @@ def test_async_finalization_waits_for_short_external_writer_lock(tmp_path, monke
         blocker = sqlite3.connect(manager.path, timeout=0.1, isolation_level=None)
         blocker.execute("BEGIN IMMEDIATE")
         allow_executor_finish.set()
-        assert finalization_started.wait(2)
+        assert finalization_started.wait(5)
         time.sleep(0.9)
         assert runner.is_alive(), "finalization abandoned a lock released within its transaction budget"
 
         blocker.execute("COMMIT")
-        runner.join(3)
+        runner.join(5)
 
-        assert not runner.is_alive()
+        if runner.is_alive():
+            import sys
+            import traceback
+            frame = sys._current_frames().get(runner.ident)
+            pytest.fail("Finalization still running after lock release:\n" +
+                        ("".join(traceback.format_stack(frame)) if frame else "thread frame unavailable"))
         assert errors == []
         assert results[0]["success"] is True
         assert manager.status(submitted["job_id"])["state"] == "done"

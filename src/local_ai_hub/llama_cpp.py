@@ -32,6 +32,18 @@ from .monotonic_deadline import current_deadline
 from .request_budget import BudgetExceededError, current_execution_budget
 
 _ORIGINAL_URLOPEN = urlopen
+
+# Connection and upload are short transport phases. Model loading and inference
+# retain the caller's separate overall response deadline.
+_HTTP_CONNECT_TIMEOUT_SECONDS = 10.0
+_HTTP_WRITE_TIMEOUT_SECONDS = 30.0
+
+
+class _TransportPhaseTimeout(TimeoutError):
+    def __init__(self, phase: str):
+        self.phase = phase
+        super().__init__(f"HTTP {phase} phase timed out")
+
 _MODEL_LOAD_FAILED: ContextVar[bool] = ContextVar("llama_model_load_failed", default=False)
 _MANAGED_ROUTE_SEND_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
     "lah_managed_route_send_state", default=None,
@@ -359,7 +371,7 @@ def _cancel_response_on_stop(response: Any, should_stop: Any | None, deadline: f
 @contextmanager
 def _open_interruptible_response(
     request: Request, deadline: float, should_stop: Any | None,
-    before_send: Any | None = None,
+    before_send: Any | None = None, on_dispatch: Any | None = None,
 ):
     """Open HTTP request with absolute-deadline and cancellation enforcement."""
     import urllib.request
@@ -368,6 +380,8 @@ def _open_interruptible_response(
         if before_send is not None:
             raise _ManagedInferenceRouteViolation(request_sent=False)
         remaining_time = max(0.001, float(deadline) - time.monotonic())
+        if callable(on_dispatch):
+            on_dispatch(time.time())
         resp = active_urlopen(request, timeout=remaining_time)
         try:
             yield resp
@@ -404,7 +418,16 @@ def _open_interruptible_response(
         target = parsed.path or "/"
         if parsed.query:
             target += "?" + parsed.query
-        connection = HTTPConnection(connect_host, connect_port, timeout=max(0.001, remaining()))
+        connect_deadline = min(float(deadline), time.monotonic() + _HTTP_CONNECT_TIMEOUT_SECONDS)
+
+        def connect_remaining() -> float:
+            available = remaining()
+            value = min(available, connect_deadline - time.monotonic())
+            if value <= 0:
+                raise _TransportPhaseTimeout("connect")
+            return value
+
+        connection = HTTPConnection(connect_host, connect_port, timeout=max(0.001, connect_remaining()))
         if proxy_info is not None and parsed.scheme == "https":
             tunnel_headers = {}
             if proxy_info[2]:
@@ -418,24 +441,26 @@ def _open_interruptible_response(
         )
         response = None
         opened = False
+        phase = "connect"
         redirect_url = None
         monitor.start()
         try:
-            connection.timeout = remaining()
-            _connect_interruptibly(connection, remaining)
+            connection.timeout = connect_remaining()
+            _connect_interruptibly(connection, connect_remaining)
             if proxy_info is not None and parsed.scheme == "https":
+                connection.sock.settimeout(connect_remaining())
                 connection._tunnel()
             if parsed.username is not None and not any(name.lower() == "authorization" for name in headers):
                 credentials = f"{unquote(parsed.username)}:{unquote(parsed.password or '')}".encode("utf-8")
                 headers["Authorization"] = "Basic " + base64.b64encode(credentials).decode("ascii")
             if parsed.scheme == "https":
-                connection.sock.settimeout(remaining())
+                connection.sock.settimeout(connect_remaining())
                 tls_sock = ssl.create_default_context().wrap_socket(
                     connection.sock, server_hostname=parsed.hostname,
                     do_handshake_on_connect=False,
                 )
                 connection.sock = tls_sock
-                _tls_handshake_interruptibly(tls_sock, remaining)
+                _tls_handshake_interruptibly(tls_sock, connect_remaining)
             request_headers = dict(headers)
             request_target = target
             if proxy_info is not None and parsed.scheme == "http":
@@ -452,10 +477,14 @@ def _open_interruptible_response(
                     key: value for key, value in request_headers.items()
                     if key.lower() != "proxy-authorization"
                 }
-            connection.sock.settimeout(remaining())
+            connection.sock.settimeout(min(remaining(), _HTTP_WRITE_TIMEOUT_SECONDS))
             if before_send is not None:
                 before_send(current_url, connection.sock.getpeername())
+            if callable(on_dispatch):
+                on_dispatch(time.time())
+            phase = "write"
             connection.request(method, request_target, body=body, headers=request_headers)
+            phase = "response"
             connection.sock.settimeout(remaining())
             response = HTTPResponse(connection.sock, method=method)
             response.fp.close()
@@ -470,6 +499,12 @@ def _open_interruptible_response(
             else:
                 opened = True
         except Exception as exc:
+            if _stop_requested(should_stop):
+                raise InterruptedError("request cancelled") from exc
+            if isinstance(exc, TimeoutError) and phase in {"connect", "write"}:
+                if isinstance(exc, _TransportPhaseTimeout):
+                    raise
+                raise _TransportPhaseTimeout(phase) from exc
             try:
                 remaining()
             except InterruptedError as cancelled:
@@ -525,11 +560,15 @@ class _ManagedInferenceRouteViolation(RuntimeError):
 @contextmanager
 def _open_managed_route_response(
     runtime: Any, request: Request, deadline: float, should_stop: Any | None,
+    on_dispatch: Any | None = None,
 ):
     """Keep the managed lifecycle locked and pin the connected socket to its owner."""
     required_device = required_inference_device()
     if required_device is None:
-        with _open_interruptible_response(request, deadline, should_stop) as response:
+        with _open_interruptible_response(
+            request, deadline, should_stop,
+            **({"on_dispatch": on_dispatch} if callable(on_dispatch) else {}),
+        ) as response:
             yield response
         return
     shared_send_state = _MANAGED_ROUTE_SEND_STATE.get()
@@ -555,6 +594,7 @@ def _open_managed_route_response(
 
             with _open_interruptible_response(
                 request, deadline, should_stop, before_send=verify_before_send,
+                **({"on_dispatch": on_dispatch} if callable(on_dispatch) else {}),
             ) as response:
                 yield response
     except _ManagedInferenceRouteViolation as exc:
@@ -624,6 +664,114 @@ def _loopback_url(value: Any) -> str:
     if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
         return ""
     return url
+
+
+def _runner_memory_fields(detail: Any) -> dict[str, Any]:
+    """Project b13584's measured per-device weight placement and allocation."""
+    unknown = {
+        "runner_memory_status": "unavailable",
+        "runner_memory_effective_state": "unknown",
+        "runner_memory_effective": None,
+        "placement_observed": False,
+        "placement_source": "unknown",
+        "size_bytes": None,
+        "vram_bytes": None,
+        "cpu_bytes": None,
+        "gpu_fraction": None,
+        "cpu_offload_fraction": None,
+        "context_length": None,
+    }
+    if not isinstance(detail, dict) or not isinstance(detail.get("memory"), dict):
+        return unknown
+    memory = detail["memory"]
+    status = memory.get("status")
+    if not isinstance(status, str) or status not in {"unmeasured", "measuring", "measured", "failed"}:
+        status = "unknown"
+    result = {
+        "runner_memory_status": status,
+        "runner_memory_effective_state": "unknown",
+        "runner_memory_effective": None,
+        **{key: value for key, value in unknown.items() if key != "runner_memory_status"},
+    }
+    runner_status = detail.get("status")
+    runner_status = runner_status.get("value") if isinstance(runner_status, dict) else None
+    if runner_status != "loaded":
+        result["runner_memory_effective_state"] = (
+            "not_loaded" if isinstance(runner_status, str)
+            and runner_status in {"loading", "unloaded", "sleeping"} else "invalid"
+        )
+        return result
+    effective = memory.get("effective")
+    if effective is None:
+        return result
+    if status != "measured" or not isinstance(effective, dict):
+        result["runner_memory_effective_state"] = "invalid"
+        return result
+    context_length = effective.get("n_ctx")
+    devices = effective.get("devices")
+    if type(context_length) is not int or context_length <= 0 or not isinstance(devices, list) or not devices:
+        result["runner_memory_effective_state"] = "invalid"
+        return result
+    projected: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for row in devices:
+        if not isinstance(row, dict):
+            result["runner_memory_effective_state"] = "invalid"
+            return result
+        kind, name = row.get("kind"), row.get("name")
+        if not isinstance(kind, str) or kind not in {"device", "host"} or not isinstance(name, str) or not name.strip():
+            result["runner_memory_effective_state"] = "invalid"
+            return result
+        name = name.strip()
+        identity = (kind, name)
+        if identity in seen:
+            result["runner_memory_effective_state"] = "invalid"
+            return result
+        seen.add(identity)
+        values: dict[str, int | None] = {}
+        for key in ("model", "context", "compute"):
+            value = row.get(key)
+            if type(value) is not int or value < 0:
+                result["runner_memory_effective_state"] = "invalid"
+                return result
+            values[key] = value
+        total, free = row.get("total"), row.get("free")
+        if kind == "device":
+            if type(total) is not int or total <= 0 or type(free) is not int or not 0 <= free <= total:
+                result["runner_memory_effective_state"] = "invalid"
+                return result
+        elif total is not None or free is not None:
+            if ((total is not None and (type(total) is not int or total <= 0))
+                    or (free is not None and (type(free) is not int or free < 0))
+                    or (total is not None and free is not None and free > total)):
+                result["runner_memory_effective_state"] = "invalid"
+                return result
+        projected.append({
+            "kind": kind,
+            "name": name,
+            "total_bytes": total,
+            "free_bytes": free,
+            "model_bytes": values["model"],
+            "context_bytes": values["context"],
+            "compute_bytes": values["compute"],
+        })
+    result["runner_memory_effective_state"] = "observed"
+    result["runner_memory_effective"] = {"context_length": context_length, "devices": projected}
+    size_bytes = sum(row["model_bytes"] for row in projected)
+    vram_bytes = sum(row["model_bytes"] for row in projected if row["kind"] == "device")
+    cpu_bytes = sum(row["model_bytes"] for row in projected if row["kind"] == "host")
+    if size_bytes > 0 and vram_bytes + cpu_bytes == size_bytes:
+        result.update({
+            "placement_observed": True,
+            "placement_source": "runner_memory_effective",
+            "size_bytes": size_bytes,
+            "vram_bytes": vram_bytes,
+            "cpu_bytes": cpu_bytes,
+            "gpu_fraction": vram_bytes / size_bytes,
+            "cpu_offload_fraction": cpu_bytes / size_bytes,
+            "context_length": context_length,
+        })
+    return result
 
 
 class LlamaCppRouter:
@@ -739,6 +887,39 @@ class LlamaCppRouter:
             return None
         resolver = getattr(self.managed_runtime, "guaranteed_cpu_device", None)
         return "none" if callable(resolver) and resolver() == "none" else None
+
+    def cpu_memory_estimate_for_model(
+        self, model: str, context_tokens: int, *, deadline: float | None = None,
+    ) -> dict[str, int] | None:
+        if self.cpu_route_device_for_model(model) != "none":
+            return None
+        estimate = getattr(self.managed_runtime, "cpu_memory_estimate", None)
+        return estimate(model, context_tokens, deadline=deadline) if callable(estimate) else None
+
+    def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
+        """Expose fit only for this exact managed CUDA route and model entry."""
+        ollama = self.config.get("ollama", {})
+        if (not isinstance(ollama, dict) or ollama.get("enabled") is True
+                or str(self.settings.get("mode", "auto")).strip().lower() != "on"
+                or self.settings.get("managed_with_ollama") is True or self.managed_runtime is None):
+            return False
+        selected = self._entry(model)
+        resolver = getattr(self.managed_runtime, "adaptive_moe_fit_for_model", None)
+        port_and_url = getattr(self.managed_runtime, "_port_and_url", None)
+        if selected is None or not callable(resolver) or not callable(port_and_url):
+            return False
+        try:
+            route_url = urlsplit(selected[1])
+            managed_port, _managed_url = port_and_url()
+            if (route_url.scheme != "http" or route_url.hostname != "127.0.0.1"
+                    or (route_url.port or 80) != int(managed_port)):
+                return False
+        except (TypeError, ValueError, OSError):
+            return False
+        try:
+            return resolver(model) is True
+        except Exception:
+            return False
 
     def _healthy(
         self,
@@ -1036,6 +1217,7 @@ class LlamaCppRouter:
             except Exception:
                 device = ""
             backend = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl"
+        runner_resize_capabilities = self._managed_runner_resize_capabilities()
         for url, configured_names in by_endpoint.items():
             if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
                 for name in configured_names:
@@ -1070,16 +1252,19 @@ class LlamaCppRouter:
                             "model": logical_name,
                             "served_model": served_id,
                             "status": state,
-                            "parameter_size": "",
-                            "quantization": "GGUF",
-                            "size_bytes": 0,
-                            "vram_bytes": 0,
-                            "cpu_bytes": 0,
-                            "gpu_fraction": 0.0,
-                            "cpu_offload_fraction": 0.0,
-                            "context_length": 0,
+                            "parameter_size": None,
+                            "quantization": None,
+                            "size_bytes": None,
+                            "vram_bytes": None,
+                            "cpu_bytes": None,
+                            "gpu_fraction": None,
+                            "cpu_offload_fraction": None,
+                            "context_length": None,
+                            "placement_observed": False,
                             "backend": backend,
+                            "runner_resize_capabilities": runner_resize_capabilities,
                             "endpoint_url": url,
+                            **_runner_memory_fields(detail),
                         })
                 rows.extend(active_rows)
                 endpoint_status_by_url[url] = "complete"
@@ -1193,7 +1378,16 @@ class LlamaCppRouter:
         _entry, url = selected
         try:
             body = json_dumps({"model": alias}).encode("utf-8")
-            req = Request(f"{url}/models/unload", data=body, headers={"Content-Type": "application/json"})
+            unload_url = f"{url}/models/unload"
+            if (
+                self.managed_runtime is not None
+                and getattr(self.managed_runtime, "cuda_selected", False) is True
+            ):
+                # b13584 router returns before the child exits unless asked to
+                # wait. A following request-boundary replan must not race the
+                # old model against --models-max=1.
+                unload_url += "?wait=1"
+            req = Request(unload_url, data=body, headers={"Content-Type": "application/json"})
             if should_stop is not None or deadline is not None:
                 request_deadline = time.monotonic() + 5.0
                 if deadline is not None:
@@ -1263,9 +1457,12 @@ class LlamaCppRouter:
     def _openai_payload(endpoint: str, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
         options = payload.get("options", {})
         options = options if isinstance(options, dict) else {}
+        raw = endpoint == "/api/generate" and payload.get("raw") is True
+        if raw and any(payload.get(key) for key in ("system", "images", "tools", "tool_choice", "format", "response_format")):
+            raise ValueError("raw completion cannot include chat or structured output fields")
         result: dict[str, Any] = {
             "model": str(entry.get("served_model") or payload.get("model") or ""),
-            "messages": LlamaCppRouter._messages(endpoint, payload),
+            **({"prompt": str(payload.get("prompt") or "")} if raw else {"messages": LlamaCppRouter._messages(endpoint, payload)}),
             "stream": True,
             "stream_options": {"include_usage": True},
         }
@@ -1276,7 +1473,7 @@ class LlamaCppRouter:
         ):
             if source in options:
                 result[target] = options[source]
-        if payload.get("think") is False:
+        if payload.get("think") is False and not raw:
             # The pinned llama.cpp server uses OpenAI's reasoning_effort="none"
             # to disable reasoning for templates that support it.
             result["reasoning_effort"] = "none"
@@ -1297,6 +1494,26 @@ class LlamaCppRouter:
                 raise ValueError("native response_format conflicts with format")
             result["response_format"] = payload["response_format"]
         return result
+
+    def _managed_runner_resize_capabilities(self) -> dict[str, bool] | None:
+        """Report in-place resize only for a live, owned pinned CUDA runner."""
+        managed = self.managed_runtime
+        current_device = getattr(managed, "current_device", None)
+        if managed is None or not callable(current_device):
+            return None
+        try:
+            device = current_device()
+        except Exception:
+            return None
+        if device != "CUDA0" or getattr(managed, "cuda_selected", False) is not True:
+            return None
+        from .llama_cpp_runtime import CUDA_VERSION
+        if CUDA_VERSION != "b13584":
+            return None
+        return {
+            "in_place_context_resize": False,
+            "in_place_moe_placement_resize": False,
+        }
 
     @staticmethod
     def _tool_calls(state: dict[int, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1347,10 +1564,13 @@ class LlamaCppRouter:
                              should_stop: Any) -> dict[str, Any] | None:
         if not installed_policy(self.config):
             return None
-        from types import SimpleNamespace
-        from .backend_execution_identity import observe_llama_cpp_identity
-        identity = observe_llama_cpp_identity(SimpleNamespace(llama_cpp=self), str(payload.get("model", "")),
-                                              payload=payload, deadline=deadline, should_stop=should_stop)
+        from .execution_admission import qualification_transport_active
+        identity = None
+        if qualification_transport_active():
+            from types import SimpleNamespace
+            from .backend_execution_identity import observe_llama_cpp_identity
+            identity = observe_llama_cpp_identity(SimpleNamespace(llama_cpp=self), str(payload.get("model", "")),
+                                                  payload=payload, deadline=deadline, should_stop=should_stop)
         provider = str(identity["provider"]) if identity is not None else "llama.cpp"
         return admit_transport(self, endpoint, payload, provider=provider,
                                device_kind=str(identity["device_kind"]) if identity is not None else "")
@@ -1360,6 +1580,7 @@ class LlamaCppRouter:
         timeout: float | None = None, should_stop: Any | None = None,
         on_thinking: Any | None = None, deadline: float | None = None,
         work_attempt_admitted: bool = False,
+        on_request_attempt: Any | None = None,
     ) -> dict[str, Any] | None:
         if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict):
             return None
@@ -1395,8 +1616,13 @@ class LlamaCppRouter:
                     current_payload, recovery = fit_recovered_context(payload, original_context, int(active["context_length"]))
                     if current_payload is None:
                         return {"success": False, "error": "input does not fit recovered llama.cpp context", "context_recovery": recovery, "retryable": False}
-                result = self._request_stream_once(endpoint, current_payload, on_chunk, timeout,
-                                                   should_stop, on_thinking, limit, started)
+                dispatches: list[float] = []
+                result = self._request_stream_once(
+                    endpoint, current_payload, on_chunk, timeout, should_stop,
+                    on_thinking, limit, started,
+                    **({"on_dispatch": dispatches.append} if callable(on_request_attempt) else {}),
+                )
+                self._report_request_attempts(on_request_attempt, dispatches, result)
                 if recovery is not None and isinstance(result, dict):
                     result["context_recovery"] = recovery
                 if active is not None or self.managed_runtime is None or not isinstance(result, dict):
@@ -1443,8 +1669,13 @@ class LlamaCppRouter:
                 self._models.pop(selected[1], None)
                 self._models.pop("__loaded_details__", None)
                 _MODEL_LOAD_FAILED.set(False)
-                retried = self._request_stream_once(endpoint, adjusted, on_chunk, timeout,
-                                                    should_stop, on_thinking, limit, started)
+                retry_dispatches: list[float] = []
+                retried = self._request_stream_once(
+                    endpoint, adjusted, on_chunk, timeout, should_stop,
+                    on_thinking, limit, started,
+                    **({"on_dispatch": retry_dispatches.append} if callable(on_request_attempt) else {}),
+                )
+                self._report_request_attempts(on_request_attempt, retry_dispatches, retried)
                 if isinstance(retried, dict):
                     if retry_ticket is not None:
                         retry_ticket.complete(input_tokens=measured_usage(retried, "prompt_eval_count"),
@@ -1459,6 +1690,38 @@ class LlamaCppRouter:
             _MANAGED_ROUTE_SEND_STATE.reset(send_state_token)
             _MODEL_LOAD_FAILED.reset(token)
 
+    @staticmethod
+    def _report_request_attempts(
+        callback: Any | None, dispatches: list[float], result: Any,
+    ) -> None:
+        outcome = result if isinstance(result, dict) else {}
+        specific_error_type = outcome.pop("_lah_attempt_error_type", None)
+        if not callable(callback) or not dispatches:
+            return
+        success = bool(outcome.get("success", "error" not in outcome)) and outcome.get("done_reason") != "length"
+        if success:
+            error_type = ""
+        elif isinstance(specific_error_type, str) and specific_error_type.startswith("http_"):
+            error_type = specific_error_type
+        elif outcome.get("timed_out"):
+            error_type = "timeout"
+        elif outcome.get("done_reason") == "length":
+            error_type = "model_output_truncated"
+        elif outcome.get("_lah_repetition_loop_detected"):
+            error_type = "model_output_repetition"
+        else:
+            error_type = "backend_attempt_failed"
+        for index, started_at in enumerate(dispatches):
+            is_final_dispatch = index == len(dispatches) - 1
+            try:
+                callback(
+                    started_at,
+                    success if is_final_dispatch else False,
+                    error_type if is_final_dispatch else "http_redirect",
+                )
+            except Exception:
+                continue
+
     def _request_stream_once(
         self,
         endpoint: str,
@@ -1469,6 +1732,7 @@ class LlamaCppRouter:
         on_thinking: Any | None = None,
         deadline: float | None = None,
         started: float | None = None,
+        on_dispatch: Any | None = None,
     ) -> dict[str, Any] | None:
         if endpoint not in {"/api/chat", "/api/generate"} or not isinstance(payload, dict):
             return None
@@ -1563,8 +1827,9 @@ class LlamaCppRouter:
         except ValueError as error:
             return {"success": False, "error": str(error), "error_code": "invalid_native_payload",
                     "operation_not_started": True, "terminal": True, "retryable": False}
+        raw_completion = endpoint == "/api/generate" and payload.get("raw") is True
         req = Request(
-            urljoin(f"{url.rstrip('/')}/", "v1/chat/completions"), data=body,
+            urljoin(f"{url.rstrip('/')}/", "v1/completions" if raw_completion else "v1/chat/completions"), data=body,
             headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
         )
         watchdog = RepetitionWatchdog(max_repeat=3)
@@ -1583,6 +1848,7 @@ class LlamaCppRouter:
         try:
             with _open_managed_route_response(
                 self.managed_runtime, req, deadline, should_stop,
+                on_dispatch=on_dispatch,
             ) as response, _cancel_response_on_stop(response, should_stop, deadline):
                 response_lines = iter(response)
                 while True:
@@ -1636,7 +1902,7 @@ class LlamaCppRouter:
                                 on_thinking(str(thinking))
                             except Exception:
                                 pass
-                    content = delta.get("content")
+                    content = choice.get("text") if raw_completion else delta.get("content")
                     if content:
                         text = str(content)
                         text_parts.append(text)
@@ -1680,7 +1946,14 @@ class LlamaCppRouter:
                 _set_response_timeout(exc, remaining)
                 with _cancel_response_on_stop(exc, should_stop, deadline):
                     detail = exc.read(1000).decode("utf-8", errors="replace")
-                return stream_failure(f"llama.cpp HTTP {exc.code}: {detail}")
+                result = stream_failure(f"llama.cpp HTTP {exc.code}: {detail}")
+                try:
+                    status_code = int(exc.code)
+                except (TypeError, ValueError):
+                    status_code = 0
+                if 100 <= status_code <= 599:
+                    result["_lah_attempt_error_type"] = f"http_{status_code}"
+                return result
             except (OSError, TimeoutError):
                 return stream_failure(f"llama.cpp HTTP {exc.code}: error body unavailable")
             finally:

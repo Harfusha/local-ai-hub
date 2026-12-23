@@ -28,6 +28,15 @@ Move a useful Local AI Hub support snapshot from a work notebook to a PC for off
 - Dashboard warns that traces, paths, tasks, and memories may contain private content.
 - Existing project bundle export remains unchanged.
 
+## Offline inspection
+
+Run `python -m local_ai_hub.diagnostics_import ARCHIVE.zip` on the analysis
+machine. Enter the password when prompted. The command verifies encryption,
+member integrity and the manifest without extracting files. Add
+`--import-to NEW_DIRECTORY` to unpack into a new directory. Existing directories
+are never overwritten. The import does not modify a running Hub or restore its
+databases. Treat the extracted directory as sensitive operational data.
+
 ## Tracking note
 
 User confirmed the scope. `plan_reconcile_steering` could not update this spec because the associated Agent OS task has no bound session; the existing plan task was reopened through `plan_task_edit`.

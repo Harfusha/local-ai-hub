@@ -248,7 +248,12 @@ def test_conflict_child_fixture_waits_for_host_release_with_bounded_exit(tmp_pat
     try:
         ready = tmp_path / "ready.txt"
         deadline = time.monotonic() + 5
-        while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+        while child.poll() is None and time.monotonic() < deadline:
+            try:
+                if ready.read_text(encoding="utf-8") == "ready":
+                    break
+            except FileNotFoundError:
+                pass
             time.sleep(0.01)
         assert ready.read_text(encoding="utf-8") == "ready"
         assert (tmp_path / "existing.txt").read_text(encoding="utf-8") == "opencode"

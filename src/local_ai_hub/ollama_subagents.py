@@ -1,9 +1,31 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .prompt_contracts import build_prompt
+
+
+def _installed_model_name(
+    requested: str, installed: set[str], *, ollama_alias: bool, reserved_model: str = "",
+) -> str | None:
+    """Resolve Ollama's implicit latest tag without confusing registry ports."""
+    if requested in installed:
+        return requested
+    if not ollama_alias:
+        return None
+    last_component = requested.rsplit("/", 1)[-1]
+    if last_component.endswith(":latest"):
+        alternate = requested[:-len(":latest")]
+    elif ":" not in last_component:
+        alternate = requested + ":latest"
+    else:
+        return None
+    # The mixed backend routes its logical name to llama.cpp, where
+    # default-tag equivalence is not defined.
+    if reserved_model and reserved_model in (requested, alternate):
+        return None
+    return alternate if alternate in installed else None
 
 
 @dataclass(frozen=True)
@@ -48,6 +70,39 @@ class OllamaSubagentCatalog:
         raw_profiles = section.get("profiles", {})
         self.raw_profiles = raw_profiles if isinstance(raw_profiles, dict) else {}
 
+    def is_managed_model(self, model: str) -> bool:
+        """Whether the runtime routes this exact name to the managed llama.cpp backend."""
+        ollama = self.config.get("ollama", {})
+        llama = self.config.get("llama_cpp", {})
+        return bool(isinstance(ollama, dict) and ollama.get("enabled") is True
+                    and isinstance(llama, dict) and llama.get("managed_with_ollama") is True
+                    and llama.get("mode") == "on" and llama.get("backend") == "cuda"
+                    and isinstance(model, str) and model and model == llama.get("managed_model_logical"))
+
+    def resolve_for_runtime(
+        self, name: str, runtime: Any, *, model_override: str = "",
+    ) -> tuple[OllamaSubagentProfile, set[str] | None]:
+        """Resolve the selected provider without falling back from an explicit model."""
+        profile = self.resolve(name)
+        selected = model_override or profile.model
+        if self.is_managed_model(selected):
+            return (replace(profile, model=selected) if model_override else profile), None
+        try:
+            available = {str(model) for model in runtime.installed_models()}
+        except Exception:
+            available = None
+        if model_override:
+            ollama = self.config.get("ollama", {})
+            llama = self.config.get("llama_cpp", {})
+            alias = isinstance(ollama, dict) and ollama.get("enabled") is True
+            reserved = llama.get("managed_model_logical", "") if isinstance(llama, dict) else ""
+            if not isinstance(reserved, str) or not self.is_managed_model(reserved):
+                reserved = ""
+            installed = (_installed_model_name(selected, available, ollama_alias=alias, reserved_model=reserved)
+                         if available is not None else None)
+            return replace(profile, model=installed or selected, model_fallback=False, model_fallback_reason=""), available
+        return self.resolve(name, available_models=available), available
+
     def resolve(self, name: str, available_models: set[str] | None = None) -> OllamaSubagentProfile:
         requested = str(name or self.default_profile).strip().lower()
         if requested not in self.PROFILE_NAMES:
@@ -64,14 +119,30 @@ class OllamaSubagentCatalog:
         model = requested_model
         model_fallback = False
         model_fallback_reason = ""
-        if available_models is not None and requested_model not in available_models:
-            if default_model in available_models:
-                model = default_model
-                model_fallback = model != requested_model
-                if model_fallback:
-                    model_fallback_reason = "declared_model_unavailable"
+        if available_models is not None:
+            ollama = self.config.get("ollama", {})
+            llama = self.config.get("llama_cpp", {})
+            ollama_alias = isinstance(ollama, dict) and ollama.get("enabled") is True
+            reserved_model = llama.get("managed_model_logical", "") if isinstance(llama, dict) else ""
+            if not isinstance(reserved_model, str) or not self.is_managed_model(reserved_model):
+                reserved_model = ""
+            # The Ollama inventory does not describe the managed llama.cpp route.
+            # Leave availability of that exact name to the actual provider.
+            installed = (requested_model if self.is_managed_model(requested_model) else
+                         _installed_model_name(requested_model, available_models, ollama_alias=ollama_alias,
+                                               reserved_model=reserved_model))
+            if installed is not None:
+                model = installed
             else:
-                model_fallback_reason = "declared_model_unavailable_no_fallback"
+                fallback = (default_model if self.is_managed_model(default_model) else
+                            _installed_model_name(default_model, available_models, ollama_alias=ollama_alias,
+                                                  reserved_model=reserved_model))
+                if fallback is not None:
+                    model = fallback
+                    model_fallback = True
+                    model_fallback_reason = "declared_model_unavailable"
+                else:
+                    model_fallback_reason = "declared_model_unavailable_no_fallback"
 
         role = str(raw.get("role", requested.removeprefix("qwen-")))
         return OllamaSubagentProfile(

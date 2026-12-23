@@ -24,6 +24,7 @@ from typing import Any, Callable
 
 from ..file_locks import exclusive_file_update, replace_with_windows_retry
 from ..process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
+from ..repo_git_identity import cached_git_checkout_generation
 
 from .schema_validation import (
     MAX_PLAN_FILE_BYTES,
@@ -312,7 +313,7 @@ def _git_checkout_generation(root: Path) -> tuple[str, str, str, str] | None:
 def get_git_context(repo_root: Path) -> tuple[str | None, str | None]:
     """Return branch/commit, with an empty detached branch and ``unborn`` before a first commit."""
     try:
-        identity = _git_checkout_generation(repo_root)
+        identity = cached_git_checkout_generation(repo_root, _git_checkout_generation)
         if identity is None:
             return None, None
         _top, _common, head, branch = identity
@@ -819,6 +820,45 @@ class RepoPlanStorage:
                                   client_plan_snapshot=plan_dict if client_request_fingerprint else None,
                                   client_response_data=client_response_data)
 
+    def save_project_attributes(
+        self, manifest: bytes, manifest_revision: str, attributes: bytes, expected: str, *,
+        owner: str, idempotency_key: str, lease_check_fn: Callable[[], bool],
+    ) -> dict[str, Any]:
+        from ..repo_knowledge import _MANIFEST, _PROJECT_ATTRIBUTES, validate_knowledge_file
+        from ..repo_knowledge_portability import validate_attributes_candidate
+
+        if not callable(lease_check_fn) or lease_check_fn() is not True:
+            raise RepoPlanConflictError("Project attributes write is not authorized")
+        if not idempotency_key or compute_bytes_sha256(manifest) != manifest_revision:
+            raise RepoPlanValidationError("Project attributes require a current manifest and operation key")
+        validate_knowledge_file(_MANIFEST, manifest)
+        validate_attributes_candidate(attributes, expected)
+        return self._save_targets(
+            "save_knowledge", [(_MANIFEST, manifest, manifest_revision),
+                               (_PROJECT_ATTRIBUTES, attributes, expected)],
+            owner, idempotency_key, lease_check_fn,
+        )
+
+    def save_project_bootstrap(
+        self, manifest: bytes, *, owner: str, idempotency_key: str,
+        lease_check_fn: Callable[[], bool],
+    ) -> dict[str, Any]:
+        """Create project identity and portable Git attributes in one journaled operation."""
+        from ..repo_knowledge import (
+            _MANIFEST, _PROJECT_ATTRIBUTES, _PROJECT_ATTRIBUTES_DATA, validate_knowledge_file,
+        )
+
+        if not callable(lease_check_fn) or lease_check_fn() is not True:
+            raise RepoPlanConflictError("Project bootstrap is not authorized")
+        if not idempotency_key:
+            raise RepoPlanValidationError("Project bootstrap requires an operation key")
+        validate_knowledge_file(_MANIFEST, manifest)
+        return self._save_targets(
+            "save_knowledge", [(_MANIFEST, manifest, ""),
+                               (_PROJECT_ATTRIBUTES, _PROJECT_ATTRIBUTES_DATA, "")],
+            owner, idempotency_key, lease_check_fn,
+        )
+
     def save_knowledge_file(
         self, rel_path: str, data: bytes, *, expected_revision: str,
         owner: str, idempotency_key: str, lease_check_fn: Callable[[], bool],
@@ -913,6 +953,112 @@ class RepoPlanStorage:
         self._validate_knowledge_batch(candidates)
         return self._save_targets("save_knowledge_batch", list(candidates), owner,
                                   idempotency_key, lease_check_fn)
+
+    def withdraw_migration_knowledge_batch(
+        self, key: str, expected_targets: dict[str, tuple[str, str]], *,
+        authorize_write: Callable[[], bool],
+    ) -> dict[str, Any]:
+        """Withdraw only unchanged, newly created migration records.
+
+        The original journal and withdrawn bytes remain in local storage.
+        A pending fence covers every interruption until withdrawal is complete.
+        """
+        if not re.fullmatch(r"[0-9a-f]{64}", key) or authorize_write() is not True:
+            raise RepoPlanConflictError("Migration withdrawal requires authorization")
+        if not self.intents_dir.exists():
+            self.knowledge_read_epoch()
+            return {"status": "not_started"}
+        with _guard_storage_paths(self), self._lock_storage():
+            request_path = self._request_path(key)
+            if not self._record_exists(request_path):
+                self.knowledge_read_epoch()
+                return {"status": "not_started"}
+            request = self._read_record(request_path)
+            intent_id = request.get("intent_id") or (request.get("result") or {}).get("intent_id")
+            if not isinstance(intent_id, str) or not re.fullmatch(r"intent_[0-9a-f]{32}", intent_id):
+                raise RepoPlanConflictError("Migration withdrawal has no valid intent")
+            intent = OperationIntent.from_dict(self._read_record(self._intent_path(intent_id)))
+            if (intent.operation != "save_knowledge_batch" or intent.owner != "local-operator"
+                    or intent.idempotency_key != key or intent.payload_sha256 != request.get("payload_sha256")
+                    or intent.status not in {"pending", "completed", "aborted"}
+                    or intent.context != self._context()
+                    or len(intent.targets) != len(expected_targets)
+                    or any(expected_targets.get(t.rel_path) != (t.expected_sha256, t.candidate_sha256)
+                           for t in intent.targets)):
+                raise RepoPlanConflictError("Migration withdrawal identity changed")
+            self._check_fence(intent.context, authorize_write)
+            batch = [(t.rel_path, base64.b64decode(t.candidate_base64 or "", validate=True),
+                      t.expected_sha256) for t in intent.targets]
+            self._validate_knowledge_batch(batch)
+            for target, (path, data, expected) in zip(intent.targets[1:], batch[1:]):
+                if (expected or not path.startswith((".local-ai-hub/agent-os/tasks/",
+                                                     ".local-ai-hub/agent-os/memory/",
+                                                     ".local-ai-hub/agent-os/incidents/"))
+                        or compute_bytes_sha256(data) != target.candidate_sha256):
+                    raise RepoPlanConflictError("Only new migration records can be withdrawn")
+            if self._target_sha256(intent.targets[0].rel_path) != intent.targets[0].expected_sha256:
+                raise RepoPlanConflictError("Migration manifest changed")
+            archive_rel = self.intents_dir.relative_to(self.repo_root).as_posix()
+            moves = []
+            for index, target in enumerate(intent.targets[1:], 1):
+                archive = f"{archive_rel}/withdrawn_{intent_id}_{index}.json"
+                current = self._target_sha256(target.rel_path)
+                saved = self._target_sha256(archive)
+                if current not in ("", target.candidate_sha256) or saved not in ("", target.candidate_sha256):
+                    raise RepoPlanConflictError("Migration record changed before withdrawal")
+                if current and saved:
+                    raise RepoPlanConflictError("Migration record reappeared after withdrawal")
+                moves.append((target, archive, current))
+            if intent.status == "aborted":
+                if any(current for _, _, current in moves):
+                    raise RepoPlanConflictError("Withdrawn migration record reappeared")
+                if request.get("status") != "aborted":
+                    self._save_request(key, {"payload_sha256": intent.payload_sha256, "status": "aborted",
+                                             "intent_id": intent.intent_id})
+                fence = self._knowledge_batch_fence()
+                if fence["state"] == "pending":
+                    self._finish_knowledge_batch(key)
+                return {"status": "withdrawn"}
+            fence = self._knowledge_batch_fence()
+            if fence["state"] == "idle" and any(current for _, _, current in moves):
+                raise RepoPlanConflictError("Published migration records are already visible; withdrawal requires review")
+            self._assert_request_owned(intent)
+            self._begin_knowledge_batch(key)
+            audit_path = self.intents_dir / f"withdrawal_{intent_id}.json"
+            if not self._record_exists(audit_path):
+                self._atomic_record(audit_path, {"schema_version": 1, "intent": intent.to_dict()})
+            else:
+                audit = self._read_record(audit_path)
+                if audit.get("intent", {}).get("payload_sha256") != intent.payload_sha256:
+                    raise RepoPlanConflictError("Migration withdrawal audit changed")
+            for target, archive, current in moves:
+                if not current:
+                    continue
+                self._check_fence(intent.context, authorize_write)
+                validate_repo_path(target.rel_path, repo_root=self.repo_root)
+                if self._target_sha256(target.rel_path) != target.candidate_sha256:
+                    raise RepoPlanConflictError("Migration record changed during withdrawal")
+                source, destination = self.repo_root / target.rel_path, self.repo_root / archive
+                if os.name == "nt":
+                    with _pin_windows_write_directories(self.repo_root, source.parent):
+                        os.rename(source, destination)
+                else:
+                    with self._target_directory(source.parent, create=False) as parent_fd:
+                        os.rename(source.name, destination.name, src_dir_fd=parent_fd,
+                                  dst_dir_fd=self._storage_path_guard.intents_fd)
+                        os.fsync(parent_fd)
+                        os.fsync(self._storage_path_guard.intents_fd)
+                if self._target_sha256(archive) != target.candidate_sha256:
+                    raise RepoPlanConflictError("Withdrawn record changed; preserved in local journal")
+            self._check_fence(intent.context, authorize_write)
+            if any(self._target_sha256(t.rel_path) for t in intent.targets[1:]):
+                raise RepoPlanConflictError("Migration records changed before withdrawal acknowledgement")
+            intent.status = "aborted"
+            self._save_intent(intent)
+            self._save_request(key, {"payload_sha256": intent.payload_sha256, "status": "aborted",
+                                     "intent_id": intent.intent_id})
+            self._finish_knowledge_batch(key)
+            return {"status": "withdrawn"}
 
     @staticmethod
     def _validate_handoff_parent(record: dict[str, Any], expected_revision: str) -> None:
@@ -1032,7 +1178,13 @@ class RepoPlanStorage:
             targets = []
             for path, data, expected in candidates:
                 actual = self._target_sha256(path)
-                if expected is not None and expected != actual:
+                # Bootstrap may encounter the identical managed attributes file
+                # already present. Keep the request fingerprint stable on replay.
+                identical_attributes = False
+                if operation == "save_knowledge" and path == ".local-ai-hub/.gitattributes" and expected == "":
+                    from ..repo_knowledge import _PROJECT_ATTRIBUTES_DATA
+                    identical_attributes = data == _PROJECT_ATTRIBUTES_DATA and actual == compute_bytes_sha256(data)
+                if expected is not None and expected != actual and not identical_attributes:
                     raise RepoPlanConflictError(f"Content revision conflict on {path}: expected {expected}, found {actual}")
                 if operation in {"save_knowledge", "save_knowledge_batch"}:
                     self._reject_handoff_lineage_reset(path, data, actual)
@@ -1261,9 +1413,17 @@ class RepoPlanStorage:
                             if target.rel_path.endswith(".plan.json"):
                                 validate_plan_dict(parse_plan_json(data), repo_root=self.repo_root)
                             if intent.operation == "save_knowledge":
-                                from ..repo_knowledge import validate_knowledge_file
-                                record = validate_knowledge_file(target.rel_path, data)
-                                self._validate_handoff_parent(record, target.expected_sha256)
+                                from ..repo_knowledge import (
+                                    _MANIFEST, _PROJECT_ATTRIBUTES, validate_knowledge_file,
+                                )
+                                if target.rel_path == _PROJECT_ATTRIBUTES:
+                                    from ..repo_knowledge_portability import validate_attributes_candidate
+                                    if len(intent.targets) != 2 or intent.targets[0].rel_path != _MANIFEST:
+                                        raise RepoPlanConflictError("Invalid project attributes recovery target")
+                                    validate_attributes_candidate(data, target.expected_sha256)
+                                else:
+                                    record = validate_knowledge_file(target.rel_path, data)
+                                    self._validate_handoff_parent(record, target.expected_sha256)
                         for target, actual, data in zip(intent.targets, current, payloads):
                             self._check_fence(intent.context, lease_check_fn)
                             validate_repo_path(target.rel_path, repo_root=self.repo_root)

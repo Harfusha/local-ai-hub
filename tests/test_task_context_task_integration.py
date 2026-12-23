@@ -11,7 +11,6 @@ def isolated_task_context_transport(monkeypatch):
     monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **_kwargs: None)
     monkeypatch.setattr(mcp_server, "_record_adoption", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     # Synthetic qualification keeps admission enabled without inheriting host evidence.
     monkeypatch.setattr(
         mcp_server.FEATURES, "execution_manifest",
@@ -60,8 +59,9 @@ def test_local_ai_task_loads_unified_context_before_model_call(monkeypatch):
     model_call = next(payload for path, payload in calls if path == "/api/reason")
     assert "Caller notes" in model_call["context"]
     assert "Task goal and indexed evidence" in model_call["context"]
-    assert "Task context receipt: context_id=taskctx-1" in model_call["context"]
-    assert "evidence_ids=E1" in model_call["context"]
+    assert "taskctx-1" not in model_call["context"]
+    assert "etag-1" not in model_call["context"]
+    assert "Evidence IDs: E1" in model_call["context"]
 
 
 def test_local_ai_task_uses_agent_only_context_without_repository_root(monkeypatch):
@@ -99,8 +99,11 @@ def test_local_ai_task_uses_agent_only_context_without_repository_root(monkeypat
     assert "Durable Agent OS task state" in model_call["context"]
 
 
-def test_local_ai_task_keeps_unrelated_semantic_paths_as_advisory_warning(monkeypatch):
+def test_local_ai_task_returns_reason_without_an_extra_semantic_gate(monkeypatch):
+    calls = []
+
     def post(path, payload, **kwargs):
+        calls.append(path)
         if path == "/api/reason":
             return {"success": True, "text": "Fix src/Calculator.java"}
         return {
@@ -122,6 +125,9 @@ def test_local_ai_task_keeps_unrelated_semantic_paths_as_advisory_warning(monkey
     )
 
     assert result["success"] is True
-    assert result["advisory_only"] is True
-    assert result["bypass_reason"] == "unrelated_output"
-    assert "quality_warning" in result
+    assert result["text"] == "Fix src/Calculator.java"
+    assert calls.count("/api/reason") == 1
+    assert not {"/api/review", "/api/second_opinion"} & set(calls)
+    assert "bypass_reason" not in result
+    assert "quality_warning" not in result
+    assert "semantic_quality" not in result

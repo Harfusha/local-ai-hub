@@ -21,9 +21,8 @@ def test_timeline_handler_preserves_status_body_arguments_and_degrades_backend_e
     page = {"events": [{"event_id": "evt-1"}], "next_before_id": "evt-1"}
     calls = []
     warnings = []
-
-    def get_page(limit, *, before_id):
-        calls.append((limit, before_id))
+    def get_page(limit, *, before_id, event_type=None, search=None):
+        calls.append((limit, before_id, event_type, search))
         return page
 
     monkeypatch.setattr(
@@ -37,8 +36,10 @@ def test_timeline_handler_preserves_status_body_arguments_and_degrades_backend_e
     handler = http_server.Handler.__new__(http_server.Handler)
     responses = []
     handler._send = lambda status, body: responses.append((status, body))
-    handler._handle_post_telemetry_timeline({"limit": "25", "before_id": "evt-8"})
-    assert calls == [("25", "evt-8")]
+    handler._handle_post_telemetry_timeline({
+        "limit": "25", "before_id": "evt-8", "event_type": "http", "search": "needle",
+    })
+    assert calls == [("25", "evt-8", "http", "needle")]
     assert responses == [(200, {"success": True, **page})]
 
     def fail_page(*args, **kwargs):

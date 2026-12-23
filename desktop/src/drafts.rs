@@ -20,6 +20,7 @@ mod tests {
     fn app() -> Desktop {
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.installation_open = false;
         app.repo = "/repo".into();
         app.install.root = PathBuf::from("/nonexistent-draft-test-installation");
         app
@@ -29,9 +30,9 @@ mod tests {
     fn empty_draft_titles_use_locale_fallbacks_and_preserve_user_titles() {
         for (fallback, czech) in [
             ("Untitled plan item", "Nepojmenovaná položka plánu"),
-            ("New task", "Nová úloha"),
+            ("New task", "Nový úkol"),
             ("Knowledge record", "Záznam znalostí"),
-            ("New task in a plan", "Nová úloha v plánu"),
+            ("New task in a plan", "Nový úkol v plánu"),
         ] {
             assert_eq!(
                 title(crate::settings::Locale::English, "", fallback),

@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from tests.agent_fixture_support import task_contract
 from local_ai_hub.agent_events import AgentStateStore
 from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_tasks import (
+    CheckpointResponseBudgetError,
     ConcurrentTaskUpdateError,
     GoalContract,
     TaskCheckpoint,
@@ -24,9 +26,11 @@ from local_ai_hub.agent_tasks import (
     _task_matches_scope,
     _task_scope_root,
 )
+from local_ai_hub.project_identity import repository_snapshot_id
 from local_ai_hub.operation_contracts import operation_parameters_schema, validate_operation_arguments
 from local_ai_hub.repo_agent_state import _ensure_projection_schema, ensure_agent_os_layout
 from local_ai_hub.repo_knowledge import RepoKnowledgeStore
+from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 
 
 @pytest.fixture
@@ -98,19 +102,138 @@ def _create_task(store: TaskStore, root: Path | None, task_id: str, *, actor: st
     )
 
 
-def test_project_task_rejects_sqlite_only_fallback(store: TaskStore, tmp_path: Path):
+def test_project_task_bootstraps_shared_identity_after_response_preflight(store: TaskStore, tmp_path: Path):
     root = tmp_path / "uninitialized-repo"
     root.mkdir()
 
-    with pytest.raises(ValueError, match="project identity must be bootstrapped"):
+    with pytest.raises(CheckpointResponseBudgetError):
         store.create(
             task_contract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
-            ScopeContext(repository_id="logical-repository", task_id="uninitialized-task"),
-            task_id="uninitialized-task", repo_root=str(root),
+            ScopeContext(repository_id="logical-repository", task_id="budget-rejected-task"),
+            task_id="budget-rejected-task", repo_root=str(root), response_budget_tokens=1,
         )
 
-    assert store.get("uninitialized-task") is None
-    assert store.state_store.events("task:uninitialized-task") == []
+    assert not (root / ".local-ai-hub/project.json").exists()
+
+    task = store.create(
+        task_contract(goal="scoped task", acceptance_criteria=("receipt",), scope=AgentScope.TASK),
+        ScopeContext(repository_id="logical-repository", task_id="uninitialized-task"),
+        task_id="uninitialized-task", repo_root=str(root), response_budget_tokens=512,
+    )
+
+    manifest = json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))
+    assert manifest["mode"] == "shared"
+    assert task.checkpoint.state_data["_agent_task_scope"]["project_id"] == manifest["project_id"]
+    assert task.checkpoint.state_data["_agent_task_scope"]["snapshot_id"] == repository_snapshot_id(root)
+    stored_task = store.get("uninitialized-task", repo_root=str(root))
+    assert stored_task is not None
+    assert stored_task.task_id == task.task_id
+    assert stored_task.contract == task.contract
+    assert stored_task.checkpoint.state_data["_agent_task_scope"]["project_id"] == manifest["project_id"]
+    assert (root / ".local-ai-hub/agent-os/tasks/uninitialized-task.json").is_file()
+    assert store.state_store.events("task:uninitialized-task")
+
+
+def test_project_task_initializes_fresh_git_checkout(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "fresh-git-checkout"
+    root.mkdir()
+    (root / "README.md").write_text("Fresh project\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", "README.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initial"],
+                   check=True, capture_output=True)
+
+    def create(task_id: str) -> TaskState:
+        return store.create(
+            task_contract(goal="start work", acceptance_criteria=("create a canonical task",), scope=AgentScope.TASK),
+            ScopeContext(repository_id="logical-repository", task_id=task_id),
+            task_id=task_id, repo_root=str(root),
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        tasks = list(executor.map(create, ("fresh-git-task", "fresh-git-task-peer")))
+
+    control = root / ".local-ai-hub"
+    manifest = json.loads((control / "project.json").read_text(encoding="utf-8"))
+    git_project_id = subprocess.run(
+        ["git", "-C", str(root), "config", "--local", "--get", "local-ai-hub.project-id"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert manifest["mode"] == "shared"
+    assert manifest["project_id"] == git_project_id
+    assert "local/" in (control / ".gitignore").read_text(encoding="utf-8")
+    assert all(task.checkpoint.state_data["_agent_task_scope"]["project_id"] == git_project_id for task in tasks)
+    assert all(task.checkpoint.state_data["_agent_task_scope"]["snapshot_id"] == repository_snapshot_id(root) for task in tasks)
+    assert (control / "agent-os/tasks/fresh-git-task.json").is_file()
+    assert (control / "agent-os/tasks/fresh-git-task-peer.json").is_file()
+
+
+def test_project_task_adds_local_journal_exclusion_to_custom_workspace_gitignore(
+    store: TaskStore, tmp_path: Path,
+):
+    root = tmp_path / "custom-workspace-gitignore"
+    root.mkdir()
+    control = root / ".local-ai-hub"
+    control.mkdir()
+    custom_rules = "# keep local project rules\n*.scratch\n"
+    (control / ".gitignore").write_text(custom_rules, encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", ".local-ai-hub/.gitignore"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "custom rules"],
+                   check=True, capture_output=True)
+
+    task = store.create(
+        task_contract(goal="start work", acceptance_criteria=("create a canonical task",), scope=AgentScope.TASK),
+        ScopeContext(repository_id="logical-repository", task_id="custom-ignore-task"),
+        task_id="custom-ignore-task", repo_root=str(root),
+    )
+
+    content = (control / ".gitignore").read_text(encoding="utf-8")
+    assert content == custom_rules + "local/\n"
+    assert subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", "--", ".local-ai-hub/local/"],
+        capture_output=True,
+    ).returncode == 0
+    assert subprocess.run(
+        ["git", "-C", str(root), "ls-files", "--error-unmatch", "--", ".local-ai-hub/local"],
+        capture_output=True,
+    ).returncode == 1
+    assert task.checkpoint.state_data["_agent_task_scope"]["project_id"] == json.loads(
+        (control / "project.json").read_text(encoding="utf-8")
+    )["project_id"]
+
+
+def test_project_task_still_rejects_tracked_local_journal(store: TaskStore, tmp_path: Path):
+    root = tmp_path / "tracked-local-journal"
+    root.mkdir()
+    control = root / ".local-ai-hub"
+    journal = control / "local" / "tracked.json"
+    journal.parent.mkdir(parents=True)
+    (control / ".gitignore").write_text("# custom rules\n", encoding="utf-8")
+    journal.write_text("private transaction journal\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet", str(root)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", ".local-ai-hub"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "tracked journal"],
+                   check=True, capture_output=True)
+
+    with pytest.raises(RepoPlanValidationError, match="must be ignored and untracked"):
+        store.create(
+            task_contract(goal="start work", acceptance_criteria=("create a canonical task",), scope=AgentScope.TASK),
+            ScopeContext(repository_id="logical-repository", task_id="tracked-local-task"),
+            task_id="tracked-local-task", repo_root=str(root),
+        )
+
+    assert journal.read_text(encoding="utf-8") == "private transaction journal\n"
+    assert not (control / "project.json").exists()
+    assert store.state_store.events("task:tracked-local-task") == []
 
 
 def test_project_task_rejects_non_shared_storage_mode(store: TaskStore, tmp_path: Path):

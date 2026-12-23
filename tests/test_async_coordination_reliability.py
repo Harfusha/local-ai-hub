@@ -47,7 +47,7 @@ class _Artifacts:
         return "artifact-1"
 
 
-def test_async_jobs_retry_on_execution_failure(tmp_path: Path):
+def test_async_jobs_do_not_replay_an_unknown_execution_failure(tmp_path: Path):
     call_count = 0
     request_ids = []
 
@@ -68,19 +68,19 @@ def test_async_jobs_retry_on_execution_failure(tmp_path: Path):
     submitted = manager.submit("reason", {"request_id": "retry-job-001", "task": "retry-job"}, dispatch_delay_seconds=30.0)
     job_id = submitted["job_id"]
 
-    # First attempt fails -> should requeue because attempts (1) < max_attempts (2)
+    # An exception may occur after dispatch, so the outcome is unknown.
     manager._execute(job_id)
     st = manager.status(job_id)
-    assert st["state"] == "queued"
+    assert st["state"] == "outcome_unknown"
     assert st["attempts"] == 1
     assert request_ids[0]
 
-    # Second attempt succeeds
+    # A second execution must not dispatch the operation again.
     manager._execute(job_id)
     st2 = manager.status(job_id)
-    assert st2["state"] == "done"
-    assert st2["attempts"] == 2
-    assert request_ids == [request_ids[0], request_ids[0]]
+    assert st2["state"] == "outcome_unknown"
+    assert st2["attempts"] == 1
+    assert request_ids == [request_ids[0]]
     manager.close()
 
 

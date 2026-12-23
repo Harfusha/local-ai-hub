@@ -1596,10 +1596,12 @@ def test_patch_snapshot_rejects_change_between_lstat_and_open(tmp_path, monkeypa
 
 @pytest.mark.parametrize("stage", ["metadata", "check"])
 def test_patch_git_preapply_timeout_returns_structured_failure(tmp_path, monkeypatch, stage) -> None:
-    import local_ai_hub.command_broker as commands_module
+    import local_ai_hub.command_patch as patch_module
+    import local_ai_hub.command_rollback as rollback_module
 
     _init_patch_repo(tmp_path, {"target.txt": "before\n"})
-    real_run = commands_module.subprocess.run
+    real_patch_run_hidden = patch_module.run_hidden
+    real_rollback_run_hidden = rollback_module.run_hidden
     patch = """--- a/target.txt
 +++ b/target.txt
 @@ -1 +1 @@
@@ -1607,13 +1609,20 @@ def test_patch_git_preapply_timeout_returns_structured_failure(tmp_path, monkeyp
 +after
 """
 
-    def timeout_selected_stage(args, *positional, **kwargs):
+    def timeout_patch_stage(args, *positional, **kwargs):
         command = list(args)
-        if (stage == "metadata" and "--numstat" in command) or (stage == "check" and "--check" in command):
+        if stage == "check" and "--check" in command:
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-        return real_run(args, *positional, **kwargs)
+        return real_patch_run_hidden(args, *positional, **kwargs)
 
-    monkeypatch.setattr(commands_module.subprocess, "run", timeout_selected_stage)
+    def timeout_rollback_stage(args, *positional, **kwargs):
+        command = list(args)
+        if stage == "metadata" and "--numstat" in command:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return real_rollback_run_hidden(args, *positional, **kwargs)
+
+    monkeypatch.setattr(patch_module, "run_hidden", timeout_patch_stage)
+    monkeypatch.setattr(rollback_module, "run_hidden", timeout_rollback_stage)
     result = _broker(tmp_path).patch_and_verify(patch, str(tmp_path),  command="python -m pytest -q")
 
     assert result["success"] is False
@@ -1625,10 +1634,10 @@ def test_patch_git_preapply_timeout_returns_structured_failure(tmp_path, monkeyp
 
 
 def test_patch_apply_timeout_reports_unknown_state_without_claiming_rollback(tmp_path, monkeypatch) -> None:
-    import local_ai_hub.command_broker as commands_module
+    import local_ai_hub.command_patch as patch_module
 
     _init_patch_repo(tmp_path, {"target.txt": "before\n"})
-    real_run = commands_module.subprocess.run
+    real_run_hidden = patch_module.run_hidden
     patch = """--- a/target.txt
 +++ b/target.txt
 @@ -1 +1 @@
@@ -1638,13 +1647,13 @@ def test_patch_apply_timeout_reports_unknown_state_without_claiming_rollback(tmp
 
     def apply_then_timeout(args, *positional, **kwargs):
         command = list(args)
-        result = real_run(args, *positional, **kwargs)
+        result = real_run_hidden(args, *positional, **kwargs)
         if command == ["git", "apply", "--whitespace=nowarn"]:
             assert result.returncode == 0
             raise subprocess.TimeoutExpired(command, kwargs["timeout"])
         return result
 
-    monkeypatch.setattr(commands_module.subprocess, "run", apply_then_timeout)
+    monkeypatch.setattr(patch_module, "run_hidden", apply_then_timeout)
     result = _broker(tmp_path).patch_and_verify(patch, str(tmp_path),  command="python -m pytest -q")
 
     assert result["success"] is False

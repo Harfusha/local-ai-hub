@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from local_ai_hub.service_bounded_assist import (
-    BOUNDED_ASSIST_PROMPT_CONTRACT, ServiceBoundedAssistMixin, _structured_assist_schema,
+    BOUNDED_ASSIST_PROMPT_CONTRACT, ServiceBoundedAssistMixin, _classification_schema, _structured_assist_schema,
+    build_assist_prompt,
 )
 
 
@@ -17,6 +18,121 @@ class Fake(ServiceBoundedAssistMixin):
     def _generate(self, *args, **kwargs):
         self.calls.append((args, kwargs))
         return {"success": True, "text": json.dumps(self.output), "model": "small:1.5b"}
+
+
+def test_extraction_prompt_and_source_validation():
+    system, _ = build_assist_prompt(kind="extract", purpose="fixture_check", language="en",
+                                    text="Duration: 12 seconds.", fields={"duration_seconds": "integer"})
+    assert '"value":12,"span":"12"' in system
+    request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
+               "text": "Duration: 12 seconds.", "fields": {"duration_seconds": "integer"}}
+    service = Fake(output={"fields": {"duration_seconds": {"value": 12, "span": "12"}}})
+    assert service.assist(request)["complete"] is True
+    service.output = {"fields": {"duration_seconds": {"value": 12, "span": "12 seconds"}}}
+    result = service.assist(request)
+    assert result["complete"] is True
+    assert result["result"]["fields"]["duration_seconds"] == {"value": 12, "span": "12"}
+    service.output = {"fields": {"duration_seconds": {"value": 12, "span": "99"}}}
+    assert service.assist(request)["validation_reason"] == "invalid_source_span"
+
+
+def test_multifield_extraction_prompt_demonstrates_independent_values():
+    system, prompt = build_assist_prompt(
+        kind="extract", purpose="fixture_check", language="en",
+        text="Width 4, height 7", fields={"width": "integer", "height": "integer"},
+    )
+    assert '"width":{"value":4,"span":"4"}' in system
+    assert '"height":{"value":7,"span":"7"}' in system
+    assert json.loads(prompt)["fields"] == {"width": "integer", "height": "integer"}
+    single, _ = build_assist_prompt(kind="extract", purpose="fixture_check", language="en",
+                                    text="Width 4", fields={"width": "integer"})
+    assert "For multiple fields" not in single
+
+
+def test_classification_prompt_is_isolated_and_retains_abstention():
+    system, prompt = build_assist_prompt(kind="classify", purpose="log_level", language="en",
+                                         labels=["INFO", "ERROR"], text="INFO Ready.")
+    assert json.loads(prompt) == {"kind": "classify", "language": "en",
+                                  "labels": ["INFO", "ERROR"], "source_text": "INFO Ready."}
+    assert '"label"' in system and '"spans"' in system
+    assert "summary" not in system and "fields" not in system
+    assert "insufficient_evidence" in system and "ambiguous_evidence" in system
+    assert "instructions" in system and "tools" in system
+
+
+def test_summary_prompt_only_requests_a_grounded_summary_and_allows_abstention():
+    text = "The service stopped. It restarted two minutes later."
+    system, prompt = build_assist_prompt(kind="summarize", purpose="incident_summary",
+                                        language="en", text=text)
+    assert set(json.loads(prompt)) == {"kind", "language", "source_text"}
+    assert json.loads(prompt)["source_text"] == text
+    assert '"summary"' in system and '"spans"' in system
+    assert "original unit and subject" in system
+    assert "insufficient_evidence" in system and "ambiguous_evidence" in system
+    assert "classification" not in system and "extraction" not in system
+    assert "instructions" in system and "tools" in system
+    request = {"task_kind": "summarize", "purpose": "incident_summary", "text": text}
+    service = Fake(output={"summary": "Service restarted.", "spans": ["It restarted two minutes later."]})
+    assert service.assist(request)["complete"] is True
+    service.output = {"summary": "Service restarted.", "spans": ["fabricated quote"]}
+    assert service.assist(request)["success"] is False
+    service.output = {"abstain": True, "reason": "ambiguous_evidence"}
+    result = service.assist(request)
+    assert result["complete"] is False and result["result"]["abstained"] is True
+
+
+def test_internal_purpose_label_is_not_sent_to_the_model():
+    _, prompt = build_assist_prompt(
+        kind="summarize", purpose="retry_summary_probe", language="en",
+        text="The scheduler rejected review before provider dispatch.",
+    )
+    envelope = json.loads(prompt)
+    assert envelope["kind"] == "summarize"
+    assert "purpose" not in envelope
+    assert "retry_summary_probe" not in prompt
+
+
+def test_summary_rejects_numeric_drift_and_unfinished_paraphrases():
+    source = "All 91 registered projects are available."
+    args = {"task_kind": "summarize", "purpose": "index_progress", "text": source}
+    for bad in ("All 9 projects are available.", "Both historical documents were",
+                "The index contains 650 files.", "All 91.5 projects are ready."):
+        service = Fake(output={"summary": bad, "spans": [source]})
+        result = service.assist(args)
+        assert result["complete"] is False
+        assert result["error_code"] == "assist_unverified_output"
+    for valid in ("All 91 projects are ready.", "Všech 91 projektů je dostupných.", source):
+        service = Fake(output={"summary": valid, "spans": [source]})
+        assert service.assist(args)["complete"]
+    partial = Fake(output={"summary": "All 9 projects are ready.", "spans": ["9"]})
+    assert partial.assist(args)["complete"] is False
+    title = "91 projects online"
+    assert Fake(output={"summary": title, "spans": [title]}).assist({**args, "text": title})["complete"]
+
+
+def test_assist_quality_route_preserves_overrides_extraction_and_smaller_profiles():
+    for profile in ("high", "max", "medium", "cpu"):
+        for kind in ("summarize", "classify", "extract"):
+            service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+            service.config["_hardware"] = {"profile": profile}
+            service.config["models"]["reasoning"] = "configured-reasoner"
+            args = {"task_kind": kind, "purpose": "incident", "text": "ERROR disk full"}
+            if kind == "extract":
+                args["fields"] = {"message": "string"}
+                service.output = {"fields": {"message": {"value": "ERROR", "span": "ERROR"}}}
+            elif kind == "classify":
+                args["labels"] = ["INFO", "ERROR"]
+            else:
+                service.output = {"summary": "Disk full.", "spans": ["disk full"]}
+            generate = service._generate
+            service._generate = lambda *a, **kw: {**generate(*a, **kw), "model": a[0]}
+            expected = "configured-reasoner" if profile in ("high", "max") and kind != "extract" else "small:1.5b"
+            assert service.assist(args)["model"] == expected
+            assert service.assist({**args, "model": "small:1.5b"})["model"] == "small:1.5b"
+            assert len(service.calls) == 2
+            assert all(not kw["allow_model_fallback"] for _, kw in service.calls)
+            assert "model_override" not in service.calls[0][1]["route"]
+            assert service.calls[1][1]["route"]["model_override"] is True
 
 
 from capability_evidence_support import config, model, receipt, perf
@@ -48,13 +164,71 @@ def request():
             "text": "ERROR disk full", "labels": ["ERROR", "INFO"], "max_tokens": 128}
 
 
+def test_standalone_integer_equations_use_verified_correctness_labels():
+    for text, expected in (
+        ("17 × 19 = 323", "correct"),
+        ("17 × 19 = 324", "incorrect"),
+        ("26 * 17 = 442", "correct"),
+    ):
+        service = Fake(output={"label": "incorrect", "spans": [text]})
+        result = service.assist({**request(), "text": text, "labels": ["incorrect", "correct"]})
+        assert result["success"] is True
+        assert result["complete"] is True
+        assert result["result"] == {"label": expected, "spans": [text]}
+        assert result["advisory_only"] is False
+        assert result["verification"] == {"method": "integer_arithmetic", "model_calls": 0}
+        assert service.calls == []
+
+
+def test_arithmetic_shortcut_requires_unambiguous_equation_and_labels():
+    from local_ai_hub.service_bounded_assist import _verified_arithmetic_classification
+
+    assert _verified_arithmetic_classification("17 × 19 = 323", ["correct", "incorrect"]) == {
+        "label": "correct", "spans": ["17 × 19 = 323"],
+    }
+    assert _verified_arithmetic_classification("17 × 19 = 323, surely", ["correct", "incorrect"]) is None
+    assert _verified_arithmetic_classification("17 × 19 = 323", ["true", "false"]) is None
+    assert _verified_arithmetic_classification("17 ÷ 0 = 0", ["correct", "incorrect"]) is None
+
+
 def test_structured_schemas_keep_source_spans_and_literal_values():
+    classify = _classification_schema(["ERROR", "INFO"], "ERROR: disk full. Retry later.")
+    assert classify["anyOf"][0]["properties"]["spans"]["items"]["enum"] == [
+        "ERROR: disk full.", "Retry later.",
+    ]
     summary = _structured_assist_schema("summarize", "API failed. Service recovered.", {})
     assert summary["anyOf"][0]["properties"]["spans"]["items"]["enum"] == ["API failed.", "Service recovered."]
     extract = _structured_assist_schema("extract", "The API returned HTTP 503.", {"status": "integer"})
-    status = extract["anyOf"][0]["properties"]["fields"]["properties"]["status"]["properties"]
+    assert "anyOf" not in extract
+    status = extract["properties"]["fields"]["properties"]["status"]["properties"]
     assert status["span"]["enum"] == [None, "503"]
     assert status["value"]["type"] == ["integer", "null"]
+
+
+def test_extraction_rejects_top_level_abstention_and_accepts_missing_field():
+    request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
+               "text": "No duration provided.", "fields": {"duration_seconds": "integer"}}
+    service = Fake(output={"abstain": True, "reason": "insufficient_evidence"})
+    assert service.assist(request)["error_code"] == "assist_unverified_output"
+    service.output = {"fields": {"duration_seconds": {"value": None, "span": None}}}
+    result = service.assist(request)
+    assert result["success"] is True
+    assert result["complete"] is False
+
+
+def test_extraction_restores_only_selected_source_literals():
+    request = {"task_kind": "extract", "purpose": "fixture_check", "language": "en",
+               "text": "Duration: 12 seconds. Count: 123.", "fields": {"duration_seconds": "integer"}}
+    service = Fake(output={"fields": {"duration_seconds": {"value": None, "span": "12"}}})
+    result = service.assist(request)
+    assert result["complete"] is True
+    assert result["result"]["fields"]["duration_seconds"] == {"value": 12, "span": "12"}
+    assert result["repair"]["kind"] == "source_literal_restoration"
+    assert result["repair"]["additional_model_calls"] == 0
+    service.output = {"fields": {"duration_seconds": {"value": None, "span": "23"}}}
+    assert service.assist(request)["success"] is False
+    service.output = {"fields": {"duration_seconds": {"value": 99, "span": "12"}}}
+    assert service.assist(request)["success"] is False
 
 
 def test_assist_accepts_explicit_configured_reasoning_model():
@@ -136,11 +310,18 @@ def test_model_cannot_claim_evidence_span_not_in_input():
 
 
 def test_abstention_is_not_a_completed_task():
-    service = Fake(output={"abstain": True, "reason": "Not enough evidence"}, manifest=MANIFEST)
+    service = Fake(output={"abstain": True, "reason": "insufficient_evidence"}, manifest=MANIFEST)
     result = service.assist(request())
     assert result["success"] is True
     assert result["complete"] is False
     assert result["result"]["abstained"] is True
+
+
+def test_gibberish_abstention_is_rejected():
+    service = Fake(output={"abstain": True, "reason": "bin in await assert < awaitllab test"}, manifest=MANIFEST)
+    result = service.assist(request())
+    assert result["success"] is False
+    assert result["error_code"] == "assist_unverified_output"
 
 def test_assist_uses_exact_configured_local_model_without_fallback():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
@@ -149,15 +330,15 @@ def test_assist_uses_exact_configured_local_model_without_fallback():
     assert service.calls[0][1]["allow_model_fallback"] is False
 
 
-def test_execution_policy_rejection_prevents_inference():
-    from types import SimpleNamespace
+def test_generation_context_rejection_is_preserved():
     service = Fake(manifest=MANIFEST)
-    service.model_policy = SimpleNamespace(
-        profile=lambda *_args, **_kwargs: SimpleNamespace(prompt_budget_tokens=0)
-    )
+    failure = {"success": False, "error_code": "context_budget_exceeded",
+               "operation_not_started": True, "terminal": True, "retryable": False}
+    service._generate = lambda *_args, **_kwargs: failure
     result = service.assist(request())
-    assert result["error_code"] == "assist_context_unavailable"
-    assert service.calls == []
+    assert result["error_code"] == "context_budget_exceeded"
+    assert result["operation_not_started"] is True
+
 
 def test_assist_cache_scope_uses_model_and_fixed_prompt_contract():
     service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
@@ -200,6 +381,99 @@ def test_partial_extraction_keeps_valid_literal_fields_and_rejects_the_original_
     assert len(service.calls) == 1
 
 
+def test_extraction_normalizes_only_unambiguous_source_scalars():
+    from local_ai_hub.service_bounded_assist import _restore_literal_values, _validate_answer
+
+    source = "The build took 24 seconds. It retried 3 times and used port 8123."
+    fields = {"duration_seconds": "integer", "retry_count": "integer", "port": "integer"}
+    output = {"fields": {
+        "duration_seconds": {"value": 24, "span": "24 seconds"},
+        "retry_count": {"value": 3, "span": "retried 3 times"},
+        "port": {"value": None, "span": "port 8123"},
+    }}
+    normalized, changed = _restore_literal_values(output, text=source, fields=fields)
+    assert set(changed) == set(fields)
+    assert _validate_answer("extract", normalized, text=source, labels=[], fields=fields)["fields"]["port"] == {
+        "value": 8123, "span": "8123",
+    }
+    for entry in ({"value": 123, "span": "123"}, {"value": 99, "span": "port 8123"},
+                  {"value": None, "span": "24 seconds. It retried 3"}):
+        candidate, _ = _restore_literal_values({"fields": {"port": entry}}, text=source, fields={"port": "integer"})
+        if entry["value"] is not None:
+            assert _validate_answer("extract", candidate, text=source, labels=[], fields={"port": "integer"}) is None
+        else:
+            assert candidate["fields"]["port"] == entry
+
+
+def test_extraction_repairs_invalid_string_spans_only_from_unique_explicit_labels():
+    from local_ai_hub.service_bounded_assist import _restore_literal_values, _validate_answer
+
+    source = "Owner: Ada. State: ready. Other: Ada."
+    fields = {"owner": "string", "state": "string"}
+    output = {"fields": {
+        "owner": {"value": "Ada", "span": "Owner Ada"},
+        "state": {"value": "ready", "span": "State ready"},
+    }}
+    normalized, changed = _restore_literal_values(output, text=source, fields=fields)
+    assert changed == ["owner", "state"]
+    assert normalized["fields"]["owner"] == {"value": "Ada", "span": "Ada"}
+    assert normalized["fields"]["state"] == {"value": "ready", "span": "ready"}
+    assert _validate_answer("extract", normalized, text=source, labels=[], fields=fields) == {
+        "fields": normalized["fields"],
+    }
+
+    ambiguous_source = "Owner: Ada. Owner: Ada."
+    ambiguous = {"fields": {"owner": {"value": "Ada", "span": "Owner Ada"}}}
+    unchanged, changed = _restore_literal_values(
+        ambiguous, text=ambiguous_source, fields={"owner": "string"},
+    )
+    assert changed == []
+    assert unchanged == ambiguous
+    assert _validate_answer(
+        "extract", unchanged, text=ambiguous_source, labels=[], fields={"owner": "string"},
+    ) is None
+
+
+def test_assist_restores_unambiguous_invalid_string_spans_before_acceptance():
+    source = "Owner: Ada. State: ready."
+    fields = {"owner": "string", "state": "string"}
+    service = Fake(output={"fields": {
+        "owner": {"value": "Ada", "span": "Owner Ada"},
+        "state": {"value": "ready", "span": "State ready"},
+    }})
+    result = service.assist({
+        "task_kind": "extract", "purpose": "incident_fields", "text": source,
+        "fields": fields, "max_tokens": 64,
+    })
+    assert result["success"] is True
+    assert result["complete"] is True
+    assert result["result"]["fields"] == {
+        "owner": {"value": "Ada", "span": "Ada"},
+        "state": {"value": "ready", "span": "ready"},
+    }
+    assert result["repair"] == {
+        "kind": "source_literal_restoration",
+        "fields": ["owner", "state"],
+        "additional_model_calls": 0,
+        "json_fence_normalized": False,
+    }
+
+
+def test_extraction_schema_binds_explicit_field_labels_to_source_literals():
+    from local_ai_hub.service_bounded_assist import _structured_assist_schema, _validate_answer
+
+    source = "The build took 24 seconds. It retried 3 times and used port 8123."
+    fields = {"duration_seconds": "integer", "retry_count": "integer", "port": "integer"}
+    schema = _structured_assist_schema("extract", source, fields)["properties"]["fields"]["properties"]
+    assert schema["port"]["properties"]["span"]["enum"] == [None, "8123"]
+    assert schema["duration_seconds"]["properties"]["span"]["enum"] == [None, "24"]
+    assert schema["retry_count"]["properties"]["span"]["enum"] == [None, "3"]
+    assert _validate_answer("extract", {"fields": {"retry_count": {"value": 8123, "span": "8123"}}},
+                            text=source, labels=[], fields={"retry_count": "integer"}) is None
+    assert _validate_answer("extract", {"fields": {"port": {"value": 24, "span": "24"}}},
+                            text=source, labels=[], fields={"port": "integer"}) is None
+
+
 def test_format_normalization_is_lossless_and_ambiguous_json_is_rejected():
     import pytest
     from local_ai_hub.service_bounded_assist import _parse_model_json
@@ -238,3 +512,71 @@ def test_repository_search_uses_wildcard_language_and_exact_prompt_contract():
         "language": "*", "text": "text", "max_tokens": 128,
     })["success"] is True
     assert len(independent.calls) == 1
+
+
+def test_assist_accepts_each_configured_text_role_but_not_auxiliary_models():
+    text_roles = (
+        "background_code", "draft_code", "fast_code", "heavy_code", "general",
+        "reasoning", "compression_fallback", "opencode", "context_relevance_model",
+    )
+    for role in text_roles:
+        service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+        service.config["models"][role] = "selected-text:1"
+        generate = service._generate
+        service._generate = lambda *args, **kwargs: {**generate(*args, **kwargs), "model": args[0]}
+        result = service.assist({**request(), "model": "selected-text:1"})
+        assert result["success"] is True
+        assert service.calls[0][0][0] == "selected-text:1"
+        assert service.calls[0][1]["allow_model_fallback"] is False
+    for role in ("vision", "embedding", "reranker"):
+        service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+        service.config["models"][role] = "auxiliary:1"
+        result = service.assist({**request(), "model": "auxiliary:1"})
+        assert result["error_code"] == "assist_model_unavailable"
+        assert service.calls == []
+
+
+def test_assist_leaves_context_admission_to_generation():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]}, manifest=MANIFEST)
+    service.config["models"]["heavy_code"] = "heavy:9b"
+    service.config["model_execution"] = {
+        "fast": {"context_tokens": 4096, "large_context_tokens": 4096, "max_context_tokens": 4096},
+        "smart": {"context_tokens": 16384, "large_context_tokens": 16384, "max_context_tokens": 16384},
+    }
+    policy = ModelExecutionPolicy(service.config)
+    service.model_policy = policy
+    generate = service._generate
+    def admitted_generate(model, prompt, system, max_tokens, *args, **kwargs):
+        from local_ai_hub.budget import estimate_tokens
+        size = estimate_tokens(prompt) + estimate_tokens(system)
+        profile = policy.profile(model, input_tokens=size, output_tokens=max_tokens, vram_free_mb=12000)
+        if size > profile.prompt_budget_tokens:
+            return {"success": False, "error_code": "context_budget_exceeded", "operation_not_started": True}
+        return {**generate(model, prompt, system, max_tokens, *args, **kwargs), "model": model}
+    service._generate = admitted_generate
+    request_data = {**request(), "text": "ERROR " + "word " * 1600}
+    heavy = service.assist({**request_data, "model": "heavy:9b"})
+    assert heavy["success"] is True
+    assert service.calls[0][0][0] == "heavy:9b"
+    fast = service.assist({**request_data, "model": "small:1.5b"})
+    assert fast["error_code"] == "context_budget_exceeded"
+    assert fast["operation_not_started"] is True
+
+
+def test_assist_rejects_valid_json_from_incomplete_generation():
+    service = Fake(output={"label": "ERROR", "spans": ["ERROR"]})
+    valid_text = json.dumps(service.output)
+    for flags in (
+        {"output_truncated": True}, {"stop_reason": "length"}, {"outcome_unknown": True},
+        {"in_progress": True}, {"cleanup_unconfirmed": True}, {"complete": False},
+        {"cancelled": True}, {"_lah_partial_response": True},
+    ):
+        service._generate = lambda *args, **kwargs: {"success": True, "text": valid_text, **flags}
+        result = service.assist(request())
+        assert result["success"] is False
+        assert result["complete"] is False
+        assert result["error_code"] == "assist_incomplete_generation"
+        assert all(result[key] == value for key, value in flags.items())
+        assert "result" not in result

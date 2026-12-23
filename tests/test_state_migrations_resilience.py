@@ -2,6 +2,8 @@ import hashlib
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import pytest
 from pathlib import Path
 from contextlib import closing
@@ -11,6 +13,7 @@ from tools.state_migrations import (
     discard_stale_migration_artifacts,
     restore_state_backup,
     run_state_migrations,
+    inspect_state_migration_path,
     _make_backup,
     _is_process_alive,
     StateMigrationError,
@@ -18,6 +21,25 @@ from tools.state_migrations import (
 from tools.setup import migrate_release_state
 from local_ai_hub.state_lifecycle import write_state_version, read_state_version
 from tests.test_state_migration_registry import _state_with_v6_agent_schema
+
+
+@pytest.mark.parametrize("recreated_root", [False, True])
+@pytest.mark.parametrize("swap_kind", ["pre-migration", "failed-update"])
+def test_offline_migration_refuses_interrupted_activation(tmp_path, recreated_root, swap_kind):
+    state = tmp_path / "state"
+    swap = tmp_path / f".state.{swap_kind}-123"
+    swap.mkdir()
+    write_state_version(swap, version=6)
+    (swap / "original.txt").write_text("preserve", encoding="utf-8")
+    if recreated_root:
+        state.mkdir()
+    for operation in (inspect_state_migration_path, run_state_migrations):
+        with pytest.raises(RuntimeError, match="Interrupted state activation"):
+            operation(state)
+    assert state.exists() == recreated_root
+    assert (swap / "original.txt").read_text(encoding="utf-8") == "preserve"
+    if recreated_root:
+        assert list(state.iterdir()) == []
 
 
 def _create_verified_backup(parent: Path, state_name: str, version: int, timestamp_ns: int) -> Path:
@@ -167,6 +189,44 @@ def test_restore_state_backup_refuses_corrupted_manifest_file(tmp_path: Path):
 
     with pytest.raises(OSError, match="verification failed"):
         restore_state_backup(state, backup)
+
+
+@pytest.mark.parametrize("phase", ["original", "candidate"])
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt])
+@pytest.mark.parametrize("leased", [False, True])
+def test_restore_recovers_original_when_rename_completes_then_raises(tmp_path, monkeypatch, phase, failure, leased):
+    from contextlib import nullcontext
+    from local_ai_hub.install_identity import state_directory_lease
+    from tools import state_migrations
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "operator.txt").write_text("original", encoding="utf-8")
+    backup = _create_verified_backup(tmp_path, "state", 6, 1000)
+    replace = state_migrations.os.replace
+    triggered = False
+
+    def interrupt_after_replace(source, target):
+        nonlocal triggered
+        result = replace(source, target)
+        source, target = Path(source), Path(target)
+        matches = ((phase == "original" and source == state and target.name.startswith(".state.failed-update-"))
+                   or (phase == "candidate" and target == state and source.parent.name.startswith(".state.restore-")))
+        if matches and not triggered:
+            triggered = True
+            raise failure("injected interruption")
+        return result
+
+    monkeypatch.setattr(state_migrations.os, "replace", interrupt_after_replace)
+    with (state_directory_lease(state) if leased else nullcontext(None)) as lease:
+        with pytest.raises(failure):
+            restore_state_backup(state, backup, lease=lease)
+        if lease is not None:
+            lease.require_active(state)
+    assert triggered
+    assert (state / "operator.txt").read_text(encoding="utf-8") == "original"
+    assert (backup / "manifest.json").is_file()
+    assert not list(tmp_path.glob(".state.failed-update-*"))
 
 
 @pytest.mark.parametrize("corruption", ["same_size", "missing_manifest", "extra_file", "bad_digest"])
@@ -381,4 +441,45 @@ def test_migrate_release_state_always_backs_up_existing_state(tmp_path: Path):
     assert result["status"] == "migrated"
     assert len(result["backups"]) == 1
     assert Path(result["backups"][0]).is_dir()
+
+
+def test_independent_legacy_states_can_migrate_restore_and_reopen(tmp_path: Path):
+    states = [tmp_path / "hub-a", tmp_path / "hub-b"]
+    for state, name in zip(states, ("node-a", "node-b")):
+        _state_with_v6_agent_schema(state, old_embeddings=True)
+        with closing(sqlite3.connect(state / "agent_state.sqlite")) as connection:
+            connection.execute("UPDATE agent_entity_relations SET source_entity=?", (name,))
+            connection.commit()
+
+    results = [migrate_release_state(state, config={}, migrate_project_state=False) for state in states]
+    assert all(result["status"] == "migrated" for result in results)
+    assert all(len(result["backups"]) == 1 for result in results)
+    current_version = read_state_version(states[0])
+    assert current_version is not None and current_version > 6
+    assert read_state_version(states[1]) == current_version
+
+    failed = restore_state_backup(states[1], Path(results[1]["backups"][0]))
+    assert failed is not None and failed.is_dir()
+    assert read_state_version(states[1]) == 6
+    assert read_state_version(states[0]) == current_version
+    script = (
+        "import json, sqlite3, sys; from contextlib import closing; from pathlib import Path; "
+        "root=Path(sys.argv[1]); "
+        "connection=sqlite3.connect(root / 'agent_state.sqlite'); "
+        "assert connection.execute('PRAGMA integrity_check').fetchone()==('ok',); "
+        "source=connection.execute('SELECT source_entity FROM agent_entity_relations').fetchone()[0]; "
+        "connection.close(); "
+        "print(json.dumps([json.loads((root/'state_version.json').read_text())['version'],source]))"
+    )
+    def reopen(state: Path):
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(state)],
+                                check=True, capture_output=True, text=True, timeout=30)
+        return json.loads(result.stdout)
+
+    assert reopen(states[0]) == [current_version, "node-a"]
+    assert reopen(states[1]) == [6, "node-b"]
+    retried = migrate_release_state(states[1], config={}, migrate_project_state=False)
+    assert retried["status"] == "migrated"
+    assert reopen(states[0]) == [current_version, "node-a"]
+    assert reopen(states[1]) == [current_version, "node-b"]
 

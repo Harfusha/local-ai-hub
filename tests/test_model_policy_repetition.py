@@ -190,7 +190,7 @@ def test_profile_overrides_cpu_and_integrated_defaults():
     assert cpu["deterministic"]["context_raw_evidence"] == 3
     assert cpu["search"]["context_top_k"] == 8
     assert cpu["rag"]["rerank_candidates"] == 8
-    assert cpu["execution_planner"]["direct_confidence"] == 0.85
+    assert "execution_planner" not in cpu
 
     assert integ["ollama"]["kv_cache_type"] == "q4_0"
     assert integ["ollama"]["keep_alive"] == "5m"
@@ -200,7 +200,7 @@ def test_profile_overrides_cpu_and_integrated_defaults():
     assert integ["deterministic"]["context_raw_evidence"] == 3
     assert integ["search"]["context_top_k"] == 8
     assert integ["rag"]["rerank_candidates"] == 8
-    assert integ["execution_planner"]["direct_confidence"] == 0.85
+    assert "execution_planner" not in integ
 
 
 def test_ollama_runtime_environment_threads_and_keepalive(tmp_path):

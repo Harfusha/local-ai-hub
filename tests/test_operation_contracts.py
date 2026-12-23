@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 
 import pytest
@@ -29,6 +30,17 @@ from local_ai_hub.operation_contracts import (
 
 
 TOOL = "local_ai_artifact"
+
+
+def test_task_route_rejects_ignored_prompt_before_dispatch(monkeypatch):
+    tool = "local_ai_task"
+    assert validate_operation_arguments(tool, "route", {"task": "classify", "context": "blue"}) is None
+    assert "prompt" not in operation_input_schema(tool, "route")["properties"]
+    assert "prompt" in validate_operation_arguments(tool, "route", {"prompt": "classify"})
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *a, **kw: pytest.fail("unexpected dispatch"))
+    result = local_ai_mcp._local_ai_task(action="route", prompt="classify")
+    assert result["success"] is False and result["terminal"] is True
+    assert "prompt" in result["error"]
 
 
 def test_legacy_board_adoption_is_not_a_runtime_coord_action():
@@ -135,6 +147,41 @@ def test_coord_task_list_exposes_and_scopes_pagination():
     ) is not None
 
 
+def test_rag_workspace_list_exposes_bounded_pagination():
+    schema = operation_input_schema("local_ai_rag", "list")
+    assert schema["properties"]["limit"] == {
+        "type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+    }
+    assert schema["properties"]["offset"] == {
+        "type": "integer", "minimum": 0, "maximum": 2_147_483_647, "default": 0,
+    }
+
+    tool_schema = operation_tool_input_schema("local_ai_rag")
+    assert tool_schema["properties"]["limit"] == schema["properties"]["limit"]
+    assert tool_schema["properties"]["offset"] == schema["properties"]["offset"]
+    assert validate_operation_arguments(
+        "local_ai_rag", "list", {"action": "list", "limit": 4, "offset": 8},
+    ) is None
+    for invalid_limit in (0, 101, True):
+        assert validate_operation_arguments(
+            "local_ai_rag", "list", {"action": "list", "limit": invalid_limit, "offset": 0},
+        ) is not None
+    assert validate_operation_arguments(
+        "local_ai_rag", "list", {"action": "list", "limit": 20, "offset": 2_147_483_648},
+    ) is not None
+    assert validate_operation_arguments(
+        "local_ai_rag", "search", {
+            "action": "search", "root": "C:/fixture", "query": "needle", "limit": 20,
+        },
+    ) is not None
+    assert validate_operation_arguments(
+        "local_ai_rag", "search", {"action": "search", "query": "needle"},
+    ) is not None
+    assert validate_operation_arguments(
+        "local_ai_rag", "index", {"action": "index"},
+    ) is not None
+
+
 def test_coord_task_create_requires_canonical_contract():
     action = OPERATION_CONTRACTS["local_ai_coord"]["actions"]["task_create"]
     assert set(action["required"]) == {"root", "contract"}
@@ -142,13 +189,13 @@ def test_coord_task_create_requires_canonical_contract():
     schema = operation_input_schema("local_ai_coord", "task_create")
     assert set(schema["required"]) == {"action", "root", "contract"}
     contract_schema = schema["properties"]["contract"]
-    assert contract_schema["required"] == ["goal", "acceptance_criteria"]
+    assert contract_schema["required"] == ["goal"]
     assert set(contract_schema["properties"]) == {
         "goal", "description", "acceptance_criteria", "scope", "non_goals",
         "constraints", "risk_profile", "slo_profile",
     }
     assert contract_schema["properties"]["acceptance_criteria"] == {
-        "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1},
+        "type": "array", "items": {"type": "string", "minLength": 1},
     }
     assert contract_schema["properties"]["scope"]["enum"] == [
         "global", "repository", "clone", "worktree", "branch", "task", "session",
@@ -169,12 +216,13 @@ def test_coord_task_create_contract_requires_non_empty_goal():
         "local_ai_coord", "task_create", {"root": "C:/fixture", "contract": {"goal": "  "}},
     )
     assert error == "task_create requires a contract with a non-empty goal"
-    for criteria in (None, [], ["  "], [1]):
-        contract = {"goal": "g"}
-        if criteria is not None:
-            contract["acceptance_criteria"] = criteria
+    for contract in ({"goal": "g"}, {"goal": "g", "acceptance_criteria": []}):
         assert validate_operation_arguments("local_ai_coord", "task_create", {
             "root": "C:/fixture", "contract": contract,
+        }) is None
+    for criteria in (None, ["  "], [1]):
+        assert validate_operation_arguments("local_ai_coord", "task_create", {
+            "root": "C:/fixture", "contract": {"goal": "g", "acceptance_criteria": criteria},
         }) is not None
     for field, value in {
         "goal": "g", "task": "g", "title": "g", "description": "g",
@@ -194,8 +242,16 @@ def test_coord_task_create_non_empty_contract_uses_object_constraint():
         and "required" in rule.get("then", {}).get("properties", {}).get("contract", {})
     )
     contract = task_create["properties"]["contract"]
-    assert contract["required"] == ["goal", "acceptance_criteria"]
-    assert contract["properties"]["acceptance_criteria"]["minItems"] == 1
+    assert contract["required"] == ["goal"]
+    assert "minItems" not in contract["properties"]["acceptance_criteria"]
+    for payload in ({"goal": "routine"}, {"goal": "routine", "acceptance_criteria": []}):
+        assert validate_operation_arguments("local_ai_coord", "task_create",
+                                            {"root": "C:/fixture", "contract": payload}) is None
+    assert validate_operation_arguments("local_ai_coord", "task_create", {
+        "root": "C:/fixture", "contract": {"goal": "formal", "slo_profile": {
+            "verified_execution": {"version": 1, "units": {}}
+        }},
+    }) is not None
 
 
 def test_context_guard_schema_requires_task_identity_when_guarded():
@@ -234,12 +290,13 @@ def test_coord_laya_status_remains_discoverable_without_qualified_advice_model()
     config = _config()
     config["features"]["coord"] = True
     config["coord"] = {"enabled": True}
+    config["laya"] = {"enabled": True}
     config["_execution_manifest"] = execution_manifest_for_operations(
         (("local_ai_task", "compress"),),
     )
     features = FeatureSet(config)
 
-    assert features.laya is False
+    assert features.laya is True
     assert "laya_decision" in features.supported_coord_actions()
 
 
@@ -353,14 +410,20 @@ def test_artifact_registry_drives_feature_actions_and_generated_schema():
     assert feature_set.supported_artifact_actions() == actions
     assert schema["properties"]["action"]["enum"] == actions
     assert "artifact_id" not in schema.get("required", [])
-    requirements = {
-        rule["if"]["properties"]["action"]["enum"][0]: rule["then"]
-        for rule in schema["allOf"]
-        if "enum" in rule["if"]["properties"]["action"]
-    }
+    requirements = {}
+    for rule in schema["allOf"]:
+        action_schema = rule["if"]["properties"]["action"]
+        action_names = action_schema.get("enum", [action_schema.get("const")])
+        for action in action_names:
+            if action is not None:
+                requirements.setdefault(action, {"required": [], "properties": {}})
+                requirements[action]["required"] = sorted(set(
+                    requirements[action]["required"] + rule["then"].get("required", [])
+                ))
+                requirements[action]["properties"].update(rule["then"].get("properties", {}))
     assert requirements["get"]["required"] == ["artifact_id"]
     assert requirements["slice"]["required"] == ["artifact_id"]
-    assert requirements["source"]["required"] == ["root", "path"]
+    assert requirements["source"]["required"] == ["path", "root"]
     assert requirements["get"]["properties"]["artifact_id"]["minLength"] == 1
     assert schema["properties"]["binary"] == {"type": "boolean", "default": False}
 
@@ -632,7 +695,7 @@ def test_runtime_validation_uses_gate_selector_and_action_fields():
         status=True,
         work_orchestrator=True,
         hardware_profile="high",
-        bounded_work_qualified=True,
+        bounded_work_enabled=True,
     )
 
     assert validate_operation_call("local_ai_repo", {"action": "search"}, features=features) is None
@@ -693,13 +756,12 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
         "preprocessing": True,
         "batch_replacement": True,
         "local_semantic_analysis": True,
-        "local_vision": True,
         "local_code_generation": True,
-        "local_automation": True,
         "bounded_local_work": True,
     })
     config["hardware"] = {"profile": "high"}
     config.update({
+        "automation": {"enabled": True},
         "server": {"auto_start_ollama": True},
         "commands": {"enabled": True},
         "coord": {"enabled": True},
@@ -727,7 +789,7 @@ def test_registry_metadata_and_selector_schemas_cover_all_public_tools():
     [(profile, opted_in) for profile in ("cpu", "integrated", "low", "balanced", "medium", "high", "max")
      for opted_in in (False, True)],
 )
-def test_rag_reranking_capability_needs_exact_evidence_and_verified_runtime(profile, opted_in):
+def test_rag_reranking_availability_ignores_qualification_and_rollout_records(profile, opted_in):
     capability_cell = {"state": "green", "reason": "qualified_and_measured", "routes": [{
         "model": "BAAI/bge-reranker-v2-m3", "model_digest": "a" * 64,
         "receipt_id": "receipt-1", "host_fingerprint": "host-1",
@@ -742,16 +804,14 @@ def test_rag_reranking_capability_needs_exact_evidence_and_verified_runtime(prof
     feature_set = FeatureSet.from_config(config)
     status = feature_set.capability_status()["reranking"]
 
-    assert status["available"] is False
-    assert status["qualified"] is opted_in
-    assert status["state"] == ("green" if opted_in else "grey")
-    assert status["operational_state"] == ("runtime_not_ready" if opted_in else "feature_disabled")
+    assert status["available"] is True
+    assert "qualified" not in status
+    assert status["state"] == capability_cell["state"]
+    assert status["provider_readiness"] == "not_checked"
+    assert status["operational_state"] == "available"
     assert status["minimum_profile"] == "cpu"
     assert "search" in feature_set.supported_rag_actions()
-    if not opted_in:
-        assert status["reason"] == "disabled_by_operator"
-    else:
-        assert status["reason"] == "verified_runtime_load_required"
+    assert status["reason"] is None
 
 
 def test_rag_reranking_qualification_is_independent_of_task_tool_toggle():
@@ -764,10 +824,11 @@ def test_rag_reranking_qualification_is_independent_of_task_tool_toggle():
         }]}}},
     })
     status = feature_set.capability_status()["reranking"]
-    assert status["qualified"] is True
-    assert status["available"] is False
+    assert "qualified" not in status
+    assert status["available"] is True
     assert status["state"] == "green"
-    assert status["operational_state"] == "runtime_not_ready"
+    assert status["provider_readiness"] == "not_checked"
+    assert status["operational_state"] == "available"
 
 
 def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
@@ -786,9 +847,7 @@ def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
         "preprocessing": True,
         "batch_replacement": True,
         "local_semantic_analysis": True,
-        "local_vision": True,
         "local_code_generation": True,
-        "local_automation": True,
         "bounded_local_work": True,
         "vision": True,
         "code_intelligence": True,
@@ -796,6 +855,7 @@ def test_generated_parameters_are_registry_sourced_for_all_eight_tools():
     })
     config["hardware"] = {"profile": "high"}
     config.update({
+        "automation": {"enabled": True},
         "server": {"auto_start_ollama": True},
         "commands": {"enabled": True},
         "coord": {"enabled": True},
@@ -877,8 +937,10 @@ def test_registry_schemas_keep_feature_filters_and_action_specific_requirements(
     work_action_rules = {}
     for row in work_parameters["allOf"]:
         action_schema = row["if"]["properties"]["action"]
-        action = action_schema.get("const", action_schema.get("enum", [None])[0])
-        work_action_rules.setdefault(action, set()).update(row["then"].get("required", []))
+        action_names = action_schema.get("enum", [action_schema.get("const")])
+        for action in action_names:
+            if action is not None:
+                work_action_rules.setdefault(action, set()).update(row["then"].get("required", []))
     assert work_action_rules["submit"] == {"root", "task", "mode"}
     assert work_action_rules["status"] == {"work_id"}
     assert work_action_rules["continue"] == {"work_id", "answer"}
@@ -1399,12 +1461,11 @@ def test_artifact_output_schemas_describe_source_payload_variants():
         "created_at": {"type": "number"},
         "mime_type": {"type": "string"},
     }
-    assert {"text", "evidence_id", "binary_payload"}.issubset(
-        set(get_schema["anyOf"][0]["properties"])
-        | set(get_schema["anyOf"][1]["properties"])
-        | set(get_schema["anyOf"][2]["properties"])
-        | set(get_schema["anyOf"][3]["properties"])
-    )
+    variants = [branch.get("properties", {}) for branch in get_schema["anyOf"]]
+    for field in ("text", "evidence_id", "binary_payload"):
+        assert any(properties.get(field) == {"type": "string"} for properties in variants)
+    binary = next(branch for branch in get_schema["anyOf"] if "binary_payload" in branch.get("properties", {}))
+    assert {"sha256", "size_bytes", "encoding", "binary_payload"}.issubset(binary["required"])
 
 
 def test_mcp_tools_list_publishes_shared_output_envelope():
@@ -1446,6 +1507,9 @@ def test_mcp_tools_list_publishes_rag_search_output_contract():
     assert rag_tool.outputSchema == expected
     assert registered.output_schema == expected
     assert search_delta["workspace"] == {"type": "string"}
+    assert search_delta["embedding_error_code"] == {"type": "string"}
+    assert search_delta["embedding_retryable"] == {"type": "boolean"}
+    assert search_delta["embedding_failure_kind"] == {"type": "string"}
     assert result_item["properties"] == {
         "path": {"type": "string"},
         "chunk_no": {"type": "integer"},
@@ -1459,8 +1523,8 @@ def test_rag_tool_schema_exposes_only_canonical_input_names():
     from local_ai_hub.operation_contracts import operation_tool_input_schema
 
     properties = operation_tool_input_schema("local_ai_rag")["properties"]
-    assert {"query", "top_k", "workspace", "content", "image_path"} <= set(properties)
-    assert {"limit", "offset", "task", "name", "text", "path", "file"}.isdisjoint(properties)
+    assert {"query", "top_k", "workspace", "content", "image_path", "limit", "offset"} <= set(properties)
+    assert {"task", "name", "text", "path", "file"}.isdisjoint(properties)
 
 
 def test_work_tool_schema_exposes_only_canonical_input_names():
@@ -1468,6 +1532,7 @@ def test_work_tool_schema_exposes_only_canonical_input_names():
 
     properties = operation_tool_input_schema("local_ai_work")["properties"]
     assert {"root", "task", "work_id"} <= set(properties)
+    assert "allowed_paths" in properties
     assert {"id", "goal", "prompt", "workspace"}.isdisjoint(properties)
 
 
@@ -1519,7 +1584,10 @@ def test_semantic_task_actions_use_canonical_inputs():
     assert review_schema["properties"]["code"].get("minLength") == 1
     review_condition = next(
         item for item in task_schema["then"]["allOf"]
-        if item["if"].get("properties", {}).get("action", {}).get("const") == "review"
+        if (
+            item["if"].get("properties", {}).get("action", {}).get("const") == "review"
+            or "review" in item["if"].get("properties", {}).get("action", {}).get("enum", [])
+        )
     )
     assert "code" in review_condition["then"]["required"]
     assert review_condition["then"]["properties"]["code"]["minLength"] == 1
@@ -1532,7 +1600,7 @@ def test_semantic_task_actions_use_canonical_inputs():
     ) is None
 
 
-def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
+def test_assist_schema_keeps_generic_contract_independent_of_route_manifest():
     config = _config()
     config["features"]["tasks"] = True
     config["_assist_manifest"] = _qualified_assist_manifest("compact", "classify", "model-a")
@@ -1541,48 +1609,36 @@ def test_compact_task_schema_preserves_assist_manifest_task_kind_gate():
     schema = operation_tool_input_schema("local_ai_task", features)
 
     assert "assist" in schema["properties"]["action"]["enum"]
-    assert schema["properties"]["purpose"]["enum"] == ["log_level"]
-    kind_rule = next(
-        rule for rule in schema["then"]["allOf"]
-        if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-        and "task_kind" in rule.get("then", {}).get("properties", {})
-    )
-    assert kind_rule["then"]["properties"]["task_kind"]["enum"] == ["classify"]
-    routes = operation_input_schema("local_ai_task", "assist", features)["anyOf"]
-    language_rule = next(route for route in routes if route["properties"]["purpose"]["const"] == "log_level")
-    assert language_rule["properties"]["language"]["enum"] == ["en", "auto"]
-    assert "language" not in language_rule["required"]
+    assert "enum" not in schema["properties"]["purpose"]
+    assert "not a qualification key" in schema["properties"]["purpose"]["description"]
+    assert schema["properties"]["task_kind"]["enum"] == ["classify", "extract", "summarize"]
+    action_schema = operation_input_schema("local_ai_task", "assist", features)
+    assert "anyOf" not in action_schema
+    assert "enum" not in action_schema["properties"]["purpose"]
 
     compact = operation_tool_input_schema("local_ai_task", features, compact=True)
-    assert compact["properties"]["purpose"]["enum"] == ["log_level"]
+    assert "enum" not in compact["properties"]["purpose"]
+    assert compact["properties"]["task_kind"]["enum"] == ["classify", "extract", "summarize"]
 
     config["_assist_manifest"]["tasks"]["classify"] = {"state": "grey", "routes": []}
     no_qualified_kinds = FeatureSet.from_config(config)
     unavailable = operation_tool_input_schema("local_ai_task", no_qualified_kinds, compact=True)
-    assert "assist" not in unavailable["properties"]["action"]["enum"]
+    assert "assist" in unavailable["properties"]["action"]["enum"]
 
 
-def test_generated_assist_schema_tracks_capability_generation_after_cache_hit():
-    from local_ai_hub.operation_contracts import _cached_operation_parameters_schema
-
+def test_generated_assist_schema_does_not_depend_on_capability_generation():
     config = _config()
     config["features"]["tasks"] = True
 
     def activate(generation_id, kind, model):
         config["_assist_manifest"] = _qualified_assist_manifest(generation_id, kind, model)
         parameters = generate_mcp_tool_schemas(config)["local_ai_task"]["parameters"]
-        gate = next(
-            rule for rule in parameters["allOf"]
-            if rule.get("if", {}).get("properties", {}).get("action", {}).get("const") == "assist"
-            and "task_kind" in rule.get("then", {}).get("properties", {})
-        )
-        return gate["then"]["properties"]["task_kind"]["enum"]
+        return parameters["properties"]["task_kind"]["enum"]
 
-    misses = _cached_operation_parameters_schema.cache_info().misses
-    assert activate("assist-generation-test-a", "classify", "model-a") == ["classify"]
-    assert activate("assist-generation-test-b", "classify", "model-b") == ["classify"]
-    assert activate("assist-generation-test-c", "extract", "model-c") == ["extract"]
-    assert _cached_operation_parameters_schema.cache_info().misses >= misses + 3
+    generic_kinds = ["classify", "extract", "summarize"]
+    assert activate("assist-generation-test-a", "classify", "model-a") == generic_kinds
+    assert activate("assist-generation-test-b", "classify", "model-b") == generic_kinds
+    assert activate("assist-generation-test-c", "extract", "model-c") == generic_kinds
 
 
 def test_repo_schema_rejects_file_and_symbol_aliases():
@@ -1752,7 +1808,7 @@ def _stub_registered_mcp_tool(monkeypatch, tool_name: str, value: Any):
     if tool_name == "local_ai_task":
         # Keep the fake transport on the portable catalog for these wire tests.
         monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
-        monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+        monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     calls: list[dict[str, Any]] = []
     manager = mcp_server.mcp._tool_manager
     registered_tool = manager._tools.get(tool_name)
@@ -1766,7 +1822,6 @@ def _stub_registered_mcp_tool(monkeypatch, tool_name: str, value: Any):
         if tool_name == "local_ai_task":
             monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
             monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
-            monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
         mcp_server.mcp.tool()(getattr(mcp_server, tool_name))
         registered_tool = manager._tools[tool_name]
         monkeypatch.setattr(registered_tool, "is_async", True)
@@ -1812,8 +1867,8 @@ def test_disabled_tool_dispatch_registration_is_scoped(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
     [
-        ("local_ai_rag", {"action": "ingest_document", "content": "body", "title": "doc", "metadata": {}}),
-        ("local_ai_rag", {"action": "ingest_diagram", "image_path": "diagram.svg", "caption": "diagram"}),
+        ("local_ai_rag", {"action": "ingest_document", "root": "C:/project", "content": "body", "title": "doc", "metadata": {}}),
+        ("local_ai_rag", {"action": "ingest_diagram", "root": "C:/project", "image_path": "diagram.svg", "caption": "diagram"}),
         ("local_ai_task", {"action": "cancel", "job_id": "job-1"}),
         ("local_ai_task", {
             "action": "reason", "problem": "review", "phase": "review", "focus": ["src"],
@@ -1837,7 +1892,7 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
     import asyncio
     import local_ai_hub.mcp_server as mcp_server
 
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     result: dict[str, Any] = {"success": True}
     if tool_name == "local_ai_status":
         result.update({
@@ -1858,7 +1913,6 @@ def test_registered_mcp_dispatch_accepts_handler_inputs(
     calls = _stub_registered_mcp_tool(monkeypatch, tool_name, result)
     if tool_name == "local_ai_task" and arguments.get("action") == "reason":
         monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "high")
-        monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
     response = asyncio.run(mcp_server.mcp.call_tool(tool_name, arguments))
 
     assert response[1]["success"] is True, response[1].get("error", response[1])
@@ -1979,12 +2033,16 @@ def test_status_brief_output_requires_identity_and_preserves_failures():
                "capabilities": FeatureSet({"hardware": {"profile": "low"}}).capability_status()}
     schema = operation_output_schema("local_ai_status", "brief")
     assert schema["anyOf"]
+    encoded_schema = json.dumps(schema)
+    assert '"qualified":' not in encoded_schema
+    assert '"quality_gate":' not in encoded_schema
+    assert '"unqualified"' not in encoded_schema
     assert validate_operation_output("local_ai_status", "brief", payload) is None
     assert validate_operation_output("local_ai_status", "brief", {"success": False, "error": "unavailable"}) is None
     reranking = payload["capabilities"]["reranking"]
     assert reranking["state"] in {"green", "amber", "red", "grey"}
     assert reranking["operational_state"] in {
-        "available", "profile_blocked", "feature_disabled", "unqualified", "runtime_not_ready",
+        "available", "profile_blocked", "feature_disabled", "runtime_not_ready",
     }
     assert validate_operation_output("local_ai_status", "brief", {
         **payload, "capabilities": {"reranking": {**reranking, "state": "enabled_by_operator"}},
@@ -2008,9 +2066,8 @@ def test_coord_ask_requires_session_for_private_questions_and_omits_it_for_tasks
     }) is None
 
 
-def test_assist_route_limits_sort_matches_legacy_json_order_for_prefix_values():
-    import json
-    from local_ai_hub.operation_contracts import _installed_assist_routes
+def test_assist_schema_does_not_depend_on_route_manifest_order():
+    from local_ai_hub.operation_contracts import operation_tool_input_schema
 
     routes = [{
         "task_kind": "summarize", "domain": "general", "modality": "text",
@@ -2025,12 +2082,39 @@ def test_assist_route_limits_sort_matches_legacy_json_order_for_prefix_values():
         "schema_version": 2, "generation_id": "generation",
         "tasks": {"summarize": {"state": "green", "routes": list(reversed(routes))}},
     }
-    feature_view = SimpleNamespace(assist_manifest=manifest)
-    legacy_order = sorted(routes, key=lambda route: (
-        *(str(route.get(field, "")) for field in (
-            "task_kind", "purpose", "language", "model", "model_digest", "provider", "receipt_id",
-        )),
-        json.dumps(route["limits"], sort_keys=True),
-    ))
+    config = {"features": {"tasks": True}, "_assist_manifest": manifest}
+    reverse = {
+        "schema_version": 2,
+        "generation_id": "generation",
+        "tasks": {"summarize": {"state": "green", "routes": routes}},
+    }
+    first = operation_tool_input_schema("local_ai_task", FeatureSet.from_config(config), compact=True)
+    second = operation_tool_input_schema(
+        "local_ai_task", FeatureSet.from_config({"features": {"tasks": True}, "_assist_manifest": reverse}),
+        compact=True,
+    )
+    assert first == second
 
-    assert _installed_assist_routes(feature_view) == legacy_order
+@pytest.mark.parametrize("action", ["resolve_imports", "circular_dependencies"])
+def test_repository_auto_language_is_limited_to_supported_actions(action):
+    from local_ai_hub.operation_contracts import validate_operation_call
+
+    arguments = {"action": action, "root": "C:/fixture", "language": "auto"}
+    if action == "resolve_imports":
+        arguments["query"] = "calculate"
+    assert validate_operation_call("local_ai_repo", arguments) is None
+    for invalid in ("*", "unknown", ""):
+        assert validate_operation_call("local_ai_repo", {**arguments, "language": invalid}) is not None
+
+
+def test_task_submit_accepts_forwarded_project_context():
+    from local_ai_hub.operation_contracts import validate_operation_arguments
+
+    arguments = {
+        "action": "submit", "job_action": "reason", "task": "inspect",
+        "task_id": "task-1", "phase": "review", "focus": ["src/a.py"],
+        "preload_profile": "balanced", "changed_paths": ["src/a.py"],
+        "repository_revision": "revision-1",
+    }
+    assert validate_operation_arguments("local_ai_task", "submit", arguments) is None
+    assert validate_operation_arguments("local_ai_task", "benchmark", arguments) is not None

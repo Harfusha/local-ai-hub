@@ -46,36 +46,31 @@ DEFAULT_LOG_FILE = _resolve_telemetry_file()
 
 
 def _resolve_default_mode() -> str:
-    # 1. Environment variable
-    env_mode = os.environ.get("LOCAL_AI_TELEMETRY_MODE")
-    if env_mode:
-        return env_mode.strip().lower()
+    """Resolve the same configuration layers used by the dashboard."""
+    try:
+        from .config import _configuration_paths
+        import tomllib
 
-    # 2. Config file check
-    hub_dir = os.environ.get("LOCAL_AI_HUB_DIR")
-    candidates = [
-        Path("config.toml"),
-        Path(".local-ai-hub/config.toml"),
-        Path("defaults.toml"),
-    ]
-    if hub_dir:
-        h = Path(hub_dir)
-        candidates.extend([
-            h / "config.toml",
-            h / ".local-ai-hub" / "config.toml",
-            h / "defaults.toml",
-        ])
-    for cfg_candidate in candidates:
-        if cfg_candidate.is_file():
+        config_path, defaults_path, runtime_path, _ = _configuration_paths()
+        mode = "minimal"
+        for path in (defaults_path, config_path, runtime_path):
             try:
-                import tomllib
-                data = tomllib.loads(cfg_candidate.read_text(encoding="utf-8"))
-                mode = data.get("telemetry", {}).get("mode")
-                if mode and str(mode).strip().lower() in ("off", "minimal", "compact", "full"):
-                    return str(mode).strip().lower()
-            except Exception:
-                pass
-    return "minimal"
+                with path.open("rb") as stream:
+                    settings = tomllib.load(stream)
+            except FileNotFoundError:
+                continue
+            telemetry = settings.get("telemetry", {})
+            if isinstance(telemetry, dict) and "mode" in telemetry:
+                mode = str(telemetry["mode"]).strip().lower()
+        modes = ("off", "minimal", "compact", "full")
+        if mode not in modes:
+            return "off"
+        # An environment override may reduce recording, never enable detail.
+        override = os.environ.get("LOCAL_AI_TELEMETRY_MODE", "").strip().lower()
+        return modes[min(modes.index(mode), modes.index(override))] if override in modes else mode
+    except (OSError, ValueError):
+        return "off"
+
 
 
 class AgentTelemetryRecorder:

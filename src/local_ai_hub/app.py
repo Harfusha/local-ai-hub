@@ -447,9 +447,21 @@ def _prewarm_admission_state(scheduler: Any) -> str:
     return state
 
 
-def _prewarm_should_retry(scheduler: Any) -> bool:
-    """Retry prewarm only when scheduler admission reports a recoverable state."""
-    return _prewarm_admission_state(scheduler) in _PREWARM_RETRYABLE_GPU_STATES
+def _prewarm_should_retry(scheduler: Any, admission_state: str | None = None) -> bool:
+    """Retry only on recoverable states with a known owner for external fences."""
+    state = admission_state or _prewarm_admission_state(scheduler)
+    if state == "external_reservation":
+        store = getattr(scheduler, "_external_gpu_store", None)
+        snapshot = getattr(store, "status_snapshot", None)
+        if not callable(snapshot):
+            return False
+        try:
+            record, present, reason_code, _leases, _internal_digest = snapshot()
+        except Exception:
+            return False
+        if not present or record is None or reason_code is not None:
+            return False
+    return state in _PREWARM_RETRYABLE_GPU_STATES
 
 
 def _wait_for_prewarm_backend(runtime: Any, shutdown: threading.Event, max_wait_seconds: float) -> bool:
@@ -541,6 +553,21 @@ class LocalAIApp(AppRuntimeMixin, AppStatusMixin, AppBundleMixin, AppLayaRuntime
     def __init__(self, config_path: str | None = None):
         try:
             super().__init__(config_path)
+            # Capture the explicitly launched installation at startup. An
+            # unmanaged development server has no installation identity.
+            from .install_identity import read_install_identity, runtime_install_root
+            try:
+                root = runtime_install_root()
+                self.runtime_install_id = read_install_identity(root).install_id if root is not None else None
+            except (OSError, ValueError):
+                self.runtime_install_id = None
+            self.runtime_source_sha256 = None
+            if self.runtime_install_id is not None:
+                from .runtime_source_identity import package_source_fingerprint
+                try:
+                    self.runtime_source_sha256 = package_source_fingerprint()
+                except (OSError, ValueError):
+                    pass
         except BaseException as startup_error:
             if getattr(self, "_close_lock", None) is not None and not getattr(self, "_closed", False):
                 try:

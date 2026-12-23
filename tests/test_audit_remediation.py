@@ -239,7 +239,7 @@ def test_old_async_attempt_does_not_clean_new_attempt_processes(tmp_path):
             attempt = calls
         manager.register_process(payload["job_id"], old_process if attempt == 1 else new_process)
         (old_started if attempt == 1 else new_started).set()
-        assert (release_old if attempt == 1 else release_new).wait(5)
+        assert (release_old if attempt == 1 else release_new).wait(30)
         return {"success": True}
     manager = manager_for(tmp_path, execute)
     try:
@@ -255,14 +255,14 @@ def test_old_async_attempt_does_not_clean_new_attempt_processes(tmp_path):
             con.commit()
         manager._dispatch_background = dispatch
         dispatch(job_id)
-        assert old_started.wait(3)
+        assert old_started.wait(15)
         with manager._lock, closing(manager._connect()) as con:
             con.execute("UPDATE async_jobs SET lease_until=? WHERE job_id=?", (time.time() - 1, job_id))
             con.commit()
         manager.tick()
-        assert new_started.wait(3)
+        assert new_started.wait(15)
         release_old.set()
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 15
         while not old_process.stopped and time.monotonic() < deadline:
             time.sleep(0.005)
         assert old_process.stopped

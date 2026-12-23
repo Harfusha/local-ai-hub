@@ -194,6 +194,24 @@ def test_plan_binding_reports_missing_persisted_session(environment):
         )
 
 
+def test_plan_binding_rejects_another_existing_repository_root(environment, tmp_path: Path):
+    root, tasks, _, _, storage, _, _, plan_revision = environment
+    other_root = tmp_path / "other_repo"
+    other_root.mkdir()
+    plan_rel_path = ".local-ai-hub/plans/plan_work.plan.json"
+    _, revision_before = storage.read_plan_file(plan_rel_path)
+    assert revision_before == plan_revision
+
+    with pytest.raises(ValueError, match="root does not match the server-managed task scope"):
+        agent_bridge.bind_plan_execution(
+            tasks, root=str(other_root), task_id="execution_a", plan_id="plan_work",
+            plan_task_id="task_work",
+        )
+
+    _, revision_after = storage.read_plan_file(plan_rel_path)
+    assert revision_after == revision_before
+
+
 @pytest.mark.parametrize("change", [
     "unrelated_task", "changed_task", "recreated_task", "changed_source", "relocated_checkout",
 ])

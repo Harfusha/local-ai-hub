@@ -202,3 +202,19 @@ def test_memory_relationships_require_canonical_identifiers(tmp_path: Path, fiel
             "record_id": "mem-invalid-link", "kind": "fact", "scope": "project",
             "key": "deployment_target", "value": "cloud-run", field: invalid,
         })
+
+
+def test_loading_project_memory_does_not_probe_git_checkout(tmp_path, monkeypatch):
+    from local_ai_hub import repo_knowledge
+
+    store = _setup_repo(tmp_path)
+    record = build_project_memory_record(store, {
+        "record_id": "mem-read", "kind": "fact", "scope": "project",
+        "key": "test_fact", "value": "Synthetic fixture",
+    })
+    path = store.root / ".local-ai-hub/agent-os/memory/mem-read.json"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    def unexpected_probe(*_args):
+        raise AssertionError("read-only memory lookup must not probe Git checkout")
+    monkeypatch.setattr(repo_knowledge, "_git_checkout_generation", unexpected_probe)
+    assert load_project_memory(store.root, "mem-read")["id"] == "mem-read"

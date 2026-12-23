@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -206,17 +207,18 @@ def test_performance_speedup_on_realistic_payloads():
         _streaming_json_tokens(payload)
         json_tokens(payload)
 
-    # Measure streaming baseline (15 iterations)
-    t0 = time.perf_counter()
-    for _ in range(15):
-        _streaming_json_tokens(payload)
-    t_streaming = time.perf_counter() - t0
-
-    # Measure fast json_tokens (15 iterations)
-    t1 = time.perf_counter()
-    for _ in range(15):
-        json_tokens(payload)
-    t_fast = time.perf_counter() - t1
+    # Alternate batches and measure process CPU time to reduce interference
+    # from other pytest workers and Windows scheduling.
+    samples = {"streaming": [], "fast": []}
+    for iteration in range(5):
+        order = [("streaming", _streaming_json_tokens), ("fast", json_tokens)]
+        for name, function in (order if iteration % 2 == 0 else reversed(order)):
+            started = time.process_time()
+            for _ in range(30):
+                function(payload)
+            samples[name].append(time.process_time() - started)
+    t_streaming = statistics.median(samples["streaming"])
+    t_fast = statistics.median(samples["fast"])
 
     # Verify speedup
     speedup_ratio = t_streaming / max(1e-6, t_fast)

@@ -13,6 +13,9 @@ def clear_system_memory_sample_cache(monkeypatch):
 
     hardware._memory_bytes_for_bucket.cache_clear()
     monkeypatch.setattr(hardware, "_memory_bytes", lambda: (16 * 1024**3, 8 * 1024**3))
+    monkeypatch.setattr(hardware, "_windows_memory_status", lambda: SimpleNamespace(
+        ullTotalPageFile=32 * 1024**3, ullAvailPageFile=8 * 1024**3,
+    ))
     yield
     hardware._memory_bytes_for_bucket.cache_clear()
 
@@ -62,6 +65,41 @@ def test_background_batch_defers_before_sidecar_on_host_memory_pressure(memory, 
     results = worker.generate_many([{"prompt": "a"}, {"prompt": "b"}])
     assert len(results) == 2
     assert all(result["error_code"] == reason and result["retryable"] is True for result in results)
+
+
+def test_background_windows_commit_pressure_defers_and_recovers_with_free_ram(monkeypatch):
+    from local_ai_hub import hardware
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", lambda path: SimpleNamespace(exists=lambda: False))
+    monkeypatch.setattr(hardware, "os", SimpleNamespace(name="nt"))
+    status = SimpleNamespace(ullTotalPageFile=32 * 1024**3, ullAvailPageFile=128 * 1024**2)
+    monkeypatch.setattr(hardware, "_windows_memory_status", lambda: status)
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    results = worker.generate_many([{"prompt": "one"}, {"prompt": "two"}])
+    assert len(results) == 2
+    assert all(r["error_code"] == "system_memory_pressure" and r["retryable"] for r in results)
+    assert hardware.available_memory_mb() == 8192
+    status.ullAvailPageFile = 8 * 1024**3
+    assert _host_memory_admission() is None
+
+
+@pytest.mark.parametrize("remaining,expected", [
+    (0, "system_memory_pressure"),
+    (33 * 1024**3, "system_memory_telemetry_unavailable"),
+    (256 * 1024**2, None),
+    (256 * 1024**2 - 1, "system_memory_pressure"),
+])
+def test_background_windows_commit_bounds(monkeypatch, remaining, expected):
+    from local_ai_hub import hardware
+    from local_ai_hub.background_gpu import _host_memory_admission
+
+    monkeypatch.setattr(hardware, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(hardware, "_windows_memory_status", lambda: SimpleNamespace(
+        ullTotalPageFile=32 * 1024**3, ullAvailPageFile=remaining,
+    ))
+    monkeypatch.setattr("local_ai_hub.background_gpu.Path", lambda path: SimpleNamespace(exists=lambda: False))
+    assert _host_memory_admission() == expected
 
 
 def test_background_memory_admission_respects_cgroup_limit(monkeypatch):
@@ -130,6 +168,26 @@ def test_queued_background_inference_rechecks_host_ram(monkeypatch):
     result = worker._generate_one_admitted({"prompt": "queued"})
     assert result["error_code"] == "system_memory_pressure"
     assert result["retryable"] is True
+
+
+def test_background_context_budget_failure_is_actionable():
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker.config = {}
+
+    def reject_context(*args, **kwargs):
+        raise ValueError("context cannot fit requested output, reserve and prompt")
+
+    worker._generate_one_admitted = reject_context
+    result = worker._generate_one({"prompt": "test"})
+    assert result["error_code"] == "context_budget_exceeded"
+    assert result["terminal"] is True and result["retryable"] is False
+
+    def unexpected_error(*args, **kwargs):
+        raise ValueError("unexpected failure")
+
+    worker._generate_one_admitted = unexpected_error
+    with pytest.raises(ValueError, match="unexpected failure"):
+        worker._generate_one({"prompt": "test"})
 
 
 class FakeTimer:
@@ -295,6 +353,39 @@ def test_cpu_background_session_yields_and_stops_on_foreground_arrival(monkeypat
     assert stopped == ([] if allow_foreground else [True])
 
 
+@pytest.mark.parametrize("reason,retryable", [("system_memory_pressure", True), ("cpu_resource_request_invalid", False)])
+def test_cpu_admission_rejection_reaches_batch_without_dispatch(monkeypatch, reason, retryable):
+    import local_ai_hub.operational_mode as mode
+
+    worker, _ = make_worker(monkeypatch)
+    worker.config = {"server": {"state_dir": "unused"}}
+    worker.parallel = 1
+    worker.cpu_fallback_enabled = True
+    worker.model = "test-model"
+    worker._cpu_retry_after = 0
+    worker._cpu_retry_interval = 10
+    worker._cpu_slot = threading.Lock()
+    worker._cpu_capacity_owner = "test-owner"
+    worker._cpu_threads = 1
+    worker._cpu_capacity_lease = None
+    worker.cpu_runtime = SimpleNamespace(is_online=lambda: True, managed_profile_status=lambda: {"managed": True})
+    worker.scheduler = SimpleNamespace(acquire_background_cpu=lambda *args, **kwargs: {
+        "state": "rejected", "reason": reason, "retryable": retryable})
+    worker._cpu_memory_requirement = lambda: (1024, None)
+    worker._configure_parallel_for_mode = lambda: True
+    worker._acquire_session = lambda: False
+    worker._foreground_requested = lambda: False
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
+    monkeypatch.setattr(mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+
+    results = worker.generate_many([{"prompt": "a"}, {"prompt": "b"}])
+    assert len(results) == 2
+    assert all(result["admission_reason"] == reason and result["retryable"] is retryable
+               and result["operation_not_started"] is True for result in results)
+    assert worker._cpu_slot.acquire(blocking=False)
+    worker._cpu_slot.release()
+
+
 def test_idle_release_clears_real_scheduler_fence(tmp_path, monkeypatch):
     worker, _ = make_worker(monkeypatch)
     scheduler = AffinityScheduler(
@@ -383,3 +474,197 @@ def test_background_gpu_acquisition_empty_verified_inventory(tmp_path):
         assert scheduler.release_background_gpu() is True
     finally:
         scheduler.close()
+
+
+def test_background_gpu_keeps_intentional_cpu_moe_offload():
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._closed = False
+    worker.enabled = True
+    worker.model = "moe-model"
+    worker.config = {"server": {}}
+    worker.idle_seconds = 0.0
+    worker._startup_circuit_open = False
+    worker._stop_unconfirmed = False
+    worker._lock = threading.RLock()
+    worker._setup_lock = threading.RLock()
+    worker._lease = False
+    worker._active = 0
+    worker._cancel = threading.Event()
+    worker._retry_after = 0.0
+    worker.profile_retry_cooldown = 120.0
+    worker._stats = {"sessions": 0, "profile_rejections": 0, "start_failures": 0}
+    worker._first_card_session = None
+    worker._last_error = None
+    worker._consecutive_start_failures = 0
+    worker.scheduler = SimpleNamespace(
+        acquire_background_gpu=lambda *_args: True,
+        release_background_gpu=lambda: pytest.fail("valid MoE placement released"),
+    )
+    worker._foreground_requested = lambda: False
+    worker.runtime = SimpleNamespace(
+        is_online=lambda: False,
+        ensure_running=lambda: True,
+        managed_profile_status=lambda: {"managed": True},
+        prepare_model=lambda *_args, **_kwargs: [],
+        loaded_model_details=lambda: [{
+            "name": "moe-model", "cpu_offload_fraction": 0.42,
+            "cpu_bytes": 9 * 1024**3, "vram_bytes": 12 * 1024**3,
+        }],
+    )
+    worker._stop_and_release_gpu = lambda: pytest.fail("valid MoE placement stopped")
+
+    assert worker._acquire_session() is True
+    assert worker._lease is True
+    assert worker._model_details[0]["cpu_offload_fraction"] == 0.42
+    assert worker._stats["sessions"] == 1
+
+
+def test_unmanaged_endpoint_backoff_clears_after_listener_disappears():
+    """Retry immediately once the foreign listener is confirmed gone."""
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._closed = False
+    worker.enabled = True
+    worker.model = "background-model"
+    worker._startup_circuit_open = False
+    worker._stop_unconfirmed = False
+    worker._lock = threading.RLock()
+    worker._setup_lock = threading.RLock()
+    worker._lease = False
+    worker._cancel = threading.Event()
+    worker._retry_after = 10**12
+    worker._last_error = "background Ollama endpoint already in use by unmanaged process: test"
+    worker._consecutive_start_failures = 1
+    worker._stats = {"sessions": 0, "profile_rejections": 0, "start_failures": 1,
+                     "unmanaged_endpoint_rejections": 1}
+    worker.profile_retry_cooldown = 120.0
+    worker._first_card_session = None
+    worker.idle_seconds = 0.0
+    worker.scheduler = SimpleNamespace(
+        acquire_background_gpu=lambda *_args: True,
+        release_background_gpu=lambda: True,
+    )
+    worker._foreground_requested = lambda: False
+    worker.runtime = SimpleNamespace(
+        is_online=lambda: False,
+        ensure_running=lambda: True,
+        managed_profile_status=lambda: {"managed": True},
+        prepare_model=lambda *_args, **_kwargs: [],
+        loaded_model_details=lambda: [{"name": "background-model"}],
+    )
+
+    assert worker._acquire_session() is True
+    assert worker._lease is True
+    assert worker._last_error is None
+    assert worker._stats["sessions"] == 1
+
+
+def test_background_transport_exception_does_not_reschedule_unknown_work(monkeypatch, tmp_path):
+    from local_ai_hub.background_gpu import IdleGPUWorker
+    from local_ai_hub.preprocess_card_store import PreprocessCardStoreMixin
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
+    monkeypatch.setattr("local_ai_hub.operational_mode.load_operational_mode",
+                        lambda _root: SimpleNamespace(mode="active", degraded=False))
+
+    class Policy:
+        def profile(self, *_args, **_kwargs):
+            return SimpleNamespace(prompt_budget_tokens=4096)
+
+        def apply_payload(self, _model, payload, **_kwargs):
+            return payload, SimpleNamespace(prompt_budget_tokens=4096)
+
+    class Runtime:
+        def request_interruptible(self, *_args, **_kwargs):
+            raise RuntimeError("unconfirmed transport failure")
+
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker.config = {"server": {"state_dir": str(tmp_path)}}
+    worker._bg_config = worker.config
+    worker.model = "synthetic-model"
+    worker.runtime = Runtime()
+    worker.policy = Policy()
+    worker.request_timeout = 10
+    worker._foreground_requested = lambda: False
+    budget = ExecutionBudget.from_request(worker.config)
+    with execution_budget_scope(budget):
+        result = worker._generate_one_admitted({"prompt": "test", "system": "test", "max_tokens": 32})
+    assert result["outcome_unknown"] and result["terminal"]
+    assert result["retryable"] is False
+    assert PreprocessCardStoreMixin._file_card_deferral_delay(result) is None
+    assert budget.snapshot()["usage"]["physical_calls"] == 1
+
+
+def test_uncertain_batch_does_not_dispatch_later_batches(monkeypatch):
+    import local_ai_hub.operational_mode as mode
+
+    worker, _released = make_worker(monkeypatch)
+    worker.config = {"server": {"state_dir": "unused"}}
+    worker.parallel = 1
+    worker.policy = object()
+    worker._bg_config = {}
+    worker.cpu_runtime = object()
+    worker.cpu_policy = object()
+    worker._cpu_config = {}
+    worker._cpu_slot = threading.Lock()
+    worker._configure_parallel_for_mode = lambda: True
+    worker._acquire_session = lambda: True
+    worker._foreground_requested = lambda: False
+    worker._stats = {"batches": 0, "submitted": 0, "completed": 0, "failed": 0}
+    calls = []
+
+    def generate(task, **_kwargs):
+        calls.append(task["prompt"])
+        return {"success": True, "outcome_unknown": True}
+
+    worker._generate_one = generate
+    monkeypatch.setattr(mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker._executor = executor
+        results = worker.generate_many([{"prompt": "first"}, {"prompt": "second"}])
+    assert calls == ["first"]
+    assert results[0]["outcome_unknown"] is True
+    assert results[1]["operation_not_started"] is True
+    assert results[1]["preempted"] is True
+    assert worker._stats["completed"] == 0
+    assert worker._stats["failed"] == 1
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_foreground_busy_uses_only_explicitly_enabled_cpu_fallback(monkeypatch, allowed):
+    import local_ai_hub.operational_mode as mode
+
+    worker, _released = make_worker(monkeypatch)
+    worker.config = {"server": {"state_dir": "unused"},
+                     "preprocessing": {"cpu_runs_during_foreground": allowed}}
+    worker.cpu_fallback_enabled = True
+    worker.model = "local"
+    worker.enabled = True
+    worker._startup_circuit_open = False
+    worker._cpu_retry_after = 0
+    worker.parallel = 1
+    worker.policy = worker.cpu_policy = worker.cpu_runtime = object()
+    worker._bg_config = worker._cpu_config = {}
+    worker._cpu_slot = threading.Lock()
+    worker.scheduler = SimpleNamespace(foreground_busy=lambda: True)
+    worker._foreground_requested = lambda: True
+    worker._configure_parallel_for_mode = lambda: True
+    worker._acquire_session = lambda: pytest.fail("foreground GPU must not be acquired")
+    worker._acquire_cpu_session = lambda: True
+    worker._stop_and_release_cpu = lambda: True
+    calls = []
+
+    def generate(_task, **kwargs):
+        calls.append(kwargs["runtime"])
+        return {"success": True}
+
+    worker._generate_one = generate
+    worker._stats = {"batches": 0, "submitted": 0, "completed": 0, "failed": 0}
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
+    monkeypatch.setattr(mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    assert worker.ready() is allowed
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        worker._executor = executor
+        result = worker.generate_many([{"prompt": "test"}])[0]
+    assert bool(result.get("success")) is allowed
+    assert len(calls) == int(allowed)

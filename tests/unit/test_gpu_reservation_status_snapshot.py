@@ -55,7 +55,7 @@ def test_status_explains_ownerless_fence_without_releasing_it(tmp_path):
     assert store.path.read_text(encoding='ascii') == digest
 
 
-def test_scheduler_releases_its_expired_idle_internal_fence(tmp_path):
+def test_scheduler_keeps_expired_idle_fence_without_owner_metadata(tmp_path):
     store = ExternalGpuReservationStore(tmp_path / 'gpu', ttl_seconds=1)
     digest = 'f' * 64
     store.path.write_text(digest, encoding='ascii')
@@ -69,10 +69,8 @@ def test_scheduler_releases_its_expired_idle_internal_fence(tmp_path):
     scheduler._gpu_prepare_in_progress = False
     scheduler._background_gpu_lease = None
 
-    assert scheduler._external_gpu_reserved() is False
-    assert not store.path.exists()
-    assert scheduler._internal_gpu_uncertain is False
-    assert scheduler._internal_gpu_digest is None
+    assert scheduler._external_gpu_reserved() is True
+    assert store.path.read_text(encoding="ascii") == digest
 
 
 def test_scheduler_keeps_expired_internal_fence_while_gpu_work_is_active(tmp_path):
@@ -112,7 +110,7 @@ def test_scheduler_keeps_expired_fence_when_digest_is_not_its_own(tmp_path):
     assert scheduler._internal_gpu_uncertain is True
 
 
-def test_status_reports_when_it_reaps_an_expired_reservation(tmp_path):
+def test_status_observes_expired_reservation_without_reaping(tmp_path):
     now = [1000.0]
     store = ExternalGpuReservationStore(
         tmp_path / 'gpu', ttl_seconds=1, clock=lambda: now[0]
@@ -122,9 +120,10 @@ def test_status_reports_when_it_reaps_an_expired_reservation(tmp_path):
 
     result = _scheduler(store).gpu_reservation_operation(action='status')
 
-    assert result['state'] == 'free'
-    assert result['reaped'] is True
-    assert not store.path.exists()
+    assert result['state'] == 'idle'
+    assert result['expired'] is True
+    assert result['reaped'] is False
+    assert store.path.exists()
 
 
 def test_desktop_snapshot_reports_expired_reservation_without_reaping(tmp_path):
@@ -221,3 +220,25 @@ def test_scheduler_gpu_check_reads_store_under_one_cross_process_lock(tmp_path, 
 
     assert scheduler._external_gpu_reserved() is True
     assert lock_count == 1
+
+
+def test_snapshot_reports_capacity_without_external_reservation(tmp_path):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    lease = store.acquire_capacity_lease(
+        owner="fixture", requested_bytes=10, total_bytes=100, available_bytes=100,
+    )
+    assert lease is not None
+    status = _scheduler(store).gpu_reservation_snapshot()
+    assert status["state"] == "capacity_leased"
+    assert status["reservation_present"] is False
+    assert status["manual_intervention_required"] is False
+    assert store.has_capacity_lease()
+
+
+def test_snapshot_reports_unreadable_capacity_as_unknown(tmp_path):
+    store = ExternalGpuReservationStore(tmp_path / "gpu")
+    store.capacity_leases_path.write_text("invalid", encoding="utf-8")
+    status = _scheduler(store).gpu_reservation_snapshot()
+    assert status["state"] == "unknown"
+    assert status["reason_code"] == "gpu_capacity_store_unavailable"
+    assert store.capacity_leases_path.read_text(encoding="utf-8") == "invalid"

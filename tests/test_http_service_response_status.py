@@ -61,6 +61,58 @@ def test_wire_response_does_not_return_http_200_for_application_failure(monkeypa
     assert payload["retryable"] is False
 
 
+@pytest.mark.parametrize(
+    ("path", "diagnostics_enabled"),
+    [
+        ("/api/status?scope=process", False),
+        ("/api/status?scope=process", True),
+        ("/api/live/status?light=1", False),
+        ("/api/live/status?light=1", True),
+    ],
+)
+def test_wire_status_routes_keep_http_200_for_degraded_health_projection(
+    monkeypatch, path, diagnostics_enabled
+):
+    monkeypatch.setattr(http_server, "APP", None)
+    monkeypatch.setattr(
+        http_server,
+        "detailed_diagnostics_enabled",
+        lambda *_args, **_kwargs: diagnostics_enabled,
+    )
+    handler = object.__new__(http_server.Handler)
+    handler.path = path
+    handler.command = "GET"
+    handler.headers = {}
+    handler.wfile = io.BytesIO()
+    statuses = []
+    handler.send_response = statuses.append
+    handler.send_header = lambda *_args: None
+    handler.end_headers = lambda: None
+    handler._common_headers = lambda: None
+    handler._finish_debug_trace = lambda *_args: None
+    handler._close_trace_context = lambda: None
+    handler._debug_trace_finished = True
+    handler._telemetry_finished = True
+
+    health = {
+        "success": False,
+        "degraded": True,
+        "recovery": {"journal_available": False, "counts": {}, "recent": []},
+    }
+    http_server.Handler._send(handler, 200, health)
+
+    payload = json.loads(handler.wfile.getvalue())
+    assert statuses == [200]
+    assert payload["success"] is False
+    assert payload["degraded"] is True
+    if diagnostics_enabled:
+        assert payload["recovery"]["journal_available"] is False
+        assert payload["recovery"]["counts"] == {}
+        assert payload["recovery"]["recent"] == []
+    else:
+        assert "recovery" not in payload
+
+
 def test_schema_inspect_reports_not_found_status_for_missing_database(tmp_path):
     result = DeterministicEngine().schema_inspect(str(tmp_path))
 

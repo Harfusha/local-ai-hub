@@ -1,9 +1,10 @@
 """Bounded status probes without worker creation on the HTTP request thread."""
-from concurrent.futures import Executor, Future, InvalidStateError, ThreadPoolExecutor
+from concurrent.futures import Executor, Future, InvalidStateError, ThreadPoolExecutor, wait as wait_futures
 from functools import partial
 import math
 import queue
 import threading
+import time
 from typing import Any
 import weakref
 
@@ -162,4 +163,30 @@ class StatusDependencyExecutor(Executor):
             if self._thread.is_alive():
                 self._thread.join()
             self._pool.shutdown(wait=True, cancel_futures=cancel_futures)
+
+    def close(self, timeout: float = 5.0) -> bool:
+        """Cancel queued probes and report whether workers stopped by the deadline."""
+        try:
+            budget = float(timeout)
+        except (TypeError, ValueError, OverflowError):
+            budget = 0.0
+        if not math.isfinite(budget):
+            budget = 0.0
+        deadline = time.monotonic() + max(0.0, budget)
+
+        _stop(self._lock, self._closed, self._pending, self._cancel, True)
+        self._finalizer.detach()
+        if self._thread.is_alive():
+            self._thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+        with self._lock:
+            pending = tuple(self._pending)
+        if pending:
+            wait_futures(pending, timeout=max(0.0, deadline - time.monotonic()))
+
+        complete = not self._thread.is_alive() and self.pending_count == 0
+        # A running callback cannot be killed safely. Return at the caller's
+        # deadline and let its Future callback release accounting when it ends.
+        self._pool.shutdown(wait=complete, cancel_futures=True)
+        return complete
 

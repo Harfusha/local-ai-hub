@@ -549,6 +549,22 @@ def test_overview_and_endpoint_list_use_same_repository_since_reset(hub, tmp_pat
         assert summary["overview_endpoint_stats"][key] == detail[key]
 
 
+@pytest.mark.parametrize(("items", "expected"), [
+    ([{"unknown_calls": 3}, {"unknown_calls": 0}], 3),
+    ([{"unknown_calls": 0}, {"unknown_calls": 0}], 0),
+    ([{"unknown_calls": 3}], None),
+    ([{"unknown_calls": 3}, {}], None),
+    ([{"unknown_calls": 3}, {"unknown_calls": True}], None),
+])
+def test_overview_counts_only_complete_unknown_endpoint_outcomes(hub, items, expected):
+    hub.client.get.side_effect = [
+        {"success": True, "loaded_model_details": []},
+        {"success": True, "total_items": 2, "items": items},
+    ]
+    snapshot = hub.control.read("Overview")
+    assert snapshot["overview_endpoint_stats"].get("unknown_outcomes") == expected
+
+
 def test_overview_never_falls_back_to_global_endpoint_counts_for_missing_root(hub, tmp_path):
     hub.client.get.return_value = {"success": True, "loaded_model_details": []}
     summary = hub.control.read("Overview", root=str(tmp_path / "missing"))

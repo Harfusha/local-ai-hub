@@ -7,6 +7,33 @@ from local_ai_hub.preprocess import PREPROCESS_ANALYZER_VERSION, ProjectPreproce
 from local_ai_hub.repo_tools import RepositoryTools
 
 
+def test_initial_file_index_defers_model_enrichment(tmp_path: Path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    source = root / "example.py"
+    source.write_text("def answer():\n    return 42\n", encoding="utf-8")
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()
+    cfg = {"server": {"state_dir": str(tmp_path / "state")},
+           "preprocessing": {"enabled": True, "model": "local-test-model"}}
+    prep = ProjectPreprocessor(cfg, services=MagicMock(), rag=MagicMock(),
+                               scheduler=MagicMock(), runtime=MagicMock(),
+                               repo_tools=RepositoryTools(cfg), code_index=MagicMock())
+    prep._init_db()
+    prep.scheduler.foreground_busy.return_value = False
+    prep.background_gpu = MagicMock()
+    assert prep._file_card_enrichment_enabled()
+    with prep._db_lock, closing(prep._connect()) as con:
+        con.execute("INSERT INTO file_refs(root,path,content_hash,size,needs_hash,generation,updated_at) "
+                    "VALUES(?,?,?,?,0,1,0)", (str(root), source.name, digest, source.stat().st_size))
+        con.commit()
+    assert prep._step_file_card({"root": str(root), "generation": 1, "phase": "files"})
+    prep.background_gpu.generate_many.assert_not_called()
+    with prep._db_lock, closing(prep._connect()) as con:
+        assert con.execute("SELECT card_key FROM file_refs WHERE root=?", (str(root),)).fetchone()[0]
+    assert prep._find_next_files(str(root), 10, enrich_cards=False) == []
+    assert prep._find_next_files(str(root), 10, enrich_cards=True)
+
+
 def test_barrel_export_and_types_synthesize_deterministic_card_without_llm(tmp_path: Path):
     root = tmp_path / "repo"
     root.mkdir()

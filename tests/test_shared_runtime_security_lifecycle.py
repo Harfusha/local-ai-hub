@@ -122,11 +122,14 @@ def _dispatch_get(
     *,
     headers: dict[str, str] | None = None,
     authenticate: bool = False,
+    trace_request_id: str = "",
 ):
     monkeypatch.setattr(http_server, "APP", app)
     handler = _handler(headers or {}, path=path)
     responses = []
     handler._begin_trace = lambda *_args: None
+    if trace_request_id:
+        handler._trace_request_id = trace_request_id
     if authenticate:
         handler.server = SimpleNamespace(check_rate_limit=lambda: True)
         handler._require_authorized = lambda *args, **kwargs: http_server.Handler._require_authorized(
@@ -149,11 +152,14 @@ def _dispatch_post(
     *,
     headers: dict[str, str] | None = None,
     authenticate: bool = False,
+    trace_request_id: str = "",
 ):
     monkeypatch.setattr(http_server, "APP", app)
     handler = _handler(headers or {}, method="POST", path=path)
     responses = []
     handler._begin_trace = lambda *_args: None
+    if trace_request_id:
+        handler._trace_request_id = trace_request_id
     handler._validate_host_and_origin = lambda: True
     if authenticate:
         handler.server = SimpleNamespace(check_rate_limit=lambda: True)
@@ -303,6 +309,7 @@ def test_liveness_stays_healthy_while_readiness_waits_for_app(readiness_server):
 def test_readiness_is_ready_only_for_initialized_open_app(readiness_server, monkeypatch):
     config = {"security": {}}
     stores = {name: object() for name in http_server.READINESS_COMPONENTS}
+    stores["recovery"] = SimpleNamespace(available=True)
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(_closed=True, config=config, **stores))
     closed_status, closed = _get_json(f"{readiness_server}/ready")
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(_closed=False, config=config, **stores))
@@ -317,6 +324,7 @@ def test_readiness_is_ready_only_for_initialized_open_app(readiness_server, monk
 def test_readiness_requires_initialized_core_stores(readiness_server, monkeypatch):
     stores = {name: object() for name in http_server.READINESS_COMPONENTS}
     stores["telemetry"] = None
+    stores["recovery"] = SimpleNamespace(available=True)
     monkeypatch.setattr(
         http_server,
         "APP",
@@ -332,10 +340,34 @@ def test_readiness_requires_initialized_core_stores(readiness_server, monkeypatc
     assert status == 503
     assert result["ready"] is False
     assert result["reason"] == "required_store_unavailable"
+    assert result["retryable"] is True
+
+
+def test_readiness_requires_available_recovery_journal(readiness_server, monkeypatch, tmp_path):
+    from local_ai_hub.resilience import RecoveryJournal
+
+    stores = {name: object() for name in http_server.READINESS_COMPONENTS}
+    (tmp_path / "recovery.unavailable").touch()
+    recovery = RecoveryJournal(tmp_path)
+    assert recovery.available is False
+    stores["recovery"] = recovery
+    monkeypatch.setattr(
+        http_server,
+        "APP",
+        SimpleNamespace(_closed=False, config={"security": {}}, **stores),
+    )
+
+    status, result = _get_json(f"{readiness_server}/ready")
+
+    assert status == 503
+    assert result["ready"] is False
+    assert result["reason"] == "recovery_journal_unavailable"
+    assert result["retryable"] is False
 
 
 def test_readiness_works_without_hub_credentials_after_app_initializes(readiness_server, monkeypatch):
     stores = {name: object() for name in http_server.READINESS_COMPONENTS}
+    stores["recovery"] = SimpleNamespace(available=True)
     monkeypatch.setattr(
         http_server,
         "APP",
@@ -1613,13 +1645,14 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
     list_calls = []
     count_summary_calls = []
 
-    def list_tasks(*, status, limit, offset, include_stale, query, repo_root, include_counts, observed_scope):
+    def list_tasks(*, status, limit, offset, include_stale, query, repo_root, include_counts, observed_scope, require_current_snapshot=False):
         assert observed_scope.root == canonical_root
         list_calls.append({
             "status": status, "limit": limit, "offset": offset,
             "include_stale": include_stale, "query": query,
             "repo_root": repo_root, "include_counts": include_counts,
             "observed_scope": observed_scope, "scope_root": observed_scope.root,
+            "require_current_snapshot": require_current_snapshot,
         })
         return http_server.TaskPage(total_count=0, active_count=0)
 
@@ -1655,7 +1688,8 @@ def test_task_list_accepts_loopback_and_explicit_root(tmp_path, monkeypatch):
         "status": None, "limit": 8, "offset": 3,
         "include_stale": True, "query": "security",
         "repo_root": canonical_root, "include_counts": True,
-        "observed_scope": TaskScopeSnapshot.capture(canonical_root), "scope_root": canonical_root,
+        "observed_scope": TaskScopeSnapshot.capture(canonical_root, require_current_snapshot=False),
+        "scope_root": canonical_root, "require_current_snapshot": False,
     }]
     assert count_summary_calls == [True]
     assert responses[0][1]["total_count"] == 0
@@ -2091,7 +2125,7 @@ def test_get_internal_error_does_not_disclose_exception(monkeypatch):
         logger=SimpleNamespace(error=lambda *args, **kwargs: log_calls.append((args, kwargs))),
         recovery=None,
     )
-    responses = _dispatch_get(monkeypatch, "/api/doctor", app)
+    responses = _dispatch_get(monkeypatch, "/api/doctor", app, trace_request_id="get-test-request")
 
     assert responses[0][0] == 500
     assert responses[0][1]["error_code"] == "internal_error"
@@ -2101,6 +2135,7 @@ def test_get_internal_error_does_not_disclose_exception(monkeypatch):
     assert arguments[0] == "%s request failed path=%s request_id=%s pid=%s error_type=%s traceback=\n%s"
     assert arguments[1:3] == ("GET", "/api/doctor")
     assert isinstance(arguments[3], str)
+    assert arguments[3]
     assert isinstance(arguments[4], int)
     assert arguments[5] == "RuntimeError"
     assert "test_shared_runtime_security_lifecycle.py" in arguments[6]
@@ -2115,7 +2150,7 @@ def test_post_internal_error_does_not_disclose_exception(monkeypatch):
         logger=SimpleNamespace(error=lambda *args, **kwargs: log_calls.append((args, kwargs))),
         recovery=None,
     )
-    responses = _dispatch_post(monkeypatch, "/api/doctor", {}, app)
+    responses = _dispatch_post(monkeypatch, "/api/doctor", {}, app, trace_request_id="post-test-request")
 
     assert responses[0][0] == 500
     assert responses[0][1]["error_code"] == "internal_error"
@@ -2125,6 +2160,7 @@ def test_post_internal_error_does_not_disclose_exception(monkeypatch):
     assert arguments[0] == "%s request failed path=%s request_id=%s pid=%s error_type=%s traceback=\n%s"
     assert arguments[1:3] == ("POST", "/api/doctor")
     assert isinstance(arguments[3], str)
+    assert arguments[3]
     assert isinstance(arguments[4], int)
     assert arguments[5] == "RuntimeError"
     assert "test_shared_runtime_security_lifecycle.py" in arguments[6]
@@ -2514,6 +2550,14 @@ def test_debug_trace_keeps_user_facing_error_but_not_internal_exception_text(mon
     assert "private traceback and source prompt" not in stored
     assert "traceback" not in stored.lower()
 
+    finished.clear()
+    handler._debug_trace_finished = False
+    http_server.Handler._finish_debug_trace(
+        handler, 500, {"success": False}, error="private internal exception",
+    )
+    assert "private internal exception" not in json.dumps(finished)
+    assert "request failed" in json.dumps(finished)
+
 
 def test_context_compile_binds_existing_task_root_without_changing_task_id_contract(tmp_path, monkeypatch):
     from local_ai_hub.task_context import build_context_request
@@ -2695,6 +2739,147 @@ def test_supervisor_restart_gracefully_reaps_owned_hub_before_respawn(tmp_path, 
     assert len(spawns) == 2
     assert terminated[:2] == [(4242, 5.0), (4342, 5.0)]
     assert all(item[0] != "kill" for item in killed)
+
+
+def test_supervisor_transient_post_ready_health_failure_recovers_without_recycle(tmp_path, monkeypatch):
+    headless = (
+        "[headless]\nmanage_ollama = false\n"
+        "startup_grace_seconds = 0.5\n"
+        "restart_backoff_initial_seconds = 0.1\nrestart_backoff_max_seconds = 0.1\n"
+    )
+    module, supervisor, _state_dir = _supervisor_for_lifecycle(tmp_path, monkeypatch, headless=headless)
+    clock = [100.0]
+    health_results = iter((True, False, True))
+    health_calls = []
+
+    def identity(pid):
+        return {
+            "pid": pid,
+            "executable": "/usr/bin/python3",
+            "creation_identity": pid,
+            "creation_identity_type": "test_start_time",
+        }
+
+    monkeypatch.setattr(process_utils, "process_identity", identity)
+    monkeypatch.setattr(module, "find_listening_pid", lambda _port: None)
+    monkeypatch.setattr(supervisor, "hub_ready", lambda: True)
+
+    def hub_online():
+        health_calls.append(clock[0])
+        return next(health_results, True)
+
+    monkeypatch.setattr(supervisor, "hub_online", hub_online)
+    monkeypatch.setattr(supervisor, "write_status", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=lambda: clock[0], monotonic=lambda: clock[0], sleep=time.sleep,
+        strftime=time.strftime,
+    ))
+    waits = []
+
+    def advance_wait(seconds):
+        waits.append(seconds)
+        clock[0] += max(seconds, 0.3)
+        if len(waits) >= 2:
+            supervisor.stopping = True
+        return supervisor.stopping
+
+    monkeypatch.setattr(supervisor, "_wait_interruptibly", advance_wait)
+    spawns = []
+
+    def spawn():
+        pid = 5242 + len(spawns) * 100
+        child = SimpleNamespace(
+            pid=pid,
+            poll=lambda: None,
+            wait=lambda *_args, **_kwargs: None,
+            kill=lambda: None,
+        )
+        spawns.append(child)
+        return child
+
+    monkeypatch.setattr(supervisor, "spawn_hub", spawn)
+    monkeypatch.setattr(module, "terminate_process_handle", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(module, "open_pidfd", lambda _pid: None)
+
+    assert supervisor.run() == 0
+    assert len(health_calls) >= 3
+    assert len(spawns) == 1
+    assert supervisor.restarts == 0
+
+
+def test_supervisor_persistent_post_ready_health_failure_recycles_after_runtime_grace(tmp_path, monkeypatch):
+    headless = (
+        "[headless]\nmanage_ollama = false\n"
+        "startup_grace_seconds = 0.5\nhealth_check_interval_seconds = 0.5\n"
+        "unhealthy_grace_seconds = 1.0\n"
+        "restart_backoff_initial_seconds = 0.1\nrestart_backoff_max_seconds = 0.1\n"
+    )
+    module, supervisor, _state_dir = _supervisor_for_lifecycle(tmp_path, monkeypatch, headless=headless)
+    clock = [100.0]
+    health_calls = []
+    lifecycle = []
+    logs = []
+
+    def identity(pid):
+        return {
+            "pid": pid,
+            "executable": "/usr/bin/python3",
+            "creation_identity": pid,
+            "creation_identity_type": "test_start_time",
+        }
+
+    monkeypatch.setattr(process_utils, "process_identity", identity)
+    monkeypatch.setattr(module, "find_listening_pid", lambda _port: None)
+    monkeypatch.setattr(supervisor, "hub_ready", lambda: True)
+
+    def hub_online():
+        health_calls.append(clock[0])
+        return len(health_calls) == 1
+
+    monkeypatch.setattr(supervisor, "hub_online", hub_online)
+    monkeypatch.setattr(supervisor, "write_status", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(supervisor, "log", logs.append)
+    monkeypatch.setattr(module, "time", SimpleNamespace(
+        time=lambda: clock[0], monotonic=lambda: clock[0], sleep=time.sleep,
+        strftime=time.strftime,
+    ))
+    waits = []
+
+    def advance_wait(seconds):
+        waits.append(seconds)
+        clock[0] += max(seconds, 0.5)
+        return supervisor.stopping
+
+    monkeypatch.setattr(supervisor, "_wait_interruptibly", advance_wait)
+    spawns = []
+
+    def spawn():
+        pid = 6242 + len(spawns) * 100
+        child = SimpleNamespace(
+            pid=pid,
+            poll=lambda: None,
+            wait=lambda *_args, **_kwargs: None,
+            kill=lambda: None,
+        )
+        spawns.append(child)
+        lifecycle.append(("spawn", pid))
+        if len(spawns) == 2:
+            supervisor.stopping = True
+        return child
+
+    def terminate(child, _pidfd, **_kwargs):
+        lifecycle.append(("terminate", child.pid))
+        return True
+
+    monkeypatch.setattr(supervisor, "spawn_hub", spawn)
+    monkeypatch.setattr(module, "terminate_process_handle", terminate)
+    monkeypatch.setattr(module, "open_pidfd", lambda _pid: None)
+
+    assert supervisor.run() == 0
+    assert len(health_calls) >= 4
+    assert len(spawns) == 2
+    assert lifecycle.index(("terminate", spawns[0].pid)) < lifecycle.index(("spawn", spawns[1].pid))
+    assert any("hub unhealthy beyond grace" in message for message in logs)
 
 
 def test_disabled_supervisor_stays_stopped(tmp_path, monkeypatch):
@@ -3001,7 +3186,7 @@ def test_service_manager_timeout_is_bounded_and_structured(tmp_path, monkeypatch
 
 
 def test_direct_hub_serve_rejects_unowned_parent_before_bind(tmp_path, monkeypatch):
-    monkeypatch.setattr(http_server, "load_config", lambda _path: {
+    monkeypatch.setattr(http_server, "load_config", lambda _path, **_kwargs: {
         "server": {"state_dir": str(tmp_path)},
     })
     monkeypatch.setattr(http_server, "validate_network_security", lambda _config: None)

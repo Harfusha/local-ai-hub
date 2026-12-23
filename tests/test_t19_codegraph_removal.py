@@ -19,6 +19,8 @@ def test_codegraph_is_absent_from_hub_runtime_configuration_and_telemetry() -> N
 
     for path in paths:
         source = path.read_text(encoding="utf-8")
+        # The internal SQLite relation store is unrelated to CodeGraphContext.
+        source = source.replace("CompactCodeGraph", "CompactSymbolGraph")
         if path == ROOT / "src/local_ai_hub/generator.py":
             # This literal is generated agent guidance, not a runtime integration.
             module = ast.parse(source)

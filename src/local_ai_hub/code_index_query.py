@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from contextlib import closing
 import copy
-import json
 import logging
 from pathlib import Path
 import re
@@ -11,6 +10,8 @@ from typing import Any
 
 from .cache import stable_hash
 from .code_index_constants import _PARSER_ANALYZER_VERSION
+from .code_index_parse_blobs import decode_parse_blob
+from .code_index_search import symbol_search_query
 from .code_index_scoring import _code_index_candidate_score, _root_archive_path_sql
 from .normalizer import tokenize_query_terms
 from .process_utils import canonical_root
@@ -163,7 +164,7 @@ class CodeIndexQueryMixin:
             diagnostic: Any = {}
             if row["payload_json"]:
                 try:
-                    payload = json.loads(str(row["payload_json"]))
+                    payload = decode_parse_blob(row["payload_json"])
                     diagnostic = payload.get("parse_outcome", {}) if isinstance(payload, dict) else {}
                 except (TypeError, ValueError):
                     diagnostic = {}
@@ -246,12 +247,13 @@ class CodeIndexQueryMixin:
                 "truncated": False,
                 "parse_outcomes": {"scope": "returned_symbol_candidates", "files_examined": 0, "unknown_files": 0, "complete": False},
             }
+        eviction_coverage = self._eviction_coverage(resolved_root)
         cache_generation = self._cache_generation()
         cache_key = stable_hash({
             "root": resolved_root, "query": query, "terms": terms, "limit": limit, "offset": offset,
             "generation": cache_generation,
         })
-        cached = None if verify_freshness else self._query_l1.get(cache_key)
+        cached = None if verify_freshness or eviction_coverage is not None else self._query_l1.get(cache_key)
         if isinstance(cached, dict):
             return self._apply_query_freshness(copy.deepcopy(cached), verify_content=False)
 
@@ -282,8 +284,30 @@ class CodeIndexQueryMixin:
                 ).fetchone() is not None
             candidate_filters_sql = base_filters_sql
             candidate_args = list(base_args)
-            if all(len(term) >= 3 for term in terms):
+            compact = con.execute(
+                "SELECT 1 FROM symbol_trigram_paths WHERE root=? AND path_grams_shared=2 LIMIT 1",
+                (resolved_root,),
+            ).fetchone() is not None
+            if compact and all(len(term) >= 3 and "\x00" not in term for term in terms):
+                # Mixed roots use the complete scan until every path is migrated.
+                pending = con.execute(
+                    "SELECT 1 FROM symbol_trigram_paths WHERE root=? "
+                    "AND (path_grams_shared<>2 OR redundant_grams_compacted=0) LIMIT 1",
+                    (resolved_root,),
+                ).fetchone()
+                if pending is None:
+                    try:
+                        con.execute("SELECT rowid FROM symbol_search WHERE symbol_search MATCH ? LIMIT 0",
+                                    (symbol_search_query(terms),))
+                        candidate_filters_sql += " AND rowid IN (SELECT rowid FROM symbol_search WHERE symbol_search MATCH ?)"
+                        candidate_args.append(symbol_search_query(terms))
+                    except sqlite3.Error:
+                        candidate_filters_sql = base_filters_sql
+                        candidate_args = list(base_args)
+            elif not compact and all(len(term) >= 3 for term in terms):
                 try:
+                    # A missing logical index indicates an incomplete derived schema.
+                    con.execute("SELECT 1 FROM symbol_trigrams LIMIT 0")
                     con.execute(
                         "CREATE TEMP TABLE hub_query_trigrams("
                         "term_index INTEGER NOT NULL,gram TEXT NOT NULL,gram_count INTEGER NOT NULL,"
@@ -301,13 +325,25 @@ class CodeIndexQueryMixin:
                         )
                     con.execute(
                         "INSERT OR IGNORE INTO temp.hub_query_symbol_candidates(symbol_rowid) "
-                        "SELECT matched.symbol_rowid FROM ("
-                        "SELECT postings.symbol_rowid,postings.field,query.term_index "
-                        "FROM symbol_trigrams AS postings "
+                        "SELECT postings.symbol_rowid FROM symbol_trigram_paths AS paths "
+                        "JOIN symbol_trigram_postings AS postings ON postings.path_id=paths.id "
                         "JOIN temp.hub_query_trigrams AS query ON query.gram=postings.gram "
-                        "WHERE postings.root=? "
+                        "WHERE paths.root=? AND postings.symbol_rowid!=-1 "
                         "GROUP BY postings.symbol_rowid,postings.field,query.term_index "
-                        "HAVING COUNT(*)=MAX(query.gram_count)) AS matched",
+                        "HAVING COUNT(*)=MAX(query.gram_count)",
+                        (resolved_root,),
+                    )
+                    # Match each shared path once before expanding it to symbols.
+                    con.execute(
+                        "INSERT OR IGNORE INTO temp.hub_query_symbol_candidates(symbol_rowid) "
+                        "SELECT symbols.rowid FROM symbols JOIN ("
+                        "SELECT paths.root,paths.path,query.term_index FROM symbol_trigram_paths AS paths "
+                        "JOIN symbol_trigram_postings AS postings ON postings.path_id=paths.id "
+                        "JOIN temp.hub_query_trigrams AS query ON query.gram=postings.gram "
+                        "WHERE paths.root=? AND paths.path_grams_shared=1 "
+                        "AND postings.symbol_rowid=-1 AND postings.field='path' "
+                        "GROUP BY paths.id,query.term_index HAVING COUNT(*)=MAX(query.gram_count)"
+                        ") AS matched ON symbols.root=matched.root AND symbols.path=matched.path",
                         (resolved_root,),
                     )
                     candidate_filters_sql += (
@@ -352,12 +388,14 @@ class CodeIndexQueryMixin:
                     "CASE WHEN lower(name)=? THEN 1000.0 "
                     "ELSE hub_code_index_score(name,name_path,container,path,docstring,kind) END"
                 )
-                candidate_args = [exact_identifier.lower(), *base_args]
+                candidate_args = [exact_identifier.lower(), *candidate_args]
             else:
                 score_sql = "hub_code_index_score(name,name_path,container,path,docstring,kind)"
             if public_entrypoints or mcp_tool_surface:
-                score_sql = "(" + score_sql + "+ CASE WHEN EXISTS(SELECT 1 FROM symbol_trigrams AS registration " \
-                    "WHERE registration.symbol_rowid=symbols.rowid AND registration.root=symbols.root " \
+                score_sql = "(" + score_sql + "+ CASE WHEN hub_code_index_score(name,name_path,container,path,docstring,kind)>0 " \
+                    "AND EXISTS(SELECT 1 FROM symbol_trigram_postings AS registration " \
+                    "JOIN symbol_trigram_paths AS paths ON paths.id=registration.path_id " \
+                    "WHERE registration.symbol_rowid=symbols.rowid AND paths.root=symbols.root AND paths.path=symbols.path " \
                     "AND registration.field='tool_entrypoint' AND registration.gram='too') THEN 40.0 ELSE 0.0 END)"
             sql = (
                 "WITH scored AS MATERIALIZED ("
@@ -459,8 +497,10 @@ class CodeIndexQueryMixin:
             },
             "parse_outcomes": parse_outcomes,
         }
+        if eviction_coverage is not None:
+            out["coverage"].update(eviction_coverage)
         self._apply_query_freshness(out, verify_content=verify_freshness)
-        if not verify_freshness:
+        if not verify_freshness and eviction_coverage is None:
             self._query_l1.set(cache_key, out)
         return out
 

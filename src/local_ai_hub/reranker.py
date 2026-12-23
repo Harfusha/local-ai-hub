@@ -18,20 +18,30 @@ from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, Ti
 from .priority_gate import CooperativePriorityGate
 from .accelerators import automatic_embedding_candidates, openvino_cache_dir, openvino_device_candidates
 from .state_paths import configured_state_dir
+from .model_file_identity import SNAPSHOT_MAX_BYTES as _SNAPSHOT_MAX_BYTES, snapshot_digest_info as _snapshot_digest_info
 from .model_lifecycle import acquire_locks, load_model, release_model, uses_torch_cuda
-from .execution_admission import installed_policy, request_budgeted
+from .execution_admission import request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
 from .auxiliary_execution import (
     AuxiliaryAdmissionError, admit_auxiliary, auxiliary_call, auxiliary_identity,
-    auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, auxiliary_tokens, check_auxiliary_budget, run_auxiliary_shared,
+    auxiliary_model_tokens, auxiliary_preflight, auxiliary_timeout, check_auxiliary_budget, run_auxiliary_shared,
 )
+from .telemetry_attempts import run_auxiliary_inference_attempt
 
-_SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
-_SNAPSHOT_MAX_FILES = 8192
 _DEFERRED_RELEASE_ATTEMPTS = 30
 _DEFERRED_RELEASE_WAIT_SECONDS = 0.1
 _RERANKER_DEADLINE_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="reranker-deadline")
 _RERANKER_DEADLINE_ADMISSION = threading.BoundedSemaphore(4)
+_LOAD_RETRY_SECONDS = 15.0
+_MEMORY_LOAD_RETRY_SECONDS = 300.0
+
+
+def _reranker_load_retry_seconds(error: Exception) -> float:
+    message = str(error).casefold()
+    if (isinstance(error, MemoryError) or getattr(error, "winerror", None) == 1455
+            or "os error 1455" in message or "out of memory" in message):
+        return _MEMORY_LOAD_RETRY_SECONDS
+    return _LOAD_RETRY_SECONDS
 
 
 def _deadline_expired(deadline: float | None) -> bool:
@@ -51,8 +61,19 @@ def _cancelled_result() -> dict[str, Any]:
 
 def _bounded_rerank(reranker: Any, query: str, documents: list[str], options: dict[str, Any],
                     deadline: float | None, cancel_event: Any | None) -> dict[str, Any]:
+    from .client import CURRENT_REQUEST_CANCEL_EVENT
+    from .async_jobs import capture_job_cancellation
+
+    inherited_cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
+    job_cancel = capture_job_cancellation()
+
+    def cancelled() -> bool:
+        return bool((cancel_event is not None and cancel_event.is_set())
+                    or (inherited_cancel is not None and inherited_cancel.is_set())
+                    or (job_cancel is not None and job_cancel()))
+
     while True:
-        if cancel_event is not None and cancel_event.is_set():
+        if cancelled():
             return _cancelled_result()
         remaining = deadline - time.perf_counter() if deadline is not None else 0.05
         if deadline is not None and remaining <= 0:
@@ -63,13 +84,21 @@ def _bounded_rerank(reranker: Any, query: str, documents: list[str], options: di
     try:
         context = copy_context()
 
+        class CombinedCancellation:
+            def is_set(self) -> bool:
+                return cancelled()
+
+        worker_options = {**options, "cancel_event": CombinedCancellation()}
+
         def execute() -> dict[str, Any]:
             if deadline is None:
-                return reranker.rerank(query, documents, **options)
+                return reranker.rerank(query, documents, **worker_options)
             from .monotonic_deadline import MonotonicDeadline, deadline_scope
 
-            with deadline_scope(MonotonicDeadline.from_deadline(deadline)):
-                return reranker.rerank(query, documents, **options)
+            # Public rerank deadlines use perf_counter; deadline scopes use monotonic.
+            remaining = max(0.0, deadline - time.perf_counter())
+            with deadline_scope(MonotonicDeadline.from_timeout(remaining)):
+                return reranker.rerank(query, documents, **worker_options)
 
         future = _RERANKER_DEADLINE_EXECUTOR.submit(context.run, execute)
     except Exception:
@@ -78,20 +107,25 @@ def _bounded_rerank(reranker: Any, query: str, documents: list[str], options: di
     future.add_done_callback(lambda _future: _RERANKER_DEADLINE_ADMISSION.release())
 
     def accepted_result(result: Any) -> dict[str, Any]:
-        if cancel_event is not None and cancel_event.is_set():
+        if cancelled():
             return _cancelled_result()
         if _deadline_expired(deadline):
             return _deadline_failure()
         return result if isinstance(result, dict) else {"success": False, "error": "reranker failed"}
 
+    def stopped_result(result: dict[str, Any]) -> dict[str, Any]:
+        not_started = future.cancel()
+        done = future.done()
+        return {**result, "terminal": done, "retryable": False,
+                "operation_not_started": not_started, "request_not_sent": not_started,
+                "outcome_unknown": not done, "cleanup_unconfirmed": not done}
+
     while True:
-        if cancel_event is not None and cancel_event.is_set():
-            future.cancel()
-            return _cancelled_result()
+        if cancelled():
+            return stopped_result(_cancelled_result())
         remaining = deadline - time.perf_counter() if deadline is not None else 0.05
         if deadline is not None and remaining <= 0:
-            future.cancel()
-            return _deadline_failure()
+            return stopped_result(_deadline_failure())
         try:
             result = future.result(timeout=min(remaining, 0.05))
             return accepted_result(result)
@@ -107,66 +141,51 @@ def _package_version(name: str) -> str:
         return "unavailable"
 
 
-def _snapshot_digest_info(snapshot: Path, *, max_bytes: int = _SNAPSHOT_MAX_BYTES) -> tuple[str, int] | None:
-    """Hash a bounded local snapshot, rejecting unsafe links and concurrent edits."""
-    try:
-        if snapshot.is_symlink():
-            return None
-        root = snapshot.resolve(strict=True)
-        if not root.is_dir():
-            return None
-        allowed_root = root.parent.parent.resolve(strict=True) if root.parent.name == "snapshots" else root
-        if os.path.commonpath((str(allowed_root), str(root))) != str(allowed_root):
-            return None
-        entries: list[dict[str, Any]] = []
-        total_bytes = 0
-        for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
-            base = Path(directory)
-            for name in dirs:
-                child = base / name
-                if child.is_symlink():
-                    return None
-            dirs.sort()
-            for name in sorted(files):
-                path = base / name
-                resolved = path.resolve(strict=True)
-                if os.path.commonpath((str(allowed_root), str(resolved))) != str(allowed_root):
-                    return None
-                before = resolved.stat()
-                if not resolved.is_file():
-                    return None
-                total_bytes += before.st_size
-                if len(entries) >= _SNAPSHOT_MAX_FILES or total_bytes > max_bytes:
-                    return None
-                digest = hashlib.sha256()
-                with resolved.open("rb") as source:
-                    opened = os.fstat(source.fileno())
-                    if (opened.st_size, opened.st_mtime_ns, opened.st_ino) != (
-                        before.st_size, before.st_mtime_ns, before.st_ino,
-                    ):
-                        return None
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                    after = os.fstat(source.fileno())
-                final = resolved.stat()
-                identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                if identity_before != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-                    return None
-                if identity_before != (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns):
-                    return None
-                entries.append({"path": path.relative_to(root).as_posix(), "size": before.st_size,
-                                "sha256": digest.hexdigest()})
-        if not entries:
-            return None
-        payload = json.dumps(entries, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-        return hashlib.sha256(payload.encode("utf-8")).hexdigest(), total_bytes
-    except (OSError, ValueError, RuntimeError):
-        return None
-
-
 def _snapshot_digest(snapshot: Path) -> str | None:
     info = _snapshot_digest_info(snapshot)
     return info[0] if info is not None else None
+
+
+def _onnx_model_file(root: Path) -> tuple[str, Path] | None:
+    """Return the supported CrossEncoder ONNX file without following links."""
+    for relative in ("onnx/model.onnx", "model.onnx"):
+        candidate = root.joinpath(*relative.split("/"))
+        try:
+            if candidate.is_symlink() or not candidate.is_file() or candidate.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+        return relative, candidate
+    return None
+
+
+def _onnx_file_digest(path: Path) -> str | None:
+    """Hash the exact local ONNX file while checking it stayed stable."""
+    try:
+        if path.is_symlink():
+            return None
+        before = path.stat()
+        if not path.is_file() or before.st_size <= 0:
+            return None
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            opened = os.fstat(source.fileno())
+            if (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) != (
+                before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns,
+            ):
+                return None
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+            after = os.fstat(source.fileno())
+        final = path.stat()
+        identity = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+        if identity != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+            return None
+        if identity != (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns):
+            return None
+        return digest.hexdigest()
+    except OSError:
+        return None
 
 
 def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
@@ -191,15 +210,15 @@ class Reranker:
         cpu_cfg = cfg.get("cpu_retrieval", {}) if isinstance(cfg.get("cpu_retrieval"), dict) else {}
         cache_cfg = cfg.get("cache", {}) if isinstance(cfg.get("cache"), dict) else {}
 
-        raw_model = models_cfg.get("reranker")
-        self.model_name = str(raw_model or "BAAI/bge-reranker-base").replace("\x00", "").strip() or "BAAI/bge-reranker-base"
+        raw_model = models_cfg.get("reranker", "BAAI/bge-reranker-base")
+        self.model_name = raw_model.strip() if isinstance(raw_model, str) and "\x00" not in raw_model else ""
         self.device = str(models_cfg.get("reranker_device", "cpu")).replace("\x00", "").strip() or "cpu"
         self.backend = str(models_cfg.get("reranker_backend", "torch")).replace("\x00", "").strip().lower() or "torch"
         self.active_backend: str | None = None
         self.active_device: str | None = None
         self._candidates: list[tuple[str, str]] | None = None
         self._candidate_index = -1
-        self.enabled = bool(features_cfg.get("reranker", True))
+        self.enabled = bool(features_cfg.get("reranker", True)) and bool(self.model_name)
         self.batch_size = max(1, _safe_int(cpu_cfg.get("reranker_batch_size"), 16))
         self.max_length = max(128, _safe_int(cpu_cfg.get("reranker_max_length"), 1024))
         self._model = None
@@ -216,6 +235,7 @@ class Reranker:
         self._cpu_gate = CooperativePriorityGate(_safe_int(cpu_cfg.get("foreground_priority"), 3))
         self._load_error: str | None = None
         self._load_error_time: float = 0.0
+        self._load_retry_seconds = _LOAD_RETRY_SECONDS
         self._fallback_reason: str | None = None
         self.flight_group = SingleFlightGroup(shards=16, default_timeout_seconds=60.0)
         self._gpu_reservation_path = configured_state_dir(cfg) / "external-gpu-reservation"
@@ -254,7 +274,26 @@ class Reranker:
         """Load the configured local reranker through the normal resource path."""
         if not self.enabled or self._release_is_pending():
             return False
-        return self._ensure_model()
+        if self._model is not None or not self._needs_gpu_admission():
+            return self._ensure_model()
+        reservation = self._claim_gpu_reservation()
+        if not isinstance(reservation, tuple):
+            return False
+        from .gpu_sharing import capacity_guard
+
+        lost = threading.Event()
+        try:
+            with capacity_guard(self._gpu_reservation_store, *reservation) as lost:
+                if lost is not None and lost.is_set():
+                    return False
+                ready = self._ensure_model()
+            if lost is not None and lost.is_set():
+                self.release()
+                return False
+            return ready
+        finally:
+            if lost is not None and not lost.is_set():
+                self._release_gpu_reservation(reservation)
 
     def active_model_name(self) -> str:
         return self.model_name
@@ -273,6 +312,7 @@ class Reranker:
             packages.append("optimum-intel")
         elif backend.startswith("onnx-"):
             packages.append("onnxruntime")
+            packages.append("optimum")
         identity = {
             "backend": backend, "device": str(device).casefold(),
             "max_length": self.max_length, "batch_size": self.batch_size,
@@ -280,26 +320,6 @@ class Reranker:
         }
         payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-    def _configured_qualification(self) -> dict[str, Any] | None:
-        if not isinstance(self.config, dict):
-            return None
-        try:
-            from .model_capability_matrix import load_assist_manifest
-
-            manifest = load_assist_manifest(self.config)
-            self.config["_assist_manifest"] = manifest
-        except Exception:
-            return None
-        capabilities = manifest.get("capabilities", {}) if isinstance(manifest, dict) else {}
-        cell = capabilities.get("reranking", {}) if isinstance(capabilities, dict) else {}
-        routes = cell.get("routes", []) if isinstance(cell, dict) and cell.get("state") == "green" else []
-        route = next((route for route in routes if isinstance(route, dict)
-                      and route.get("model") == self.model_name
-                      and isinstance(route.get("model_digest"), str)), None) if isinstance(routes, list) else None
-        if route is None:
-            return None
-        return {**route, "generation_id": manifest.get("generation_id")}
 
     @staticmethod
     def _qualification_key(qualification: dict[str, Any]) -> str:
@@ -379,9 +399,9 @@ class Reranker:
         if self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code":
             models_cfg = self.config.get("models", {}) if isinstance(self.config, dict) else {}
             try:
-                from .trained_models import resolve_runtime_trained_model
+                from .trained_models import download_trained_model
 
-                local_snapshot = resolve_runtime_trained_model(
+                local_snapshot = download_trained_model(
                     self.model_name, models_cfg.get("reranker_revision", ""),
                     models_cfg.get("reranker_sha256", ""),
                     allow_download=False,
@@ -525,10 +545,16 @@ class Reranker:
     def _cache_identity(self, *, allow_cpu_fallback: bool = True) -> str | None:
         snapshot_digest = self._snapshot_digest_value
         runtime_fingerprint = self._runtime_fingerprint_value
+        # Normal runtime loads do not hash every model file. The loaded revision
+        # and runtime fingerprint scope cached scores; retain a digest when an
+        # explicit evaluation captured one. Unknown identities bypass caching.
+        revision = self._loaded_model_revision()
         if (
-            self._loaded_model_revision() is None
-            or type(snapshot_digest) is not str
-            or not re.fullmatch(r"[0-9a-f]{64}", snapshot_digest)
+            type(revision) is not str
+            or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision)
+            or (snapshot_digest is not None and (
+                type(snapshot_digest) is not str or not re.fullmatch(r"[0-9a-f]{64}", snapshot_digest)
+            ))
             or type(runtime_fingerprint) is not str
             or not re.fullmatch(r"[0-9a-f]{64}", runtime_fingerprint)
         ):
@@ -542,6 +568,46 @@ class Reranker:
         })
 
     def _candidate_specs(self) -> list[tuple[str, str]]:
+        candidate_override = getattr(getattr(self, "_execution_local", None), "candidate_specs_override", None)
+        if isinstance(candidate_override, list):
+            return list(candidate_override)
+        onnx_providers = {
+            "cpu": "CPUExecutionProvider",
+            "cpuexecutionprovider": "CPUExecutionProvider",
+            "directml": "DmlExecutionProvider",
+            "dml": "DmlExecutionProvider",
+            "dmlexecutionprovider": "DmlExecutionProvider",
+            "vitisai": "VitisAIExecutionProvider",
+            "vitisaiexecutionprovider": "VitisAIExecutionProvider",
+            "cuda": "CUDAExecutionProvider",
+            "cudaexecutionprovider": "CUDAExecutionProvider",
+            "rocm": "ROCMExecutionProvider",
+            "rocmexecutionprovider": "ROCMExecutionProvider",
+            "openvino": "OpenVINOExecutionProvider",
+            "openvinoexecutionprovider": "OpenVINOExecutionProvider",
+        }
+        if self.backend == "onnx" or self.backend.startswith("onnx-"):
+            requested = str(self.device).strip()
+            requested_provider = onnx_providers.get(requested.casefold())
+            if self.backend == "onnx":
+                if requested.casefold() == "auto":
+                    candidates = [
+                        (backend, provider)
+                        for backend, provider in automatic_embedding_candidates(self.config)
+                        if backend.startswith("onnx-")
+                    ]
+                    candidates.append(("onnx-cpu", "CPUExecutionProvider"))
+                    return list(dict.fromkeys(candidates))
+                if requested_provider is None:
+                    return []
+                return [(f"onnx-{requested_provider.removesuffix('ExecutionProvider').casefold()}", requested_provider)]
+
+            backend_provider = onnx_providers.get(self.backend.removeprefix("onnx-").casefold())
+            if backend_provider is None:
+                return []
+            if requested.casefold() not in {"auto", ""} and requested_provider != backend_provider:
+                return []
+            return [(self.backend, backend_provider)]
         if self.backend == "auto":
             requested = str(self.device).strip()
             if requested.lower() != "auto":
@@ -594,12 +660,6 @@ class Reranker:
         self._candidates = candidates
         self._candidate_index = index
         try:
-            if (isinstance(qualification, dict)
-                    and (backend.casefold() == "onnx" or backend.casefold().startswith("onnx-"))):
-                # The export cache validates its own manifest, but this loader
-                # currently consumes CrossEncoder's implicit ONNX selection
-                # and cannot prove which bytes the runtime actually opened.
-                raise ValueError("qualified ONNX reranker is unavailable: loaded artifact bytes are not bound to route attestation")
             if (backend == "torch" or str(device).lower() == "cpu") and not uses_torch_cuda(backend, device):
                 try:
                     import torch
@@ -643,6 +703,77 @@ class Reranker:
                     allow_download=(models_cfg.get("allow_hf_downloads") is True
                                     and not backend.startswith("onnx-")),
                 ))
+            onnx_artifact_path: Path | None = None
+            onnx_artifact_digest: str | None = None
+            if backend.casefold() == "onnx" or backend.casefold().startswith("onnx-"):
+                try:
+                    from importlib import import_module
+                    import_module("optimum.onnxruntime")
+                except ImportError as exc:
+                    raise RuntimeError(
+                        "ONNX reranking requires the optional local-nlp-onnx dependency extra"
+                    ) from exc
+                if qualified_snapshot is None:
+                    qualified_snapshot = self._local_snapshot_for_model()
+                if qualified_snapshot is None:
+                    raise ValueError("ONNX reranking requires an already-installed local model snapshot")
+                resolved_model_name = str(qualified_snapshot)
+                before_digest = _snapshot_digest(qualified_snapshot)
+                if before_digest is None:
+                    raise ValueError("local reranker snapshot identity is unavailable")
+
+                from .onnx_export_cache import OnnxExportCache
+
+                def export_onnx(snapshot: Path, output: Path) -> None:
+                    from sentence_transformers import CrossEncoder
+
+                    exported = CrossEncoder(
+                        str(snapshot),
+                        local_files_only=True,
+                        device="cpu",
+                        max_length=self.max_length,
+                        backend="onnx",
+                        model_kwargs={
+                            "provider": str(device),
+                            "file_name": "onnx/model.onnx",
+                            "export": True,
+                        },
+                    )
+                    exported.save_pretrained(str(output))
+
+                def validate_onnx_export(output: Path) -> bool:
+                    return (
+                        _onnx_model_file(output) is not None
+                        and (output / "config.json").is_file()
+                        and any((output / name).is_file() for name in (
+                            "tokenizer.json", "tokenizer_config.json", "vocab.txt", "spiece.model",
+                        ))
+                    )
+
+                cache = OnnxExportCache(configured_state_dir(self.config))
+                cached_export = cache.export(
+                    qualified_snapshot,
+                    provider=str(device),
+                    runtime=self._runtime_fingerprint(backend, str(device)),
+                    purpose="cross-encoder-reranker.onnx-export.v1",
+                    exporter=export_onnx,
+                    validator=validate_onnx_export,
+                )
+                selected_onnx = _onnx_model_file(cached_export.path)
+                if selected_onnx is None:
+                    raise ValueError("cached CrossEncoder export does not contain model.onnx")
+                onnx_relative_path, onnx_artifact_path = selected_onnx
+                onnx_artifact_digest = _onnx_file_digest(onnx_artifact_path)
+                if onnx_artifact_digest is None:
+                    raise ValueError("cached CrossEncoder ONNX artifact changed or is unreadable")
+                kwargs["device"] = "cpu"
+                kwargs["backend"] = "onnx"
+                kwargs["model_kwargs"] = {
+                    "provider": str(device),
+                    "file_name": onnx_relative_path,
+                    "export": False,
+                }
+                resolved_model_name = str(cached_export.path)
             if backend == "openvino":
                 # See EmbeddingModel: accelerator placement belongs to the
                 # Optimum/OpenVINO model, while the SentenceTransformers wrapper
@@ -661,10 +792,11 @@ class Reranker:
                     ov_model_kwargs["ov_config"] = {"CACHE_DIR": str(cache_dir)}
                 kwargs["model_kwargs"] = ov_model_kwargs
             elif backend.startswith("onnx-"):
-                kwargs["device"] = "cpu"
-                kwargs["backend"] = "onnx"
-                kwargs["model_kwargs"] = {"provider": str(device)}
+                # The verified cache path and explicit file_name were selected
+                # above; CrossEncoder must not choose or create another export.
+                pass
             def _create_cross_encoder():
+                nonlocal resolved_model_name
                 if uses_torch_cuda(backend, device):
                     from .owned_model import OwnedNLPModel
                     models_cfg = self.config.get("models", {})
@@ -713,10 +845,8 @@ class Reranker:
                         if snapshot_found:
                             break
                     if snapshot_found:
-                        if backend.startswith("onnx-"):
-                            model = CrossEncoder(snapshot_found, local_files_only=True, **kwargs)
-                        else:
-                            model = CrossEncoder(snapshot_found, **kwargs)
+                        model = CrossEncoder(snapshot_found, local_files_only=True, **kwargs)
+                        resolved_model_name = snapshot_found
                         if qualified_snapshot is not None and Path(snapshot_found).resolve() != qualified_snapshot.resolve():
                             raise ValueError("loaded reranker snapshot differs from the qualified snapshot")
                     else:
@@ -733,6 +863,11 @@ class Reranker:
                         raise ValueError("qualified reranker snapshot changed while loading")
                     self._snapshot_path = qualified_snapshot
                     self._snapshot_digest_value = after_digest
+                if onnx_artifact_path is not None:
+                    loaded_digest = _onnx_file_digest(onnx_artifact_path)
+                    if loaded_digest is None or loaded_digest != onnx_artifact_digest:
+                        raise ValueError("cached ONNX artifact changed while CrossEncoder loaded it")
+                    self._loaded_onnx_artifact_sha256 = loaded_digest
                 if backend == "openvino" and str(device).upper().startswith("NPU"):
                     ov_model = getattr(model, "transformers_model", None)
                     if ov_model is None:
@@ -748,6 +883,9 @@ class Reranker:
             )
             if isinstance(qualification, dict) and self._snapshot_digest_value != qualification.get("model_digest"):
                 raise ValueError("loaded reranker digest does not match qualification")
+            if isinstance(qualification, dict) and backend.startswith("onnx-"):
+                if self._loaded_onnx_artifact_sha256 != qualification.get("onnx_artifact_sha256"):
+                    raise ValueError("loaded reranker ONNX artifact does not match qualification")
             self.active_backend = backend
             self.active_device = str(device)
             self._loaded_model_path = resolved_model_name
@@ -757,6 +895,7 @@ class Reranker:
             self._runtime_fingerprint_value = runtime_fingerprint
             self._fallback_reason = self._load_error if index > 0 else None
             self._load_error = None
+            self._load_retry_seconds = _LOAD_RETRY_SECONDS
             return True
         except Exception as exc:
             self._model = None
@@ -767,6 +906,7 @@ class Reranker:
             self._loaded_onnx_artifact_sha256 = None
             self._load_error = f"{backend}/{device}: {exc}"
             self._load_error_time = time.time()
+            self._load_retry_seconds = _reranker_load_retry_seconds(exc)
             self.active_backend = None
             self.active_device = None
             return False
@@ -803,9 +943,24 @@ class Reranker:
                 attempts = exact[:1]
                 if not attempts:
                     return False
-            start = attempts[0] if attempts else len(candidates)
-            if self._load_error is not None and start >= len(candidates) and time.time() - self._load_error_time < 15.0:
+            if not allow_cpu_fallback:
+                attempts = [index for index in attempts if index == 0 or
+                            not str(candidates[index][1]).strip().lower().startswith("cpu")]
+            if qualification is not None and not attempts:
                 return False
+            if (qualification is not None and self._load_error is not None
+                    and self._candidates == candidates and attempts == [self._candidate_index]
+                    and time.time() - self._load_error_time < self._load_retry_seconds):
+                return False
+            if self._load_error is not None and not attempts:
+                if time.time() - self._load_error_time < self._load_retry_seconds:
+                    return False
+                # All candidates failed. Start a new cycle after the cooldown
+                # so a transient resource failure does not disable reranking
+                # for the lifetime of the process.
+                attempts = [index for index, (_, device) in enumerate(candidates)
+                            if allow_cpu_fallback or index == 0 or
+                            not str(device).strip().lower().startswith("cpu")]
             for index in attempts:
                 if _deadline_expired(deadline):
                     return False
@@ -868,10 +1023,11 @@ class Reranker:
 
             if self._model is None:
                 continue
+            dispatched = False
             try:
                 with ExitStack() as stack:
                     if deadline is None and cancel_event is None:
-                        stack.enter_context(self._cpu_gate.slot(priority, timeout=auxiliary_timeout(120.0)))
+                        stack.enter_context(self._cpu_gate.slot(priority, timeout=0.0 if priority <= 1 else auxiliary_timeout(120.0)))
                         stack.enter_context(self._predict_lock)
                     else:
                         while True:
@@ -880,9 +1036,11 @@ class Reranker:
                                 return None
                             remaining = max(0.0, deadline - time.perf_counter()) if deadline is not None else 0.05
                             try:
-                                stack.enter_context(self._cpu_gate.slot(priority, timeout=min(remaining, 0.05)))
+                                stack.enter_context(self._cpu_gate.slot(priority, timeout=0.0 if priority <= 1 else min(remaining, 0.05)))
                                 break
                             except TimeoutError:
+                                if priority <= 1:
+                                    raise
                                 if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                                     return None
                         while not self._predict_lock.acquire(timeout=min(
@@ -913,7 +1071,13 @@ class Reranker:
                     if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                         return None
                     with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=self._reranking_input_tokens(payload)):
-                        scores = model.predict(predict_pairs, show_progress_bar=False, **predict_kwargs)
+                        dispatched = True
+                        scores = run_auxiliary_inference_attempt(
+                            getattr(self, "telemetry", None), action="auxiliary.reranking", model=self.model_name,
+                            operation=lambda: model.predict(
+                                predict_pairs, show_progress_bar=False, **predict_kwargs,
+                            ),
+                        )
                 if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                     return None
                 if self._release_is_pending():
@@ -922,6 +1086,13 @@ class Reranker:
             except (AuxiliaryAdmissionError, BudgetExceededError):
                 raise
             except Exception as exc:
+                if isinstance(exc, TimeoutError) and not dispatched:
+                    # Slot contention does not invalidate the loaded model.
+                    raise
+                if dispatched and (isinstance(exc, TimeoutError) or "cleanup unconfirmed" in str(exc).casefold()):
+                    raise AuxiliaryAdmissionError({"success": False, "results": [], "error": str(exc),
+                        "error_code": "reranker_outcome_unknown", "terminal": True, "retryable": False,
+                        "cleanup_unconfirmed": True, "outcome_unknown": True}) from exc
                 if self._release_is_pending():
                     self.release(timeout_seconds=0.1)
                     return None
@@ -960,9 +1131,18 @@ class Reranker:
         return 0 <= index < len(candidates) and self._uses_gpu_route(*candidates[index])
 
     def _claim_gpu_reservation(self) -> tuple[str, str] | bool:
+        from .opencode_priority import opencode_has_priority
         store = getattr(self, "_gpu_reservation_store", None)
         if store is None:
             return False
+        if opencode_has_priority():
+            from .gpu_sharing import claim_shared_capacity, estimate_weight_budget, local_weight_bytes
+
+            weight_bytes = local_weight_bytes(self._local_snapshot_for_model())
+            requested = estimate_weight_budget(weight_bytes)
+            resident, since = self._resident_cuda_storage()
+            return claim_shared_capacity(store, requested, self.config, "reranker",
+                resident_bytes=min(weight_bytes or 0, resident), resident_since=since)
         digest = hashlib.sha256(os.urandom(32)).hexdigest()
         try:
             from .external_gpu_reservation import conservative_gpu_capacity_budget_bytes
@@ -985,11 +1165,25 @@ class Reranker:
             return False
         return digest, generation
 
+    def _resident_cuda_storage(self) -> tuple[int, float | None]:
+        if self.active_backend != "torch" or self._model is None:
+            return 0, None
+        from .owned_model import OwnedNLPModel
+
+        if isinstance(self._model, OwnedNLPModel):
+            return self._model.resident_cuda_storage()
+        return 0, None
+
     def _release_gpu_reservation(self, reservation: tuple[str, str]) -> bool:
         store = getattr(self, "_gpu_reservation_store", None)
         if store is None:
             return False
         digest, generation = reservation
+        from .gpu_sharing import release_shared_capacity
+
+        shared = release_shared_capacity(store, digest, generation)
+        if shared is not None:
+            return shared
         try:
             return bool(
                 store.renew(digest, generation, state="idle")
@@ -1019,25 +1213,42 @@ class Reranker:
         return decision
 
     def _reranking_input_tokens(self, payload: dict[str, Any]) -> int:
-        if installed_policy(self.config):
-            return auxiliary_model_tokens(self._model, payload["input"], max_length=self.max_length)
-        return auxiliary_tokens(payload["input"])
+        return auxiliary_model_tokens(self._model, payload["input"], max_length=self.max_length)
 
     @request_budgeted
     def rerank(
         self, query: str, documents: list[str], top_k: int | None = None,
         priority: int = 3, allow_cpu_fallback: bool | None = None,
         qualification: dict[str, Any] | None = None, cancel_event: Any | None = None,
-        deadline: float | None = None,
+        deadline: float | None = None, execution_budget: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if documents and not self.model_name:
+            return {"success": False, "results": [], "error_code": "reranking_route_unavailable",
+                    "error": "No reranking model is configured.", "operation_not_started": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False}
         # Older evaluation receipts may still exist in config, but they no
         # longer select or authorize the configured runtime route.
         qualification = None
+        from .monotonic_deadline import current_deadline
+
+        inherited_deadline = current_deadline()
+        if inherited_deadline is not None and math.isfinite(inherited_deadline.remaining_seconds):
+            scoped_deadline = time.perf_counter() + inherited_deadline.remaining_seconds
+            deadline = min(deadline, scoped_deadline) if deadline is not None else scoped_deadline
+        budget = current_execution_budget()
+        if budget is not None:
+            budget_deadline = time.perf_counter() + max(0.0, budget.deadline.deadline - time.monotonic())
+            deadline = min(deadline, budget_deadline) if deadline is not None else budget_deadline
         if cancel_event is not None and cancel_event.is_set():
             return _cancelled_result()
         if _deadline_expired(deadline):
             return _deadline_failure()
-        if ((deadline is not None or cancel_event is not None)
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+        from .async_jobs import capture_job_cancellation
+
+        cancellable = (cancel_event is not None or CURRENT_REQUEST_CANCEL_EVENT.get() is not None
+                       or capture_job_cancellation() is not None)
+        if ((deadline is not None or cancellable)
                 and not threading.current_thread().name.startswith("reranker-deadline")):
             return _bounded_rerank(self, query, documents, {
                 "top_k": top_k, "priority": priority, "allow_cpu_fallback": allow_cpu_fallback,
@@ -1047,9 +1258,16 @@ class Reranker:
             return {"success": True, "model": self.model_name, "results": []}
         if not self.enabled:
             return {"success": False, "results": [], "error": self._load_error or "reranker disabled"}
-        if current_execution_budget() is None:
-            return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback,
-                                      qualification, cancel_event, deadline)
+        return self._rerank_owned(query, documents, top_k, priority, allow_cpu_fallback,
+                                  qualification, cancel_event, deadline)
+
+    def _rerank_budgeted(
+        self, query: str, documents: list[str], top_k: int | None, priority: int,
+        allow_cpu_fallback: bool | None, qualification: dict[str, Any] | None,
+        cancel_event: Any | None, deadline: float | None,
+    ) -> dict[str, Any]:
+        from .client import CURRENT_REQUEST_CANCEL_EVENT
+
         try:
             auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
             if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False,
@@ -1071,14 +1289,27 @@ class Reranker:
                 "documents": clean_docs, "top_k": top_k, "allow_cpu_fallback": allow_cpu_fallback,
                 "qualification": getattr(self._execution_local, "qualification_id", "")})
             return run_auxiliary_shared(self.flight_group, key,
-                lambda: self._rerank_owned(clean_query, clean_docs, top_k, priority, allow_cpu_fallback,
-                                           qualification, cancel_event, deadline),
+                lambda: self._rerank_without_admission(clean_query, clean_docs, top_k=top_k,
+                    priority=priority, allow_cpu_fallback=allow_cpu_fallback is not False,
+                    qualification=qualification, cancel_event=CURRENT_REQUEST_CANCEL_EVENT.get() or cancel_event,
+                    deadline=deadline),
                 model=self.model_name, kind="rerank",
                 batch_input_tokens=[self._reranking_input_tokens(self._prediction_payload(batch)) for batch in batches],
                 drain_event=lambda: getattr(self._model, "cleanup_event", None),
                 cancel_event=cancel_event)
         except (AuxiliaryAdmissionError, BudgetExceededError) as error:
             return {**error.result(), "results": []}
+
+    def _rerank_admitted(self, query: str, documents: list[str], *, top_k: int | None,
+                         priority: int, allow_cpu_fallback: bool | None,
+                         qualification: dict[str, Any] | None, cancel_event: Any | None,
+                         deadline: float | None) -> dict[str, Any]:
+        if current_execution_budget() is not None:
+            return self._rerank_budgeted(query, documents, top_k, priority, allow_cpu_fallback,
+                                         qualification, cancel_event, deadline)
+        return self._rerank_without_admission(query, documents, top_k=top_k, priority=priority,
+            allow_cpu_fallback=allow_cpu_fallback is not False, qualification=qualification,
+            cancel_event=cancel_event, deadline=deadline)
 
     def _rerank_owned(
         self,
@@ -1109,7 +1340,7 @@ class Reranker:
         if _deadline_expired(deadline):
             return _deadline_failure()
         if not self.enabled or not documents or not isinstance(documents, (list, tuple)):
-            return self._rerank_without_admission(
+            return self._rerank_admitted(
                 query,
                 documents,
                 top_k=top_k,
@@ -1119,8 +1350,61 @@ class Reranker:
                 cancel_event=cancel_event,
                 deadline=deadline,
             )
+        candidates = self._candidate_specs()
         reservation = self._claim_gpu_reservation() if self._needs_gpu_admission() else None
         if reservation is False:
+            if allow_cpu_fallback:
+                candidates = self._candidate_specs()
+                cpu_candidates = [
+                    candidate for candidate in candidates
+                    if str(candidate[1]).strip().casefold().startswith("cpu")
+                    or str(candidate[0]).strip().casefold().endswith("-cpu")
+                ]
+                if cpu_candidates:
+                    if (self._model is not None
+                            and self._uses_gpu_route(self.active_backend, self.active_device)
+                            and not self.release()):
+                        return {
+                            "success": False,
+                            "error_code": "gpu_reserved",
+                            "error": "GPU admission is unavailable and the loaded accelerator model could not be released",
+                            "retryable": True,
+                            "results": [],
+                        }
+                    previous_override = getattr(self._execution_local, "candidate_specs_override", None)
+                    self._execution_local.candidate_specs_override = cpu_candidates
+                    try:
+                        if not self._ensure_model(
+                            allow_cpu_fallback=True,
+                            **({"deadline": deadline} if deadline is not None else {}),
+                        ):
+                            return {
+                                "success": False,
+                                "error_code": "gpu_reserved",
+                                "error": self._load_error or "GPU admission is unavailable and CPU fallback failed",
+                                "fallback_reason": "GPU admission unavailable; CPU fallback failed",
+                                "retryable": True,
+                                "results": [],
+                            }
+                        self._fallback_reason = "GPU admission unavailable; used CPU fallback"
+                        return self._rerank_without_admission(
+                            query,
+                            documents,
+                            top_k=top_k,
+                            priority=priority,
+                            allow_cpu_fallback=True,
+                            qualification=qualification,
+                            cancel_event=cancel_event,
+                            deadline=deadline,
+                        )
+                    finally:
+                        if previous_override is None:
+                            try:
+                                del self._execution_local.candidate_specs_override
+                            except AttributeError:
+                                pass
+                        else:
+                            self._execution_local.candidate_specs_override = previous_override
             return {
                 "success": False,
                 "error_code": "gpu_reserved",
@@ -1138,19 +1422,23 @@ class Reranker:
                         "success": False,
                         "error_code": "gpu_reservation_lost",
                         "error": "GPU reservation store is unavailable",
+                        "operation_not_started": True,
                         "retryable": True,
                         "results": [],
                     }
-                with store.keepalive(reservation[0], reservation[1], state="active") as lease_lost:
+                from .gpu_sharing import capacity_guard
+
+                with capacity_guard(store, reservation[0], reservation[1]) as lease_lost:
                     if lease_lost.is_set():
                         return {
                             "success": False,
                             "error_code": "gpu_reservation_lost",
                             "error": "GPU reservation was lost before reranking started",
+                        "operation_not_started": True,
                             "retryable": True,
                             "results": [],
                         }
-                    result = self._rerank_without_admission(
+                    result = self._rerank_admitted(
                         query,
                         documents,
                         top_k=top_k,
@@ -1165,11 +1453,12 @@ class Reranker:
                             "success": False,
                             "error_code": "gpu_reservation_lost",
                             "error": "GPU reservation was lost during reranking; results were discarded",
-                            "retryable": True,
+                            "outcome_unknown": True,
+                            "retryable": False,
                             "results": [],
                         }
                 return result
-            result = self._rerank_without_admission(
+            result = self._rerank_admitted(
                 query,
                 documents,
                 top_k=top_k,
@@ -1184,7 +1473,7 @@ class Reranker:
             result = {**error.result(), "results": []}
             return result
         finally:
-            uncertain = isinstance(result, dict) and any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
+            uncertain = not isinstance(result, dict) or any(result.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress"))
             if isinstance(reservation, tuple) and not uncertain and not (lease_lost is not None and lease_lost.is_set()):
                 self._release_gpu_reservation(reservation)
             elif isinstance(reservation, tuple) and uncertain:
@@ -1475,7 +1764,9 @@ class Reranker:
                 "device": self.active_device or self.device, "results": ranked,
                 "cache_hits": local_cache_hits, "computed": len(pending_writes),
                 "cache_enabled": use_cache,
-                **({} if use_cache else {"cache_bypass_reason": "loaded_model_revision_unavailable"}),
+                **({} if use_cache else {"cache_bypass_reason": (
+                    "loaded_model_identity_unavailable" if self.cache_enabled else "cache_disabled"
+                )}),
             }
 
         return {"success": False, "error": "reranker accelerator repeatedly changed", "results": []}

@@ -378,3 +378,24 @@ def test_kanban_board_view_bounds_long_descriptions(workspace):
     assert card["description_truncated"] is True
     assert card["plan_rel_path"] == ".local-ai-hub/plans/plan_long_description.plan.json"
     assert card["plan_file_revision"] == ws.get_plan("plan_long_description")["file_revision"]
+
+
+def test_kanban_board_query_prefers_exact_task_id_over_description_mentions(workspace):
+    _root, ws = workspace
+    ws.create_plan("plan_query_exact", title="Query Plan")
+    ws.edit_task("plan_query_exact", "task_target", title="Target", work_status="in_progress")
+    ws.edit_task(
+        "plan_query_exact",
+        "task_inventory",
+        title="Inventory",
+        description="This task tracks the `task_target` task as a dependency.",
+        work_status="in_progress",
+    )
+
+    board = ws.get_board_view(plan_id="plan_query_exact", query="TASK_TARGET")
+
+    assert board["total_items"] == 1
+    assert [card["task_id"] for card in board["columns"]["in_progress"]] == ["task_target"]
+
+    fuzzy_board = ws.get_board_view(plan_id="plan_query_exact", query="dependency")
+    assert [card["task_id"] for card in fuzzy_board["columns"]["in_progress"]] == ["task_inventory"]

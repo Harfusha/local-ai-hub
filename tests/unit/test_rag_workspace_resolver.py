@@ -127,7 +127,7 @@ def test_public_rag_search_rejects_missing_root_before_transport(monkeypatch):
     response = _call_rag({"action": "search", "query": "needle"})
 
     assert response["success"] is False
-    assert "explicit absolute project root" in response["error"]
+    assert "root is required" in response["error"]
     assert client.posts == []
 
 
@@ -146,7 +146,7 @@ def test_public_rag_index_then_search_share_workspace_for_root_aliases(
             "action": action,
             "root": str(tmp_path),
             "workspace": workspace,
-            "query": "needle",
+            **({"query": "needle"} if action == "search" else {}),
         })
 
     assert [path for path, _payload in client.posts] == [
@@ -172,7 +172,7 @@ def test_public_rag_index_then_search_preserve_opaque_workspace_id(
             "action": action,
             "root": str(tmp_path),
             "workspace": workspace,
-            "query": "needle",
+            **({"query": "needle"} if action == "search" else {}),
         })
 
     assert [payload["workspace"] for _path, payload in client.posts] == [

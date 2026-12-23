@@ -58,7 +58,7 @@ INSTALLER_SETTINGS = {
     "background_indexing": ("features", "preprocessing", True, "Prepare project indexes in the background", "Index explicitly registered projects while the Hub is idle."),
     "local_ai_tasks": ("features", "tasks", True, "Local model tools for coding agents", "Expose the Hub's local model tools to configured coding agents."),
     "image_analysis": ("features", "vision", True, "Analyze screenshots and images", "Enable the local vision tool and include its configured model in the Ollama recommendations."),
-    "transcription": ("transcription", "enabled", False, "Transcribe audio locally", "Enable CPU transcription. Model download permission is separate."),
+    "transcription": ("transcription", "enabled", True, "Transcribe audio locally", "Use verified cached Whisper weights; model downloads remain separate."),
     "transcription_downloads": ("transcription", "allow_model_downloads", False, "Allow audio-model downloads", "Allow Whisper to download missing verified weights when first used."),
     "laya": ("laya", "enabled", True, "Enable Laya assistance", "Run eligible local advisories on a qualified accelerator or CPU."),
     "laya_downloads": ("models", "allow_laya_downloads", False, "Allow the Laya checkpoint download", "Download the pinned Laya model independently of search models."),
@@ -360,7 +360,7 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
     search = bool(cfg["features"].get("rag", True) or cfg["features"].get("reranker", True))
     companion = defaults["companion_skills"] and any(agents.values())
     choices = {
-        "pull_ollama_models": backend == "ollama", "download_hf_models": search,
+        "pull_ollama_models": False, "download_hf_models": False,
         "local_nlp": search and defaults["local_nlp"], "openvino": bool(openvino), "laya_runtime": bool(laya),
         "ast_index": defaults["ast_index"], "performance": defaults["performance"], "profiling": False,
         "serena": defaults["serena"], "token_economy": defaults["token_economy"],
@@ -371,8 +371,8 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
             f"The {profile} profile and {vram / 1024:.1f} GiB of dedicated video memory favor Ollama."
             if backend == "ollama" else "The selected profile or available graphics memory favors the smaller managed llama.cpp model."
         ),
-        "pull_ollama_models": "Prepare the model roles selected by the hardware profile when using Ollama.",
-        "download_hf_models": "Prepare the models for semantic search and result ranking." if search else "Semantic search and reranking are disabled.",
+        "pull_ollama_models": "Opt in to download the selected Ollama models.",
+        "download_hf_models": "Opt in to download models for semantic search and ranking." if search else "Semantic search and reranking are disabled.",
         "local_nlp": "Install dependencies for local search and ranking when those features are enabled.",
         "openvino": "Selected for the Intel accelerator or the configured backend." if openvino else "No enabled OpenVINO route for this hardware and profile.",
         "laya_runtime": "Available on all profiles. Setup verifies the pinned model on CPU when CPU use is permitted." if laya else "Laya is disabled or has no configured checkpoint.",
@@ -394,11 +394,6 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
             models.append({"model": model, "source": source, "purpose": purpose, "selected": selected, "bytes": size})
 
     candidates = setup._configured_ollama_model_candidates(cfg) if setup.ollama_setup_required(cfg) else []
-    manifest = cfg.get("_execution_manifest")
-    runtime_admitted = (
-        set(setup.configured_ollama_models(cfg))
-        if isinstance(manifest, dict) and manifest.get("schema_version") == 2 else set()
-    )
     requested = request.get("ollama_models", candidates)
     if not isinstance(requested, list) or not all(isinstance(item, str) and item in candidates for item in requested):
         raise ValueError("A selected Ollama model is outside the configured profile. Refresh the model selection.")
@@ -411,7 +406,7 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
             model, "Ollama", ", ".join(purposes) or "Agent model",
             choices["pull_ollama_models"] and model in requested, size,
         )
-        models[-1]["runtime_admitted"] = model in runtime_admitted
+        models[-1]["runtime_admitted"] = None  # Runtime checks the actual provider at dispatch.
     local_preload = not request.get("skip_local_nlp_preload", False)
     for key, feature, purpose in (("embedding", "rag", "Semantic search"), ("reranker", "reranker", "Search ranking")):
         add(str(cfg["models"].get(key, "")), "Hugging Face", purpose,

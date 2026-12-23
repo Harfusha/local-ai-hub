@@ -130,7 +130,7 @@ def test_failed_cleanup_recovery_reports_original_state_unconfirmed(tmp_path, mo
             raise KeyboardInterrupt("injected cleanup cancellation")
         return rmtree(path, *args, **kwargs)
 
-    def fail_restore(*_args):
+    def fail_restore(*_args, **_kwargs):
         raise OSError("backup restoration unavailable")
 
     monkeypatch.setattr(state_migrations.shutil, "rmtree", interrupt_cleanup)
@@ -223,7 +223,7 @@ def test_source_setup_reports_unconfirmed_projection_recovery_even_at_same_schem
         (path / "operator.json").write_text("partial projection", encoding="utf-8")
         raise RuntimeError("projection conversion failed")
 
-    def fail_restore(*_args):
+    def fail_restore(*_args, **_kwargs):
         raise restore_error("original state restoration unavailable")
 
     monkeypatch.setattr(setup, "SOURCE_ROOT", source)
@@ -275,11 +275,15 @@ def test_migration_backup_setting_is_opt_out_and_defaults_safe(tmp_path, monkeyp
 
     setup.migrate_release_state(tmp_path / "state-default", config={})
     setup.migrate_release_state(
+        tmp_path / "state-opt-in", config={"setup": {"backup_existing_configs": True}},
+    )
+    setup.migrate_release_state(
         tmp_path / "state-opt-out", config={"setup": {"backup_existing_configs": False}},
     )
 
     assert seen[0]["create_backup"] is True and seen[0]["backup_current"] is True
-    assert seen[1]["create_backup"] is False and seen[1]["backup_current"] is False
+    assert seen[1]["create_backup"] is True and seen[1]["backup_current"] is True
+    assert seen[2]["create_backup"] is False and seen[2]["backup_current"] is False
 
 
 def test_no_backup_opt_out_is_persisted_into_prepared_install_config(tmp_path, monkeypatch):

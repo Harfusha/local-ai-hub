@@ -68,7 +68,7 @@ class HttpAuthorizationMixin:
             if project_manifest.is_file():
                 from .repo_knowledge import RepoKnowledgeStore
 
-                repository_id = RepoKnowledgeStore(root).manifest()[0]["project_id"]
+                repository_id = RepoKnowledgeStore(root, read_only=True).manifest()[0]["project_id"]
             else:
                 repository_id = getattr(context, "coordination_id", None)
             if not isinstance(repository_id, str) or not repository_id or repository_id != repository_id.strip() or "\x00" in repository_id:
@@ -225,11 +225,9 @@ class HttpAuthorizationMixin:
             status = int(getattr(self, "_authorization_status", 401))
             self._send(status, {"success": False, "error": "forbidden" if status == 403 else "unauthorized"})
             return False
-        audit_accepted = self._audit_admin_authorization(action, allowed=True) if action else True
-        mutation = str(getattr(self, "command", "GET")).upper() not in {"GET", "HEAD", "OPTIONS"}
-        if mutation and not audit_accepted:
-            self._send(503, {"success": False, "error": "admin audit unavailable", "retryable": True})
-            return False
+        if action:
+            # Audit is best-effort observability, not an authorization or dispatch gate.
+            self._audit_admin_authorization(action, allowed=True)
         # Authenticate before consuming the installation's request allowance.
         srv = self.server
         if hasattr(srv, "check_rate_limit"):
@@ -644,7 +642,7 @@ class HttpAuthorizationMixin:
                 bounded_integer(payload.get("max_output_tokens", 0), "max_output_tokens", 0, 4096)
         elif path == "/api/async-jobs":
             action = text(payload.get("action", ""), "action", 32).strip().lower()
-            if action not in {"submit", "status", "wait", "result", "cancel", "inventory"}:
+            if action not in {"submit", "status", "wait", "result", "cancel", "inventory", "retry"}:
                 raise services_module.RequestBodyError("unsupported async-job action")
             if action == "inventory":
                 required_text("root", maximum=4096)

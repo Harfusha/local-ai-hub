@@ -73,6 +73,28 @@ def _coordination_id(root: Path, state_dir: Path) -> str | None:
     return resolve_project_context(root, state_dir).coordination_id
 
 
+def test_linked_worktree_common_dir_uses_verified_reciprocal_pointers(tmp_path, monkeypatch):
+    from local_ai_hub import project_config
+
+    primary, linked = _linked_worktrees(tmp_path, "pointer-fixture")
+    expected = (primary / ".git").resolve()
+    original_run = project_config.run_hidden
+    calls = []
+
+    def observe_git(*args, **kwargs):
+        calls.append(args[0])
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr(project_config, "run_hidden", observe_git)
+    assert project_config._git_common_dir(linked) == expected
+    assert calls == []
+
+    git_dir = (linked / (linked / ".git").read_text(encoding="utf-8").strip()[8:]).resolve()
+    (git_dir / "gitdir").write_text(str(tmp_path / "missing"), encoding="utf-8")
+    assert project_config._git_common_dir(linked) == expected
+    assert calls == [["git", "rev-parse", "--git-common-dir"]]
+
+
 def test_linked_worktrees_conflict_on_same_relative_path_across_owners(
     tmp_path: Path,
 ) -> None:

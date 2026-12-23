@@ -1,6 +1,7 @@
 import sqlite3
 import threading
 from contextlib import closing
+from types import SimpleNamespace
 
 from local_ai_hub.preprocess import ProjectPreprocessor
 
@@ -38,7 +39,9 @@ def _preprocessor(db_path, root, *, rows):
     pre._learned_priority_paths = lambda _root: ()
     pre._rag_reindex_paths = lambda *_args, **_kwargs: []
     pre._set_project = lambda project_root, **changes: projects.append((project_root, changes))
-    pre.rag = None
+    pre.rag = SimpleNamespace(indexed_paths=lambda *, paths, **_kwargs: set(paths),
+                              indexed_lexical_paths=lambda **_kwargs: set())
+    pre._audit_rag_sync_batch = lambda *_args, **_kwargs: False
     pre.deterministic = None
     pre._rag_inventory_digests = {}
     pre._rag_batch_limits = {root: 2}

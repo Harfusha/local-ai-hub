@@ -19,7 +19,8 @@ def test_shared_model_uses_explicit_role_context():
 
     assert policy.profile("shared", role="fast_code").tier == "fast"
     assert policy.profile("shared", role="reasoning").num_ctx == 16384
-    assert policy.profile("shared", role="review").tier == "smart"
+    assert policy.profile("shared", role="review").tier == "generic"
+    assert policy.profile("shared", role="review", task_strategy="smart").tier == "smart"
     assert policy.profile("shared", role="second-opinion").tier == "smart"
     assert policy.profile("shared", role="vision", vram_free_mb=8192).num_ctx == 32768
 
@@ -29,9 +30,13 @@ def test_background_role_takes_precedence_over_shared_model():
     assert policy.profile("shared", role="background", background=True).tier == "background"
 
 
-def test_review_of_fast_model_retains_fast_policy():
+def test_task_strategy_is_independent_of_model_identity():
     policy = ModelExecutionPolicy({"models": {"fast_code": "fast", "heavy_code": "smart"}})
-    assert policy.profile("fast", role="review").tier == "fast"
+    assert policy.profile("fast", role="review").tier == "generic"
+    assert policy.profile("fast", role="review", task_strategy="fast").tier == "fast"
+    assert policy.profile("smart", role="review", task_strategy="smart").tier == "smart"
+    assert policy.profile("fast", role="fast_code").tier == "fast"
+    assert policy.profile("smart", role="fast_code").tier == "fast"
 
 
 def test_explicit_opencode_model_uses_its_dedicated_context_ceiling():
@@ -46,12 +51,17 @@ def test_explicit_opencode_model_uses_its_dedicated_context_ceiling():
     })
 
     assert policy.tier_for("gemma4:12b-128k") == "opencode"
-    profile = policy.profile("gemma4:12b-128k", role="proxy", requested_ctx=131072, vram_free_mb=16384)
+    profile = policy.profile(
+        "gemma4:12b-128k", role="proxy", task_strategy="opencode",
+        requested_ctx=131072, vram_free_mb=16384,
+    )
     assert profile.tier == "opencode"
     assert profile.num_ctx == 32768
     assert profile.max_ctx == 32768
 
-    unknown_vram = policy.profile("gemma4:12b-128k", role="proxy", requested_ctx=131072)
+    unknown_vram = policy.profile(
+        "gemma4:12b-128k", role="proxy", task_strategy="opencode", requested_ctx=131072,
+    )
     assert unknown_vram.num_ctx == 16384
 
 
@@ -89,10 +99,10 @@ def test_context_rejects_output_that_leaves_no_safe_prompt_budget():
         "smart": {"context_tokens": 8192, "large_context_tokens": 8192,
                   "max_context_tokens": 8192, "context_reserve_tokens": 2048}}})
     with pytest.raises(ValueError, match="context.*output.*reserve"):
-        policy.profile("model", role="reasoning", output_tokens=6000)
+        policy.profile("model", role="reasoning", output_tokens=6144)
     payload = {"options": {"num_ctx": 8192}}
     with pytest.raises(ValueError, match="context.*output.*reserve"):
-        policy.apply_payload("model", payload, role="reasoning", output_tokens=6000)
+        policy.apply_payload("model", payload, role="reasoning", output_tokens=6144)
     assert payload == {"options": {"num_ctx": 8192}}
 
 
@@ -122,9 +132,10 @@ def test_generation_reserves_system_and_schema_before_fitting_prompt(monkeypatch
     assert used + 512 + 2048 <= 8192
     assert seen["kwargs"]["input_tokens"] == used
     seen.clear()
-    with pytest.raises(ValueError, match="context cannot fit the system prompt"):
-        service._generate("model", "request", "system " * 5000, 512, 0.2,
-                          source="reason:reasoning", priority=1)
+    failure = service._generate("model", "request", "system " * 5000, 512, 0.2,
+                                source="reason:reasoning", priority=1)
+    assert failure["error_code"] == "context_budget_exceeded"
+    assert failure["operation_not_started"] is True
     assert not seen
 
 
@@ -132,6 +143,7 @@ def test_background_generation_reserves_system_and_schema(monkeypatch, tmp_path)
     import json
     from local_ai_hub.background_gpu import IdleGPUWorker
     from local_ai_hub.budget import estimate_tokens
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
 
     worker = object.__new__(IdleGPUWorker)
     worker.model = "model"
@@ -170,7 +182,7 @@ def test_background_generation_reserves_system_and_schema(monkeypatch, tmp_path)
     result = worker._generate_one({"prompt": "request", "system": "system " * 5000,
                                    "max_tokens": 512}, preemptible=False)
     assert result["success"] is False
-    assert "context cannot fit" in result["error"]
+    assert "exceed the admitted context" in result["error"]
     assert not captured
 
 
@@ -194,24 +206,25 @@ def test_preprocess_fallback_reserves_system_and_schema(monkeypatch):
     worker.services = SimpleNamespace(model_policy=policy, _battery_context_budget_factor=lambda: 1.0)
     original_apply = policy.apply_payload
     captured = {}
-    def capture(_model, payload, **kwargs):
+    def capture(model, payload, **kwargs):
         captured.update(payload=payload, kwargs=kwargs)
-        raise RuntimeError("captured before inference")
+        return original_apply(model, payload, **kwargs)
     monkeypatch.setattr(policy, "apply_payload", capture)
     system = "system " * 1000
     schema = {"type": "object", "description": "schema " * 200}
-    with pytest.raises(RuntimeError, match="captured before inference"):
-        worker._run_background_generate("model", "evidence " * 5000, system, schema, 512, "preprocess:test")
+    worker.scheduler.foreground_busy = lambda: False
+    worker.runtime = SimpleNamespace(request_interruptible=lambda *_args, **_kwargs: {"response": '{"purpose":"x"}', "done": True})
+    result = worker._run_background_generate("model", "evidence " * 5000, system, schema, 512, "preprocess:test")
+    assert result["success"] is True
+    assert result["prompt_budget"]["truncated"] is True
     used = (estimate_tokens(captured["payload"]["prompt"]) + estimate_tokens(system)
             + estimate_tokens(json_dumps(schema, ensure_ascii=False)))
     assert used + 512 + 2048 <= 8192
     assert captured["kwargs"]["input_tokens"] == used
     monkeypatch.setattr(policy, "apply_payload", original_apply)
-    worker.scheduler.foreground_busy = lambda: False
-    worker.runtime = SimpleNamespace(request_interruptible=lambda *_args, **_kwargs: {"response": '{"purpose":"x"}'})
-    result = worker._run_background_generate("model", "evidence " * 5000, system, schema, 512, "preprocess:test")
+    result = worker._run_background_generate("model", "evidence " * 100, system, schema, 512, "preprocess:test")
     assert result["success"] is True
-    assert result["prompt_budget"]["truncated"] is True
+    assert result["prompt_budget"]["truncated"] is False
 
 
 @pytest.mark.parametrize("prompt,truncated", [("short task", False), ("evidence " * 5000, True)], ids=["complete", "truncated"])
@@ -219,6 +232,7 @@ def test_background_generation_respects_prompt_truncation_boundary(monkeypatch, 
     from types import SimpleNamespace
     from local_ai_hub.background_gpu import IdleGPUWorker
     from local_ai_hub import operational_mode
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
 
     worker = object.__new__(IdleGPUWorker)
     worker.model = "model"

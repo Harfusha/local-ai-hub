@@ -85,6 +85,7 @@ class _Guard(AgentConsistencyGuard):
 def _guarded_services(guard, *, stub_retrieval=True):
     services = LocalAIServices.__new__(LocalAIServices)
     services.config = {
+        "models": {"fast_code": "synthetic-fast"},
         "deterministic": {"context_max_chars": 5200, "context_raw_evidence": 5},
         "server": {"state_dir": str(_TEST_STATE_DIR)},
     }
@@ -126,6 +127,41 @@ def _request(**overrides):
     }
     values.update(overrides)
     return ConsistencyRequest(**values)
+
+
+def test_untracked_context_skips_guard_and_optional_memory_failure(monkeypatch):
+    guard = _Guard()
+    services = _guarded_services(guard)
+
+    def unavailable(_request):
+        raise OSError("memory unavailable")
+
+    monkeypatch.setattr(services, "_adaptive_memory_revision", unavailable)
+    monkeypatch.setattr(services, "_apply_context_preloads", lambda *_args, **_kwargs: pytest.fail("stale memory preload"))
+    result = services.adaptive_context_pack(_request(task_id="", session_id="", phase=""), mode="adaptive")
+    assert result["success"] is True and result["context"] == "fast facts"
+    assert result["guarded"] is False and result["memory_revision_unavailable"] is True
+    tracked = services.adaptive_context_pack(_request(), mode="adaptive")
+    assert tracked["success"] is False and tracked["stop_code"] == "context_memory_revision_unavailable"
+
+
+def test_hybrid_context_reuses_supplied_memory_revision(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import project_config, task_context
+
+    services = _guarded_services(_Guard(), stub_retrieval=False)
+    project = SimpleNamespace(config_digest="config", settings=SimpleNamespace(retrieval_weights={}))
+    monkeypatch.setattr(project_config, "resolve_project_context", lambda *_args: project)
+    monkeypatch.setattr(task_context, "_project_context_hint_groups", lambda *_args, **_kwargs: ((), (), ()))
+    monkeypatch.setattr(services, "_adaptive_memory_revision", lambda _request: pytest.fail("duplicate memory lookup"))
+    cached = []
+    def capture_cache(_name, _root, params, _compute):
+        cached.append(params)
+        return {"success": False, "error": "fixture"}
+    monkeypatch.setattr(services, "_repo_cached", capture_cache)
+    services._hybrid_context(str(tmp_path), "query", workspace=None, max_tokens=256,
+                             quality_first=True, context_identity={"memory_revision": "known"})
+    assert cached[0]["context_identity"]["memory_revision"] == "known"
 
 
 def test_guarded_context_routes_task_and_phase_through_single_guard():
@@ -586,13 +622,24 @@ def test_boundary_guard_stops_when_task_state_is_missing():
     assert result["stop_code"] == "guard_task_state_unavailable"
 
 
-def test_boundary_guard_stops_when_task_id_is_missing():
+def test_boundary_guard_withholds_without_requiring_a_task():
     warning = GuardWarning("boundary", "high_risk", "stop", ("e1",), ("src/app.py",), "provide task id", True)
 
     result = _guarded_services(_Guard((warning,))).adaptive_context_pack(_request(task_id=""), mode="adaptive")
 
     assert result["terminal"] is True
-    assert result["stop_code"] == "guard_task_id_required"
+    assert result["stop_code"] == "context_approval_required"
+    assert result["requires_approval"] is True
+    assert result["context"] == ""
+    assert result["evidence"] == []
+
+
+def test_standalone_context_approval_needs_no_task_or_memory_write():
+    warning = GuardWarning("boundary", "high_risk", "stop", ("e1",), ("src/app.py",), "review", True)
+    services = _guarded_services(_Guard((warning,)))
+    result = services.adaptive_context_pack(_request(task_id="", session_id="", approval=True), mode="adaptive")
+    assert result["success"] is True
+    assert result["decision_persisted"] is False
 
 
 def test_boundary_guard_stops_when_agent_os_is_disabled():
@@ -849,14 +896,17 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
                 "path_hints": [{"path": "src/api.py", "purpose": "implementation"}],
                 "max_tokens": 512,
             })
-            assert status == 500
-            assert unavailable_revision["success"] is False
-            assert unavailable_revision["terminal"] is True
-            assert unavailable_revision["retryable"] is False
-            assert unavailable_revision["stop_code"] == "context_memory_revision_unavailable"
-            assert "context memory revision unavailable:" in unavailable_revision["error"]
+            assert status == 200 and unavailable_revision["success"] is True
+            assert unavailable_revision["memory_revision_unavailable"] is True
             assert "private" not in json.dumps(unavailable_revision)
-            assert len(hybrid_calls) == hybrid_count
+            assert len(hybrid_calls) == hybrid_count + 1
+            status, guarded_revision = post({
+                "root": str(tmp_path), "query": "memory revision failure", "mode": "adaptive",
+                "path_hints": [], "guarded": True, "task_id": "task-fixture", "max_tokens": 512,
+            })
+            assert status == 500 and guarded_revision["stop_code"] == "context_memory_revision_unavailable"
+            assert "private" not in json.dumps(guarded_revision)
+            assert len(hybrid_calls) == hybrid_count + 1
         monkeypatch.setattr(app.services, "_adaptive_memory_revision", original_memory_revision)
         status, hinted_adaptive = post({
             "root": str(tmp_path), "query": "find the CakePHP button", "mode": "adaptive",
@@ -955,6 +1005,7 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
         )
         status, incomplete = post({
             "root": str(tmp_path), "task_id": "task-context", "phase": "review", "max_tokens": 512,
+            "guarded": True,
         })
         assert status == 503
         assert incomplete["success"] is False
@@ -963,6 +1014,7 @@ def test_context_http_rejects_malformed_max_tokens_and_guard_fields(tmp_path, mo
         app.agent_context = None
         status, missing_compiler = post({
             "root": str(tmp_path), "task_id": "task-context", "phase": "review", "max_tokens": 512,
+            "guarded": True,
         })
         assert status == 503
         assert missing_compiler["success"] is False
@@ -1282,7 +1334,7 @@ def test_context_pack_forwards_focus_and_changed_paths_to_candidate_ranking():
     )
 
     services.adaptive_context_pack(
-        _request(focus=("authentication flow",), changed_paths=("src/auth/session.py",)),
+        _request(focus=("authentication flow",), changed_paths=("src/auth/session.py",), enforce_guard=False),
         mode="adaptive",
     )
 
@@ -1398,6 +1450,7 @@ def test_adaptive_context_is_deterministic_first():
     events = []
     guard = _RelevanceGuard()
     services = _guarded_services(guard, stub_retrieval=False)
+    services.config["workflow"] = {"context_model_relevance": True}
     services.deterministic = _EvidenceDeterministic(events)
     _bind_evidence_backends(services)
     services._generate = lambda *args, **kwargs: events.append("model") or {"success": True, "text": '{"selected_evidence_ids":["det-1"],"claims":[]}' }
@@ -1413,6 +1466,7 @@ def test_model_relevance_pass_receives_structured_evidence_only():
     captured = {}
     guard = _RelevanceGuard()
     services = _guarded_services(guard, stub_retrieval=False)
+    services.config["workflow"] = {"context_model_relevance": True}
 
     def generate(*args, **kwargs):
         captured["prompt"] = args[1]
@@ -1436,6 +1490,7 @@ def test_model_relevance_pass_receives_structured_evidence_only():
 def test_model_failure_returns_deterministic_degraded_pack():
     guard = _RelevanceGuard()
     services = _guarded_services(guard, stub_retrieval=False)
+    services.config["workflow"] = {"context_model_relevance": True}
     services.deterministic = _EvidenceDeterministic([])
     _bind_evidence_backends(services)
     services._generate = lambda *args, **kwargs: {"success": False, "error": "timeout"}
@@ -1452,6 +1507,7 @@ def test_adaptive_context_cache_key_includes_revision_phase_and_memory_revision(
     calls = []
     guard = _RelevanceGuard()
     services = _guarded_services(guard, stub_retrieval=False)
+    services.config["workflow"] = {"context_model_relevance": True}
     services.deterministic = _EvidenceDeterministic([])
     _bind_evidence_backends(services)
     services._generate = lambda *args, **kwargs: {"success": True, "text": '{"claims":[]}' }
@@ -1475,6 +1531,18 @@ def test_adaptive_context_cache_key_includes_revision_phase_and_memory_revision(
     assert params["preload_profile"] == "review"
 
 
+
+def test_adaptive_context_skips_model_relevance_by_default():
+    services = _guarded_services(_RelevanceGuard(), stub_retrieval=False)
+    services.deterministic = _EvidenceDeterministic([])
+    _bind_evidence_backends(services)
+    def unexpected_model(*_args, **_kwargs):
+        raise AssertionError("ordinary context packing must not run a model")
+    services._generate = unexpected_model
+    result = services.adaptive_context_pack(_request(), mode="adaptive")
+    assert result["context"] == "deterministic context"
+    assert result["model_degraded"] is False
+    assert "local_model" in result["retrieval"]["skipped_backends"]
 def test_adaptive_context_uses_project_weights_and_invalidates_config_identity(monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import project_config
@@ -1494,7 +1562,7 @@ def test_adaptive_context_uses_project_weights_and_invalidates_config_identity(m
         or {"success": True, "context": "context", "evidence": [], "repo_revision": next(revisions)}
     )
     request = _request(
-        root=str(ROOT),
+        root=str(ROOT), enforce_guard=False,
         path_hints=({"path": "docs/pinned.md", "purpose": "repository_search", "scope": "task"},
                     {"path": "src/entry.py", "purpose": "repository_search", "scope": "task"}),
         exclude_paths=("vendor/**",),
@@ -1928,6 +1996,85 @@ def test_context_http_preflights_guard_task_and_returns_bounded_failure(tmp_path
         assert body["waiting"] is True
         assert body["context"] == ""
         assert body["evidence"] == []
+
+        seen = []
+        app.services.adaptive_context_pack = lambda request, **_kwargs: (
+            seen.append(request.enforce_guard) or {"success": True, "context": "facts", "evidence": []}
+        )
+        def unavailable_task_context(_request):
+            raise RuntimeError("unavailable")
+        app.agent_context.compile = unavailable_task_context
+        routine = {"root": str(tmp_path), "query": "bounded context",
+                   "task_id": "context-pack-terminal-failure", "max_tokens": 512}
+        status, body = post(routine)
+        assert status == 200 and body["success"] is True
+        assert body["task_context_unavailable"] is True
+        status, body = post({**routine, "guarded": True})
+        assert status == 503 and body["stop_code"] == "context_task_context_unavailable"
+        assert seen == [False, True]
+
+        # A failed optional task compiler cannot turn a failed repository read into HTTP 200.
+        successful_pack = app.services.adaptive_context_pack
+        app.services.adaptive_context_pack = lambda *_args, **_kwargs: {
+            "success": False, "retryable": True, "error": "repository busy",
+        }
+        status, body = post(routine)
+        assert status == 503 and body["error"] == "repository busy"
+        assert body["task_context_unavailable"] is True
+        app.services.adaptive_context_pack = successful_pack
+
+        # An unverified task must never be compiled, but it does not block
+        # ordinary repository context when guarded delivery was not requested.
+        app.services.preflight_guard_task_state = lambda _request: {
+            "status_code": 404, "success": False, "terminal": True,
+            "retryable": False, "stop_code": "context_task_state_missing",
+        }
+        compiled_calls = []
+        app.agent_context.compile = lambda request: compiled_calls.append(request)
+        status, body = post(routine)
+        assert status == 200 and body["context"] == "facts"
+        assert body["task_context_unavailable"] is True and "task_context" not in body
+        assert compiled_calls == []
+        good_pack = app.services.adaptive_context_pack
+        app.services.adaptive_context_pack = lambda *_args, **_kwargs: {
+            "success": False, "terminal": True, "retryable": False, "error": "repository unavailable",
+        }
+        status, body = post(routine)
+        assert status == 500 and body["error"] == "repository unavailable"
+        app.services.adaptive_context_pack = good_pack
+        status, body = post({**routine, "guarded": True})
+        assert status == 404 and body["stop_code"] == "context_task_state_missing"
+        assert compiled_calls == []
+        app.services.preflight_guard_task_state = lambda _request: None
+
+        git_choices = []
+        def capture_task_context(request):
+            git_choices.append(request.include_git_changes)
+            raise RuntimeError("unavailable")
+        app.agent_context.compile = capture_task_context
+        for options in ({"phase": "edit"}, {"phase": "edit", "guarded": True}, {"phase": "review"}):
+            post({**routine, **options})
+        assert git_choices == [False, True, True]
+
+        def unavailable_memory(_request):
+            raise RuntimeError("unavailable")
+        app.services._adaptive_memory_revision = unavailable_memory
+        status, body = post({**routine, "mode": "adaptive", "path_hints": [{"path": "src"}]})
+        assert status == 200 and body["success"] is True, body
+        status, body = post({**routine, "mode": "adaptive", "path_hints": [{"path": "src"}], "guarded": True})
+        assert status == 500 and body["stop_code"] == "context_memory_revision_unavailable"
+
+        revision_reads = []
+        revision_states = []
+        app.services._adaptive_memory_revision = lambda request: revision_reads.append(request.root) or "rev-1"
+        app.services.adaptive_context_pack = lambda request, **_kwargs: (
+            revision_states.append((request.memory_revision, request.memory_revision_resolved))
+            or {"success": True, "context": "facts", "evidence": []}
+        )
+        status, body = post({**routine, "path_hints": [{"path": "src"}]})
+        assert status == 200 and body["success"] is True
+        assert len(revision_reads) == 1
+        assert revision_states == [("rev-1", True)]
     finally:
         server.shutdown()
         server.server_close()

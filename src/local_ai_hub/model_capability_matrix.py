@@ -15,7 +15,7 @@ from pathlib import Path
 import platform
 from typing import Any
 
-from .model_policy import ModelExecutionPolicy
+from .model_policy import ModelExecutionPolicy, task_strategy_for_role
 from .model_quality import quality_floor_failures
 from .operation_contracts import CAPABILITY_REGISTRY
 from .host_identity import host_fingerprint as host_instance_fingerprint
@@ -348,7 +348,7 @@ def _is_onnx_backend(backend: Any) -> bool:
 
 
 def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, Any]],
-                   qualifications: Sequence[Mapping[str, Any]],
+                   _qualifications: Sequence[Mapping[str, Any]],
                    host_results: Sequence[Mapping[str, Any]], current_host: str) -> dict[str, Any]:
     cfg = config if isinstance(config, Mapping) else {}
     features = cfg.get("features", {})
@@ -363,9 +363,9 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
     expected_max_length = _positive_int(cpu_retrieval.get("reranker_max_length")) or 1024
     requested_candidates = min(64, max(16, _positive_int(rag_config.get("rerank_candidates")) or 16))
     # RAG reranking belongs to the RAG route; the unrelated local_ai_task
-    # toggle must not revoke its independently qualified capability.
+    # toggle must not revoke its independently configured capability.
     enabled = features.get("rag", True) is True and features.get("local_models", True) is not False
-    if features.get("local_reranking", False) is not True:
+    if features.get("local_reranking", True) is not True:
         return {"state": "grey", "reason": "disabled_by_operator", "routes": []}
     if type(expected_model) is not str or not expected_model.strip() or not current_host:
         return {"state": "grey", "reason": "host_or_model_identity_unavailable", "routes": []}
@@ -376,107 +376,57 @@ def _reranker_cell(config: Mapping[str, Any], installed: Sequence[Mapping[str, A
         and _sha256_digest(item.get("model_digest"))
     }
     matches: list[dict[str, Any]] = []
-    incomplete = False
     onnx_runtime_unbound = False
-    rejected = False
     latency_rejected = False
-    for record in qualifications:
-        if not isinstance(record, Mapping) or record.get("task_kind") != "rerank":
+    model = known_models.get(expected_model)
+    if model is None:
+        return {"state": "grey", "reason": "installed_model_unavailable", "routes": []}
+    host_candidates = [
+        item for item in host_results
+        if isinstance(item, Mapping)
+        and item.get("model") == expected_model
+        and item.get("model_digest") == model.get("model_digest")
+        and item.get("host_fingerprint") == current_host
+        and item.get("task_kind") == "rerank"
+    ]
+    for host in host_candidates:
+        if (_positive_int(host.get("max_candidates")) < requested_candidates
+                or _positive_int(host.get("max_length")) != expected_max_length):
             continue
-        model_name = record.get("model")
-        model = known_models.get(model_name) if isinstance(model_name, str) else None
-        if model is None or record.get("model_digest") != model.get("model_digest"):
-            incomplete = True
+        host_status = _reranker_host_status(host)
+        if host_status == "incomplete":
             continue
-        required_text = ("receipt_id", "suite_version", "dataset_hash", "run_id", "evaluator_id")
-        if any(type(record.get(key)) is not str or not record[key].strip() for key in required_text):
-            incomplete = True
+        if host_status == "over_budget":
+            latency_rejected = True
             continue
-        cases = record.get("case_count")
-        failures = record.get("critical_failures")
-        metrics_valid, metrics_passed = _reranker_metrics(record)
-        language_coverage = record.get("language_coverage")
-        evidence_shape_valid = (
-            record.get("purpose") == RERANKER_PURPOSE
-            and record.get("evaluation_id") == RERANKER_EVALUATION_ID
-            and record.get("language") == "*" and _sha256_digest(record.get("dataset_hash"))
-            and _sha256_digest(record.get("runtime_fingerprint"))
-            and isinstance(language_coverage, list) and bool(language_coverage)
-            and all(type(language) is str and language.strip() for language in language_coverage)
-            and len(set(language_coverage)) == len(language_coverage)
-            and record.get("operator_reviewed") is True
-            and type(record.get("reviewer_id")) is str and bool(record["reviewer_id"].strip())
-            and _fresh(record) and type(cases) is int and cases >= _MIN_EVALUATED_CASES
-            and type(failures) is int and failures >= 0 and metrics_valid
-        )
-        if not evidence_shape_valid:
-            incomplete = True
+        if _is_onnx_backend(host.get("backend")):
+            # The current CrossEncoder loader cannot prove which ONNX bytes
+            # its runtime session opened. Keep that route closed until bound.
+            onnx_runtime_unbound = True
             continue
-        if failures > 0 or record.get("passed") is False or not metrics_passed:
-            rejected = True
-            continue
-        if (record.get("passed") is not True
-                or _positive_int(record.get("max_candidates")) < requested_candidates
-                or _positive_int(record.get("max_length")) != expected_max_length):
-            incomplete = True
-            continue
-        host_candidates = [item for item in host_results if isinstance(item, Mapping)
-                     and item.get("model") == model_name
-                     and item.get("model_digest") == model.get("model_digest")
-                     and item.get("qualification_receipt_id") == record.get("receipt_id")
-                     and item.get("host_fingerprint") == current_host
-                     and item.get("task_kind") == "rerank"
-                     and item.get("purpose") == record.get("purpose")
-                     and item.get("dataset_hash") == record.get("dataset_hash")
-                     and item.get("evaluation_id") == record.get("evaluation_id")
-                     and item.get("runtime_fingerprint") == record.get("runtime_fingerprint")
-                     and item.get("max_candidates") == record.get("max_candidates")
-                     and item.get("max_length") == record.get("max_length")]
-        eligible_hosts: list[Mapping[str, Any]] = []
-        for item in host_candidates:
-            if _reranker_host_status(item) != "eligible":
-                continue
-            if _is_onnx_backend(item.get("backend")):
-                if _onnx_export_identity(record, item) is None:
-                    incomplete = True
-                    continue
-                # The current CrossEncoder loader cannot prove which ONNX
-                # bytes its runtime session opened. Do not advertise a route
-                # that the admission guard must reject.
-                onnx_runtime_unbound = True
-                continue
-            eligible_hosts.append(item)
-        host = eligible_hosts[0] if eligible_hosts else None
-        if host is None:
-            statuses = {_reranker_host_status(item) for item in host_candidates}
-            incomplete |= "incomplete" in statuses or not statuses
-            latency_rejected |= "over_budget" in statuses
-            continue
-        route = {
-            "model": model_name, "model_digest": model["model_digest"],
-            "purpose": record["purpose"], "evaluation_id": record["evaluation_id"],
-            "runtime_fingerprint": record["runtime_fingerprint"],
-            "language_coverage": record["language_coverage"],
-            "receipt_id": record["receipt_id"], "dataset_hash": record["dataset_hash"],
-            "host_fingerprint": current_host, "backend": host["backend"], "device": host["device"],
-            "max_candidates": record["max_candidates"], "max_length": record["max_length"],
-            "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
-        }
-        matches.append(route)
+        matches.append({
+            "model": expected_model,
+            "model_digest": model["model_digest"],
+            "host_fingerprint": current_host,
+            "backend": host["backend"],
+            "device": host["device"],
+            "max_candidates": host["max_candidates"],
+            "max_length": host["max_length"],
+            "p95_total_ms": host["p95_total_ms"],
+            "latency_budget_ms": host["latency_budget_ms"],
+            "peak_memory_bytes": host["peak_memory_bytes"],
+            "memory_budget_bytes": host["memory_budget_bytes"],
+        })
     if not enabled:
         return {"state": "red", "reason": "tasks_disabled", "routes": []}
     if matches:
-        matches.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"], route["receipt_id"]))
-        return {"state": "green", "reason": "qualified_and_measured", "routes": matches}
+        matches.sort(key=lambda route: (float(route["p95_total_ms"]), route["model"]))
+        return {"state": "green", "reason": "installed_and_measured", "routes": matches}
     if onnx_runtime_unbound:
         return {"state": "grey", "reason": "onnx_runtime_artifact_unbound", "routes": []}
-    if incomplete:
-        return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence", "routes": []}
     if latency_rejected:
         return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
-    if rejected:
-        return {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []}
-    return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence" if incomplete else "no_retrieval_qualification", "routes": []}
+    return {"state": "grey", "reason": "host_measurement_unavailable_or_stale", "routes": []}
 
 
 def _receipt_qualified(receipt: Mapping[str, Any], task_kind: str) -> bool:
@@ -663,6 +613,7 @@ def effective_context_envelope(
         memory_mb = _positive_int(host.get("vram_budget_bytes", host.get("memory_budget_bytes"))) // (1024 * 1024)
         execution = ModelExecutionPolicy(dict(config)).profile(
             str(model.get("model", "")), role=str(qualification.get("role", "")),
+            task_strategy=task_strategy_for_role(str(qualification.get("role", ""))),
             input_tokens=source_limit, output_tokens=output, requested_ctx=context,
             force_think=qualification.get("thinking") if type(qualification.get("thinking")) is bool else None,
             vram_free_mb=memory_mb if host.get("device_kind") == "gpu" else None,
@@ -724,7 +675,10 @@ def _host_reason(host: Mapping[str, Any], model: Mapping[str, Any], host_id: str
     latency_budget = _positive_finite(host.get("latency_budget_ms"))
     if not latency_budget:
         return "host_latency_budget_unknown"
-    if p95_total > latency_budget:
+    # Routes include cold-load overhead for warm measurements. Enforce the
+    # same conservative bound before granting a route.
+    cold_load = _positive_finite(host.get("cold_load_p95_ms")) if host["load_state"] == "warm" else 0
+    if p95_total + cold_load > latency_budget:
         return "host_latency_budget_exceeded"
     peak = _positive_int(host.get("peak_memory_bytes"))
     memory_budget = _positive_int(host.get("memory_budget_bytes"))
@@ -749,6 +703,34 @@ def _host_task_matches(host: Mapping[str, Any], receipt: Mapping[str, Any]) -> b
     return all(host.get(key) == receipt.get(key) for key in (
         "task_kind", "purpose", "language", "output_schema_id", "receipt_id",
     ))
+
+
+def _retrieval_latency_total(host: Mapping[str, Any]) -> float | None:
+    """Include cold-load overhead when evaluating a warm measurement."""
+    total = _positive_finite(host.get("p95_total_ms"))
+    if not total or host.get("load_state") not in ("cold", "warm"):
+        return None
+    if host["load_state"] == "warm":
+        cold = _positive_finite(host.get("cold_load_p95_ms"))
+        return total + cold if cold else None
+    return total
+
+
+def _embedding_host_status(host: Mapping[str, Any]) -> str:
+    """Assess one purpose-bound, fresh live embedding measurement."""
+    latency = _retrieval_latency_total(host)
+    budget = _positive_finite(host.get("latency_budget_ms"))
+    peak = _positive_int(host.get("peak_memory_bytes"))
+    memory_budget = _positive_int(host.get("memory_budget_bytes"))
+    if (host.get("measured") is not True or host.get("measurement_kind") != "live"
+            or not _fresh(host) or _positive_int(host.get("sample_count")) < 20
+            or latency is None or not budget or not peak or not memory_budget):
+        return "incomplete"
+    if latency > budget:
+        return "latency_over_budget"
+    if peak > memory_budget:
+        return "memory_over_budget"
+    return "eligible"
 
 
 def _embedding_retrieval_cell(
@@ -777,6 +759,7 @@ def _embedding_retrieval_cell(
     incomplete = False
     rejected = False
     latency_rejected = False
+    memory_rejected = False
     for record in _safe_records(qualifications):
         purpose = record.get("purpose")
         language = record.get("language")
@@ -820,29 +803,15 @@ def _embedding_retrieval_cell(
                       and host.get("qualification_receipt_id") == record.get("receipt_id")
                       and host.get("backend") == backend and host.get("device") == device
                       and host.get("runtime_fingerprint") == record.get("runtime_fingerprint")
+                      and host.get("purpose") == purpose and host.get("language") == language
+                      and host.get("dataset_hash") == record.get("dataset_hash")
                       and host.get("host_fingerprint") == current_host]
-        host = next((item for item in candidates if item.get("measured") is True
-                     and item.get("measurement_kind") == "live" and _fresh(item)
-                     and _positive_int(item.get("sample_count")) >= 20
-                     and _positive_finite(item.get("p95_total_ms"))
-                     and _positive_finite(item.get("latency_budget_ms"))
-                     and _positive_finite(item.get("peak_memory_bytes"))
-                     and _positive_finite(item.get("memory_budget_bytes"))
-                     and item["p95_total_ms"] <= item["latency_budget_ms"]
-                     and item["peak_memory_bytes"] <= item["memory_budget_bytes"]), None)
+        statuses = {_embedding_host_status(item) for item in candidates}
+        host = next((item for item in candidates if _embedding_host_status(item) == "eligible"), None)
         if host is None:
-            incomplete |= not any(
-                _positive_finite(item.get("p95_total_ms"))
-                and _positive_finite(item.get("latency_budget_ms"))
-                and item["p95_total_ms"] > item["latency_budget_ms"]
-                for item in candidates if isinstance(item, Mapping)
-            )
-            latency_rejected |= any(
-                _positive_finite(item.get("p95_total_ms"))
-                and _positive_finite(item.get("latency_budget_ms"))
-                and item["p95_total_ms"] > item["latency_budget_ms"]
-                for item in candidates if isinstance(item, Mapping)
-            )
+            incomplete |= not statuses or "incomplete" in statuses
+            latency_rejected |= "latency_over_budget" in statuses
+            memory_rejected |= "memory_over_budget" in statuses
             continue
         routes.append({
             "model": expected_model, "model_digest": record["model_digest"],
@@ -851,6 +820,7 @@ def _embedding_retrieval_cell(
             "artifact_attestation": dict(artifact), "receipt_id": record["receipt_id"],
             "host_fingerprint": current_host,
             "p95_total_ms": host["p95_total_ms"], "latency_budget_ms": host["latency_budget_ms"],
+            "effective_p95_total_ms": _retrieval_latency_total(host), "load_state": host["load_state"],
             "peak_memory_bytes": host["peak_memory_bytes"], "memory_budget_bytes": host["memory_budget_bytes"],
         })
     if routes:
@@ -858,6 +828,8 @@ def _embedding_retrieval_cell(
         return {"state": "green", "reason": "qualified_and_measured", "routes": routes}
     if latency_rejected:
         return {"state": "red", "reason": "latency_budget_exceeded", "routes": []}
+    if memory_rejected:
+        return {"state": "red", "reason": "memory_budget_exceeded", "routes": []}
     if rejected:
         return {"state": "red", "reason": "retrieval_evaluation_failed", "routes": []}
     return {"state": "grey", "reason": "insufficient_or_stale_retrieval_evidence" if incomplete else "embedding_retrieval_evidence_unavailable", "routes": []}
@@ -1045,7 +1017,7 @@ def select_task_route(
     manifest: Mapping[str, Any], kind: str, *, purpose: str, language: str = "en",
     modality: str = "text", domain: str = "general", input_tokens: int,
     output_tokens: int, variant: str = "", label_count: int = 0, field_count: int = 0,
-    image_count: int = 0, audio_seconds: int = 0, max_total_ms: float | None = None,
+    image_count: int = 0, audio_seconds: int = 0,
     execution: Mapping[str, Any] | None = None, resource_counts: Mapping[str, int] | None = None,
     preference: str = "adaptive",
 ) -> dict[str, Any] | None:
@@ -1066,8 +1038,6 @@ def select_task_route(
         if (not isinstance(resource_counts, Mapping) or set(resource_counts) != {count}
                 or not _positive_int(resource_counts.get(count))):
             return None
-    if max_total_ms is not None and not _positive_finite(max_total_ms):
-        return None
     raw_routes = cell.get("routes", ())
     if not isinstance(raw_routes, (list, tuple)):
         return None
@@ -1108,8 +1078,6 @@ def select_task_route(
         if modality == "vision" and (type(image_count) is not int or not 1 <= image_count <= _positive_int(limits.get("max_images"))):
             continue
         if modality == "audio" and (type(audio_seconds) is not int or not 1 <= audio_seconds <= _positive_int(limits.get("max_audio_seconds"))):
-            continue
-        if max_total_ms is not None and _positive_finite(route.get("p95_total_ms")) > max_total_ms:
             continue
         eligible.append(route)
     from .planner import rank_qualified_routes
@@ -1373,50 +1341,6 @@ def select_assist_route(manifest: Mapping[str, Any], kind: str, *, purpose: str,
     )
 
 
-def select_embedding_retrieval_route(
-    manifest: Mapping[str, Any], *, operation: str, model: str, backend: str,
-    device: str, language: str | None = None,
-) -> dict[str, Any] | None:
-    capabilities = manifest.get("capabilities", {})
-    cell = capabilities.get("embedding_retrieval") if isinstance(capabilities, Mapping) else None
-    purpose = EMBEDDING_RETRIEVAL_PURPOSES.get(operation)
-    if not isinstance(cell, Mapping) or cell.get("state") != "green" or purpose is None:
-        return None
-    if not all(type(value) is str and value.strip() for value in (model, backend, device)):
-        return None
-    if (type(language) is not str or not language.strip() or language != language.strip()
-            or language.casefold() in {"*", "auto", "default", "unknown", "unspecified", "none"}):
-        return None
-    unresolved = {"default", "unknown", "unspecified", "none"}
-    if backend.strip().casefold() in unresolved or device.strip().casefold() in unresolved:
-        return None
-    if backend.strip().casefold() == "ollama":
-        return None
-    matches = []
-    for route in cell.get("routes", ()):
-        if not isinstance(route, Mapping):
-            continue
-        if (route.get("purpose") != purpose or route.get("model") != model
-                or (backend.casefold() != "auto" and route.get("backend") != backend)
-                or (device.casefold() != "auto" and route.get("device") != device)
-                or route.get("language") != language):
-            continue
-        artifact = route.get("artifact_attestation")
-        if not isinstance(artifact, Mapping):
-            continue
-        if (artifact.get("artifact_digest") != route.get("model_digest")
-                or artifact.get("pin_mode") != "immutable_digest"
-                or not _text(artifact.get("attestation_id"))):
-            continue
-        if (not _sha256_digest(route.get("model_digest"))
-                or not _text(route.get("host_fingerprint"))
-                or not _text(route.get("receipt_id"))
-                or not _sha256_digest(route.get("runtime_fingerprint"))):
-            continue
-        matches.append(route)
-    return dict(matches[0]) if len(matches) == 1 else None
-
-
 def current_embedding_retrieval_route(
     config: Mapping[str, Any], *, operation: str, language: str | None = None,
 ) -> dict[str, Any] | None:
@@ -1429,10 +1353,8 @@ def current_embedding_retrieval_route(
         return None
     models = config.get("models", {})
     models = models if isinstance(models, Mapping) else {}
-    model_value = models.get("embedding")
+    model_value = models.get("embedding", "qwen3-embedding:0.6b")
     model = model_value.strip() if isinstance(model_value, str) else ""
-    if not model:
-        model = "qwen3-embedding:0.6b"
     if not model or "\0" in model:
         return None
     backend_value = models.get("embedding_backend")
@@ -1456,9 +1378,10 @@ def current_embedding_retrieval_route(
     return route
 
 
-def load_capability_projections(config: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def load_capability_projections(config: Mapping[str, Any], *, evidence: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build both views from the same bounded evidence read."""
-    evidence = load_capability_evidence(config)
+    if evidence is None:
+        evidence = load_capability_evidence(config)
     return (load_execution_manifest(config, evidence=evidence),
             load_assist_manifest(config, evidence=evidence))
 

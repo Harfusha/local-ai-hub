@@ -864,15 +864,17 @@ def windows_creationflags(
     detached: bool = False,
     new_group: bool = False,
     priority: str | None = None,
+    share_console: bool = False,
 ) -> int:
     if os.name != "nt":
         return 0
-    # Always enforce CREATE_NO_WINDOW on Windows.
+    # Keep background children hidden unless their owner explicitly has a
+    # console and needs to send a targeted CTRL_BREAK_EVENT for clean shutdown.
     # Note: On Windows 10/11 with Windows Terminal default handler, DETACHED_PROCESS
     # (0x00000008) causes Windows Terminal to spawn a visible window/tab.
     # We use CREATE_NEW_PROCESS_GROUP (0x00000200) instead, which provides clean process
     # isolation and signal detachment without triggering console window creation.
-    flags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+    flags = 0 if share_console else int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
     if detached or new_group:
         flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
     norm_prio = _normalise_priority(priority)
@@ -891,11 +893,13 @@ def hidden_run_kwargs(
     detached: bool = False,
     new_group: bool = False,
     priority: str | None = None,
+    share_console: bool = False,
 ) -> dict[str, Any]:
     kwargs: dict[str, Any] = {}
     if os.name == "nt":
         kwargs["creationflags"] = windows_creationflags(
-            detached=detached, new_group=new_group, priority=priority
+            detached=detached, new_group=new_group, priority=priority,
+            share_console=share_console,
         )
         startupinfo = subprocess.STARTUPINFO()
         startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -906,6 +910,16 @@ def hidden_run_kwargs(
         # invalid byte used to crash subprocess reader threads and strand callers.
         kwargs.update({"text": True, "encoding": "utf-8", "errors": "replace"})
     return kwargs
+
+
+def windows_console_attached() -> bool:
+    """Whether this process has a console that a child can safely share."""
+    if os.name != "nt":
+        return False
+    try:
+        return bool(ctypes.windll.kernel32.GetConsoleWindow())
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
 
 
 GIT_METADATA_TIMEOUT_SECONDS = 5.0
@@ -1025,6 +1039,15 @@ def _terminate_tree_unlocked(
             return False
         job_handle = getattr(process_handle, "_local_ai_job_handle", None)
         if job_handle:
+            if (getattr(process_handle, "_local_ai_share_console", False)
+                    and process_handle.poll() is None):
+                try:
+                    process_handle.send_signal(signal.CTRL_BREAK_EVENT)
+                    process_handle.wait(timeout=max(0.1, min(grace_seconds, 5.0)))
+                except (AttributeError, OSError, subprocess.TimeoutExpired, ValueError):
+                    # The group may have lost its console or ignored the event.
+                    # The owned Job Object remains the bounded hard-stop fallback.
+                    pass
             return _release_process_job(process_handle)
         # A Popen handle safely targets its owned process, but does not prove
         # ownership of descendants. Never replace it with CTRL_BREAK/taskkill
@@ -1304,16 +1327,21 @@ def _release_process_job(process: subprocess.Popen[Any]) -> bool:
     return False
 
 
-def popen_managed(argv: Sequence[str], *, job_name: str | None = None, **kwargs: Any) -> subprocess.Popen[Any]:
+def popen_managed(
+    argv: Sequence[str], *, job_name: str | None = None,
+    share_console: bool = False, **kwargs: Any,
+) -> subprocess.Popen[Any]:
     """Start a hidden child with owned process-tree cleanup on Windows."""
     opts = dict(kwargs)
     text = bool(opts.get("text", False))
-    for key, value in hidden_run_kwargs(text=text, new_group=True).items():
+    for key, value in hidden_run_kwargs(
+        text=text, new_group=True, share_console=share_console,
+    ).items():
         opts.setdefault(key, value)
 
     job_handle = None
     if os.name == "nt":
-        required_flags = windows_creationflags(new_group=True)
+        required_flags = windows_creationflags(new_group=True, share_console=share_console)
         job_handle = (
             create_sandboxed_job_object(job_name=job_name)
             if job_name else create_job_object_kill_on_close()
@@ -1333,6 +1361,7 @@ def popen_managed(argv: Sequence[str], *, job_name: str | None = None, **kwargs:
         process = subprocess.Popen([str(value) for value in argv], **opts)
         if os.name == "nt":
             process._local_ai_job_handle = job_handle
+            process._local_ai_share_console = bool(share_console)
             process._local_ai_job_finalizer = weakref.finalize(
                 process, close_job_object, job_handle
             )
@@ -1943,62 +1972,115 @@ def _find_listening_pid_win32(port: int) -> int | None:
 def find_listening_pid(port: int) -> int | None:
     if port <= 0:
         return None
+
+    def scan(argv: Sequence[str], timeout: float, parse_line: Any) -> int | None:
+        # Parse the full stream without retaining a host-wide netstat/lsof dump.
+        # run_hidden bounds its returned stdout/stderr while delivering every
+        # drained stdout chunk to the consumer.
+        max_line_chars = 8192
+        pending = ""
+        discarding_line = False
+        found: int | None = None
+
+        def consume_line(line: str) -> None:
+            nonlocal found
+            if found is not None:
+                return
+            try:
+                candidate = parse_line(line)
+            except (TypeError, ValueError, OverflowError):
+                return
+            if type(candidate) is int and candidate >= 0:
+                found = candidate
+
+        def consume(chunk: Any) -> None:
+            nonlocal pending, discarding_line
+            text = chunk.decode("utf-8", errors="replace") if isinstance(chunk, bytes) else str(chunk)
+            remaining = text
+            while remaining:
+                if discarding_line:
+                    newline = remaining.find("\n")
+                    if newline < 0:
+                        return
+                    remaining = remaining[newline + 1:]
+                    discarding_line = False
+                    continue
+                newline = remaining.find("\n")
+                if newline < 0:
+                    if len(pending) + len(remaining) <= max_line_chars:
+                        pending += remaining
+                    else:
+                        pending = ""
+                        discarding_line = True
+                    return
+                line_part = remaining[:newline]
+                if len(pending) + len(line_part) <= max_line_chars:
+                    consume_line(pending + line_part)
+                pending = ""
+                remaining = remaining[newline + 1:]
+
+        run_hidden(
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            stdout_consumer=consume,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            max_output_bytes=64_000,
+            **hidden_run_kwargs(),
+        )
+        if pending and not discarding_line:
+            consume_line(pending)
+        return found
+
     if os.name == "nt":
         pid = _find_listening_pid_win32(port)
         # Windows can retain ownerless PID 0 rows after a listener exits.
         # Confirm that ambiguous result with netstat before reporting a listener.
         if pid is not None and pid > 0:
             return pid
+
+        def parse_netstat_line(line: str) -> int | None:
+            parts = line.strip().split()
+            if len(parts) < 5 or parts[0].upper() != "TCP" or parts[3].upper() != "LISTENING":
+                return None
+            port_str = parts[1].rsplit(":", 1)[-1]
+            return int(parts[4]) if port_str.isdigit() and int(port_str) == int(port) else None
+
         try:
-            cp = subprocess.run(
-                ["netstat", "-ano", "-p", "tcp"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3.0, check=False,
-                **hidden_run_kwargs(),
-            )
-            for line in (cp.stdout or "").splitlines():
-                parts = line.strip().split()
-                if len(parts) >= 5 and parts[0].upper() == "TCP" and parts[3].upper() == "LISTENING":
-                    local_addr = parts[1]
-                    port_str = local_addr.rsplit(":", 1)[-1]
-                    if port_str.isdigit() and int(port_str) == int(port):
-                        try:
-                            return int(parts[4])
-                        except ValueError:
-                            pass
+            return scan(["netstat", "-ano", "-p", "tcp"], 3.0, parse_netstat_line)
         except Exception:
             return None
-        return None
     else:
         # Prefer lsof because its terse PID output is stable on macOS and common
-        # Linux distributions. Fall back to ss on Linux. Both probes are optional,
-        # bounded, and failure simply means the caller cannot adopt/clean an orphan.
+        # Linux distributions. Fall back to ss on Linux. Output retention and
+        # line storage are bounded; failure means the caller cannot adopt/clean an orphan.
         lsof = shutil.which("lsof")
         if lsof:
             try:
-                cp = subprocess.run(
+                pid = scan(
                     [lsof, "-nP", f"-iTCP:{int(port)}", "-sTCP:LISTEN", "-t"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    text=True, encoding="utf-8", errors="replace", timeout=2.0, check=False,
+                    2.0,
+                    lambda line: int(line.strip()) if line.strip().isdigit() else None,
                 )
-                for line in (cp.stdout or "").splitlines():
-                    value = line.strip()
-                    if value.isdigit():
-                        return int(value)
+                if pid is not None:
+                    return pid
             except Exception:
                 pass
         ss = shutil.which("ss")
         if ss:
             try:
-                cp = subprocess.run(
+                pid_re = re.compile(r"pid=(\d+)")
+                pid = scan(
                     [ss, "-ltnp", f"sport = :{int(port)}"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                    text=True, encoding="utf-8", errors="replace", timeout=2.0, check=False,
+                    2.0,
+                    lambda line: int(match.group(1)) if (match := pid_re.search(line)) else None,
                 )
-                import re
-                match = re.search(r"pid=(\d+)", cp.stdout or "")
-                if match:
-                    return int(match.group(1))
+                if pid is not None:
+                    return pid
             except Exception:
                 pass
     return None

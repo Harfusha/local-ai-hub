@@ -105,8 +105,6 @@ def test_failed_worker_cleanup_preserves_owner_for_retry(kind):
         owner._release_state_lock = threading.Lock()
         owner._release_pending = False
         owner._deferred_cleanup_state = "idle"
-        owner._prewarm_request_lock = threading.Lock()
-        owner._prewarm_waiting_release = None
     model = Model()
     owner._model = model_lifecycle.load_model(owner, uses_cuda=True, factory=lambda: model)
     owner.active_backend, owner.active_device = "torch", "cuda"
@@ -139,6 +137,7 @@ def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypa
         " def predict(self,items,**kwargs):return [0.5 for item in items]\n", encoding="utf-8")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     model = OwnedNLPModel(kind, "fake", {"device": "cuda"}, max_length=64)
+    transport = model._transport
     try:
         assert model.config._commit_hash == "b" * 40
         if kind == "embedding":
@@ -150,7 +149,34 @@ def test_real_owned_worker_loads_and_runs_isolated_fake_model(tmp_path, monkeypa
             assert model.predict([["query", "document"]]) == [0.5]
     finally:
         model.close()
-    assert model._transport.process.poll() is not None
+    assert model._transport is None
+    assert transport.process.poll() is not None
+
+
+@pytest.mark.parametrize("kind", ["embedding", "reranker"])
+@pytest.mark.parametrize("allow_downloads", [True, False])
+def test_owned_snapshot_failure_preserves_cause_and_never_switches_model(
+    tmp_path, monkeypatch, kind, allow_downloads,
+):
+    from types import SimpleNamespace
+    from local_ai_hub.owned_model import _load
+
+    snapshot = tmp_path / "snapshots" / ("a" * 40)
+    snapshot.mkdir(parents=True)
+    calls = []
+
+    def fail(name, **kwargs):
+        calls.append((name, kwargs.get("local_files_only")))
+        if len(calls) == 1:
+            raise OSError("CUDA allocation failed")
+        raise OSError("uncached fallback")
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers",
+                        SimpleNamespace(SentenceTransformer=fail, CrossEncoder=fail))
+    with pytest.raises(OSError, match="CUDA allocation failed"):
+        _load({"kind": kind, "model_name": str(snapshot), "kwargs": {"device": "cuda"},
+               "allow_downloads": allow_downloads, "max_length": 128})
+    assert calls == [(str(snapshot), True)]
 
 
 @pytest.mark.parametrize("prompt_size,accepted", [(65527, True), (65528, False)])
@@ -194,10 +220,12 @@ def test_owned_worker_returns_protocol_error_for_nonfinite_model_output(tmp_path
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     model = OwnedNLPModel("reranker", "fake", {"device": "cuda"}, max_length=64)
+    transport = model._transport
     try:
         with pytest.raises(RuntimeError, match="model response is not valid JSON"):
             model.predict([["query", "document"]])
-        assert model._transport.process.poll() is not None
+        assert model._transport is None
+        assert transport.process.poll() is not None
     finally:
         model.close()
 
@@ -233,8 +261,8 @@ def test_cuda_nlp_candidate_uses_worker_without_importing_models_in_parent(monke
             pass
     monkeypatch.setattr(owned_model, "OwnedNLPModel", Model)
     monkeypatch.setitem(sys.modules, "sentence_transformers", None)
-    owner = object.__new__(EmbeddingModel if kind == "embedding" else Reranker)
-    owner._candidate_specs = lambda **_kwargs: [("torch", "cuda")]
+    owner = (EmbeddingModel if kind == "embedding" else Reranker)({"models": {}})
+    owner._candidate_specs = lambda **_kwargs: [("sentence-transformers", "cuda")]
     owner.model_name, owner.config = "example", {"models": {"allow_hf_downloads": False}}
     owner.trust_remote_code, owner.max_seq_length, owner.max_length = False, 512, 512
     if kind == "reranker":

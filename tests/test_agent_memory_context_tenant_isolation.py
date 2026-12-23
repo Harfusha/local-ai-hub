@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from local_ai_hub.agent_identity import AgentScope, ScopeContext
 from local_ai_hub.agent_incidents import IncidentStore
 from local_ai_hub.agent_memory import MemoryKind, MemoryRecord, MemoryStatus, MemoryStore
 from local_ai_hub.agent_tasks import TaskStatus, TaskStore
+from local_ai_hub.repo_knowledge import RepoKnowledgeStore
 from tests.agent_fixture_support import task_contract
 
 
@@ -66,6 +68,36 @@ def test_repository_memory_cannot_fall_back_to_sqlite_before_project_bootstrap(t
         record.record_id, scope=AgentScope.REPOSITORY,
         repository_id="repo-id", root=str(root),
     ) is None
+
+
+def test_branch_memory_initializes_fresh_project_after_branch_check(tmp_path: Path):
+    state = AgentStateStore(tmp_path / "agent_state.sqlite3")
+    memory = MemoryStore(state)
+    root = tmp_path / "fresh-branch-project"
+    root.mkdir()
+    (root / "README.md").write_text("Branch memory fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "--quiet", str(root)],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "add", "README.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture", "-c",
+                    "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "initial"],
+                   check=True, capture_output=True)
+
+    stale_branch = _record(scope=AgentScope.BRANCH, scope_id="elsewhere", root=root, key="wrong-branch")
+    with pytest.raises(ValueError, match="current Git checkout"):
+        memory.record(stale_branch, actor="user")
+    assert not (root / ".local-ai-hub/project.json").exists()
+
+    record = _record(scope=AgentScope.BRANCH, scope_id="main", root=root, key="branch-guidance")
+    saved = memory.record(record, actor="user")
+
+    manifest = json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))
+    assert manifest["mode"] == "shared"
+    canonical = RepoKnowledgeStore(root, read_only=True).get("memory", saved.record_id, verify_sources=False)
+    assert canonical["record"]["project_id"] == manifest["project_id"]
+    assert canonical["record"]["payload"]["scope"] == "branch"
+    assert canonical["record"]["payload"]["scope_id"] == "main"
 
 
 def test_durable_memory_cannot_be_promoted_to_sqlite_repository_scope(tmp_path: Path):
@@ -198,7 +230,7 @@ def test_context_compiler_excludes_retired_sqlite_project_memory(tmp_path: Path)
     assert memory_ids == {records["global"].record_id}
 
 
-def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tmp_path: Path):
+def test_task_create_bootstraps_identity_and_keeps_owner_global_memory(tmp_path: Path):
     state = AgentStateStore(tmp_path / "agent_state.sqlite3")
     tasks = TaskStore(state)
     memory = MemoryStore(state)
@@ -222,14 +254,19 @@ def test_task_create_requires_bootstrap_and_context_keeps_owner_global_memory(tm
     )
     _seed_memory_projections(memory, [stale_repo_memory])
 
-    with pytest.raises(ValueError, match="stable project identity"):
-        tasks.create(
-            task_contract("Use current repository and owner-global facts"),
-            ScopeContext(repository_id="repo-id", branch="main", task_id="memory-task"),
-            task_id="memory-task",
-            repo_root=str(root),
-        )
+    task = tasks.create(
+        task_contract("Use current repository and owner-global facts"),
+        ScopeContext(repository_id="repo-id", branch="main", task_id="memory-task"),
+        task_id="memory-task",
+        repo_root=str(root),
+    )
 
+    manifest = json.loads((root / ".local-ai-hub/project.json").read_text(encoding="utf-8"))
+    assert manifest["mode"] == "shared"
+    assert task.checkpoint.state_data["_agent_task_scope"]["project_id"] == manifest["project_id"]
+    memory_ids = {item["id"] for item in task.checkpoint.state_data["memory_context"]["items"]}
+    assert memory_ids == {record.record_id for record in globals_}
+    assert stale_repo_memory.record_id not in repr(task.checkpoint.state_data)
     assert _ids(memory.find_for_context()) == _ids(list(globals_))
 
 

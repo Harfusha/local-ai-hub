@@ -16,6 +16,9 @@ def test_telemetry_report_route_returns_first_next_and_last_error_pages(
                 "inference", f"generate-{index}", ValueError("invalid argument")
             )
         assert store.flush(10)
+        # Error fingerprints are diagnostic detail. Keep the route test's
+        # paging contract under the explicit opt-in rather than bypassing it.
+        monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
         monkeypatch.setattr(
             http_server,
             "APP",

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping
@@ -143,10 +144,16 @@ class HTTPAdminMixin:
             self._send(400, failure)
             return
         live_trace_toggle = services_module._apply_live_debug_trace_toggle(app, requested)
+        # A trace switch cannot start or stop the telemetry writer. Only
+        # acknowledge a live save when the running collector matches it.
+        applied_live = (
+            live_trace_toggle and set(requested) == {"telemetry.mode"}
+            and getattr(getattr(app, "telemetry", None), "mode", None) == requested["telemetry.mode"]
+        )
         self._send(200, {
             "success": True,
-            "restart_required": not live_trace_toggle,
-            "applied_live": live_trace_toggle,
+            "restart_required": not applied_live,
+            "applied_live": applied_live,
             "runtime_override_path": services_module._safe_config_file_label(target),
             "revision": services_module.runtime_override_revision(config_path),
             "settings": requested,
@@ -171,10 +178,8 @@ class HTTPAdminMixin:
             return True
         if path != "/api/telemetry/tool-accounting":
             return False
-        # Exclude this internal reporter from workload telemetry and journal accepted request IDs.
+        # Accounting is best-effort telemetry and needs no mutation journal claim.
         self._telemetry_finished = True
-        if getattr(app, "recovery", None) is not None and not self._claim_recovery(path, payload):
-            return True
         accepted = rejected = 0
         rejection_reasons: dict[str, int] = {}
         for event in payload.get("events", []):
@@ -193,7 +198,7 @@ class HTTPAdminMixin:
                 if (app is not None and getattr(app, "endpoint_stats", None) is not None
                         and isinstance(scoped_event.get("event_id"), str)
                         and 0 < len(scoped_event["event_id"]) <= 128
-                        and type(scoped_event.get("success")) is bool):
+                        and type(scoped_event.get("success")) in (bool, type(None))):
                     try:
                         tool_name = str(scoped_event.get("tool", ""))
                         op_name = str(scoped_event.get("operation", scoped_event.get("action", "")))
@@ -201,7 +206,8 @@ class HTTPAdminMixin:
                         app.endpoint_stats.record_call(
                             item_type="mcp", item_name=mcp_name,
                             duration_ms=float(scoped_event.get("duration_ms", 0.0) or 0.0),
-                            success=bool(scoped_event.get("success", True)),
+                            success=(scoped_event.get("success")
+                                     if type(scoped_event.get("success")) is bool else None),
                             root=str(scoped_event.get("root", "") or ""),
                             event_id=scoped_event["event_id"],
                         )
@@ -242,18 +248,25 @@ class HTTPAdminMixin:
                 getattr(app, name, None) is not None
                 for name in services_module.READINESS_COMPONENTS
             )
-            ready = app is not None and not bool(getattr(app, "_closed", False)) and stores_ready
+            recovery_ready = getattr(getattr(app, "recovery", None), "available", False) is True
+            ready = app is not None and not bool(getattr(app, "_closed", False)) and stores_ready and recovery_ready
+            retryable = not ready
             reason = "ready" if ready else "app_initializing_or_closed"
             if app is not None and not bool(getattr(app, "_closed", False)) and not stores_ready:
                 reason = "required_store_unavailable"
+            elif app is not None and not bool(getattr(app, "_closed", False)) and not recovery_ready:
+                reason = "recovery_journal_unavailable"
+                retryable = False
             self._send(
                 200 if ready else 503,
                 {
                     "success": ready,
                     "ready": ready,
                     "reason": reason,
-                    "retryable": not ready,
+                    "retryable": retryable,
                     "version": services_module.__version__,
+                    "install_id": getattr(app, "runtime_install_id", None),
+                    "runtime_source_sha256": getattr(app, "runtime_source_sha256", None),
                 },
             )
             return True
@@ -634,7 +647,63 @@ class HTTPAdminMixin:
                 backend = entry.get("backend")
                 if backend != "ollama" and entry.get("status") != "loaded":
                     continue
-                row: dict[str, Any] = {"name": entry["name"]}
+                placement_observed = entry.get("placement_observed") is True
+                placement_source = entry.get("placement_source")
+                row: dict[str, Any] = {
+                    "name": entry["name"],
+                    "placement_observed": placement_observed,
+                    "placement_source": (
+                        placement_source
+                        if placement_observed and isinstance(placement_source, str) and placement_source in {
+                            "runner_memory_effective", "ollama_loaded_inventory",
+                        }
+                        else "unknown"
+                    ),
+                    "size_bytes": None,
+                    "vram_bytes": None,
+                    "cpu_bytes": None,
+                    "gpu_fraction": None,
+                    "cpu_offload_fraction": None,
+                    "context_length": None,
+                    "parameter_size": None,
+                    "quantization": None,
+                    "runner_memory_status": (
+                        entry.get("runner_memory_status")
+                        if entry.get("runner_memory_status") in {
+                            "unavailable", "unmeasured", "measuring", "measured", "failed", "unknown",
+                        }
+                        else "unavailable"
+                    ),
+                    "runner_memory_effective_state": (
+                        entry.get("runner_memory_effective_state")
+                        if entry.get("runner_memory_effective_state") in {
+                            "unknown", "not_loaded", "invalid", "observed",
+                        }
+                        else "unknown"
+                    ),
+                    "runner_memory_effective": None,
+                    "runner_resize_capabilities": None,
+                }
+                effective_memory = entry.get("runner_memory_effective")
+                if row["runner_memory_effective_state"] == "observed":
+                    if (
+                        row["runner_memory_status"] == "measured"
+                        and row["placement_source"] == "runner_memory_effective"
+                        and isinstance(effective_memory, dict)
+                    ):
+                        row["runner_memory_effective"] = effective_memory
+                    else:
+                        row["runner_memory_effective_state"] = "invalid"
+                resize_capabilities = entry.get("runner_resize_capabilities")
+                if (
+                    isinstance(resize_capabilities, dict)
+                    and type(resize_capabilities.get("in_place_context_resize")) is bool
+                    and type(resize_capabilities.get("in_place_moe_placement_resize")) is bool
+                ):
+                    row["runner_resize_capabilities"] = {
+                        "in_place_context_resize": resize_capabilities["in_place_context_resize"],
+                        "in_place_moe_placement_resize": resize_capabilities["in_place_moe_placement_resize"],
+                    }
                 if backend in ("ollama", "llama.cpp-cpu", "llama.cpp-cuda", "llama.cpp-sycl"):
                     row["backend"] = backend
                 details = entry.get("details")
@@ -649,14 +718,20 @@ class HTTPAdminMixin:
                     ("context_length", "context_length"),
                 ):
                     value = entry.get(source, entry.get(key))
-                    # The llama.cpp inventory uses zero placeholders for unavailable memory and context.
-                    genuine_zero = key == "vram_bytes" and backend == "ollama"
-                    if type(value) is int and (value > 0 or (value == 0 and genuine_zero)):
+                    if type(value) is int and value > 0:
                         row[key] = value
-                size = row.get("size_bytes")
-                vram = row.get("vram_bytes")
-                if size and vram is not None and vram <= size:
-                    row["gpu_fraction"] = vram / size
+                if placement_observed:
+                    vram = entry.get("vram_bytes", entry.get("size_vram"))
+                    cpu = entry.get("cpu_bytes")
+                    size = entry.get("size_bytes", entry.get("size"))
+                    if type(vram) is int and vram >= 0:
+                        row["vram_bytes"] = vram
+                    if type(cpu) is int and cpu >= 0:
+                        row["cpu_bytes"] = cpu
+                    if type(size) is int and size > 0 and type(vram) is int and 0 <= vram <= size:
+                        row["gpu_fraction"] = vram / size
+                    if type(size) is int and size > 0 and type(cpu) is int and 0 <= cpu <= size:
+                        row["cpu_offload_fraction"] = cpu / size
                 models.append(row)
         return {
             "success": True,
@@ -700,9 +775,15 @@ class HTTPAdminMixin:
                 # models (e.g. qwen:7b and qwen:7b-large).
                 is_running = (name in running) if running_status_available else None
                 run_info = running.get(name, {})
+                raw_size = m.get("size")
+                size_gb = (
+                    round(raw_size / (1024**3), 2)
+                    if type(raw_size) in (int, float) and math.isfinite(raw_size) and raw_size > 0
+                    else None
+                )
                 enriched.append({
                     "name": name,
-                    "size_gb": round(m.get("size", 0) / (1024**3), 2),
+                    "size_gb": size_gb,
                     "modified_at": m.get("modified_at", ""),
                     "running": is_running,
                     "vram_mb": (round(run_info["size_vram"] / (1024**2), 1)

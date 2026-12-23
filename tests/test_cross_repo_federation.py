@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 from contextlib import closing
 from pathlib import Path
 import pytest
@@ -17,7 +19,7 @@ def test_cross_repo_symbol_find_and_impact(tmp_path: Path):
 
     # Seed symbols and refs into code_index
     # Backend defines UserAuthenticationService and AuthenticateUser
-    with index._lock, closing(index._connect()) as con:
+    with index._lock, closing(RelationFixtureConnection(index._connect())) as con:
         con.execute(
             "INSERT INTO symbols (root, path, name, kind, line, end_line, name_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (repo_backend, "services/auth.py", "UserAuthenticationService", "class", 10, 50, "UserAuthenticationService"),

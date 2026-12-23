@@ -242,11 +242,12 @@ impl TraySnapshot {
         let mut parts = vec![
             self.activity().label(self.locale).to_owned(),
             compact_tooltip_value(&display_mode(&self.mode, self.locale), 7),
-            self.preprocessing_tooltip
-                .as_deref()
-                .unwrap_or("N/A")
-                .to_owned(),
         ];
+        let preprocessing = self.preprocessing_tooltip.as_deref().unwrap_or("N/A");
+        // Leave room for the task counter, and never split a measurement or its unit.
+        if parts.join(" · ").encode_utf16().count() + preprocessing.encode_utf16().count() + 3 <= 90 {
+            parts.push(preprocessing.to_owned());
+        }
         if let Some(count) = self.active_tasks.filter(|count| *count > 0) {
             parts.push(format!(
                 "{} {count}",
@@ -262,16 +263,12 @@ impl TraySnapshot {
             if matches!(metric, Metric::Unavailable) {
                 continue;
             }
-            let part = format!(
-                "{label} {}",
-                compact_tooltip_value(&format_metric(metric.clone(), self.locale), 6)
-            );
-            if parts.join(" · ").chars().count() + part.chars().count() + 3 > 120 {
-                break;
+            let part = format!("{label} {}", format_metric(metric.clone(), self.locale));
+            if parts.join(" · ").encode_utf16().count() + part.encode_utf16().count() + 3 <= 120 {
+                parts.push(part);
             }
-            parts.push(part);
         }
-        compact_tooltip_value(&parts.join(" · "), 120)
+        parts.join(" · ")
     }
 }
 

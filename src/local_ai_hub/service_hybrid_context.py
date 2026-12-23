@@ -86,13 +86,35 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "success": False, "terminal": True, "retryable": False,
             "error": "context mode must be adaptive or fast",
         }
+    tracked = request.enforce_guard and bool(request.task_id or request.session_id or request.phase or request.approval or request.override_reason)
+    if tracked and self.consistency_guard is None:
+        return {
+            "success": False, "terminal": False, "retryable": True,
+            "stop_code": "context_guard_unavailable",
+            "error": "Requested context guard is unavailable.",
+            "context": "", "evidence": [],
+        }
+    memory_revision_unavailable = request.memory_revision_unavailable
     try:
-        memory_revision = self._adaptive_memory_revision(request)
+        memory_revision = (
+            request.memory_revision if request.memory_revision_resolved
+            else self._adaptive_memory_revision(request)
+        )
     except Exception as exc:
+        if tracked:
+            return {
+                "success": False, "terminal": True, "retryable": False,
+                "stop_code": "context_memory_revision_unavailable",
+                "error": f"context memory revision unavailable: {type(exc).__name__}",
+                "context": "", "evidence": [],
+            }
+        memory_revision = ""
+        memory_revision_unavailable = True
+    if tracked and memory_revision_unavailable:
         return {
             "success": False, "terminal": True, "retryable": False,
             "stop_code": "context_memory_revision_unavailable",
-            "error": f"context memory revision unavailable: {type(exc).__name__}",
+            "error": "context memory revision unavailable",
             "context": "", "evidence": [],
         }
     project_config_digest = ""
@@ -152,10 +174,17 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         "code_intelligence": getattr(self, "config", {}).get("code_intelligence", {}),
         "project_config_digest": project_config_digest,
         "retrieval_weights": retrieval_weights,
+        "context_model_relevance": (getattr(self, "config", {}).get("workflow") or {}).get("context_model_relevance") is True,
+        "context_relevance_override": (getattr(self, "config", {}) or {}).get("context_relevance_model"),
+        "context_models": {
+            key: (getattr(self, "config", {}).get("models") or {}).get(key)
+            for key in ("context_relevance_model", "semantic_critic_model", "fast_code", "general")
+        },
     }
     retrieval_config_revision = stable_hash(retrieval_config)
     context_cache_identity = {
         "mode": mode,
+        "enforce_guard": request.enforce_guard,
         "task_id": request.task_id,
         "session_id": request.session_id,
         "workspace": request.workspace,
@@ -172,6 +201,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         "base": request.base,
         "staged": request.staged,
         "memory_revision": memory_revision,
+        "memory_revision_unavailable": memory_revision_unavailable,
         "retrieval_config_revision": retrieval_config_revision,
         "project_config_digest": project_config_digest,
         "retrieval_weights": retrieval_weights,
@@ -206,7 +236,8 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     laya_retrieval_choice = None
     laya_retrieval_fallback = None
     laya_cfg = getattr(self, "config", {}).get("laya", {})
-    if mode == "adaptive" and isinstance(laya_cfg, dict) and laya_cfg.get("enabled") is True:
+    if (mode == "adaptive" and isinstance(laya_cfg, dict) and laya_cfg.get("enabled") is True
+            and self.laya_advisory_available()):
         raw_rows = base.get("evidence")
         evidence_ids = list(dict.fromkeys(
             row.get("evidence_id") for row in raw_rows
@@ -328,9 +359,13 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                 })[:24]
             normalized_evidence.append(evidence_item)
         base["evidence"] = merge_overlapping_evidence(normalized_evidence, root=request.root)
-    base, preload_warnings = self._apply_context_preloads(request, base, coordination_id=coordination_id)
+    if memory_revision_unavailable:
+        base["memory_revision_unavailable"] = True
+        preload_warnings = ()
+    else:
+        base, preload_warnings = self._apply_context_preloads(request, base, coordination_id=coordination_id)
     guard = self.consistency_guard
-    if guard is None:
+    if guard is None or not tracked:
         context_id = stable_hash({
             "root": canonical_root(request.root),
             "repository_revision": base.get("repo_revision", base.get("revision", "")),
@@ -338,8 +373,11 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "evidence_ids": tuple(str(item.get("evidence_id") or "") for item in base.get("evidence", ()) if isinstance(item, dict)),
             "retrieval_revision": (base.get("retrieval") or {}).get("rag_revision", "") if isinstance(base.get("retrieval"), dict) else "",
         })[:24]
+        # A phase-only request can describe its goal without loading task
+        # state or running the repository guard.
+        intent_contract = guard.build_contract(request) if guard is not None and request.phase and not request.task_id else None
         pack = AdaptiveContextPack(
-            context_id=context_id, phase=request.phase, focus=request.focus,
+            contract=intent_contract, context_id=context_id, phase=request.phase, focus=request.focus,
             changed_paths=tuple(request.changed_paths), preload_profile=request.preload_profile,
             memory_revision=memory_revision, warnings=preload_warnings,
         ).to_dict()
@@ -350,6 +388,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "guarded": False,
             "context_id": context_id,
             "context_pack": pack,
+            **({"adaptive_context_pack": pack} if intent_contract is not None else {}),
         }
 
     revision = ""
@@ -496,13 +535,19 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             "evidence": [],
             "evidence_ids": [],
         }
-    relevance = self._adaptive_relevance(request, evidence, revision, memory_revision)
+    # Deterministic evidence is sufficient for ordinary context packing.
+    # Model-assisted relevance is an explicit optional enhancement.
+    workflow = getattr(self, "config", {}).get("workflow", {})
+    if isinstance(workflow, dict) and workflow.get("context_model_relevance") is True:
+        relevance = self._adaptive_relevance(request, evidence, revision, memory_revision)
+    else:
+        relevance = {"success": False, "skipped": True, "degraded_reason": "model_relevance_disabled", "warnings": []}
     critic_result = self._semantic_critic(request, evidence, revision)
     retrieval_report = dict(base.get("retrieval") or {})
     backend_states = dict(retrieval_report.get("backend_states") or {})
     model_state = (
         "used" if isinstance(relevance, dict) and relevance.get("success")
-        else "skipped" if isinstance(relevance, dict) and relevance.get("degraded_reason") == "no_authoritative_evidence"
+        else "skipped" if isinstance(relevance, dict) and (relevance.get("skipped") or relevance.get("degraded_reason") == "no_authoritative_evidence")
         else "degraded"
     )
     backend_states["local_model"] = model_state
@@ -525,7 +570,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     if callable(metric):
         if since_hash and since_hash == revision:
             metric("duplicate_context_reuse")
-        if not isinstance(relevance, dict) or not relevance.get("success"):
+        if not isinstance(relevance, dict) or (not relevance.get("success") and not relevance.get("skipped")):
             metric("degraded_local_model_fallback")
         relevance_warnings = tuple(relevance.get("warnings", ())) if isinstance(relevance, dict) else ()
         for warning in relevance_warnings:
@@ -566,8 +611,12 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
     pack_data = pack.to_dict()
     unchanged = bool(since_hash and since_hash == revision)
     ordinary = any(not (item.requires_approval or item.severity.lower() in {"boundary", "high", "high-risk"}) for item in warnings)
-    decision_recorded, decision_persisted = self._guard_decision(request, revision, reason=request.override_reason, approval=request.approval)
-    if (str(request.override_reason or "").strip() or self._guard_truthy(request.approval)) and not decision_persisted:
+    # Standalone context approval does not create a task or require a memory write.
+    if request.task_id or str(request.override_reason or "").strip():
+        decision_recorded, decision_persisted = self._guard_decision(request, revision, reason=request.override_reason, approval=request.approval)
+    else:
+        decision_recorded, decision_persisted = False, False
+    if (str(request.override_reason or "").strip() or (request.task_id and self._guard_truthy(request.approval))) and not decision_persisted:
         return {
             **base, "success": False, "terminal": True, "retryable": False,
             "stop_code": "context_decision_persistence_failed",
@@ -612,7 +661,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
             for key in ("selected_evidence_ids", "claims", "unknowns", "gaps", "wording")
             if isinstance(relevance, dict) and key in relevance
         },
-        "model_degraded": bool(not isinstance(relevance, dict) or not relevance.get("success")),
+        "model_degraded": bool(not isinstance(relevance, dict) or (not relevance.get("success") and not relevance.get("skipped"))),
         "model_degraded_reason": str(relevance.get("degraded_reason", ""))[:120] if isinstance(relevance, dict) else "relevance_error",
         "repo_revision": revision,
         "unchanged": unchanged,
@@ -728,16 +777,17 @@ def _hybrid_context(
                 "focus": focus,
                 "changed_paths": changed_paths,
             })
-            try:
-                from .agent_consistency import ConsistencyRequest
+            if "memory_revision" not in identity:
+                try:
+                    from .agent_consistency import ConsistencyRequest
 
-                memory_revision = self._adaptive_memory_revision(ConsistencyRequest(
-                    root=str(resolved_root), query=query,
-                    workspace=workspace or "", token_budget=max_tokens,
-                ))
-            except Exception:
-                memory_revision = ""
-            identity["memory_revision"] = memory_revision
+                    memory_revision = self._adaptive_memory_revision(ConsistencyRequest(
+                        root=str(resolved_root), query=query,
+                        workspace=workspace or "", token_budget=max_tokens,
+                    ))
+                except Exception:
+                    memory_revision = ""
+                identity["memory_revision"] = memory_revision
             context_identity = identity
         except ProjectConfigError as exc:
             return {
@@ -887,7 +937,30 @@ def _hybrid_context(
                 "fallback_from": "adaptive-hybrid",
             }
     if isinstance(result, dict): result.setdefault("context_source", "adaptive-hybrid" if quality_first else "hybrid")
+    if isinstance(result, dict) and result.get("success") is True and query.strip():
+        result = _append_business_logic_context(self, result, root, query, max_tokens)
     return result
+
+
+def _append_business_logic_context(
+    self, packed: dict[str, Any], root: str, query: str, max_tokens: int,
+) -> dict[str, Any]:
+    """Add current source-cited drafts to ordinary repository task context when relevant."""
+    preprocessor = getattr(self, "preprocessor", None)
+    search = getattr(preprocessor, "search_project_business_logic", None)
+    if not callable(search):
+        return packed
+    try:
+        terms = list(self.repo_tools.search_terms(query))[:8]
+        if not terms:
+            return packed
+        result = search(root, " ".join(str(term) for term in terms), 4)
+        from .knowledge_chat_candidates import append_business_logic_context
+
+        return append_business_logic_context(packed, result, max_tokens)
+    except Exception as exc:
+        logger.debug("Project business-logic context skipped: %s", type(exc).__name__)
+        return packed
 
 def _external_context_candidates(
     self, root: str, query: str, *, timeout_budget: float | None = None
@@ -1644,6 +1717,7 @@ def _hybrid_context_uncached(
             evidence_rank.get(str(item.get("path", "")), 999),
             str(item.get("path", "")),
         ))
+    evidence_persistence = "not_configured"
     if self.evidence_store is not None:
         try:
             stored_evidence = self.evidence_store.put_many(
@@ -1652,24 +1726,18 @@ def _hybrid_context_uncached(
                 source_code="indexed",
             )
         except Exception as exc:
-            return {
-                "success": False, "terminal": True, "retryable": False,
-                "stop_code": "context_evidence_persistence_failed",
-                "error": f"context evidence persistence failed: {type(exc).__name__}",
-                "root": str(root), "query": query, "context": "", "evidence": [],
-            }
-        if not isinstance(stored_evidence, (list, tuple)) or any(
+            stored_evidence = None
+            retrieval_warnings.append(f"evidence persistence unavailable: {type(exc).__name__}")
+        if (not isinstance(stored_evidence, (list, tuple)) or len(stored_evidence) != len(evidence) or any(
             not isinstance(item, dict) or not str(item.get("evidence_id") or "").strip()
             for item in stored_evidence
-        ):
-            return {
-                "success": False, "terminal": True, "retryable": False,
-                "stop_code": "context_evidence_receipt_incomplete",
-                "error": "context evidence receipt is missing or incomplete",
-                "root": str(root), "query": query, "context": "", "evidence": [],
-            }
-        evidence = list(stored_evidence)
-    else:
+        )):
+            evidence_persistence = "unavailable"
+            retrieval_warnings.append("evidence persistence unavailable")
+        else:
+            evidence_persistence = "stored"
+            evidence = list(stored_evidence)
+    if evidence_persistence != "stored":
         traceable: list[dict[str, Any]] = []
         for item in evidence:
             if not isinstance(item, dict):
@@ -1835,18 +1903,22 @@ def _hybrid_context_uncached(
                         rag_evidence[field] = item[field]
                 evidence_store = getattr(self, "evidence_store", None)
                 if evidence_store is not None and item.get("content_hash") and item.get("start_line") and item.get("end_line"):
-                    stored = evidence_store.put_many(
-                        str(root_path),
-                        [{
-                            "path": path,
-                            "text": str(item.get("text", "")),
-                            "content_hash": str(item.get("content_hash")),
-                            "start_line": item.get("start_line"),
-                            "end_line": item.get("end_line"),
-                        }],
-                        source_code="rag",
-                    )
-                    if stored and stored[0].get("evidence_id"):
+                    try:
+                        stored = evidence_store.put_many(
+                            str(root_path),
+                            [{
+                                "path": path,
+                                "text": str(item.get("text", "")),
+                                "content_hash": str(item.get("content_hash")),
+                                "start_line": item.get("start_line"),
+                                "end_line": item.get("end_line"),
+                            }],
+                            source_code="rag",
+                        )
+                    except Exception as exc:
+                        stored = []
+                        retrieval_warnings.append(f"RAG evidence persistence unavailable: {type(exc).__name__}")
+                    if stored and isinstance(stored[0], dict) and stored[0].get("evidence_id"):
                         rag_evidence["evidence_id"] = stored[0]["evidence_id"]
                 evidence.append(rag_evidence)
                 semantic_included_count += 1
@@ -1923,6 +1995,7 @@ def _hybrid_context_uncached(
            if path_inventory_state == "degraded" else {}),
         "context_budget_tokens": max_tokens,
         "retrieval": {
+            "evidence_persistence": evidence_persistence,
             "quality_first": bool(quality_first),
             "rag_revision": str(rag_revision)[:200],
             "backends": sorted(path_groups),

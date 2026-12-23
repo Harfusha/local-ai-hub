@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
 from .repo_plan.storage import get_git_context
 
 _PATHS = (
@@ -26,13 +26,15 @@ _MAX_ENTRIES = 256
 def _git(root: Path, *args: str) -> bytes | None:
     """Use Git without refreshing the index or running fsmonitor hooks."""
     try:
-        result = subprocess.run(
+        result = run_hidden(
             ["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
              "-C", str(root), *args],
-            capture_output=True, timeout=5,
-            env={**clean_git_env(), "GIT_NO_LAZY_FETCH": "1"}, **hidden_run_kwargs(),
+            capture_output=True, timeout=5, max_output_bytes=_MAX_OUTPUT, stdin=subprocess.DEVNULL,
+            env={**clean_git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+            **hidden_run_kwargs(),
         )
-        if result.returncode or len(result.stdout) > _MAX_OUTPUT:
+        if (result.returncode or getattr(result, "stdout_truncated", False)
+                or getattr(result, "stderr_truncated", False) or len(result.stdout) > _MAX_OUTPUT):
             return None
         return result.stdout
     except (OSError, subprocess.SubprocessError):

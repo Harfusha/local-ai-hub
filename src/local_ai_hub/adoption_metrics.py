@@ -13,11 +13,12 @@ import time
 from numbers import Rational, Real
 from typing import Any
 
+from .operation_contracts import HARDWARE_PROFILE_ORDER
 from .sqlite_support import connect_sqlite, is_busy_error
 
 
 _IDENTIFIER = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
-_OUTCOMES = {"used", "bypassed", "blocked", "failed", "recommended", "fallback_used"}
+_OUTCOMES = {"used", "bypassed", "blocked", "failed", "recommended", "fallback_used", "outcome_unknown", "in_progress"}
 _REASONS = {"policy", "unsupported", "unavailable", "timeout", "validation", "explicit_client_signal", "other"}
 _FORBIDDEN = {"prompt", "source", "content", "path", "secret", "token", "password", "api_key"}
 
@@ -98,6 +99,11 @@ class AdoptionMetricsStore:
                 with closing(self._connect(timeout_seconds=0.5)) as con:
                     con.execute("PRAGMA journal_mode=WAL")
                     con.execute("CREATE TABLE IF NOT EXISTS daily_adoption (day TEXT NOT NULL, tool TEXT NOT NULL, action TEXT NOT NULL, intent TEXT NOT NULL, outcome TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', latency_bucket TEXT NOT NULL DEFAULT '', output_bucket TEXT NOT NULL DEFAULT '', count INTEGER NOT NULL, PRIMARY KEY(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket))")
+                    con.execute("""CREATE TABLE IF NOT EXISTS daily_mcp_activity (
+                        day TEXT NOT NULL, tool TEXT NOT NULL, action TEXT NOT NULL,
+                        client TEXT NOT NULL, profile TEXT NOT NULL, outcome TEXT NOT NULL,
+                        calls INTEGER NOT NULL, attempts INTEGER NOT NULL, retries INTEGER NOT NULL,
+                        PRIMARY KEY(day, tool, action, client, profile, outcome))""")
                     con.execute("CREATE TABLE IF NOT EXISTS adoption_actions (tool TEXT NOT NULL, action TEXT NOT NULL, last_seen_day TEXT NOT NULL, PRIMARY KEY(tool, action))")
                     con.commit()
                 return
@@ -106,7 +112,22 @@ class AdoptionMetricsStore:
                     raise
                 time.sleep(min(0.02 * (2 ** attempt), 0.2))
 
-    def record(self, tool: str, action: str, intent: str, outcome: str, *, fallback_reason: str | None = None, duration_ms: int | float | None = None, output_size: int | None = None, now: datetime | None = None, **unsafe: Any) -> None:
+    def record(
+        self, tool: str, action: str, intent: str, outcome: str, *,
+        fallback_reason: str | None = None, duration_ms: int | float | None = None,
+        output_size: int | None = None, now: datetime | None = None,
+        attempts: int = 0, retries: int = 0, client: str | None = None,
+        profile: str | None = None, **unsafe: Any,
+    ) -> None:
+        if client is not None:
+            # Only adapter identities may enter storage, never request labels or headers.
+            if client not in ("codex", "claude", "antigravity", "cursor", "windsurf", "devin",
+                              "gemini_cli", "opencode", "vscode", "generic_mcp"):
+                client = "unknown"
+            if profile not in HARDWARE_PROFILE_ORDER:
+                profile = "unknown"
+        if type(attempts) is not int or type(retries) is not int or not 0 <= retries <= attempts:
+            raise ValueError("invalid transport attempt counts")
         if unsafe:
             raise ValueError("telemetry fields must be safe normalized identifiers; prompts, source, content, secrets, and paths are rejected")
         tool = _identifier(tool, "tool")
@@ -134,6 +155,14 @@ class AdoptionMetricsStore:
             with closing(self._connect()) as con:
                 con.execute("INSERT INTO daily_adoption(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket, count) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT(day, tool, action, intent, outcome, reason, latency_bucket, output_bucket) DO UPDATE SET count = count + 1", (day, tool, action, intent, outcome, reason, latency or "", output or ""))
                 con.execute("INSERT INTO adoption_actions(tool, action, last_seen_day) VALUES (?, ?, ?) ON CONFLICT(tool, action) DO UPDATE SET last_seen_day = excluded.last_seen_day", (tool, action, day))
+                if client is not None:
+                    con.execute("""INSERT INTO daily_mcp_activity VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+                        ON CONFLICT(day, tool, action, client, profile, outcome) DO UPDATE SET
+                        calls = calls + 1, attempts = attempts + excluded.attempts,
+                        retries = retries + excluded.retries""",
+                        (day, tool, action, client, profile, outcome, attempts, retries))
+                con.execute("DELETE FROM daily_mcp_activity WHERE day < ?",
+                            ((current.date() - timedelta(days=self.retention_days - 1)).isoformat(),))
                 con.execute("DELETE FROM daily_adoption WHERE day < ?", ((current.date() - timedelta(days=self.retention_days - 1)).isoformat(),))
                 con.execute("DELETE FROM adoption_actions WHERE rowid NOT IN (SELECT rowid FROM adoption_actions ORDER BY last_seen_day DESC LIMIT ?)", (self.max_actions,))
                 con.commit()
@@ -141,10 +170,15 @@ class AdoptionMetricsStore:
     def record_explicit_bypass(self, tool: str, action: str, intent: str, *, reason: str = "explicit_client_signal", now: datetime | None = None) -> None:
         self.record(tool, action, intent, "bypassed", fallback_reason=reason, now=now)
 
-    def report(self, *, days: int = 7, now: datetime | None = None) -> dict[str, Any]:
+    def report(
+        self, *, days: int = 7, now: datetime | None = None,
+        include_activity: bool = False, activity_limit: int = 32,
+    ) -> dict[str, Any]:
         if isinstance(days, bool) or not isinstance(days, int):
             raise ValueError("days must be an integer")
         days = max(1, min(days, self.retention_days))
+        if type(activity_limit) is not int or not 1 <= activity_limit <= 128:
+            raise ValueError("activity_limit must be an integer between 1 and 128")
         if now is not None and not isinstance(now, datetime):
             raise ValueError("now must be a datetime")
         current = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -155,6 +189,16 @@ class AdoptionMetricsStore:
         with self._lock:
             with closing(self._connect()) as con:
                 rows = con.execute("SELECT day, tool, action, outcome, reason, latency_bucket, output_bucket, count FROM daily_adoption WHERE day >= ? AND day <= ?", (start_text, end_text)).fetchall()
+                if include_activity:
+                    activity_group_count = int(con.execute("""SELECT COUNT(*) FROM (
+                        SELECT 1 FROM daily_mcp_activity WHERE day BETWEEN ? AND ?
+                        GROUP BY tool, action, client, profile, outcome
+                    )""", (start_text, end_text)).fetchone()[0])
+                    activity = con.execute("""SELECT tool, action, client, profile, outcome,
+                        SUM(calls), SUM(attempts), SUM(retries) FROM daily_mcp_activity
+                        WHERE day BETWEEN ? AND ? GROUP BY tool, action, client, profile, outcome
+                        ORDER BY SUM(calls) DESC, tool, action, client, profile, outcome
+                        LIMIT ?""", (start_text, end_text, activity_limit)).fetchall()
                 dormant = con.execute("SELECT tool, action FROM adoption_actions WHERE last_seen_day < ? ORDER BY tool, action", (start_text,)).fetchall()
         daily = { (start + timedelta(days=index)).isoformat(): {"day": (start + timedelta(days=index)).isoformat(), **{outcome: 0 for outcome in _OUTCOMES}} for index in range(days) }
         totals = {outcome: 0 for outcome in _OUTCOMES}
@@ -187,6 +231,14 @@ class AdoptionMetricsStore:
                 "bypassed": totals.get("bypassed", 0),
                 "fallback_used": totals.get("fallback_used", 0),
             },
+            **({"mcp_activity": [
+                {"tool": tool, "action": action, "client": client, "profile": profile,
+                 "outcome": outcome, "calls": calls, "attempts": attempts, "retries": retries}
+                for tool, action, client, profile, outcome, calls, attempts, retries in activity
+            ], "mcp_activity_status": {
+                "groups_returned": len(activity), "groups_total": activity_group_count,
+                "row_limit": activity_limit, "truncated": activity_group_count > len(activity),
+            }} if include_activity else {}),
             "action_adoption": [{"tool": tool, "action": action, "outcome": outcome, "count": count} for (tool, action, outcome), count in sorted(actions.items())],
             "blocked_reasons": [{"reason": key, "count": value} for key, value in sorted(reasons.items())],
             "terminal_failures": [{"reason": key, "count": value} for key, value in sorted(failures.items())],

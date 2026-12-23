@@ -97,7 +97,9 @@ class SpeculativeLintQueue:
         cfg = config.get("speculative_lint", {}) if isinstance(config, dict) else {}
         if not isinstance(cfg, dict):
             cfg = {}
-        self.enabled = bool(cfg.get("enabled", False))
+        from .features import FeatureSet
+
+        self.enabled = FeatureSet(config).operation_enabled("local_ai_task", "speculative_lint")
         self.debounce_seconds = _safe_float(cfg.get("debounce_seconds"), 1.0, 0.0, 30.0)
         self.max_paths = _safe_int(cfg.get("max_paths"), 64, 1, 256)
         self.max_tracked_roots = _safe_int(cfg.get("max_tracked_roots"), 128, 1, 1024)
@@ -136,15 +138,18 @@ class SpeculativeLintQueue:
         key = os.path.normcase(normalized_root)
         with self._lock:
             previous = self._root_jobs.get(key)
-            if previous:
-                self.async_jobs.cancel(previous)
             result = self.async_jobs.submit(
                 "speculative_lint",
                 {"root": normalized_root, "paths": normalized_paths, "command": str(command or "")[:4000], **coverage},
                 dispatch_delay_seconds=self.debounce_seconds,
             )
-            if result.get("job_id"):
-                self._root_jobs[key] = str(result["job_id"])
+            if result.get("success") is True and result.get("job_id"):
+                current = str(result["job_id"])
+                # Keep the existing job if submission failed or coalesced.
+                # Cancel only after a distinct replacement was accepted.
+                if previous and previous != current:
+                    self.async_jobs.cancel(previous)
+                self._root_jobs[key] = current
                 self._root_jobs.move_to_end(key)
                 while len(self._root_jobs) > self.max_tracked_roots:
                     self._root_jobs.popitem(last=False)

@@ -67,6 +67,11 @@ impl Draft {
             return Err(translations::text(locale, "Declarations with source assertions or verification targets must retain the intended layer."));
         }
         let mut record = self.record.clone();
+        if record["kind"] != "observation" {
+            if let Some(payload) = record["payload"].as_object_mut() {
+                payload.remove("domain");
+            }
+        }
         record["payload"]["title"] = json!(self.title);
         record["payload"]["statement"] = json!(self.statement);
         record["payload"]["layer"] = json!(self.layer);
@@ -76,8 +81,31 @@ impl Draft {
                 "This record exceeds the knowledge record size limit.",
             ));
         }
+        if let Some(targets) = self.record["payload"].get("verification_targets") {
+            let valid = matches!(self.record["kind"].as_str(), Some("business_rule" | "requirement"))
+                && targets.as_array().is_some_and(|targets| {
+                    (1..=4).contains(&targets.len()) && targets.iter().all(valid_test_target)
+                });
+            if !valid {
+                return Err(translations::text(locale, "Complete the test paths, symbols and optional assertion digests."));
+            }
+        }
         Ok(record)
     }
+}
+
+fn valid_test_target(target: &Value) -> bool {
+    let Some(path) = target["path"].as_str() else { return false };
+    let Some(symbol) = target["symbol"].as_str() else { return false };
+    let parts: Vec<_> = symbol.split('.').collect();
+    let identifier = |value: &str| !value.is_empty() && value.bytes().enumerate().all(|(i, b)|
+        b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit()));
+    path.ends_with(".py") && !path.contains(['\\', ':'])
+        && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.'))
+        && (1..=2).contains(&parts.len()) && parts.iter().all(|part| identifier(part))
+        && parts.last().is_some_and(|part| part.starts_with("test_") && part.len() > 5)
+        && target.get("assertion_digest").is_none_or(|value| value.as_str().is_some_and(|digest|
+            digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())))
 }
 
 struct Staged {
@@ -326,6 +354,12 @@ impl Editor {
             && digest(&item["revision"], false).is_some()
             && nonempty(&item["record"]["payload"]["title"]).is_some()
             && nonempty(&item["record"]["payload"]["statement"]).is_some()
+    }
+
+    pub fn can_start_business_review(&self) -> bool {
+        self.loaded && !self.project_id.is_empty() && self.mode != "read_only"
+            && !self.preview_pending && self.pending_selection.is_none()
+            && !self.has_unsaved_changes() && !self.recovery_ready()
     }
 
     pub fn new_record(&mut self) {
@@ -1623,6 +1657,20 @@ mod tests {
         assert!(editor.outcome.as_ref().unwrap().confirmed);
         assert!(!editor.recovery_ready());
         assert!(!editor.apply_ready());
+    }
+
+    #[test]
+    fn test_mapping_requires_intended_layer_and_valid_locators() {
+        let mut editor = editor();
+        let draft = editor.draft.as_mut().unwrap();
+        draft.record["kind"] = json!("business_rule");
+        draft.record["payload"]["verification_targets"] = json!([{"path":"tests/test_order.py","symbol":"test_paid"}]);
+        draft.layer = "interpretation".into();
+        assert!(draft.materialize(crate::settings::Locale::English).is_err());
+        draft.layer = "intended".into();
+        assert!(draft.materialize(crate::settings::Locale::English).is_ok());
+        draft.record["payload"]["verification_targets"][0]["path"] = json!("../test_order.py");
+        assert!(draft.materialize(crate::settings::Locale::English).is_err());
     }
 
     #[test]

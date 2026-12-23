@@ -66,6 +66,7 @@ def test_published_checkpoint_schema_requires_canonical_fields():
     for schema in (operation_parameters_schema("local_ai_coord"), operation_tool_input_schema("local_ai_coord")):
         checkpoint = schema["properties"]["checkpoint"]
         assert set(checkpoint["required"]) == set(expected)
+        assert checkpoint["additionalProperties"] is False
         for field, kind in expected.items():
             assert checkpoint["properties"][field]["type"] == kind
         for field in ("affected_paths", "evidence_ids", "blockers"):

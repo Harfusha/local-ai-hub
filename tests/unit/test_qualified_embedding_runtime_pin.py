@@ -27,6 +27,33 @@ def test_qualified_embedding_rejects_missing_digest_without_loading():
     assert result["error_code"] == "qualified_embedding_model_unavailable"
 
 
+def test_qualified_cpu_cold_load_uses_cpu_priority_gate(monkeypatch):
+    from local_ai_hub.priority_gate import CooperativePriorityGate
+
+    model = _bare_model("sentence-transformers")
+    digest = "a" * 64
+    model._cpu_gate = CooperativePriorityGate()
+    model._snapshot_pin = SimpleNamespace(digest=digest)
+    model.active_backend, model.active_device = "sentence-transformers", "cpu"
+    monkeypatch.setattr(model, "_candidate_specs", lambda: [("sentence-transformers", "cpu")])
+
+    def load():
+        assert model._cpu_gate.is_active
+        model._model = object()
+        return True
+
+    monkeypatch.setattr(model, "_ensure_st_model", load)
+    monkeypatch.setattr(model, "encode", lambda *_args, **_kwargs: {"success": True})
+
+    result = model.encode_qualified(
+        ["text"], expected_model_digest=digest, expected_backend="sentence-transformers",
+        expected_device="cpu",
+    )
+
+    assert result["success"] is True
+    assert model._cpu_gate.is_active is False
+
+
 def test_qualified_embedding_rejects_unqualified_backend_without_loading():
     result = _bare_model("auto").encode_qualified([], expected_model_digest="a" * 64)
 

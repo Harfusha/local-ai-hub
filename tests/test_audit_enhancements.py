@@ -1,3 +1,5 @@
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 import time
 from pathlib import Path
 from local_ai_hub.swarm import SwarmCoordinator, SwarmState
@@ -163,7 +165,7 @@ def test_code_index_find_dead_code(tmp_path):
     idx = CodeIndex(cfg, tools)
 
     root = str(tmp_path)
-    con = idx._connect()
+    con = RelationFixtureConnection(idx._connect())
     with con:
         con.execute(
             "INSERT INTO symbols (root, path, name, kind, line, end_line, container, name_path, signature, access, docstring) "

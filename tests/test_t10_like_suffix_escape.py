@@ -1,3 +1,5 @@
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 from contextlib import closing
 
 import pytest
@@ -13,7 +15,7 @@ def test_call_queries_treat_like_metacharacters_as_literal_suffixes(tmp_path, wi
     resolved = str(root.resolve())
     target = f"target{wildcard}tail"
     caller = f"caller{wildcard}tail"
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO edges(root,src,dst,src_name,dst_name,kind,path,line) VALUES(?,?,?,?,?,?,?,?)",
             [

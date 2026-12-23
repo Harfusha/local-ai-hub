@@ -50,7 +50,7 @@ def test_direct_repo_delegate_applies_taskless_typed_model_route(tmp_path):
     assert evaluated[0]["decision"]["category"] == "model_route"
     assert "task_id" not in evaluated[0]
     assert service.delegate_calls[0]["model"] == "smart-model"
-    assert service.delegate_calls[0]["complexity"] == "heavy"
+    assert service.delegate_calls[0]["complexity"] == "auto"
     assert result["laya_model_route"] == "smart"
 
 
@@ -106,7 +106,7 @@ def test_repository_scoped_chat_uses_taskless_laya_model_route_for_provider(sour
     service._resolve_local_task_project = lambda *_args: (None, None, None, None)
     calls = []
 
-    def advise(args, route, task, context, *, project_settings=None):
+    def advise(args, route, task, context, *, project_settings=None, cancel_event=None):
         calls.append((args, task, context, project_settings))
         route["model"] = "smart-model"
         return "smart"
@@ -133,7 +133,7 @@ def test_repository_scoped_generate_uses_taskless_laya_model_route(tmp_path):
     service._resolve_local_task_project = lambda *_args: (None, None, None, None)
     calls = []
 
-    def advise(args, route, task, context, *, project_settings=None):
+    def advise(args, route, task, context, *, project_settings=None, cancel_event=None):
         calls.append((args, task, context))
         route["model"] = "smart-model"
         return "smart"
@@ -182,3 +182,83 @@ def test_embedding_proxy_bypasses_laya_route(tmp_path):
         "/api/embed", {"input": "Explain this repository module"}, source="proxy:/api/embed",
         repository_root=str(tmp_path),
     )
+
+@pytest.mark.parametrize("explicit_model", [False, True])
+def test_direct_delegate_skips_unused_laya_evidence_verification(tmp_path, explicit_model):
+    service = _direct_delegate_service(tmp_path)
+    if not explicit_model:
+        service.laya_advisory_available = lambda: False
+    service.evidence_store.get_many = lambda *_args, **_kwargs: pytest.fail("unused evidence verification")
+    service.evaluate_laya_advisory = lambda *_args, **_kwargs: pytest.fail("unused advisory")
+    args = {"root": str(tmp_path), "task": "implement a small change"}
+    if explicit_model:
+        args["model"] = "operator-model"
+    result = service.delegate_repo(args)
+    assert result["success"] is True
+    assert service.delegate_calls[0]["evidence_ids"] == ["ev-direct"]
+
+
+@pytest.mark.parametrize(("suggestion", "model", "complexity"), [
+    ("fast", "fast-model", "heavy"),
+    ("generic", "general-model", "heavy"),
+])
+def test_laya_accepts_offered_distinct_models_without_quality_floor(tmp_path, suggestion, model, complexity):
+    service = _direct_delegate_service(tmp_path)
+    service.router.model_for_role = lambda role: {
+        "fast_code": "fast-model", "heavy_code": "smart-model", "general": "general-model",
+    }[role]
+    service._available_laya_model_route_options = lambda *a, **kw: {"fast", "smart", "generic"}
+    service.evaluate_laya_advisory = lambda *a, **kw: suggestion
+    route = {"task_type": "code", "complexity": "heavy", "model": "smart-model"}
+    result = service._request_laya_model_route({"root": str(tmp_path), "evidence_ids": ["ev-direct"]},
+                                              route, "task", "context")
+    assert result == suggestion
+    assert route["model"] == model
+    assert route["complexity"] == complexity
+
+
+def test_laya_route_inventory_is_resolved_once_per_decision(tmp_path):
+    service = _direct_delegate_service(tmp_path)
+    calls = []
+    service._available_laya_model_route_options = lambda *a, **kw: calls.append(a) or {"fast", "smart"}
+    service.evaluate_laya_advisory = lambda *a, **kw: "smart"
+    route = {"task_type": "code", "complexity": "fast", "model": "fast-model"}
+    assert service._request_laya_model_route({"root": str(tmp_path), "evidence_ids": ["ev-direct"]},
+                                            route, "task", "context") == "smart"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("complexity", ["auto", "heavy"])
+@pytest.mark.parametrize(("suggestion", "expected"), [("fast", "fast-model"), ("smart", "smart-model"), ("generic", "general-model")])
+def test_repository_delegate_honors_offered_model_without_changing_complexity(tmp_path, suggestion, expected, complexity):
+    service = _direct_delegate_service(tmp_path)
+    service.router.classify = lambda *_a: {"task_type": "code", "complexity": "heavy", "semantic_required": True}
+    service.router.model_for_role = lambda role: {
+        "fast_code": "fast-model", "heavy_code": "smart-model", "general": "general-model",
+    }[role]
+    service._available_laya_model_route_options = lambda *a, **kw: {"fast", "smart", "generic"}
+    service.evaluate_laya_advisory = lambda *a, **kw: suggestion
+    result = service.delegate_repo({"root": str(tmp_path), "task": "implement a small change", "complexity": complexity})
+    assert result["laya_model_route"] == suggestion
+    assert service.delegate_calls[0]["model"] == expected
+    assert service.delegate_calls[0]["complexity"] == complexity
+
+def test_nonheavy_reasoning_can_use_offered_model_advice(tmp_path):
+    service = _direct_delegate_service(tmp_path)
+    service._available_laya_model_route_options = lambda *a, **kw: {"fast", "smart"}
+    service.evaluate_laya_advisory = lambda *a, **kw: "fast"
+    route = {"task_type": "reasoning", "complexity": "fast", "model": "smart-model"}
+    assert service._request_laya_model_route(
+        {"root": str(tmp_path), "evidence_ids": ["ev-direct"]}, route, "task", "context"
+    ) == "fast"
+
+
+def test_smart_model_advice_does_not_escalate_direct_workflow(tmp_path):
+    service = _direct_delegate_service(tmp_path)
+    service.evaluate_laya_advisory = lambda *_args, **_kwargs: "smart"
+    route = {"task_type": "code", "complexity": "fast", "model": "fast-model"}
+    assert service._request_laya_model_route(
+        {"root": str(tmp_path), "evidence_ids": ["ev-direct"]}, route, "task", "context"
+    ) == "smart"
+    assert route["model"] == "smart-model"
+    assert route["complexity"] == "fast"

@@ -12,12 +12,91 @@ from unittest.mock import MagicMock
 import pytest
 
 
+@pytest.mark.parametrize("action", ["start", "restart"])
+@pytest.mark.parametrize("start_state", ["preexisting", "scheduler_race"])
+def test_start_timeout_skips_cleanup_without_attempt_identity(
+    tmp_path, monkeypatch, capsys, action, start_state
+):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(
+        config,
+        "load_config",
+        lambda *_args, **_kwargs: {
+            "server": {"state_dir": str(tmp_path / "state"), "port": 29865},
+        },
+    )
+    spec = importlib.util.spec_from_file_location(
+        "service_start_timeout_owner_contract",
+        Path(__file__).parents[1] / "tools" / "service.py",
+    )
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(service, "mark_managed", lambda: None)
+    monkeypatch.setattr(service, "mark_disabled", lambda _disabled: None)
+    monkeypatch.setattr(
+        service, "_windows_service_manager", lambda: ("schtasks", 0)
+    )
+
+    if start_state == "preexisting":
+        pids = [101]
+        commands = []
+    else:
+        pids = [0, 202]
+        commands = [
+            subprocess.CompletedProcess([], 0),
+            subprocess.CompletedProcess([], 1),
+        ]
+
+    monkeypatch.setattr(service, "supervisor_pid", MagicMock(side_effect=pids))
+    monkeypatch.setattr(service, "run", MagicMock(side_effect=commands))
+    spawn = MagicMock()
+    monkeypatch.setattr(service, "spawn_detached", spawn)
+    monkeypatch.setattr(service, "wait_for_hub", lambda: False)
+
+    kill_hub = MagicMock()
+    kill_supervisor = MagicMock()
+    monkeypatch.setattr(service, "kill_hub", kill_hub)
+    monkeypatch.setattr(service, "kill_supervisor", kill_supervisor)
+
+    if action == "restart":
+        monkeypatch.setattr(
+            service, "native_stop", MagicMock(return_value={"success": True})
+        )
+        monkeypatch.setattr(service.time, "sleep", lambda _seconds: None)
+
+    monkeypatch.setattr(service.sys, "argv", ["service.py", action])
+
+    assert service.main() == 1
+
+    output = json.loads(capsys.readouterr().out)
+    assert output["success"] is False
+    assert output["cleanup"] == {
+        "status": "skipped",
+        "reason": "start_attempt_ownership_unavailable",
+    }
+    kill_hub.assert_not_called()
+    kill_supervisor.assert_not_called()
+    spawn.assert_not_called()
+
+
 def test_denied_scheduler_keeps_user_logon_startup(tmp_path, monkeypatch):
     from local_ai_hub import config
     monkeypatch.setattr(config, 'load_config', lambda *args, **_kwargs: {'server': {'state_dir': str(tmp_path)}})
     spec = importlib.util.spec_from_file_location('test_hub_service', Path(__file__).parents[1] / 'tools' / 'service.py')
     service = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(service)
+    runtime_root = tmp_path / "Selected Runtime Root"
+    active_config = runtime_root / "Hub Config.toml"
+    active_config.parent.mkdir(parents=True)
+    active_config.touch()
+    monkeypatch.setattr(service, "ROOT", runtime_root)
+    monkeypatch.setattr(service, "PYWIN", runtime_root / ".venv/Scripts/pythonw.exe")
+    monkeypatch.setattr(service, "ROOT_CONFIG", active_config)
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", str(active_config))
+    monkeypatch.setattr(service, "_windows_service_command_line", lambda: 'C:\\h\\pythonw.exe C:\\h\\service_entry.py --config C:\\h\\config.toml')
     registry = MagicMock()
     monkeypatch.setitem(sys.modules, 'winreg', registry)
     monkeypatch.setattr(service.shutil, 'which', lambda name: None)
@@ -29,7 +108,10 @@ def test_denied_scheduler_keeps_user_logon_startup(tmp_path, monkeypatch):
     assert service.install_windows() == 'windows-user-startup'
     assert registry.CreateKey.call_args.args[0] == registry.HKEY_CURRENT_USER
     assert registry.SetValueEx.call_args.args[1] == 'LocalAIHubSupervisor'
-    assert 'service_entry.py' in registry.SetValueEx.call_args.args[4]
+    args = service._windows_service_entry_args()
+    assert args[:3] == ["-X", "utf8", str(runtime_root / "tools" / "service_entry.py")]
+    assert args[-1] == "--config-from-root"
+    assert registry.SetValueEx.call_args.args[4] == service._windows_service_command_line()
     start.assert_called_once()
     assert service.set_windows_user_startup(False)
     registry.DeleteValue.assert_called_once()
@@ -42,19 +124,174 @@ def test_windows_registration_quotes_entrypoint_in_install_path_with_spaces(tmp_
     service = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(service)
     install = tmp_path / "Local AI Hub"
+    install.mkdir(parents=True)
     monkeypatch.setattr(service, "ROOT", install)
     monkeypatch.setattr(service, "PYWIN", install / ".venv/Scripts/pythonw.exe")
+    active_config = install / "Hub Config.toml"
+    active_config.touch()
+    monkeypatch.setattr(service, "ROOT_CONFIG", active_config)
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", str(active_config))
     monkeypatch.setattr(service.shutil, "which", lambda _name: "powershell")
     monkeypatch.setattr(service, "set_windows_user_startup", lambda _enabled: True)
     commands = []
     monkeypatch.setattr(service, "run", lambda cmd, **kwargs: commands.append(cmd) or subprocess.CompletedProcess(cmd, 0))
 
     assert service.install_windows() == "windows-logon-task"
-    # PowerShell preserves single-quoted string bytes as the native argument
-    # string; it must include the double quotes needed by Python on Windows.
-    entrypoint = str(install / "tools/service_entry.py").replace("'", "''")
-    assert f"-Argument '\"{entrypoint}\"'" in commands[0][-1]
+    # Scheduler invokes the selected entrypoint directly and preserves config.
+    args = service._windows_service_entry_args()
+    assert args[:3] == ["-X", "utf8", str(install / "tools" / "service_entry.py")]
+    assert args[-1] == "--config-from-root"
+    expected_arguments = subprocess.list2cmdline(args).replace("'", "''")
+    assert f"-Argument '{expected_arguments}'" in commands[0][-1]
     assert commands[1] == ["schtasks", "/Run", "/TN", "LocalAIHubSupervisor"]
+
+
+@pytest.mark.parametrize(
+    ("command", "fits"),
+    [("x" * 260, True), ("x" * 261, False), ("😀" * 130, True), ("😀" * 131, False)],
+)
+def test_windows_run_command_limit_counts_utf16_units(tmp_path, monkeypatch, command, fits):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location("service_run_command_limit", Path(__file__).parents[1] / "tools/service.py")
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+
+    assert (service._utf16_units(command) <= service.WINDOWS_RUN_COMMAND_MAX_UTF16_UNITS) is fits
+
+
+def test_windows_entrypoint_sets_its_resolved_root_and_explicit_config_before_supervisor(
+    tmp_path, monkeypatch
+):
+    spec = importlib.util.spec_from_file_location(
+        "service_entry_root_binding", Path(__file__).parents[1] / "tools" / "service_entry.py"
+    )
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    root = tmp_path / "Selected Install With Spaces"
+    root.mkdir()
+    active_config = tmp_path / "Config With Spaces.toml"
+    active_config.touch()
+    entry.ROOT = root.resolve()
+
+    observed = {}
+    supervisor = SimpleNamespace(main=lambda: observed.update(os.environ) or 0)
+    monkeypatch.setitem(sys.modules, "local_ai_hub.supervisor", supervisor)
+    monkeypatch.setenv(entry.INSTALL_ROOT_ENV, str(tmp_path / "Stale Install"))
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(tmp_path / "Stale Config.toml"))
+    monkeypatch.setattr(entry.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(entry.sys, "path", list(entry.sys.path))
+
+    assert entry.main(["service_entry.py", "--config", str(active_config)]) == 0
+    assert observed[entry.INSTALL_ROOT_ENV] == str(root.resolve())
+    assert observed["LOCAL_AI_CONFIG"] == str(active_config.resolve())
+
+
+def test_windows_direct_logon_command_preserves_alternate_config_with_spaces_under_limit(
+    tmp_path, monkeypatch
+):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(
+        config, "load_config", lambda *_args, **_kwargs: {"server": {"state_dir": str(tmp_path)}}
+    )
+    spec = importlib.util.spec_from_file_location(
+        "service_alternate_config_command", Path(__file__).parents[1] / "tools" / "service.py"
+    )
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+
+    install = Path("C:/Selected Install With Spaces")
+    active_config = Path("C:/Alternate Hub Config.toml")
+    monkeypatch.setattr(service, "ROOT", install)
+    monkeypatch.setattr(service, "PYWIN", install / ".venv" / "Scripts" / "pythonw.exe")
+    monkeypatch.setattr(service, "ROOT_CONFIG", install / "config.toml")
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", str(active_config))
+
+    arguments = service._windows_service_entry_args()
+    command = service._windows_service_command_line()
+
+    assert arguments[-2:] == ["--config", str(active_config)]
+    assert command == subprocess.list2cmdline([str(service.PYWIN), *arguments])
+    assert service._utf16_units(command) <= service.WINDOWS_RUN_COMMAND_MAX_UTF16_UNITS
+
+
+def test_windows_entrypoint_uses_install_config_instead_of_stale_inherited_config(
+    tmp_path, monkeypatch
+):
+    spec = importlib.util.spec_from_file_location(
+        "service_entry_root_config", Path(__file__).parents[1] / "tools" / "service_entry.py"
+    )
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    root = tmp_path / "Selected Install With Spaces"
+    root.mkdir()
+    root_config = root / "config.toml"
+    root_config.touch()
+    entry.ROOT = root.resolve()
+
+    observed = {}
+    supervisor = SimpleNamespace(main=lambda: observed.update(os.environ) or 0)
+    monkeypatch.setitem(sys.modules, "local_ai_hub.supervisor", supervisor)
+    monkeypatch.setenv(entry.INSTALL_ROOT_ENV, str(tmp_path / "Stale Install"))
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(tmp_path / "Stale Config.toml"))
+    monkeypatch.setattr(entry.os, "chdir", lambda _path: None)
+    monkeypatch.setattr(entry.sys, "path", list(entry.sys.path))
+
+    assert entry.main(["service_entry.py", "--config-from-root"]) == 0
+    assert observed[entry.INSTALL_ROOT_ENV] == str(root.resolve())
+    assert observed["LOCAL_AI_CONFIG"] == str(root_config.resolve())
+
+
+def test_windows_entrypoint_fails_closed_when_install_config_is_missing(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "service_entry_missing_root_config", Path(__file__).parents[1] / "tools" / "service_entry.py"
+    )
+    entry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(entry)
+    root = tmp_path / "Selected Install"
+    root.mkdir()
+    entry.ROOT = root.resolve()
+
+    supervisor = MagicMock(main=MagicMock(return_value=0))
+    monkeypatch.setitem(sys.modules, "local_ai_hub.supervisor", supervisor)
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(tmp_path / "Stale Config.toml"))
+
+    assert entry.main(["service_entry.py", "--config-from-root"]) == 2
+    supervisor.main.assert_not_called()
+
+
+def test_windows_logon_fallback_refuses_overlong_command_after_scheduler_denial(
+    tmp_path, monkeypatch
+):
+    from local_ai_hub import config
+
+    monkeypatch.setattr(config, "load_config", lambda *args, **kwargs: {"server": {"state_dir": str(tmp_path)}})
+    spec = importlib.util.spec_from_file_location("service_long_logon_command", Path(__file__).parents[1] / "tools/service.py")
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    runtime_root = tmp_path / ("Long Install Root " + "x" * 360)
+    monkeypatch.setattr(service, "ROOT", runtime_root)
+    monkeypatch.setattr(service, "PYWIN", runtime_root / ".venv/Scripts/pythonw.exe")
+    monkeypatch.setattr(service, "ROOT_CONFIG", runtime_root / "config.toml")
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", None)
+    monkeypatch.setattr(service.shutil, "which", lambda _name: None)
+    commands = []
+    monkeypatch.setattr(
+        service, "run", lambda cmd, **kwargs: commands.append(cmd) or subprocess.CompletedProcess(cmd, 1)
+    )
+    monkeypatch.setattr(service, "managed_service_running", lambda: False)
+    start = MagicMock()
+    monkeypatch.setattr(service, "spawn_detached", start)
+    registry = MagicMock()
+    monkeypatch.setitem(sys.modules, "winreg", registry)
+
+    assert service._utf16_units(service._windows_service_command_line()) > 260
+    assert service.install_windows() == "detached-fallback"
+    assert commands and commands[0][0] == "schtasks"
+    registry.SetValueEx.assert_not_called()
+    start.assert_called_once()
 
 
 @pytest.mark.parametrize("already_running", [False, True])
@@ -142,19 +379,112 @@ def test_wmi_spawn_detached_passes_active_config(tmp_path, monkeypatch):
     service = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(service)
 
+    runtime_root = tmp_path / "Selected Runtime Root"
+    entrypoint = runtime_root / "tools" / "service_entry.py"
+    entrypoint.parent.mkdir(parents=True)
+    entrypoint.touch()
+    active_config = tmp_path / "Hub Config" / "config.toml"
+    active_config.parent.mkdir()
+    active_config.touch()
+    monkeypatch.setattr(service, "ROOT", runtime_root)
+    monkeypatch.setattr(service, "PYWIN", runtime_root / ".venv/Scripts/pythonw.exe")
     called = []
     monkeypatch.setattr(service, "all_supervisor_pids", lambda: [])
     monkeypatch.setattr(service, "supervisor_pid", lambda: 0)
-    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", "C:\\custom\\config.toml")
+    monkeypatch.setattr(service, "_ACTIVE_CONFIG_ARG", str(active_config))
+    monkeypatch.setenv(service.INSTALL_ROOT_ENV, str(tmp_path / "Stale Runtime Root"))
     monkeypatch.setattr(service.shutil, "which", lambda name: "powershell.exe")
     monkeypatch.setattr(service, "run", lambda cmd, **kwargs: called.append(cmd) or subprocess.CompletedProcess([], 0))
 
     service.spawn_detached()
 
     assert len(called) == 1
-    script = " ".join(str(x) for x in called[0])
-    assert "--config" in script
-    assert "C:\\custom\\config.toml" in script
+    script = called[0][-1]
+    assert service._windows_service_entry_args()[:3] == [
+        "-X", "utf8", str(entrypoint)
+    ]
+    assert service._ps_quote(service._windows_service_command_line()) in script
+    assert service._windows_service_entry_args()[-2:] == ["--config", str(active_config)]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_posix_service_registration_passes_selected_root_and_config(
+    tmp_path, monkeypatch, platform
+):
+    from local_ai_hub import config
+
+    runtime_root = tmp_path / "Selected Runtime Root"
+    active_config = tmp_path / "Hub Config" / "config.toml"
+    active_config.parent.mkdir()
+    active_config.touch()
+    monkeypatch.setattr(
+        config,
+        "load_config",
+        lambda *args, **kwargs: {
+            "_config_path": str(active_config),
+            "server": {"state_dir": str(tmp_path / "state")},
+        },
+    )
+    spec = importlib.util.spec_from_file_location(
+        f"service_{platform}_root_env", Path(__file__).parents[1] / "tools/service.py"
+    )
+    service = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(service)
+    monkeypatch.setattr(service, "ROOT", runtime_root)
+    monkeypatch.setattr(service, "PY", runtime_root / ".venv/bin/python")
+    monkeypatch.setattr(service, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(service, "os", SimpleNamespace(name="posix", getuid=lambda: 501))
+    home = tmp_path / "User Home"
+    monkeypatch.setattr(service.Path, "home", lambda: home)
+    commands = []
+    monkeypatch.setattr(
+        service.shutil,
+        "which",
+        lambda name: "/usr/bin/systemctl" if name == "systemctl" else None,
+    )
+    monkeypatch.setattr(
+        service,
+        "run",
+        lambda cmd, **kwargs: commands.append(cmd) or subprocess.CompletedProcess(cmd, 0),
+    )
+
+    if platform == "darwin":
+        assert service.install_macos() == "launchd"
+        plist_path = home / "Library/LaunchAgents/com.localai.hub.plist"
+        with plist_path.open("rb") as stream:
+            payload = service.plistlib.load(stream)
+        environment = payload["EnvironmentVariables"]
+        assert environment[service.INSTALL_ROOT_ENV] == str(runtime_root)
+        assert environment["LOCAL_AI_CONFIG"] == str(active_config)
+    else:
+        assert service.install_linux() == "systemd-user"
+        unit = (home / ".config/systemd/user/local-ai-hub.service").read_text(
+            encoding="utf-8"
+        )
+
+        def read_environment_value(name: str) -> str:
+            prefix = f'Environment="{name}='
+            entries = [line for line in unit.splitlines() if line.startswith(prefix)]
+            assert len(entries) == 1
+            encoded = entries[0][len(prefix):]
+            assert encoded.endswith('"')
+            decoded: list[str] = []
+            escaped = False
+            for character in encoded[:-1]:
+                if escaped:
+                    decoded.append(character)
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                else:
+                    decoded.append(character)
+            assert not escaped
+            return "".join(decoded)
+
+        assert read_environment_value(service.INSTALL_ROOT_ENV) == str(runtime_root)
+        assert read_environment_value("LOCAL_AI_CONFIG") == str(active_config)
+
+    assert commands
 
 
 def test_native_start_does_not_spawn_duplicate_after_scheduler_race(monkeypatch):
@@ -191,6 +521,62 @@ def test_startup_wait_uses_configured_cold_start_grace(monkeypatch):
 
     monkeypatch.setattr(service, "CFG", {"headless": {"startup_grace_seconds": "invalid"}})
     assert service._startup_wait_seconds() == 150.0
+
+
+def test_wait_for_hub_does_not_sleep_after_readiness_probe_exhausts_deadline(
+    monkeypatch,
+):
+    module = importlib.util.spec_from_file_location(
+        "test_hub_service_wait_deadline",
+        Path(__file__).parents[1] / "tools" / "service.py",
+    )
+    service = importlib.util.module_from_spec(module)
+    module.loader.exec_module(service)
+
+    clock = {"now": 0.0}
+    sleeps = []
+    probe_timeouts = []
+
+    class FakeHubClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def _online(self, *, timeout):
+            probe_timeouts.append(timeout)
+            clock["now"] += timeout
+            return False
+
+    monkeypatch.setattr(service, "HubClient", FakeHubClient)
+    monkeypatch.setattr(service.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(service.time, "sleep", sleeps.append)
+
+    assert service.wait_for_hub(timeout=1.0) is False
+    assert probe_timeouts == [1.0]
+    assert sleeps == []
+
+
+def test_wait_for_hub_rejects_readiness_after_deadline(monkeypatch):
+    module = importlib.util.spec_from_file_location(
+        "test_hub_service_late_readiness",
+        Path(__file__).parents[1] / "tools" / "service.py",
+    )
+    service = importlib.util.module_from_spec(module)
+    module.loader.exec_module(service)
+
+    clock = {"now": 0.0}
+
+    class FakeHubClient:
+        def __init__(self, **_kwargs):
+            pass
+
+        def _online(self, *, timeout):
+            clock["now"] += timeout + 0.01
+            return True
+
+    monkeypatch.setattr(service, "HubClient", FakeHubClient)
+    monkeypatch.setattr(service.time, "monotonic", lambda: clock["now"])
+
+    assert service.wait_for_hub(timeout=1.0) is False
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows service launcher only")

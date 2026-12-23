@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
@@ -197,7 +198,10 @@ def test_cancellation_retains_receipt_and_does_not_hide_an_unknown_outcome(manag
     job_id = manager.submit("batch", payload)["job_id"]
 
     def execute(*_args):
-        assert manager.cancel(job_id)["cancel_requested"] is True
+        cancellation = manager.cancel(job_id)
+        assert cancellation["cancel_requested"] is True
+        assert cancellation["in_progress"] is True
+        assert cancellation["retryable"] is False
         return receipt
 
     manager.executor = execute
@@ -216,6 +220,87 @@ def test_cancellation_retains_receipt_and_does_not_hide_an_unknown_outcome(manag
         assert response["error"] == receipt["error"]
         assert response["state"] == state
     assert manager.result(job_id)["success"] is (not uncertain)
+    cancellation = manager.cancel(job_id)
+    assert cancellation["state"] == state
+    assert cancellation["terminal"] and not cancellation["retryable"]
+    assert cancellation.get("outcome_unknown", False) is uncertain
+
+
+def test_queued_cancel_with_unconfirmed_cleanup_keeps_trace_unknown(manager_factory, monkeypatch):
+    manager = manager_factory(lambda *_args: None)
+    job_id = manager.submit("batch", {"task": "queued cancellation"})["job_id"]
+    with closing(manager._connect()) as con:
+        con.execute("UPDATE async_jobs SET trace_id=? WHERE job_id=?", ("trace-test", job_id))
+        con.commit()
+    finishes = []
+    manager.debug_traces = SimpleNamespace(
+        finish=lambda trace_id, **fields: finishes.append((trace_id, fields))
+    )
+    monkeypatch.setattr(manager, "_cleanup_processes", lambda *_args: False)
+    result = manager.cancel(job_id)
+    assert result["state"] == "outcome_unknown"
+    assert result["outcome_unknown"] is True
+    assert result["cleanup_unconfirmed"] is True
+    assert manager.status(job_id)["cleanup_unconfirmed"] is True
+    assert manager.result(job_id)["cleanup_unconfirmed"] is True
+    assert finishes == [("trace-test", {
+        "state": "outcome_unknown", "error": "async process cleanup unconfirmed",
+    })]
+
+
+@pytest.mark.parametrize("recovery", ["release", "recover", "tick"])
+def test_interrupted_cancelled_attempt_has_unknown_outcome(manager_factory, recovery):
+    manager = manager_factory(lambda *_args: None)
+    job_id = manager.submit("batch", {"task": "interrupted cancellation"})["job_id"]
+    with closing(manager._connect()) as con:
+        con.execute(
+            "UPDATE async_jobs SET state='running',attempts=1,cancel_requested=1,"
+            "lease_until=?,trace_id=? WHERE job_id=?",
+            (time.time() - 1, "trace-test", job_id),
+        )
+        con.commit()
+    finishes = []
+    manager.debug_traces = SimpleNamespace(
+        finish=lambda trace_id, **fields: finishes.append((trace_id, fields)),
+        event=lambda *_args: None,
+    )
+    if recovery == "release":
+        manager._release_for_retry(job_id, "worker interrupted")
+    elif recovery == "recover":
+        manager.recover()
+    else:
+        manager.tick()
+    for result in (manager.status(job_id), manager.result(job_id)):
+        assert result["state"] == "outcome_unknown"
+        assert result["outcome_unknown"] is True
+        assert result["terminal"] and not result["retryable"]
+    assert finishes[0][0] == "trace-test"
+    assert finishes[0][1]["state"] == "outcome_unknown"
+
+
+@pytest.mark.parametrize(("attempts", "state"), [(0, "cancelled"), (1, "outcome_unknown")])
+def test_cancel_distinguishes_unstarted_and_previously_started_queued_jobs(manager_factory, attempts, state):
+    manager = manager_factory(lambda *_args: None)
+    job_id = manager.submit("batch", {"task": "queued cancellation"})["job_id"]
+    with closing(manager._connect()) as con:
+        con.execute("UPDATE async_jobs SET attempts=? WHERE job_id=?", (attempts, job_id))
+        con.commit()
+    result = manager.cancel(job_id)
+    assert result["state"] == state
+    assert manager.status(job_id)["state"] == state
+    assert result.get("outcome_unknown", False) is (attempts > 0)
+    assert result["terminal"] and not result["retryable"]
+
+
+@pytest.mark.parametrize(("attempts", "state"), [(0, "cancelled"), (1, "outcome_unknown")])
+def test_shutdown_distinguishes_unstarted_and_previously_started_queued_jobs(manager_factory, attempts, state):
+    manager = manager_factory(lambda *_args: None)
+    job_id = manager.submit("batch", {"task": "queued at shutdown"})["job_id"]
+    with closing(manager._connect()) as con:
+        con.execute("UPDATE async_jobs SET attempts=? WHERE job_id=?", (attempts, job_id))
+        con.commit()
+    manager.close()
+    assert manager._row(job_id)["state"] == state
 
 
 @pytest.mark.parametrize("artifact_failure", ["write", "read"])
@@ -257,6 +342,29 @@ def test_lost_artifact_keeps_reconciliation_metadata_in_readback(manager_factory
         _assert_public_metadata(response, receipt)
         assert response["state"] == "outcome_unknown"
         assert response["error"] == "async job result artifact unavailable"
+
+
+@pytest.mark.parametrize("damaged", ["{", "null", "[]", "{}", '{"success":false}', '{"success":1}'])
+def test_unreadable_done_payload_is_unknown_on_lookup_and_replay(manager_factory, damaged):
+    calls = []
+    manager = manager_factory(lambda *_args: calls.append(1) or {"success": True})
+    payload = {"task": "inspect saved result", "request_id": "unreadable-result"}
+    job_id = manager.submit("batch", payload)["job_id"]
+    assert manager._execute(job_id)["success"] is True
+    with closing(manager._connect()) as con:
+        con.execute("UPDATE async_jobs SET result_json=? WHERE job_id=?", (damaged, job_id))
+        con.commit()
+
+    lookup = manager.result(job_id)
+    replay = manager.submit("batch", payload)
+    for response in (lookup, replay, manager.status(job_id)):
+        assert response["state"] == "outcome_unknown"
+        assert response["outcome_unknown"] is True
+        assert response["error"] == "async job result payload unavailable"
+        assert response["terminal"] is True and response["retryable"] is False
+    assert lookup["success"] is replay["success"] is False
+    assert replay["job_id"] == job_id and replay["idempotent_replay"] is True
+    assert calls == [1]
 
 
 def test_public_reconciliation_metadata_is_bounded_and_cannot_override_job_state(manager_factory):

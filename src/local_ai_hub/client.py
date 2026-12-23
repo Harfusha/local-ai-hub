@@ -4,6 +4,7 @@ from .repository_scope import (
     RepositoryScopeError, authorized_repository_root, reject_retired_tenancy_fields,
 )
 
+from .delivery import TRANSIENT_REQUEST_ROUTES
 from .json_utils import dumps as json_dumps
 
 import copy
@@ -40,6 +41,9 @@ from .operation_contracts import normalize_transport_error, operation_actions, v
 
 CURRENT_REQUEST_CANCEL_EVENT: contextvars.ContextVar[threading.Event | None] = contextvars.ContextVar(
     "hub_request_cancel_event", default=None,
+)
+CURRENT_REQUEST_ATTEMPTS: contextvars.ContextVar[list[tuple[str, int]] | None] = contextvars.ContextVar(
+    "hub_request_attempts", default=None,
 )
 
 
@@ -174,7 +178,7 @@ class HubClient:
     ):
         if "LOCAL_AI_TENANT" in os.environ:
             raise ValueError("LOCAL_AI_TENANT is retired; this installation has one local owner")
-        self.config = load_config(config_path, probe_hardware=False)
+        self.config = load_config(config_path, probe_hardware=False, include_capability_evidence=False)
         server = self.config["server"]
         self.base_url = f"http://127.0.0.1:{int(server.get('port', 11435))}"
         endpoint = urlsplit(self.base_url)
@@ -190,6 +194,7 @@ class HubClient:
         self.start_lock_stale = max(self.startup_wait, float(client_cfg.get("start_lock_stale_seconds", 20.0)))
         self.max_request_timeout = max(5.0, float(client_cfg.get("max_request_timeout_seconds", 1800.0)))
         self._transport_local = threading.local()
+        self._readiness_local = threading.local()
         self._connections_lock = threading.Lock()
         self._connections: dict[int, http.client.HTTPConnection] = {}
         self._flight_lock = threading.RLock()
@@ -304,6 +309,9 @@ class HubClient:
                                 deadline_expired.set()
                                 interrupt_connection()
                         return
+                    if cancel_event is None:
+                        watchdog_stopped.wait(remaining)
+                        continue
                     if cancel_event is not None and cancel_event.wait(min(0.05, remaining)):
                         with watchdog_lock:
                             if not watchdog_stopped.is_set():
@@ -438,9 +446,15 @@ class HubClient:
         parsed.setdefault("request_id", request_id)
         result = normalize_transport_error(exc.code, parsed)
         if not replay_safe and (not verified_failure or parsed.get("outcome_unknown") is True):
-            # An HTTP error alone cannot prove that a submitted mutation failed.
-            result.update(outcome_unknown=True, retryable=False, terminal=True)
-            result.setdefault("error", "request outcome is unknown after an invalid HTTP error response")
+            # The caller's timeout can expire while the server still owns the
+            # job. Forbid replay without declaring that job finished.
+            pending = verified_failure and (
+                parsed.get("terminal") is False
+                or ("terminal" not in parsed and parsed.get("in_progress") is True)
+            )
+            result.update(outcome_unknown=True, retryable=False, terminal=not pending)
+            result.setdefault("error", "request outcome is unknown" if verified_failure else
+                              "request outcome is unknown after an invalid HTTP error response")
         return result
 
     @staticmethod
@@ -571,20 +585,27 @@ class HubClient:
         return result
 
     def _online(self, timeout: float | None = None) -> bool:
+        self._readiness_local.retryable = None
         try:
             health_timeout = self.health_timeout if timeout is None else max(0.0, float(timeout))
             if health_timeout <= 0:
                 return False
             with urlopen(Request(f"{self.base_url}/ready"), timeout=health_timeout) as response:
                 try:
-                    response.read()
+                    payload = json.loads(response.read().decode("utf-8"))
+                    if isinstance(payload, dict) and type(payload.get("retryable")) is bool:
+                        self._readiness_local.retryable = payload["retryable"]
                 except Exception:
                     pass
                 return response.status == 200
         except HTTPError as exc:
-            # Readiness 503 means the app is still initializing; liveness alone
-            # must not let MCP requests race partially initialized services.
             with exc:
+                try:
+                    payload = json.loads(exc.read().decode("utf-8"))
+                    if isinstance(payload, dict) and type(payload.get("retryable")) is bool:
+                        self._readiness_local.retryable = payload["retryable"]
+                except Exception:
+                    pass
                 return False
         except Exception:
             return False
@@ -601,18 +622,30 @@ class HubClient:
         def probe_timeout() -> float:
             return min(self.health_timeout, remaining())
 
+        def probe_online(timeout_seconds: float) -> tuple[bool, bool | None]:
+            self._readiness_local.retryable = None
+            ready = self._online(timeout_seconds)
+            return ready, getattr(self._readiness_local, "retryable", None)
+
         def wait_until_ready() -> bool:
             while remaining() > 0:
-                if self._online(probe_timeout()):
+                ready, retryable = probe_online(probe_timeout())
+                if ready:
                     return True
+                if retryable is False:
+                    return False
                 time.sleep(min(self.startup_poll, remaining()))
-            return self._online(probe_timeout())
+            return probe_online(probe_timeout())[0]
 
         # A failed first health check must not consume the caller's entire short
         # autostart budget before we get a chance to acquire the startup lock.
         initial_probe_timeout = min(self.health_timeout, budget * 0.25)
-        if initial_probe_timeout > 0 and self._online(initial_probe_timeout):
-            return True
+        if initial_probe_timeout > 0:
+            ready, retryable = probe_online(initial_probe_timeout)
+            if ready:
+                return True
+            if retryable is False:
+                return False
         state_dir = Path(self.config["server"]["state_dir"])
         try:
             from .operational_mode import load_operational_mode
@@ -666,8 +699,11 @@ class HubClient:
 
             lock_deadline = min(deadline, time.monotonic() + self.startup_wait)
             while time.monotonic() < lock_deadline:
-                if self._online(probe_timeout()):
+                ready, retryable = probe_online(probe_timeout())
+                if ready:
                     return True
+                if retryable is False:
+                    return False
                 try:
                     owner_lock = _acquire_start_lock(lock_path, self.start_lock_stale)
                 except OSError:
@@ -678,15 +714,18 @@ class HubClient:
                 time.sleep(min(self.startup_poll, max(0.0, lock_deadline - time.monotonic())))
             if owner:
                 break
-            return self._online(probe_timeout())
+            return probe_online(probe_timeout())[0]
 
         if not owner:
-            return self._online(probe_timeout())
+            return probe_online(probe_timeout())[0]
         ready = False
         keep_lock = False
         try:
-            if self._online(probe_timeout()):
+            ready, retryable = probe_online(probe_timeout())
+            if ready:
                 return True
+            if retryable is False:
+                return False
             if remaining() <= 0:
                 return False
             if bool(self.config.get("headless", {}).get("respect_disabled_marker", True)) and (state_dir / "service.disabled").exists():
@@ -782,11 +821,14 @@ class HubClient:
                     process._local_ai_process_identity = process_identity(process.pid)
                 _retain_detached_child(process)
             while remaining() > 0:
-                if self._online(probe_timeout()):
+                online, retryable = probe_online(probe_timeout())
+                if online:
                     ready = True
                     return True
+                if retryable is False:
+                    return False
                 time.sleep(min(self.startup_poll, remaining()))
-            ready = self._online(probe_timeout())
+            ready = probe_online(probe_timeout())[0]
             if (
                 not ready
                 and process is not None
@@ -833,6 +875,9 @@ class HubClient:
         if path == "/api/code/symbol" and not str(payload.get("symbol", payload.get("query", ""))).strip():
             return {"success": False, "terminal": True, "retryable": False, "preflight": True, "error": "symbol is required"}
         if path in {"/api/review/diff", "/api/repo/impact"}:
+            supplied_diff = payload.get("diff")
+            if path == "/api/review/diff" and isinstance(supplied_diff, str) and supplied_diff.strip():
+                return None  # The caller supplied the diff; no Git lookup is needed.
             root = str(payload.get("root", "")).strip()
             if root:
                 try:
@@ -984,12 +1029,44 @@ class HubClient:
         request_id = request_id if request_id is not None else f"req_{uuid.uuid4().hex[:12]}"
         if cancel_event is not None and cancel_event.is_set():
             return self._cancelled_response(request_id, request_not_sent=True)
+        request_attempt = 0
+        async_submit = (urlsplit(path).path.lower() == "/api/async-jobs"
+                        and str(clean_payload.get("action", "")).strip().lower() in {"submit", "retry"})
+
+        def submission_result(result: dict[str, Any], *, prior_send_possible: bool) -> dict[str, Any]:
+            if not async_submit:
+                return result
+            job_id = result.get("job_id")
+            if isinstance(job_id, str) and job_id.strip():
+                return result
+            # A rejection describes only the current attempt. It cannot
+            # disprove a previous submission whose response was lost.
+            if not prior_send_possible and result.get("success") is False:
+                return result
+            if result.get("success") is not False:
+                return {**self._uncertain_response(request_id), "status_code": 502,
+                        "error_code": "async_job_receipt_missing",
+                        "error": "async submission returned no job identifier"}
+            result.pop("request_not_sent", None)
+            result.pop("operation_not_started", None)
+            result.update(outcome_unknown=True, retryable=False, terminal=result.get("in_progress") is not True)
+            result.setdefault("error", "async submission outcome is unknown")
+            return result
 
         def once(attempt_timeout: float) -> dict[str, Any]:
+            nonlocal request_attempt
+            request_attempt += 1
+            attempt_trace = CURRENT_REQUEST_ATTEMPTS.get()
+            if attempt_trace is not None:
+                attempt_trace.append((request_id, request_attempt))
             headers = {
                 "Content-Type": "application/json",
-                "X-LocalAI-Agent": self.agent, "X-LocalAI-Request-ID": request_id,
+                "X-LocalAI-Agent": self.agent,
             }
+            if urlsplit(path).path != "/api/telemetry/tool-accounting" or explicit_request_id:
+                headers["X-LocalAI-Request-ID"] = request_id
+            if not explicit_request_id and not replay_safe and urlsplit(path).path in TRANSIENT_REQUEST_ROUTES:
+                headers["X-LocalAI-Transient-Request"] = "1"
             if cancel_event is not None or cancel_on_disconnect:
                 headers["X-LocalAI-Cancel-On-Disconnect"] = "1"
             try:
@@ -1010,58 +1087,33 @@ class HubClient:
                     ).decode("utf-8")
                 )
             except (UnicodeDecodeError, json.JSONDecodeError):
-                return self._invalid_json_response(request_id, outcome_unknown=not replay_safe)
+                return self._invalid_json_response(request_id, outcome_unknown=async_submit or not replay_safe)
             if not isinstance(result, dict):
-                return self._invalid_json_response(request_id, outcome_unknown=not replay_safe)
+                return self._invalid_json_response(request_id, outcome_unknown=async_submit or not replay_safe)
             return result
 
         def execute() -> dict[str, Any]:
             duplicate_deadline = time.monotonic() + timeout
             all_attempts_unsent = True
 
-            def request_until_terminal() -> dict[str, Any]:
-                nonlocal all_attempts_unsent
-                while True:
-                    if cancel_event is not None and cancel_event.is_set():
-                        return self._cancelled_response(
-                            request_id,
-                            request_not_sent=all_attempts_unsent,
-                        )
-                    remaining = duplicate_deadline - time.monotonic()
-                    if remaining <= 0:
-                        return {
-                            "success": False,
-                            "error": "retry deadline exceeded while request remains in progress",
-                            "retryable": True,
-                            "in_progress": True,
-                            "retry_timeout": True,
-                            "request_id": request_id,
-                        }
-                    try:
-                        return once(min(timeout, remaining))
-                    except HTTPError as exc:
-                        result = self._error_response(exc, request_id, replay_safe=replay_safe)
-                        if not (
-                            replay_safe
-                            and result.get("in_progress")
-                            and result.get("retryable")
-                        ):
-                            return result
-                        all_attempts_unsent = False
-                        remaining = duplicate_deadline - time.monotonic()
-                        if remaining <= 0:
-                            result["retry_timeout"] = True
-                            return result
-                        retry_after = max(0.01, float(result.get("retry_after_seconds", 0.1) or 0.1))
-                        delay = min(retry_after, remaining)
-                        if cancel_event is not None:
-                            if cancel_event.wait(delay):
-                                return self._cancelled_response(request_id, request_not_sent=False)
-                        else:
-                            time.sleep(delay)
+            def request_within_deadline() -> dict[str, Any]:
+                if cancel_event is not None and cancel_event.is_set():
+                    return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
+                remaining = duplicate_deadline - time.monotonic()
+                if remaining <= 0:
+                    return {
+                        "success": False,
+                        "error": "request deadline exceeded",
+                        "retryable": True,
+                        "request_id": request_id,
+                        **({"request_not_sent": True} if all_attempts_unsent else {"outcome_unknown": True}),
+                    }
+                # A server-reported in-progress request already has an owner.
+                # Return its state instead of repeatedly submitting the same ID.
+                return once(min(timeout, remaining))
 
             try:
-                return request_until_terminal()
+                return submission_result(request_within_deadline(), prior_send_possible=False)
             except HTTPError as exc:
                 return self._error_response(exc, request_id, replay_safe=replay_safe)
             except (URLError, OSError, http.client.HTTPException, AttributeError) as exc:
@@ -1090,12 +1142,9 @@ class HubClient:
                                 prior_send_possible=not all_attempts_unsent,
                             )
                         try:
-                            retried_result = request_until_terminal()
-                            if retried_result.get("outcome_unknown"):
-                                retried_result["retried"] = True
-                            return retried_result
+                            retried_result = request_within_deadline()
                         except HTTPError as retry_http:
-                            return self._error_response(retry_http, request_id, replay_safe=replay_safe)
+                            retried_result = self._error_response(retry_http, request_id, replay_safe=replay_safe)
                         except (URLError, OSError, http.client.HTTPException) as retry_exc:
                             self._drop_connection()
                             all_attempts_unsent = all_attempts_unsent and bool(getattr(retry_exc, "request_not_sent", False))
@@ -1110,6 +1159,10 @@ class HubClient:
                             )
                         except Exception:
                             return self._uncertain_response(request_id, retried=True)
+                        retried_result = submission_result(retried_result, prior_send_possible=not all_attempts_unsent)
+                        if retried_result.get("outcome_unknown"):
+                            retried_result["retried"] = True
+                        return retried_result
                 return self._transport_failure_response(
                     request_id, exc, prior_send_possible=not all_attempts_unsent
                 )
@@ -1121,9 +1174,9 @@ class HubClient:
         if not replay_safe:
             return execute()
 
-        key = f"POST|{self.agent}|{path}|{body.decode('utf-8')}"
-        if explicit_request_id:
-            key += f"|explicit-request-id|{request_id}"
+        key = json.dumps(("POST", self.agent, path, body.decode("utf-8"),
+                          request_id if explicit_request_id else None, operational_action,
+                          requires_heavy_work, cancel_on_disconnect), separators=(",", ":"))
         if cancel_event is not None:
             key += f"|cancel-event|{id(cancel_event)}"
         try:
@@ -1140,7 +1193,7 @@ class HubClient:
                 "coalesced": True,
                 "outcome_unknown": True,
                 "in_progress": True,
-                "retryable": True,
+                "retryable": False,
                 "terminal": False,
                 "request_id": getattr(exc, "request_id", request_id),
             }
@@ -1148,7 +1201,7 @@ class HubClient:
     def get(
         self,
         path: str,
-        timeout: float = 15.0,
+        timeout: float | None = None,
         *,
         desktop_monitor: bool = False,
         operational_action: str | None = None,
@@ -1160,8 +1213,15 @@ class HubClient:
         identity_error = self._request_scope(path, None, query=query)
         if identity_error is not None:
             return identity_error
+        if timeout is None:
+            # Cold startup consumes the same deadline as the HTTP read. Reserve
+            # the configured startup budget before the normal read budget.
+            startup_budget = self.startup_wait if (
+                self.auto_start and not startup_preflight_complete and not desktop_monitor
+            ) else 0.0
+            timeout = 15.0 + startup_budget
         timeout = min(self.max_request_timeout, max(0.2, float(timeout)))
-        should_autostart = self.auto_start and not startup_preflight_complete
+        should_autostart = self.auto_start and not startup_preflight_complete and not desktop_monitor
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         if cancel_event is not None and cancel_event.is_set():
             return self._cancelled_response(request_id, request_not_sent=True)
@@ -1199,8 +1259,13 @@ class HubClient:
             nonlocal all_attempts_unsent
             result = once(attempt_timeout)
             all_attempts_unsent = False
+            # Passive monitors refresh on their own schedule. Do not turn one
+            # observation into repeated HTTP requests while the server warms.
+            if desktop_monitor:
+                return result
             for _ in range(3):
-                if not result.get("snapshot_warming"):
+                if (result.get("snapshot_warming") is not True or result.get("in_progress") or result.get("outcome_unknown")
+                        or result.get("terminal") or result.get("retryable") is False):
                     return result
                 if cancel_event is not None and cancel_event.is_set():
                     return self._cancelled_response(request_id, request_not_sent=False)
@@ -1209,7 +1274,10 @@ class HubClient:
                     return result
                 retry_after_ms = result.get("retry_after_ms", 100)
                 try:
-                    delay = min(0.25, max(0.01, float(retry_after_ms) / 1000.0))
+                    delay = float(retry_after_ms) / 1000.0
+                    if not math.isfinite(delay):
+                        delay = 0.1
+                    delay = min(0.25, max(0.01, delay))
                 except (TypeError, ValueError, OverflowError):
                     delay = 0.1
                 delay = min(delay, remaining)
@@ -1241,17 +1309,35 @@ class HubClient:
                         request_id,
                         request_not_sent=all_attempts_unsent,
                     )
+                retry_attempted = False
+                # A proven pre-write failure can be retried once without
+                # starting a server. An ambiguous write must remain untouched.
+                if not desktop_monitor and all_attempts_unsent and (not should_autostart or self._inprocess_transport is not None):
+                    remaining = deadline - time.monotonic()
+                    if remaining > 0:
+                        try:
+                            retry_attempted = True
+                            return once_ready(remaining, deadline)
+                        except HTTPError as retry_http:
+                            return self._error_response(retry_http, request_id, replay_safe=True)
+                        except (URLError, OSError, http.client.HTTPException, AttributeError) as retry_exc:
+                            self._drop_connection()
+                            all_attempts_unsent = bool(getattr(retry_exc, "request_not_sent", False))
+                            if getattr(retry_exc, "cancelled", False):
+                                return self._cancelled_response(request_id, request_not_sent=all_attempts_unsent)
+                        except Exception:
+                            return self._uncertain_response(request_id, retried=True)
                 remaining = deadline - time.monotonic()
-                if self._inprocess_transport is not None:
-                    server_ready = remaining > 0
-                else:
-                    server_ready = (
-                        self.ensure_server(timeout=remaining)
-                        if should_autostart and remaining > 0
-                        else startup_preflight_complete or not self.auto_start
-                    )
+                server_ready = False
+                if should_autostart and self._inprocess_transport is None and remaining > 0:
+                    try:
+                        server_ready = self.ensure_server(timeout=remaining)
+                    except (OSError, RuntimeError, ValueError):
+                        server_ready = False
                 if server_ready:
-                    for attempt in range(4):
+                    # Startup owns readiness. Allow one short reconnect if the
+                    # listener changes during the first read after startup.
+                    for attempt in range(2):
                         if cancel_event is not None and cancel_event.is_set():
                             return self._cancelled_response(
                                 request_id,
@@ -1261,6 +1347,7 @@ class HubClient:
                         if remaining <= 0:
                             break
                         try:
+                            retry_attempted = True
                             return once_ready(remaining, deadline)
                         except HTTPError as retry_http:
                             return self._error_response(retry_http, request_id, replay_safe=True)
@@ -1272,34 +1359,23 @@ class HubClient:
                                     request_id,
                                     request_not_sent=all_attempts_unsent,
                                 )
-                            if attempt < 3 and should_autostart:
-                                remaining = deadline - time.monotonic()
-                                if remaining > 0:
-                                    try:
-                                        self.ensure_server(timeout=remaining)
-                                    except Exception:
-                                        pass
-                                    remaining = deadline - time.monotonic()
-                                    if remaining > 0:
-                                        delay = min(0.05, remaining)
-                                        if cancel_event is not None:
-                                            if cancel_event.wait(delay) or cancel_event.is_set():
-                                                return self._cancelled_response(
-                                                    request_id, request_not_sent=all_attempts_unsent
-                                                )
-                                        else:
-                                            time.sleep(delay)
+                            if attempt == 0:
+                                delay = min(0.05, max(0.0, deadline - time.monotonic()))
+                                if cancel_event is not None:
+                                    cancel_event.wait(delay)
+                                elif delay:
+                                    time.sleep(delay)
                         except Exception:
                             return self._uncertain_response(request_id, retried=True)
                 unavailable = {
                     "success": False,
-                    "error": "read request unavailable after bounded transport retries",
+                    "error": "read request unavailable after bounded transport recovery",
                     "status_code": 503,
                     "retryable": True,
                     "terminal": False,
                     "request_id": request_id,
                 }
-                if server_ready:
+                if retry_attempted:
                     unavailable["retried"] = True
                 if all_attempts_unsent:
                     unavailable.update({"request_not_sent": True, "outcome_unknown": False})
@@ -1307,7 +1383,9 @@ class HubClient:
             except Exception:
                 return self._uncertain_response(request_id)
 
-        key = f"GET|{self.agent}|{path}"
+        # Only requests with the same observation and admission policy may share a flight.
+        key = json.dumps(("GET", self.agent, path, desktop_monitor, operational_action,
+                          requires_heavy_work, startup_preflight_complete), separators=(",", ":"))
         if cancel_event is not None:
             key += f"|cancel-event|{id(cancel_event)}"
         try:
@@ -1324,7 +1402,7 @@ class HubClient:
                 "coalesced": True,
                 "outcome_unknown": True,
                 "in_progress": True,
-                "retryable": True,
+                "retryable": False,
                 "terminal": False,
                 "request_id": getattr(exc, "request_id", request_id),
             }
@@ -1344,6 +1422,7 @@ class HubClient:
             return isinstance(cursor, str) and bool(cursor)
         if path in {
             "/api/search",
+            "/api/telemetry/timeline",
             "/api/memory/get",
             "/api/memory/search",
             "/api/repo/circular_dependencies",
@@ -1364,6 +1443,7 @@ class HubClient:
             return True
         action = str((payload or {}).get("action", "")).strip().lower()
         read_actions = {
+            "/api/preprocess": {"status"},
             "/api/agent-state/tasks": {"get", "list", "count"},
             "/api/agent-state/memory": {"get", "find"},
             "/api/agent-state/blackboard": {"get", "list"},
@@ -1535,9 +1615,9 @@ class HubClient:
             payload = {**kwargs, "action": task_action}
             if response_budget_tokens is not None:
                 payload["response_budget_tokens"] = response_budget_tokens
-            return self.post("/api/agent-state/tasks", payload)
+            return self.post("/api/agent-state/tasks", payload, **({"timeout": 15.0} if task_action in {"get", "list"} else {}))
         if act.startswith("memory_"):
-            return self.post("/api/agent-state/memory", {**kwargs, "action": act.removeprefix("memory_")})
+            return self.post("/api/agent-state/memory", {**kwargs, "action": act.removeprefix("memory_")}, **({"timeout": 15.0} if act == "memory_find" else {}))
         if act in {"incident_decision", "negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find"}:
             validation_error = validate_operation_arguments(
                 "local_ai_coord",
@@ -1943,7 +2023,7 @@ class HubClient:
         payload = {"action": "get", "task_id": task_id}
         if root is not None:
             payload["root"] = root
-        return self.post("/api/agent-state/tasks", payload)
+        return self.post("/api/agent-state/tasks", payload, timeout=15.0)
 
     def list_tasks(
         self,
@@ -1959,7 +2039,7 @@ class HubClient:
             payload["status"] = status
         if query is not None:
             payload["query"] = query
-        return self.post("/api/agent-state/tasks", payload)
+        return self.post("/api/agent-state/tasks", payload, timeout=15.0)
 
     def complete_task(self, task_id: str, reason: str = "completed by agent", root: str | None = None) -> dict[str, Any]:
         payload = {"action": "complete", "task_id": task_id, "reason": reason}
@@ -2042,7 +2122,7 @@ class HubClient:
             payload["key"] = key
         if query:
             payload["query"] = query
-        return self.post("/api/agent-state/memory", payload)
+        return self.post("/api/agent-state/memory", payload, timeout=15.0)
 
     def submit_async_job(
         self,
@@ -2050,7 +2130,7 @@ class HubClient:
         payload: dict[str, Any],
         *,
         request_id: str | None = None,
-        timeout: float = 360.0,
+        timeout: float = 30.0,
     ) -> dict[str, Any]:
         body = dict(payload)
         body["action"] = "submit"
@@ -2059,7 +2139,7 @@ class HubClient:
             body["request_id"] = str(request_id)
         return self.post("/api/async-jobs", body, timeout=timeout)
 
-    def async_job_status(self, job_id: str, *, timeout: float = 360.0) -> dict[str, Any]:
+    def async_job_status(self, job_id: str, *, timeout: float = 15.0) -> dict[str, Any]:
         return self.post("/api/async-jobs", {"action": "status", "job_id": job_id}, timeout=timeout)
 
     def wait_async_job(
@@ -2081,10 +2161,10 @@ class HubClient:
             timeout=request_timeout,
         )
 
-    def async_job_result(self, job_id: str, *, timeout: float = 360.0) -> dict[str, Any]:
+    def async_job_result(self, job_id: str, *, timeout: float = 15.0) -> dict[str, Any]:
         return self.post("/api/async-jobs", {"action": "result", "job_id": job_id}, timeout=timeout)
 
-    def cancel_async_job(self, job_id: str, *, timeout: float = 360.0) -> dict[str, Any]:
+    def cancel_async_job(self, job_id: str, *, timeout: float = 15.0) -> dict[str, Any]:
         return self.post("/api/async-jobs", {"action": "cancel", "job_id": job_id}, timeout=timeout)
 
     def continue_conversation(
@@ -2093,6 +2173,7 @@ class HubClient:
         prompt: str,
         *,
         context: str | None = None,
+        model: str | None = None,
         timeout: float = 360.0,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -2101,10 +2182,12 @@ class HubClient:
         }
         if context is not None:
             payload["context"] = context
+        if model is not None:
+            payload["model"] = model
         return self.post("/api/conversations/continue", payload, timeout=timeout)
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
-        return self.post("/api/async-jobs", {"action": "cancel", "job_id": job_id})
+        return self.cancel_async_job(job_id)
 
     def doctor(self) -> dict[str, Any]:
         return self.get("/api/doctor")
@@ -2261,8 +2344,11 @@ class HubClient:
     def package_audit(self, root: str = ".", lockfile_path: str | None = None) -> dict[str, Any]:
         return self.post("/api/repo/package_audit", {"root": root, "lockfile_path": lockfile_path})
 
-    def eval_drift(self, suite_name: str = "default") -> dict[str, Any]:
-        return self.post("/api/task/eval_drift", {"suite_name": suite_name})
+    def eval_drift(self, suite_name: str = "default", *, model: str | None = None) -> dict[str, Any]:
+        payload = {"suite_name": suite_name}
+        if model is not None:
+            payload["model"] = model
+        return self.post("/api/task/eval_drift", payload)
 
     def git_diff(self, root: str = ".", path: str | None = None, staged: bool = False, max_lines: int = 1000,
                  *, rev1: str | None = None, rev2: str | None = None) -> dict[str, Any]:

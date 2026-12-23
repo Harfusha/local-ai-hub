@@ -17,10 +17,14 @@ from local_ai_hub.services import LocalAIServices
 
 
 class DummyRuntime:
+    def model_digest(self, model: str, *, force_refresh: bool = False) -> str:
+        return "a" * 64
+
     def request(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         inputs = payload.get("input", [])
         return {
             "success": True,
+            "_lah_embedding_model_digest": "a" * 64,
             "embeddings": [
                 [byte / 255.0 for byte in hashlib.blake2s(t.encode(), digest_size=16).digest() * 8]
                 for t in inputs
@@ -77,6 +81,7 @@ def local_services(tmp_path: Path) -> LocalAIServices:
     model.active_backend = "sentence-transformers"
     model.active_device = "cpu"
     model._active_cache_identity = "sentence-transformers:cpu:test-model"
+    model._record_model_provenance(model._active_cache_identity, revision="a" * 40)
     model._active_embedding_dimension = 128
 
     def encode(texts, *, query=False, **_kwargs):
@@ -142,7 +147,8 @@ def test_batch_embed_64_items_does_not_reuse_mutable_ollama_tag_cache(test_servi
     assert all(len(v) == 128 for v in res1["embeddings"])
 
     retargeted_runtime = MagicMock(side_effect=lambda _path, payload: {
-        "success": True, "embeddings": [[0.123] * 128 for _ in payload["input"]],
+        "success": True, "_lah_embedding_model_digest": "a" * 64,
+        "embeddings": [[0.123] * 128 for _ in payload["input"]],
     })
     test_services.runtime.request = retargeted_runtime
     res2 = test_services.embed(texts)

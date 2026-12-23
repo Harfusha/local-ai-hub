@@ -63,6 +63,8 @@ def test_runtime_has_no_managed_codegraph_or_kuzu_references():
     offenders = []
     for path in sources:
         content = path.read_text(encoding="utf-8").casefold()
+        # This internal SQLite relation store has no connection to CodeGraphContext.
+        content = content.replace("compactcodegraph", "compactsymbolgraph")
         # Keep the standalone-tool recommendation and legacy-data ignore rules,
         # but reject any Hub runtime/backend integration or dependency reference.
         if path == ROOT / "src" / "local_ai_hub" / "generator.py":

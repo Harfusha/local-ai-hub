@@ -1,4 +1,5 @@
 from local_ai_hub.code_index import CodeIndex
+from local_ai_hub import repo_tools_context
 from local_ai_hub.repo_tools import RepositoryTools
 
 
@@ -98,7 +99,7 @@ def test_fallback_impact_caps_ripgrep_timeout(tmp_path, monkeypatch):
         observed["timeout"] = timeout
         raise TimeoutError("synthetic ripgrep timeout")
 
-    monkeypatch.setattr("local_ai_hub.repo_tools.subprocess.run", run_rg)
+    monkeypatch.setattr(repo_tools_context, "run_hidden", run_rg)
     monkeypatch.setattr(
         tools,
         "_iter_files_with_stat",
@@ -110,6 +111,43 @@ def test_fallback_impact_caps_ripgrep_timeout(tmp_path, monkeypatch):
     result = tools.impact_analysis(str(root))
 
     assert observed["timeout"] == 1.5
+    assert result["analysis_coverage"]["complete"] is True
+
+
+def test_fallback_impact_ignores_truncated_ripgrep_inventory(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    root = tmp_path / "repo"
+    source = root / "src" / "target.py"
+    consumer = root / "src" / "consumer.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("def SharedNeedle(): return True\n", encoding="utf-8")
+    consumer.write_text("from target import SharedNeedle\nSharedNeedle()\n", encoding="utf-8")
+
+    tools = RepositoryTools({"server": {"state_dir": str(tmp_path / "state")}})
+    monkeypatch.setattr(
+        tools,
+        "git_diff",
+        lambda *_args, **_kwargs: {
+            "success": True,
+            "changed_files": ["src/target.py"],
+            "truncated": False,
+            "diff_sha256": "test-digest",
+        },
+    )
+    monkeypatch.setattr(tools, "_rg", "rg")
+    monkeypatch.setattr(
+        repo_tools_context,
+        "run_hidden",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout="src/target.py\n", stdout_truncated=True,
+        ),
+    )
+
+    result = tools.impact_analysis(str(root))
+
+    assert result["success"] is True
+    assert [item["path"] for item in result["likely_dependents"]] == ["src/consumer.py"]
     assert result["analysis_coverage"]["complete"] is True
 
 

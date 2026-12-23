@@ -212,21 +212,21 @@ def test_speculative_draft_service(tmp_path: Path) -> None:
     )
     services.commands.run.assert_called_once()
     assert services.commands.run.call_args.args[0] == "pytest -q tests/test_calculator.py"
-    assert services.commands.run.call_args.args == (
-        "pytest -q tests/test_calculator.py",
-        str(tmp_path),
-    )
+    command, snapshot = services.commands.run.call_args.args
+    assert command == "pytest -q tests/test_calculator.py"
+    assert snapshot != str(tmp_path)
+    assert not Path(snapshot).exists()
     assert verified["verification"]["tests_passed"] is True
     assert verified["verification"]["test_summary"] == "tests passed"
     assert verified["validated"] is False
-    assert verified["verification"]["tests_scope"] == "unchanged_repository"
+    assert verified["verification"]["tests_scope"] == "temporary_draft_snapshot"
     assert verified["verification"]["draft_applied"] is False
 
 
 def test_speculative_draft_failures_never_run_or_claim_validation(tmp_path: Path) -> None:
     cases = (
         ({"success": False, "error": "provider unavailable"}, False, False),
-        ({"success": True, "response": "def answer(:\n    return 42\n"}, True, False),
+        ({"success": True, "response": "def answer(:\n    return 42\n"}, False, False),
     )
     for index, (generation, expected_success, expected_syntax_valid) in enumerate(cases):
         case_root = tmp_path / str(index)
@@ -258,6 +258,8 @@ def test_speculative_draft_failures_never_run_or_claim_validation(tmp_path: Path
         assert result["success"] is expected_success
         assert result["verification"]["syntax_valid"] is expected_syntax_valid
         assert result["validated"] is False
+        if expected_syntax_valid is False and expected_success is False and generation.get("success") is True:
+            assert result["error_code"] == "invalid_draft_syntax"
         services.affected_tests.assert_not_called()
         services.commands.run.assert_not_called()
 
@@ -301,7 +303,9 @@ def test_speculative_draft_broker_rejects_unpermitted_validation(tmp_path: Path)
         },
     )
 
-    assert result["verification"]["tests_passed"] is False
+    assert result["verification"]["tests_passed"] is None
+    assert result["verification"]["tests_status"] == "not_run"
+    assert result["success"] is False
     assert result["validated"] is False
     assert broker.blocked == 1
 
@@ -348,3 +352,31 @@ def test_installed_speculative_draft_does_not_infer_cascade_from_configuration(t
     assert "cascade" not in result
     assert len(calls) == 1 and calls[0][0] == "qwen2.5-coder:7b"
 
+
+
+def test_installed_cascade_empty_draft_keeps_explicit_fallback_route(tmp_path: Path) -> None:
+    config = {
+        "_execution_manifest": {},
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"fast_code": "fast", "draft_code": "draft"},
+    }
+    services = LocalAIServices(
+        config=config, runtime=MagicMock(), scheduler=MagicMock(),
+        embeddings=MagicMock(), artifacts=MagicMock(), telemetry=MagicMock(),
+        repo_tools=MagicMock(), deterministic=None,
+    )
+    calls = []
+
+    def generate(model, prompt, system, max_tokens, temp, **kwargs):
+        calls.append((model, kwargs))
+        return {"success": True, "text": "" if model == "draft" else "answer"}
+
+    services._generate = generate
+    result = services.speculative_draft({
+        "task": "write a function", "root": str(tmp_path), "use_cascade": True,
+    })
+    assert result["success"] is True
+    assert [model for model, _ in calls] == ["draft", "fast"]
+    assert calls[1][1]["allow_model_fallback"] is False
+    assert calls[1][1]["route"]["model"] == "fast"
+    assert calls[1][1]["route"]["purpose"] == "local_ai_task.speculative_draft"

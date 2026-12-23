@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -19,6 +20,28 @@ from .process_utils import popen_managed, terminate_tree
 
 _INPUT_LIMIT = 1024 * 1024
 _OUTPUT_LIMIT = 32 * 1024 * 1024
+_IDLE_WORKER_SECONDS = 60.0
+
+
+def cuda_storage_bytes(model, device):
+    """Count unique tensor storage on one explicit CUDA device."""
+    if not isinstance(device, str) or not re.fullmatch(r'cuda:\d+', device.casefold()):
+        return 0
+    module = getattr(model, 'model', model)
+    seen, total = set(), 0
+    try:
+        for tensors in (module.parameters(), module.buffers()):
+            for tensor in tensors:
+                if str(tensor.device).casefold() != device.casefold():
+                    continue
+                storage = tensor.untyped_storage()
+                pointer, size = storage.data_ptr(), storage.nbytes()
+                if pointer and pointer not in seen and size > 0:
+                    seen.add(pointer)
+                    total += size
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        return 0
+    return total
 
 
 def _windows_avx512_available():
@@ -39,6 +62,19 @@ def _cuda_worker_environment(kwargs):
     # cuBLASLt may otherwise dispatch AVX-512 despite disabled Windows XState.
     env = os.environ.copy()
     env["CUBLASLT_DISABLE_CPU_INSTRUCTIONS_MASK"] = "1"
+    return env
+
+
+def _model_worker_environment(kwargs):
+    # Set native math-library limits before the worker imports NumPy/Torch.
+    # Otherwise each concurrent worker may allocate a full BLAS thread pool.
+    env = _cuda_worker_environment(kwargs) or os.environ.copy()
+    for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        try:
+            requested = int(env.get(name, "1"))
+        except (TypeError, ValueError):
+            requested = 1
+        env[name] = str(max(1, min(4, requested)))
     return env
 
 
@@ -216,19 +252,105 @@ class OwnedNLPModel:
             raise ValueError("unsupported owned model kind")
         source = str(Path(__file__).resolve().parent.parent)
         code = f"import sys;sys.path.insert(0,{source!r});from local_ai_hub.owned_model import worker_main;worker_main()"
-        self._transport = _ModelProcess([sys.executable, "-u", "-c", code], env=_cuda_worker_environment(kwargs))
-        self._finalizer = weakref.finalize(self, self._transport.close)
-        metadata = self._transport.request({"operation": "load", "kind": kind, "model_name": model_name,
-            "kwargs": kwargs, "max_length": max_length, "allow_downloads": allow_downloads is True}, timeout=120)
+        self._argv = [sys.executable, "-u", "-c", code]
+        self._env = _model_worker_environment(kwargs)
+        self._spec = {"operation": "load", "kind": kind, "model_name": model_name,
+                      "kwargs": dict(kwargs), "max_length": max_length, "allow_downloads": allow_downloads is True}
+        self._worker_lock = threading.RLock()
+        self._idle_timer = None
+        self._generation = 0
+        self._idle_deadline = 0.0
+        self._closed = False
+        self._transport = None
+        self._finalizer = None
+        with self._worker_lock:
+            metadata = self._start_worker()
+            self._metadata = metadata
+            self._schedule_idle()
         self.model_name = metadata["model_name"]
         self.prompts = metadata.get("prompts", {})
         self.default_prompt_name = metadata.get("default_prompt_name")
         self.config = SimpleNamespace(_commit_hash=metadata.get("revision"))
         self.max_seq_length = metadata.get("max_seq_length", max_length)
 
+    def _start_worker(self):
+        transport = _ModelProcess(self._argv, env=self._env)
+        try:
+            metadata = transport.request(self._spec, timeout=120)
+            resident_bytes = metadata.pop('resident_cuda_bytes', 0)
+            if hasattr(self, "_metadata") and metadata != self._metadata:
+                raise RuntimeError("reloaded model identity changed")
+        except BaseException:
+            transport.close()
+            raise
+        self._transport = transport
+        self._resident_cuda_bytes = resident_bytes if type(resident_bytes) is int and resident_bytes > 0 else 0
+        self._resident_since = time.time()
+        self._finalizer = weakref.finalize(self, transport.close)
+        return metadata
+
+    def resident_cuda_storage(self):
+        with self._worker_lock:
+            if self._transport is None or self._transport.process.poll() is not None:
+                return 0, None
+            return self._resident_cuda_bytes, self._resident_since
+
+    @staticmethod
+    def _expire_worker(reference, generation):
+        owner = reference()
+        if owner is None:
+            return
+        with owner._worker_lock:
+            if owner._closed or generation != owner._generation:
+                return
+            owner._idle_timer = None
+            remaining = owner._idle_deadline - time.monotonic()
+            if remaining > 0:
+                owner._start_idle_timer(remaining)
+                return
+            owner._stop_worker()
+
+    def _schedule_idle(self):
+        self._idle_deadline = time.monotonic() + _IDLE_WORKER_SECONDS
+        if self._idle_timer is not None:
+            return
+        self._start_idle_timer(_IDLE_WORKER_SECONDS)
+
+    def _start_idle_timer(self, delay):
+        self._generation += 1
+        timer = threading.Timer(delay, self._expire_worker,
+                                args=(weakref.ref(self), self._generation))
+        timer.daemon = True
+        self._idle_timer = timer
+        timer.start()
+
+    def _stop_worker(self):
+        if self._transport is not None:
+            self._transport.close()
+            self._finalizer.detach()
+            self._transport = None
+            self._resident_cuda_bytes = 0
+            self._finalizer = None
+
+    def _request(self, request, *, timeout):
+        # Serialize expiry with inference, including lazy reload.
+        with self._worker_lock:
+            if self._closed:
+                raise RuntimeError("model is closed")
+            try:
+                if self._transport is None:
+                    self._start_worker()
+                return self._transport.request(request, timeout=timeout)
+            except BaseException:
+                self._stop_worker()
+                raise
+            finally:
+                if self._transport is not None:
+                    self._schedule_idle()
+
     def encode(self, items, **kwargs):
         if not isinstance(items, (list, tuple)) or not items:
-            return self._transport.request({"operation": "encode", "items": items, "kwargs": kwargs}, timeout=60)["value"]
+            return self._request({"operation": "encode", "items": items, "kwargs": kwargs}, timeout=60)["value"]
         base_bytes = len(json.dumps(
             {"operation": "encode", "items": [], "kwargs": kwargs},
             allow_nan=False, separators=(",", ":"),
@@ -259,20 +381,28 @@ class OwnedNLPModel:
                 raise ValueError("admitted physical embedding batch exceeds the transport byte limit")
         values: list[Any] = []
         for batch in batches:
-            values.extend(self._transport.request(
+            values.extend(self._request(
                 {"operation": "encode", "items": batch, "kwargs": kwargs}, timeout=60,
             )["value"])
         return values
 
     def predict(self, items, **kwargs):
-        return self._transport.request({"operation": "predict", "items": items, "kwargs": kwargs}, timeout=60)["value"]
+        return self._request({"operation": "predict", "items": items, "kwargs": kwargs}, timeout=60)["value"]
 
     def close(self):
-        self._transport.close()
-        self._finalizer.detach()
+        with self._worker_lock:
+            self._closed = True
+            self._generation += 1
+            if self._idle_timer is not None:
+                self._idle_timer.cancel()
+            self._stop_worker()
 
     @property
     def cleanup_event(self):
+        if self._transport is None:
+            event = threading.Event()
+            event.set()
+            return event
         return self._transport.closed_event
 
 
@@ -333,15 +463,20 @@ def _load(spec):
                 raise
             return constructor(model_name, **options)
 
-    try:
-        model = construct(name, kwargs)
-    except Exception:
-        if kind != "embedding" or name == "BAAI/bge-small-en-v1.5" or kwargs.get("revision") is not None:
-            raise
-        name = "BAAI/bge-small-en-v1.5"
-        kwargs["trust_remote_code"] = False
-        kwargs.pop("revision", None)
-        model = construct(name, kwargs)
+    # A resolved snapshot already identifies the model. Replacing it after a
+    # load failure can mix embedding spaces and conceal the original exception.
+    if Path(name).is_absolute() or Path(name).is_dir():
+        model = constructor(name, local_files_only=True, **kwargs)
+    else:
+        try:
+            model = construct(name, kwargs)
+        except Exception:
+            if kind != "embedding" or name == "BAAI/bge-small-en-v1.5" or kwargs.get("revision") is not None:
+                raise
+            name = "BAAI/bge-small-en-v1.5"
+            kwargs["trust_remote_code"] = False
+            kwargs.pop("revision", None)
+            model = construct(name, kwargs)
     if kind == "embedding" and hasattr(model, "max_seq_length"):
         maximum = model.max_seq_length or 512
         try:
@@ -383,6 +518,8 @@ def worker_main():
                 if operation == "load" and model is None:
                     model, value = _load(request)
                     kind = request["kind"]
+                    if kind == 'reranker':
+                        value['resident_cuda_bytes'] = cuda_storage_bytes(model, request['kwargs'].get('device'))
                 elif (operation, kind) in (("encode", "embedding"), ("predict", "reranker")):
                     value = getattr(model, operation)(request["items"], **request["kwargs"])
                     value = {"value": value.tolist() if hasattr(value, "tolist") else value}

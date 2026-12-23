@@ -47,7 +47,8 @@ def test_queue_is_bounded_and_never_duplicates_active_prediction():
 
 def test_task_prediction_uses_existing_adaptive_request_identity(tmp_path, monkeypatch):
     task = SimpleNamespace(task_id="task-one", updated_at=10,
-                           contract=SimpleNamespace(goal="Find bounded context", acceptance_criteria=("criterion",)),
+                           contract=SimpleNamespace(goal="Find bounded context", acceptance_criteria=("criterion",),
+                                                    slo_profile={"verified_execution": {}}),
                            context=SimpleNamespace(session_id="session-one"), status="active",
                            checkpoint=SimpleNamespace(state_data={"_agent_task_scope": _scope(tmp_path)}))
     service = object.__new__(LocalAIServices)
@@ -62,6 +63,9 @@ def test_task_prediction_uses_existing_adaptive_request_identity(tmp_path, monke
         "local_ai_hub.operational_mode.load_operational_mode",
         lambda _root: SimpleNamespace(mode="active", degraded=False),
     )
+    assert not service.schedule_task_context_warmup(task, root=str(tmp_path), changed_paths=["src/a.py"])
+    assert not predictions
+    service.config["preprocessing"] = {"task_context_warmup": True}
     assert service.schedule_task_context_warmup(task, root=str(tmp_path), changed_paths=["src/a.py"])
     predictions[0][1]()
     request, options = packs[0]
@@ -82,7 +86,7 @@ def test_gaming_mode_never_queues_prediction(tmp_path, monkeypatch):
                       "security": {"allowed_roots": [str(tmp_path)]}}
     task = SimpleNamespace(
         task_id="task-gaming", updated_at=10, status="active",
-        contract=SimpleNamespace(acceptance_criteria=("criterion",)),
+        contract=SimpleNamespace(acceptance_criteria=("criterion",), slo_profile={"verified_execution": {}}),
         context=SimpleNamespace(session_id="session-gaming"),
         checkpoint=SimpleNamespace(state_data={"_agent_task_scope": _scope(tmp_path)}),
     )

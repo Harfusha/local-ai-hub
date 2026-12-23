@@ -361,38 +361,30 @@ def test_adaptive_relevance_skips_model_while_scheduler_has_pending_work():
     assert calls == []
 
 
-def test_adaptive_relevance_skips_optional_model_switch():
+@pytest.mark.parametrize("models", [
+    {"context_relevance_model": "local"},
+    {"fast_code": "local"},
+    {"general": "local"},
+])
+def test_adaptive_relevance_uses_configured_model_even_if_another_is_active(models):
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
-    service.config = {
-        "models": {"context_relevance_model": "qwen2.5-coder:3b"}
-    }
-    service.scheduler = SimpleNamespace(
-        pending_count=lambda: 0,
-        active_model=lambda: "qwen3.5:9b-nvfp4",
-    )
+    service.config = {"models": models}
+    service.scheduler = SimpleNamespace(pending_count=lambda: 0, active_model=lambda: "other")
     calls = []
-    service._generate = lambda *_args, **_kwargs: calls.append(1)
+    service._generate = lambda model, *_args, **_kwargs: calls.append(model) or {
+        "success": True, "text": '{"claims":[],"selected_evidence_ids":[]}',
+    }
     service._repo_cached = lambda _op, _root, _params, compute: compute()
     request = SimpleNamespace(
-        root="C:/repo",
-        task_id="task-1",
-        session_id="session-1",
-        phase="edit",
-        preload_profile="default",
-        focus=(),
-        changed_paths=(),
-        query="inspect code",
-        token_budget=512,
+        root="C:/repo", task_id="task-1", session_id="session-1", phase="edit",
+        preload_profile="default", focus=(), changed_paths=(), query="inspect code", token_budget=512,
     )
-
     result = service._adaptive_relevance(
         request, ({"evidence_id": "evidence-1", "path": "src/main.py"},), "rev-1", "mem-1"
     )
-
-    assert result["success"] is False
-    assert result["degraded_reason"] == "backend_model_mismatch"
-    assert calls == []
+    assert result["success"] is True
+    assert calls == ["local"]
 
 
 def test_adaptive_relevance_cools_down_after_queue_full(monkeypatch):
@@ -494,3 +486,19 @@ def test_adaptive_relevance_cools_down_after_timeout(monkeypatch):
 
     assert after_cooldown["success"] is True
     assert len(calls) == 2
+
+
+def test_adaptive_relevance_does_not_invent_an_unconfigured_model():
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.consistency_guard = _Guard()
+    service.config = {"models": {}}
+    service._generate = lambda *_a, **_kw: pytest.fail("no configured model")
+    request = SimpleNamespace(
+        root="C:/repo", task_id="task", session_id="session", phase="edit",
+        preload_profile="default", focus=(), changed_paths=(), query="inspect", token_budget=512,
+    )
+    result = service._adaptive_relevance(
+        request, ({"evidence_id": "evidence-1", "path": "src/main.py"},), "rev", "memory"
+    )
+    assert result["skipped"] is True
+    assert result["degraded_reason"] == "model_unconfigured"

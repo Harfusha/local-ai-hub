@@ -10,7 +10,7 @@ import subprocess
 from typing import Any
 
 from .budget import estimate_tokens
-from .process_utils import hidden_run_kwargs
+from .process_utils import hidden_run_kwargs, run_hidden
 from .repo_tools_constants import (
     MAX_EXACT_GIT_PATHS,
     _HARD_SEARCH_DIRS,
@@ -82,12 +82,12 @@ class RepoToolsPatchMixin:
             return []
         collected: list[tuple[str, Path]] = []
         try:
-            completed = subprocess.run(
+            completed = run_hidden(
                 ["git", "-C", str(base), "ls-files", "-co", "--exclude-standard", "-z", "--", relative],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=self.git_files_timeout,
-                check=False, **hidden_run_kwargs(),
+                check=False, max_output_bytes=1_000_000,
             )
-            if completed.returncode == 0:
+            if completed.returncode == 0 and not getattr(completed, "stdout_truncated", False):
                 listed = sorted({raw.decode("utf-8", errors="surrogateescape").replace("\\", "/")
                                  for raw in completed.stdout.split(b"\0") if raw})
                 for item in listed:

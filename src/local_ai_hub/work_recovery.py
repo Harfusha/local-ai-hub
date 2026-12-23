@@ -257,12 +257,14 @@ class WorkRecoveryMixin:
         if (not isinstance(manifest, dict) or set(manifest) != {"schema", "files"}
                 or manifest.get("schema") != "bounded_handoff_postimages.v1"
                 or not isinstance(manifest.get("files"), list) or not manifest["files"]
-                or len(manifest["files"]) > len(allowed_paths)):
+                or len(manifest["files"]) > self.max_patch_files
+                or (allowed_paths and len(manifest["files"]) > len(allowed_paths))):
             raise ValueError("invalid bounded handoff manifest")
         paths = []
         for item in manifest["files"]:
             if (not isinstance(item, dict) or set(item) != {"path", "existed", "sha256"}
-                    or not isinstance(item.get("path"), str) or item["path"] not in allowed_paths
+                    or not isinstance(item.get("path"), str)
+                    or (allowed_paths and item["path"] not in allowed_paths)
                     or item["path"] in paths or type(item.get("existed")) is not bool
                     or not isinstance(item.get("sha256"), str)
                     or re.fullmatch(r"[0-9a-f]{64}", item["sha256"]) is None):

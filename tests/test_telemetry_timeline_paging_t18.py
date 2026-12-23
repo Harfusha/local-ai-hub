@@ -90,6 +90,110 @@ def test_telemetry_request_history_pages_only_http_rows_with_request_context(tmp
     assert older["has_more"] is False
 
 
+def test_telemetry_request_search_filters_all_metadata_before_paging(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        store.record_http(request_id="old-needle", root="C:/projects/old", action="/api/old")
+        store.record_http(request_id="ordinary-1", root="C:/projects/other", action="/api/other")
+        store.record_http(request_id="middle-needle", root="C:/projects/mid", action="/api/mid")
+        store.record_http(request_id="ordinary-2", root="C:/projects/other", action="/api/other")
+        store.record_http(request_id="new-needle", root="C:/projects/new", action="/api/new")
+        assert store.flush(10)
+
+        unfiltered = store.get_timeline_page(limit=1, event_type="http")
+        newest = store.get_timeline_page(limit=1, event_type="http", search="NEEDLE")
+        older = store.get_timeline_page(
+            limit=1, before_id=newest["next_cursor"], event_type="http", search="NEEDLE"
+        )
+        oldest = store.get_timeline_page(
+            limit=1, before_id=older["next_cursor"], event_type="http", search="NEEDLE"
+        )
+        empty = store.get_timeline_page(limit=10, event_type="http", search="absent-marker")
+    finally:
+        store.close()
+
+    assert unfiltered["timeline"][0]["request_id"] == "new-needle"
+    assert newest["timeline"][0]["request_id"] == "new-needle"
+    assert newest["has_more"] is True
+    assert older["timeline"][0]["request_id"] == "middle-needle"
+    assert older["has_more"] is True
+    assert oldest["timeline"][0]["request_id"] == "old-needle"
+    assert oldest["has_more"] is False
+    assert empty["timeline"] == []
+
+
+def test_telemetry_timeline_search_casefolds_czech_metadata_across_cursor_pages(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        store.record_http(request_id="old-žhář", root="C:/projects/old", action="/api/old")
+        store.record_http(request_id="ordinary-1", root="C:/projects/other", action="/api/other")
+        store.record_http(request_id="middle-ŽHÁŘ", root="C:/projects/mid", action="/api/mid")
+        store.record_http(request_id="ordinary-2", root="C:/projects/other", action="/api/other")
+        store.record_http(request_id="new-žhář", root="C:/projects/new", action="/api/new")
+        assert store.flush(10)
+
+        recent = store.get_timeline_page(limit=1, event_type="http", search="ŽHÁŘ")
+        older = store.get_timeline_page(
+            limit=1, before_id=recent["next_cursor"], event_type="http", search="ŽHÁŘ",
+        )
+        oldest = store.get_timeline_page(
+            limit=1, before_id=older["next_cursor"], event_type="http", search="ŽHÁŘ",
+        )
+    finally:
+        store.close()
+
+    assert recent["timeline"][0]["request_id"] == "new-žhář"
+    assert recent["has_more"] is True
+    assert older["timeline"][0]["request_id"] == "middle-ŽHÁŘ"
+    assert older["has_more"] is True
+    assert oldest["timeline"][0]["request_id"] == "old-žhář"
+    assert oldest["has_more"] is False
+
+
+def test_http_timeline_exposes_only_metadata_stored_on_that_event(tmp_path):
+    store = TelemetryStore(tmp_path / "telemetry", enabled=True, flush_interval_seconds=0.01)
+    try:
+        store.record_http(
+            request_id="request-shared",
+            trace_id="http-trace",
+            action="/api/command",
+            status_code=422,
+            model="http-recorded-model",
+            bypass_reason="http-recorded-reason",
+        )
+        store.record(
+            event_type="inference",
+            request_id="request-shared",
+            trace_id="inference-trace",
+            model="inference-only-model",
+            cache_hit=True,
+            coalesced=True,
+            cache_layer="inference-only-cache",
+            bypass_reason="inference-only-reason",
+        )
+        assert store.flush(10)
+        row = store.get_timeline_page(event_type="http")["timeline"][0]
+        inference_row = store.get_timeline_page(event_type="inference")["timeline"][0]
+    finally:
+        store.close()
+
+    assert row["request_id"] == "request-shared"
+    assert row["trace_id"] == "http-trace"
+    assert row["model"] == "http-recorded-model"
+    assert row["bypass_reason"] == "http-recorded-reason"
+    assert row["cache_hit"] is None
+    assert row["coalesced"] is None
+    assert row["cache_layer"] is None
+    assert "inference-only-model" not in str(row)
+    assert "inference-only-cache" not in str(row)
+    assert inference_row["trace_id"] == "inference-trace"
+    assert inference_row["model"] == "inference-only-model"
+    assert inference_row["cache_hit"] is True
+    assert inference_row["coalesced"] is True
+    assert inference_row["cache_layer"] == "inference-only-cache"
+    assert inference_row["bypass_reason"] == "inference-only-reason"
+
+
 def test_telemetry_request_history_reports_disabled_state(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry", enabled=False)
     try:
@@ -162,9 +266,39 @@ def test_http_timeline_get_and_post_page_before_cursor(tmp_path, monkeypatch, re
         get_recent = get_page("limit=2&event_type=http")
         get_cursor = get_recent["next_cursor"]
         get_older = get_page(f"limit=2&before_id={get_cursor}&event_type=http")
+        # A match older than two unfiltered pages must be returned on the first filtered page.
+        get_search_match = get_page("limit=1&event_type=http&search=operation_0")
         post_recent = post_page({"limit": 2})
         post_cursor = post_recent["next_cursor"]
         post_older = post_page({"limit": 2, "before_id": post_cursor})
+        post_filtered = post_page({"limit": 1, "event_type": "http"})
+        post_filtered_older = post_page({
+            "limit": 1, "before_id": post_filtered["next_cursor"], "event_type": "http",
+        })
+        post_search_match = post_page({
+            "limit": 1, "event_type": "http", "search": "operation_0",
+        })
+
+        store.record_http(
+            request_id="shared-request-1",
+            trace_id="http-trace-1",
+            action="/api/reason",
+            status_code=500,
+            model="http-recorded-model",
+            bypass_reason="http-recorded-reason",
+        )
+        store.record(
+            event_type="inference",
+            request_id="shared-request-1",
+            trace_id="inference-trace-1",
+            model="inference-only-model",
+            cache_hit=True,
+            coalesced=True,
+            cache_layer="inference-only-cache",
+        )
+        assert store.flush(10)
+        http_details = get_page("limit=20&event_type=http")
+        inference_details = get_page("limit=20&event_type=inference")
     finally:
         server.shutdown()
         server.server_close()
@@ -181,6 +315,8 @@ def test_http_timeline_get_and_post_page_before_cursor(tmp_path, monkeypatch, re
         "operation_1",
         "operation_2",
     ]
+    assert [row["action"] for row in get_search_match["timeline"]] == ["operation_0"]
+    assert get_search_match["has_more"] is False
 
     assert post_recent["success"] is True
     assert post_recent["has_more"] is True
@@ -193,3 +329,24 @@ def test_http_timeline_get_and_post_page_before_cursor(tmp_path, monkeypatch, re
         "operation_2",
         "operation_3",
     ]
+    assert [row["action"] for row in post_filtered["timeline"]] == ["operation_4"]
+    assert post_filtered["has_more"] is True
+    assert [row["action"] for row in post_filtered_older["timeline"]] == ["operation_3"]
+    assert post_filtered_older["has_more"] is True
+    assert [row["action"] for row in post_search_match["timeline"]] == ["operation_0"]
+
+    http_row = next(row for row in http_details["timeline"] if row.get("request_id") == "shared-request-1")
+    inference_row = next(
+        row for row in inference_details["timeline"] if row.get("request_id") == "shared-request-1"
+    )
+    assert http_row["trace_id"] == "http-trace-1"
+    assert http_row["model"] == "http-recorded-model"
+    assert http_row["bypass_reason"] == "http-recorded-reason"
+    assert http_row["cache_hit"] is None
+    assert http_row["coalesced"] is None
+    assert http_row["cache_layer"] is None
+    assert "inference-only-model" not in str(http_row)
+    assert "inference-only-cache" not in str(http_row)
+    assert inference_row["trace_id"] == "inference-trace-1"
+    assert inference_row["model"] == "inference-only-model"
+    assert inference_row["cache_layer"] == "inference-only-cache"

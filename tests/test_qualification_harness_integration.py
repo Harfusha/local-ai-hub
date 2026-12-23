@@ -1,5 +1,4 @@
 from local_ai_hub.artifacts import ArtifactStore
-from local_ai_hub.work_orchestrator import _bounded_tool_qualification
 from tools.local_model_eval_tool_harness import run_tool_case
 from tools.prepare_local_model_eval_fixture import prepare_fixture
 from tools.qualify_local_tool_model import persist_qualification
@@ -52,6 +51,7 @@ def test_reviewed_raw_harness_cases_round_trip(tmp_path):
     store = ArtifactStore(tmp_path / "state")
     runtime = SyntheticBackend("C1")
     artifact_id = persist_qualification(store, runtime, cases, reviewed=True)
-    config = {"_hardware": {"profile": "high"}, "work_orchestrator": {"tool_exploration": {
-        "enabled": True, "model": "synthetic:1", "qualification_artifact_id": artifact_id}}}
-    assert _bounded_tool_qualification(config, store, runtime)["qualified"] is True
+    import json
+    receipt = json.loads(store.get(artifact_id, max_chars=50000)["text"])
+    assert receipt["schema"] == "local_tool_qualification.v1"
+    assert receipt["operator_reviewed"] is True

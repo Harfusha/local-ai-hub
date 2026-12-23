@@ -10,8 +10,8 @@ class DevinAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="devin",
         display_name="Devin Local",
-        hook_support=HookSupport.PRE_POST_TOOL,
-        hook_events=("SessionStart", "PreToolUse", "PostToolUse"),
+        hook_support=HookSupport.NONE,
+        hook_events=(),
         instruction_targets=(InstructionTarget.AGENTS_MD,),
         has_token_tracking=False,
         has_reasoning_tokens=False,

@@ -1,26 +1,68 @@
 from __future__ import annotations
 
-from .app import (
-    Any as Any,
-    ExitStack as ExitStack,
-    Path as Path,
-    TaskStatus as TaskStatus,
-    _STATUS_DEPENDENCY_TIMEOUT_SECONDS as _STATUS_DEPENDENCY_TIMEOUT_SECONDS,
-    __version__ as __version__,
-    _accelerator_status_fallback as _accelerator_status_fallback,
-    _online_probe_status as _online_probe_status,
-    _resolve_status_dependency as _resolve_status_dependency,
-    _schedule_status_dependency as _schedule_status_dependency,
-    _status_dependency as _status_dependency,
-    _status_dependency_timeout_seconds as _status_dependency_timeout_seconds,
-    _status_probe_affects_core_health as _status_probe_affects_core_health,
-    _status_probe_key as _status_probe_key,
-    accelerator_status as accelerator_status,
-    deepcopy as deepcopy,
-    json as json,
-    threading as threading,
-    time as time,
-)
+from typing import Any
+
+
+
+
+def _status_capability_projections(owner: Any, *, light: bool) -> tuple[dict, dict, str]:
+    from copy import deepcopy
+    from datetime import datetime
+    from time import time
+    from .model_capability_matrix import (
+        capability_evidence_path, load_capability_evidence, load_capability_projections,
+    )
+
+    config = owner.config
+    # These are derived projections, not inputs to their own resolution. Avoid
+    # copying and comparing them on every status poll.
+    projection_config = {key: value for key, value in config.items()
+                         if key not in {"_execution_manifest", "_assist_manifest"}}
+    configured = config.get("_execution_manifest")
+    path = capability_evidence_path(config)
+    if light and path is None and isinstance(configured, dict):
+        assist = config.get("_assist_manifest")
+        return configured, assist if isinstance(assist, dict) else {}, "loaded_snapshot"
+
+    try:
+        stat = path.stat() if path is not None else None
+        stamp = (str(path), stat.st_mtime_ns, stat.st_size) if stat else (str(path), None, None)
+    except OSError:
+        stamp = (str(path), None, None)
+    cached = getattr(owner, "_status_capability_projections_cache", None)
+    now = time()
+    if (cached is not None and cached[0] == stamp and cached[1] == projection_config
+            and cached[4] <= now < cached[5]):
+        return cached[2], cached[3], "loaded_snapshot"
+
+    evidence = load_capability_evidence(config)
+    manifest, assist = load_capability_projections(config, evidence=evidence)
+    # A record may expire without a file change. Never reuse past its deadline.
+    expires = float("inf")
+    for records in evidence.values():
+        if not isinstance(records, list):
+            continue
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            for key in ("valid_until", "expires_at"):
+                value = record.get(key)
+                if not isinstance(value, str):
+                    continue
+                try:
+                    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+                    if parsed.tzinfo is not None and parsed.timestamp() > now:
+                        expires = min(expires, parsed.timestamp())
+                except (ValueError, OverflowError, OSError):
+                    continue
+    # Status polling reuses evidence until its file or configuration changes.
+    # Full status shares the same evidence snapshot until it changes or expires.
+    try:
+        config_snapshot = deepcopy(projection_config)
+    except (TypeError, ValueError, RecursionError):
+        return manifest, assist, "refreshed"
+    owner._status_capability_projections_cache = (stamp, config_snapshot, manifest, assist, now, expires)
+    return manifest, assist, "refreshed"
 
 
 LocalAIApp = None
@@ -28,20 +70,34 @@ LocalAIApp = None
 
 class AppStatusMixin:
     def _agent_state_summary(self) -> dict[str, Any]:
-        if not getattr(self, "agent_state", None) or not self.agent_state.enabled:
+        state = getattr(self, "agent_state", None)
+        if state is None:
+            return {"enabled": None, "status": "unavailable"}
+        if not state.enabled:
             return {"enabled": False}
-        task_store = getattr(self, "agent_tasks", None)
-        incident_store = getattr(self, "agent_incidents", None)
-        learning_store = getattr(self, "agent_learning", None)
-        mem_count = self.agent_memory.count() if getattr(self, "agent_memory", None) else 0
+
+        def count(store: Any, method: str, *args: Any, **kwargs: Any) -> int | None:
+            if store is None:
+                return None
+            try:
+                value = getattr(store, method)(*args, **kwargs)
+            except Exception:
+                # A failed optional status probe cannot establish a zero count.
+                return None
+            return value if type(value) is int and value >= 0 else None
+
+        tasks = getattr(self, "agent_tasks", None)
+        counts = {
+            "active_tasks_count": count(tasks, "count", TaskStatus.ACTIVE, include_stale=False),
+            "tasks_count": count(tasks, "count", include_stale=False),
+            "incidents_count": count(getattr(self, "agent_incidents", None), "summary_count"),
+            "candidates_count": count(getattr(self, "agent_learning", None), "candidate_count"),
+            "memory_records_count": count(getattr(self, "agent_memory", None), "count"),
+        }
         return {
             "enabled": True,
-            "status": "healthy",
-            "active_tasks_count": task_store.count(TaskStatus.ACTIVE, include_stale=False) if task_store else 0,
-            "tasks_count": task_store.count(include_stale=False) if task_store else 0,
-            "incidents_count": incident_store.summary_count() if incident_store else 0,
-            "candidates_count": learning_store.candidate_count() if learning_store else 0,
-            "memory_records_count": mem_count,
+            "status": "degraded" if any(value is None for value in counts.values()) else "healthy",
+            **counts,
             "retention_days": int(self.config.get("agent_state", {}).get("retention_days", 30)),
         }
 
@@ -223,7 +279,7 @@ class AppStatusMixin:
                     for key in (
                         "status", "phase", "overall_progress_pct",
                         "git_common_dir", "is_worktree", "root_available", "paused", "waiting",
-                        "last_error_short", "waiting_reason", "active_detail",
+                        "error_class", "error_age_seconds", "waiting_reason", "active_detail",
                         "phase_index", "total_phases", "phase_progress_pct", "phase_progress_measured",
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",
                         "files", "hashed_files", "code_index_files", "rag_files",
@@ -237,31 +293,34 @@ class AppStatusMixin:
                     row = dict(item)
                     row["project"] = proj_name
                     projects.append(row)
-            from .features import FeatureSet
+            from .features import FeatureSet, project_runtime_capabilities
             from .execution_admission import capability_snapshot
-            from .model_capability_matrix import load_execution_manifest
-            manifest = load_execution_manifest(self.config)
-            fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
+            manifest, assist, capability_source = _status_capability_projections(self, light=light)
+            fs = FeatureSet.from_config({**self.config, "_assist_manifest": assist}, execution_manifest=manifest)
             observability, telemetry_healthy = read("telemetry.summary", lambda: self.telemetry.realtime_summary(scope=scope, light=light), {})
             accelerators, accelerator_healthy = read("accelerators", lambda: accelerator_status(self.config), _accelerator_status_fallback(self.config))
             background_gpu, background_gpu_healthy = read("background_gpu", self.background_gpu.status, {})
             model_execution, model_execution_healthy = read("model_execution", model_policy.summary if model_policy else lambda: {}, {})
             from .model_lifecycle import lifecycle_status
             model_execution = {**model_execution, "lifecycle": lifecycle_status()}
-            vram_balancer, vram_balancer_healthy = read("vram_balancer", (lambda: vram_balancer_obj.status(force=True)) if vram_balancer_obj else lambda: {}, {})
+            vram_balancer, vram_balancer_healthy = read("vram_balancer", (lambda: vram_balancer_obj.status(force=False)) if vram_balancer_obj else lambda: {}, {})
             benchmark, benchmark_healthy = read("benchmark", benchmark_obj.get_latest_summary if benchmark_obj else lambda: {"available": False}, {"available": False})
             debug_traces, traces_healthy = read("debug_traces", self.debug_traces.stats, {})
             external_tools = getattr(self, "external_tools", None)
             code_intelligence, _ = read("code_intelligence", external_tools.status if external_tools else lambda: {}, {})
-            agent_state, _ = read("agent_state", self._agent_state_summary, {"enabled": False})
+            agent_state, _ = read("agent_state", self._agent_state_summary, {"enabled": None, "status": "unavailable"})
             breakers_obj = getattr(getattr(self, "services", None), "breakers", None)
             circuit_breakers, _ = read("circuit_breakers", breakers_obj.status if breakers_obj else lambda: {}, {})
             recovery_obj = getattr(self, "recovery", None)
             recovery, _ = read("recovery", (lambda: recovery_obj.status(limit=8)) if recovery_obj else lambda: {}, {})
-            if isinstance(recovery, dict) and recovery.get("journal_available") is False:
+            if isinstance(recovery, dict) and (recovery.get("journal_available") is False
+                    or recovery.get("status_available") is False):
                 diagnostic = dependency_status.setdefault("recovery", {"deadline_ms": int(_status_dependency_timeout_seconds("recovery") * 1000)})
                 diagnostic["degraded"] = True
-                diagnostic["reason"] = str(recovery.get("journal_unavailable_reason") or "request journal is unavailable")
+                diagnostic["reason"] = str(recovery.get("journal_unavailable_reason") or (
+                    "request journal is unavailable" if recovery.get("journal_available") is False
+                    else "request journal status is unavailable"))
+                diagnostic["reason_code"] = recovery.get("journal_unavailable_code")
             embeddings_obj = getattr(self, "embeddings", None)
             embeddings, _ = read("embeddings", embeddings_obj.status if embeddings_obj else lambda: {}, {})
             reranker_obj = getattr(self, "reranker", None)
@@ -306,7 +365,8 @@ class AppStatusMixin:
                 "features": {
                     "status": fs.status,
                     "repo": fs.repo,
-                    "tasks": fs.tasks,
+                    "tasks": fs.task_tool_available,
+                    "text_model_tasks": fs.tasks,
                     "rag": fs.rag,
                     "commands": fs.commands,
                     "coord": fs.coord,
@@ -321,9 +381,10 @@ class AppStatusMixin:
                 "models": dict(self.config.get("models", {})),
                 "hardware": dict(self.config.get("_hardware", {})),
                 "hardware_profile": fs.hardware_profile,
-                "capabilities": fs.capability_status(),
+                "capabilities": project_runtime_capabilities(fs.capability_status(), getattr(self, "reranker", None)),
                 "execution_capabilities": capability_snapshot(self.config, manifest),
                 "capability_generation": fs.capability_generation,
+                "capability_evidence_source": capability_source,
                 "accelerators": accelerators,
                 "code_intelligence": code_intelligence,
                 "runtime_profile": {
@@ -354,7 +415,7 @@ class AppStatusMixin:
                     "model_configuration": "unconfigured",
                     "missing_configuration_fields": ["checkpoint_path", "revision", "expected_sha256"],
                     "provider_close_configured": False,
-                    "idle_unload_seconds": 600.0,
+                    "idle_unload_seconds": self.config.get("laya", {}).get("idle_unload_seconds", DEFAULT_IDLE_UNLOAD_SECONDS),
                     "inflight": 0,
                     "loading": False,
                     "closing": False,
@@ -433,7 +494,7 @@ class AppStatusMixin:
                 result["agent_state"], _ = dependency(
                     "agent_state",
                     self._agent_state_summary,
-                    result["agent_state"],
+                    {"enabled": None, "status": "unavailable"},
                 )
             result["snapshot_cached"] = True
             result["status_age_ms"] = max(0, int((now - cached["time"]) * 1000))
@@ -556,7 +617,7 @@ class AppStatusMixin:
                 "reranker": (self.reranker.status, {}),
                 "code_intelligence": (self.external_tools.status, {}),
                 "debug_traces": (self.debug_traces.stats, {}),
-                "agent_state": (self._agent_state_summary, {"enabled": False}),
+                "agent_state": (self._agent_state_summary, {"enabled": None, "status": "unavailable"}),
             }
             for key, (callback, fallback) in status_probes.items():
                 diagnostic: dict[str, Any] = {}
@@ -602,15 +663,19 @@ class AppStatusMixin:
             autotune = read("autotune", self.tuner.stats, {})
             circuit_breakers = read("circuit_breakers", self.services.breakers.status, {})
             recovery = read("recovery", lambda: self.recovery.status(limit=8), {})
-            if isinstance(recovery, dict) and recovery.get("journal_available") is False:
+            if isinstance(recovery, dict) and (recovery.get("journal_available") is False
+                    or recovery.get("status_available") is False):
                 degraded = True
                 dependency_status["recovery"]["degraded"] = True
-                dependency_status["recovery"]["reason"] = str(recovery.get("journal_unavailable_reason") or "request journal is unavailable")
+                dependency_status["recovery"]["reason"] = str(recovery.get("journal_unavailable_reason") or (
+                    "request journal is unavailable" if recovery.get("journal_available") is False
+                    else "request journal status is unavailable"))
+                dependency_status["recovery"]["reason_code"] = recovery.get("journal_unavailable_code")
             embeddings = read("embeddings", self.embeddings.status, {})
             reranker = read("reranker", self.reranker.status, {})
             code_intelligence = read("code_intelligence", self.external_tools.status, {})
             debug_traces = read("debug_traces", self.debug_traces.stats, {})
-            agent_state = read("agent_state", self._agent_state_summary, {"enabled": False})
+            agent_state = read("agent_state", self._agent_state_summary, {"enabled": None, "status": "unavailable"})
             res = {
                 "success": not degraded, "snapshot_cached": False, "degraded": degraded, "dependency_status": dependency_status,
                 "hub_pid": os.getpid(), "hub_online": True, "version": __version__,
@@ -881,3 +946,25 @@ class AppStatusMixin:
         if cleanup_pending:
             self._bundle_import_recovery["cleanup_pending"] = True
 
+# Import shared app globals after defining the mixin so either module can be imported first.
+from .app import (
+    DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
+    ExitStack as ExitStack,
+    Path as Path,
+    TaskStatus as TaskStatus,
+    _STATUS_DEPENDENCY_TIMEOUT_SECONDS as _STATUS_DEPENDENCY_TIMEOUT_SECONDS,
+    __version__ as __version__,
+    _accelerator_status_fallback as _accelerator_status_fallback,
+    _online_probe_status as _online_probe_status,
+    _resolve_status_dependency as _resolve_status_dependency,
+    _schedule_status_dependency as _schedule_status_dependency,
+    _status_dependency as _status_dependency,
+    _status_dependency_timeout_seconds as _status_dependency_timeout_seconds,
+    _status_probe_affects_core_health as _status_probe_affects_core_health,
+    _status_probe_key as _status_probe_key,
+    accelerator_status as accelerator_status,
+    deepcopy as deepcopy,
+    json as json,
+    threading as threading,
+    time as time,
+)

@@ -48,7 +48,8 @@ class ControlledVisionRuntime:
         return {"available": False, "sample_age_seconds": None, "vram_available_mb": None}
 
     def cpu_route_device_for_model(self, _model):
-        return "none"
+        # Ollama owns this route; "none" selects managed llama.cpp CPU.
+        return None
 
     def cpu_resource_status(self):
         return {"available": True, "sample_age_seconds": 0.1, "cpu_usage_percent": 5,
@@ -147,7 +148,11 @@ def test_vision_cpu_runs_without_quality_receipt_and_keeps_real_input_limits(tmp
         args["model"] = "explicit-unqualified-vision"
     try:
         result = service.run(args)
-        if reason == "full_input_too_large":
+        if reason == "missing_controls":
+            assert result["success"] is False, result
+            assert result["admission"]["reason"] == "vram_telemetry_unavailable"
+            assert runtime.prepared == [] and runtime.generated == []
+        elif reason == "full_input_too_large":
             assert result["success"] is False, result
             assert runtime.prepared == [] and runtime.generated == []
         else:

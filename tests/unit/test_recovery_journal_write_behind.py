@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
@@ -42,16 +43,16 @@ def test_http_completion_is_sent_while_sqlite_journal_write_is_blocked(tmp_path:
         def __exit__(self, *args: object) -> None:
             self.connection.close()
 
-        def executemany(self, sql: str, parameters: list[tuple[Any, ...]]):
+        def execute(self, sql: str, parameters: Any = ()):
             if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
                 write_entered.set()
                 assert release_write.wait(3)
-            return self.connection.executemany(sql, parameters)
+            return self.connection.execute(sql, parameters)
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.connection, name)
 
-    monkeypatch.setattr(journal, "_connect", lambda: BlockedConnection(original_connect()))
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: BlockedConnection(original_connect(**kwargs)))
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(recovery=journal, config={}))
 
     class ResponseWriter(BytesIO):
@@ -112,17 +113,13 @@ def test_completion_batch_commits_multiple_updates_in_one_transaction(tmp_path: 
             normalized = sql.strip().upper()
             if normalized == "BEGIN IMMEDIATE":
                 self.in_transaction = True
+            if normalized.startswith("UPDATE REQUESTS SET STATE"):
+                self.updates += 1
             cursor = self.connection.execute(sql, parameters)
             if normalized == "COMMIT" and self.in_transaction and self.updates >= 2:
                 self.in_transaction = False
                 batch_committed.set()
             return cursor
-
-        def executemany(self, sql: str, parameters: list[tuple[Any, ...]]):
-            rows = list(parameters)
-            if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
-                self.updates += len(rows)
-            return self.connection.executemany(sql, rows)
 
         def commit(self) -> None:
             self.connection.commit()
@@ -132,7 +129,7 @@ def test_completion_batch_commits_multiple_updates_in_one_transaction(tmp_path: 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.connection, name)
 
-    monkeypatch.setattr(journal, "_connect", lambda: TracedConnection(original_connect()))
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: TracedConnection(original_connect(**kwargs)))
     journal.finish("request-1", True, response={"id": 1})
     journal.finish("request-2", False, status_code=500, response={"id": 2})
     try:
@@ -161,16 +158,16 @@ def test_byte_budget_covers_inflight_batch_and_refilled_queue(tmp_path: Path, mo
         def __exit__(self, *args: object) -> None:
             self.connection.close()
 
-        def executemany(self, sql: str, parameters: list[tuple[Any, ...]]):
+        def execute(self, sql: str, parameters: Any = ()):
             if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
                 write_entered.set()
                 assert release_write.wait(3)
-            return self.connection.executemany(sql, parameters)
+            return self.connection.execute(sql, parameters)
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.connection, name)
 
-    monkeypatch.setattr(journal, "_connect", lambda: BlockedConnection(original_connect()))
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: BlockedConnection(original_connect(**kwargs)))
     detail = "detail-" * 40
     response1 = {"blob": "a" * 1_200}
     response2 = {"blob": "b" * 1_200}
@@ -240,6 +237,9 @@ def test_conflicting_pending_completion_is_rejected_and_reservations_remain_boun
             self.connection = connection
 
         def execute(self, sql: str, parameters: tuple[Any, ...] = ()):
+            if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
+                write_entered.set()
+                assert release_write.wait(3)
             cursor = self.connection.execute(sql, parameters)
             if sql.strip().upper() == "COMMIT" and not durable_commit.is_set():
                 durable_commit.set()
@@ -252,16 +252,10 @@ def test_conflicting_pending_completion_is_rejected_and_reservations_remain_boun
         def __exit__(self, *args: object) -> None:
             self.connection.close()
 
-        def executemany(self, sql: str, parameters: list[tuple[Any, ...]]):
-            if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
-                write_entered.set()
-                assert release_write.wait(3)
-            return self.connection.executemany(sql, parameters)
-
         def __getattr__(self, name: str) -> Any:
             return getattr(self.connection, name)
 
-    monkeypatch.setattr(journal, "_connect", lambda: BlockedConnection(original_connect()))
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: BlockedConnection(original_connect(**kwargs)))
     journal.finish("request-1", True, "first detail", response={"blob": "a" * 700, "extra": 1})
     assert write_entered.wait(2)
     first_reservation = journal._retained_completion_bytes
@@ -311,6 +305,76 @@ def test_completion_batch_keeps_first_terminal_result_across_batches(tmp_path: P
     assert row == ("done", 200, '{"value":"first"}')
 
 
+def test_completion_batch_rolls_back_earlier_update_when_later_item_conflicts(tmp_path: Path) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-1")
+    _claimed(journal, "request-2")
+    stored = ("request-2", "done", 1.0, "stored", 200, '{"value":"stored"}', 1)
+    journal._write_completion_batch([stored])
+    first_update = ("request-1", "done", 2.0, "new", 200, '{"value":"new"}', 2)
+    conflict = ("request-2", "failed", 3.0, "different", 500, '{"value":"different"}', 3)
+
+    try:
+        with pytest.raises(ValueError, match="conflicting completion"):
+            journal._write_completion_batch([first_update, conflict])
+        with closing(sqlite3.connect(journal.path)) as connection:
+            rows = connection.execute(
+                "SELECT request_id,state,detail,status_code,response_json FROM requests ORDER BY request_id"
+            ).fetchall()
+        assert rows == [
+            ("request-1", "running", "", 0, ""),
+            ("request-2", "done", "stored", 200, '{"value":"stored"}'),
+        ]
+    finally:
+        journal.close()
+
+
+def test_running_completion_uses_single_conditional_update_and_keeps_replay_check(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-1")
+    original_connect = journal._connect
+    statements: list[str] = []
+
+    class TracedConnection:
+        def __init__(self, connection: sqlite3.Connection):
+            self.connection = connection
+
+        def execute(self, sql: str, parameters: Any = ()):
+            statements.append(" ".join(sql.split()).upper())
+            return self.connection.execute(sql, parameters)
+
+        def close(self) -> None:
+            self.connection.close()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.connection, name)
+
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: TracedConnection(original_connect(**kwargs)))
+    completion = ("request-1", "done", 1.0, "complete", 200, '{"value":"saved"}', 1)
+    try:
+        journal._write_completion_batch([completion])
+        fast_path = list(statements)
+        assert any(statement.startswith("UPDATE REQUESTS SET STATE=") for statement in fast_path)
+        assert not any(statement.startswith("SELECT STATE,DETAIL,STATUS_CODE,RESPONSE_JSON") for statement in fast_path)
+
+        journal._write_completion_batch([completion])
+        assert any(
+            statement.startswith("SELECT STATE,DETAIL,STATUS_CODE,RESPONSE_JSON")
+            for statement in statements[len(fast_path):]
+        ), "terminal replay must still read and compare the stored completion"
+        with closing(sqlite3.connect(journal.path)) as connection:
+            row = connection.execute(
+                "SELECT state,detail,status_code,response_json FROM requests WHERE request_id=?",
+                ("request-1",),
+            ).fetchone()
+        assert row == ("done", "complete", 200, '{"value":"saved"}')
+    finally:
+        journal.close()
+
+
 def test_over_budget_completion_batch_retries_smaller_after_rollback(tmp_path: Path, monkeypatch: Any) -> None:
     from local_ai_hub.sqlite_support import BoundedWriteTransaction
 
@@ -342,6 +406,96 @@ def test_over_budget_completion_batch_retries_smaller_after_rollback(tmp_path: P
         assert attempts == 3
     finally:
         journal.close()
+
+
+def test_single_completion_survives_precommit_scheduler_pause(tmp_path: Path, monkeypatch: Any) -> None:
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-single")
+    original_commit = BoundedWriteTransaction.commit
+    attempts = 0
+
+    def commit(transaction: BoundedWriteTransaction) -> None:
+        nonlocal attempts
+        if transaction.rollback_label == "recovery journal completion":
+            attempts += 1
+            if attempts == 1:
+                transaction.started -= 6.0
+        original_commit(transaction)
+
+    monkeypatch.setattr(BoundedWriteTransaction, "commit", commit)
+    try:
+        journal._write_completion_batch([("request-single", "done", 1.0, "complete", 200, "", 1)])
+        assert attempts == 1 and journal.available
+        with closing(sqlite3.connect(journal.path)) as connection:
+            assert connection.execute("SELECT state FROM requests WHERE request_id=?", ("request-single",)).fetchone() == ("done",)
+    finally:
+        journal.close()
+
+
+def test_single_failed_completion_fails_closed_and_replays_unknown(
+    tmp_path: Path,
+    monkeypatch: Any,
+) -> None:
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    state_dir = tmp_path / "state"
+    journal = RecoveryJournal(state_dir)
+    _claimed(journal, "request-single")
+    attempts = 0
+    original_commit = BoundedWriteTransaction.commit
+
+    def exceed_one_completion_budget(transaction: BoundedWriteTransaction) -> None:
+        nonlocal attempts
+        database_path = next(
+            (str(row[2]) for row in transaction.con.execute("PRAGMA database_list") if row[1] == "main"),
+            "",
+        )
+        if (
+            transaction.rollback_label == "recovery journal completion"
+            and database_path
+            and Path(database_path).resolve() == journal.path.resolve()
+        ):
+            attempts += 1
+            raise sqlite3.OperationalError("synthetic commit failure")
+        original_commit(transaction)
+
+    monkeypatch.setattr(BoundedWriteTransaction, "commit", exceed_one_completion_budget)
+    try:
+        journal.finish("request-single", True, response={"success": True, "value": "synthetic"})
+        with journal._changed:
+            assert journal._changed.wait_for(lambda: journal._journal_unavailable, timeout=3)
+
+        assert attempts == 1, "an actual commit failure is not retried"
+        assert journal._writer_error is not None
+        assert isinstance(journal._writer_error, sqlite3.OperationalError)
+        assert "synthetic commit failure" in str(journal._writer_error)
+        assert not journal._journal_unavailable_marker.exists()
+        pending = journal.lookup(
+            "request-single",
+            action="/api/mutate",
+            payload_fingerprint=journal.fingerprint_payload({"value": "request-single"}),
+        )
+        assert pending is not None
+        assert pending["state"] == "running"
+        assert pending["response"] is None
+    finally:
+        journal.close()
+
+    reopened = RecoveryJournal(state_dir)
+    try:
+        replay = reopened.begin(
+            "request-single",
+            action="/api/mutate",
+            payload={"value": "request-single"},
+        )
+        assert replay["claimed"] is False
+        assert replay["state"] == "abandoned"
+        assert replay["outcome_unknown"] is True
+        assert not reopened._journal_unavailable_marker.exists()
+    finally:
+        reopened.close()
 
 
 def test_terminal_completion_replay_distinguishes_json_boolean_from_number(tmp_path: Path) -> None:
@@ -387,26 +541,16 @@ def test_pending_replay_preserves_json_serialization_for_mixed_mapping_keys(tmp_
         journal.close()
 
 
-def test_durable_result_wins_over_late_pending_completion(tmp_path: Path, monkeypatch: Any) -> None:
+def test_durable_result_rejects_late_conflicting_completion(tmp_path: Path) -> None:
     journal = RecoveryJournal(tmp_path / "state")
     _claimed(journal, "request-1")
     journal.finish("request-1", True, response={"value": "first"})
     with journal._changed:
         assert journal._changed.wait_for(lambda: not journal._writer_running, timeout=5)
 
-    entered = threading.Event()
-    release = threading.Event()
-    original = journal._write_completion_batch
-
-    def blocked(batch: Any) -> None:
-        entered.set()
-        assert release.wait(5)
-        original(batch)
-
-    monkeypatch.setattr(journal, "_write_completion_batch", blocked)
     try:
-        journal.finish("request-1", False, status_code=500, response={"value": "second"})
-        assert entered.wait(5)
+        with pytest.raises(ValueError, match="conflicting"):
+            journal.finish("request-1", False, status_code=500, response={"value": "second"})
         result = journal.lookup(
             "request-1", action="/api/mutate",
             payload_fingerprint=journal.fingerprint_payload({"value": "request-1"}),
@@ -418,9 +562,8 @@ def test_durable_result_wins_over_late_pending_completion(tmp_path: Path, monkey
         metadata = journal.lookup_metadata("request-1", action="/api/mutate")
         assert metadata is not None and metadata["state"] == "done" and metadata["status_code"] == 200
     finally:
-        release.set()
         journal.close()
-    assert journal._journal_unavailable is True
+    assert journal._journal_unavailable is False
 
 
 def test_saturated_queue_keeps_http_completion_nonblocking_and_fails_closed(
@@ -446,11 +589,11 @@ def test_saturated_queue_keeps_http_completion_nonblocking_and_fails_closed(
         def __exit__(self, *args: object) -> None:
             self.connection.close()
 
-        def executemany(self, sql: str, parameters: list[tuple[Any, ...]]):
+        def execute(self, sql: str, parameters: Any = ()):
             if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
                 write_entered.set()
                 assert release_write.wait(3)
-            return self.connection.executemany(sql, parameters)
+            return self.connection.execute(sql, parameters)
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.connection, name)
@@ -460,7 +603,7 @@ def test_saturated_queue_keeps_http_completion_nonblocking_and_fails_closed(
         third_returned.set()
 
     caller = threading.Thread(target=finish_third)
-    monkeypatch.setattr(journal, "_connect", lambda: BlockedConnection(original_connect()))
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: BlockedConnection(original_connect(**kwargs)))
     journal.finish("request-1", True, response={"id": 1})
     assert write_entered.wait(2)
     journal.finish("request-2", True, response={"id": 2})
@@ -543,14 +686,16 @@ def test_background_write_failure_preserves_unknown_boundary_and_blocks_new_clai
         def __exit__(self, *args: object) -> None:
             self.connection.close()
 
-        def executemany(self, sql: str, parameters: list[tuple[Any, ...]]):
-            write_failed.set()
-            raise sqlite3.OperationalError("simulated journal disk failure")
+        def execute(self, sql: str, parameters: Any = ()):
+            if sql.lstrip().upper().startswith("UPDATE REQUESTS SET STATE"):
+                write_failed.set()
+                raise sqlite3.OperationalError("simulated journal disk failure")
+            return self.connection.execute(sql, parameters)
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.connection, name)
 
-    monkeypatch.setattr(journal, "_connect", lambda: FailingConnection(original_connect()))
+    monkeypatch.setattr(journal, "_connect", lambda **kwargs: FailingConnection(original_connect(**kwargs)))
     journal.finish("request-1", True, response={"success": True})
     try:
         assert write_failed.wait(2)
@@ -580,3 +725,209 @@ def test_background_write_failure_preserves_unknown_boundary_and_blocks_new_clai
         assert replay["outcome_unknown"] is True
     finally:
         reopened.close()
+
+
+def test_claim_survives_scheduler_pause_and_preserves_exact_replay(tmp_path: Path, monkeypatch: Any) -> None:
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    journal = RecoveryJournal(tmp_path / "state")
+    original_commit = BoundedWriteTransaction.commit
+
+    def delayed_commit(transaction: BoundedWriteTransaction) -> None:
+        if transaction.rollback_label == "recovery journal claim":
+            transaction.started -= 6.0
+        original_commit(transaction)
+
+    monkeypatch.setattr(BoundedWriteTransaction, "commit", delayed_commit)
+    try:
+        first = journal.begin("request-delayed", action="/api/mutate", payload={"value": 1})
+        assert first["claimed"] is True
+        duplicate = journal.begin("request-delayed", action="/api/mutate", payload={"value": 1})
+        assert duplicate["claimed"] is False
+        conflict = journal.begin("request-delayed", action="/api/mutate", payload={"value": 2})
+        assert conflict["state"] == "conflict"
+    finally:
+        journal.close()
+
+
+def test_statement_deadline_interrupts_sql_and_clears_handler() -> None:
+    from local_ai_hub.sqlite_support import SQLiteStatementTimeout, sqlite_statement_deadline
+
+    with closing(sqlite3.connect(":memory:")) as connection:
+        with pytest.raises(SQLiteStatementTimeout) as error:
+            with sqlite_statement_deadline(connection, seconds=0.001):
+                connection.execute(
+                    "WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<10000000) "
+                    "SELECT sum(x) FROM n"
+                ).fetchone()
+        assert error.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT
+        assert connection.execute("SELECT 1").fetchone() == (1,)
+
+
+def test_interrupted_batch_splits_only_after_rollback(tmp_path: Path, monkeypatch: Any) -> None:
+    from contextlib import contextmanager
+    import local_ai_hub.resilience as resilience
+    from local_ai_hub.sqlite_support import SQLiteStatementTimeout
+
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-a")
+    _claimed(journal, "request-b")
+    original = resilience.sqlite_statement_deadline
+    attempts = 0
+
+    @contextmanager
+    def interrupt_first(connection: sqlite3.Connection, *, seconds: float):
+        nonlocal attempts
+        attempts += 1
+        with original(connection, seconds=seconds):
+            yield
+        if attempts == 1:
+            raise SQLiteStatementTimeout("synthetic SQL deadline")
+
+    monkeypatch.setattr(resilience, "sqlite_statement_deadline", interrupt_first)
+    try:
+        journal._write_completion_batch([
+            ("request-a", "done", 1.0, "a", 200, "", 1),
+            ("request-b", "done", 2.0, "b", 200, "", 2),
+        ])
+        assert attempts == 3
+        with closing(sqlite3.connect(journal.path)) as connection:
+            assert connection.execute("SELECT state FROM requests ORDER BY request_id").fetchall() == [
+                ("done",), ("done",),
+            ]
+    finally:
+        journal.close()
+
+
+def test_single_completion_uses_statement_deadline_without_batch_budget(
+    tmp_path: Path, monkeypatch: Any,
+) -> None:
+    from contextlib import contextmanager
+    import local_ai_hub.resilience as resilience
+
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-single")
+    transaction_budgets: list[float | None] = []
+    statement_deadlines: list[float] = []
+    busy_timeouts: list[int] = []
+    original_transaction = resilience.write_transaction
+    original_deadline = resilience.sqlite_statement_deadline
+
+    @contextmanager
+    def observe_transaction(connection: sqlite3.Connection, *, max_duration_seconds: float | None, rollback_label: str):
+        transaction_budgets.append(max_duration_seconds)
+        busy_timeouts.append(int(connection.execute("PRAGMA busy_timeout").fetchone()[0]))
+        with original_transaction(
+            connection,
+            max_duration_seconds=max_duration_seconds,
+            rollback_label=rollback_label,
+        ):
+            yield
+
+    @contextmanager
+    def observe_deadline(connection: sqlite3.Connection, *, seconds: float):
+        statement_deadlines.append(seconds)
+        with original_deadline(connection, seconds=seconds):
+            yield
+
+    monkeypatch.setattr(resilience, "write_transaction", observe_transaction)
+    monkeypatch.setattr(resilience, "sqlite_statement_deadline", observe_deadline)
+    try:
+        journal._write_completion_batch([
+            ("request-single", "done", 1.0, "single", 200, "{}", 1),
+        ])
+
+        assert transaction_budgets == [None]
+        assert statement_deadlines == [3.0]
+        assert busy_timeouts == [1000]
+        with closing(sqlite3.connect(journal.path)) as connection:
+            assert connection.execute(
+                "SELECT state,detail,status_code FROM requests WHERE request_id=?",
+                ("request-single",),
+            ).fetchone() == ("done", "single", 200)
+    finally:
+        journal.close()
+
+
+def test_slow_single_completion_is_not_rejected_by_batch_duration_budget(
+    tmp_path: Path, monkeypatch: Any,
+) -> None:
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-slow-single")
+    original_commit = BoundedWriteTransaction.commit
+
+    def delayed_commit(transaction: BoundedWriteTransaction) -> None:
+        transaction.started -= 6.0
+        original_commit(transaction)
+
+    monkeypatch.setattr(BoundedWriteTransaction, "commit", delayed_commit)
+    try:
+        journal._write_completion_batch([
+            ("request-slow-single", "done", 1.0, "single", 200, "{}", 1),
+        ])
+        with closing(sqlite3.connect(journal.path)) as connection:
+            assert connection.execute(
+                "SELECT state,detail,status_code FROM requests WHERE request_id=?",
+                ("request-slow-single",),
+            ).fetchone() == ("done", "single", 200)
+    finally:
+        journal.close()
+
+
+def test_completion_lock_wait_is_bounded_before_request_deadline(tmp_path: Path) -> None:
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-locked")
+    locker = sqlite3.connect(journal.path, timeout=1.0)
+    locker.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            journal._write_completion_batch([
+                ("request-locked", "done", 1.0, "locked", 200, "{}", 1),
+            ])
+        elapsed = time.monotonic() - started
+        assert 1.0 <= elapsed < 3.5
+    finally:
+        locker.rollback()
+        locker.close()
+        journal.close()
+
+
+def test_slow_batch_rolls_back_then_persists_each_completion(tmp_path: Path, monkeypatch: Any) -> None:
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    journal = RecoveryJournal(tmp_path / "state")
+    _claimed(journal, "request-a")
+    _claimed(journal, "request-b")
+    original_commit = BoundedWriteTransaction.commit
+    commit_attempts = 0
+    rollback_observed = False
+
+    def delayed_first_batch_commit(transaction: BoundedWriteTransaction) -> None:
+        nonlocal commit_attempts, rollback_observed
+        commit_attempts += 1
+        if commit_attempts == 1:
+            transaction.started -= 6.0
+        try:
+            original_commit(transaction)
+        except TimeoutError:
+            rollback_observed = not transaction.active and not transaction.con.in_transaction
+            raise
+
+    monkeypatch.setattr(BoundedWriteTransaction, "commit", delayed_first_batch_commit)
+    try:
+        journal._write_completion_batch([
+            ("request-a", "done", 1.0, "a", 200, "{}", 1),
+            ("request-b", "done", 2.0, "b", 200, "{}", 2),
+        ])
+
+        assert rollback_observed is True
+        assert commit_attempts == 3
+        with closing(sqlite3.connect(journal.path)) as connection:
+            assert connection.execute(
+                "SELECT request_id,state FROM requests ORDER BY request_id",
+            ).fetchall() == [("request-a", "done"), ("request-b", "done")]
+    finally:
+        journal.close()

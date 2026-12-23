@@ -59,6 +59,31 @@ def test_context_pack_directory_expansion_obeys_file_cap(tmp_path: Path):
     assert all(item["path"].startswith("docs/pages/") for item in result["results"])
 
 
+def test_context_pack_truncated_git_directory_listing_falls_back_to_bounded_walk(tmp_path: Path, monkeypatch):
+    import subprocess
+
+    from local_ai_hub import repo_tools_patch
+
+    root = tmp_path / "repo"
+    pages = root / "docs" / "pages"
+    pages.mkdir(parents=True)
+    for index in range(4):
+        (pages / f"page-{index}.php").write_text(f"Needle page {index}.", encoding="utf-8")
+
+    def truncated_listing(args, **kwargs):
+        assert kwargs["max_output_bytes"] == 1_000_000
+        result = subprocess.CompletedProcess(args, 0, stdout=b"docs/pages/partial.php\0", stderr=b"")
+        result.stdout_truncated = True
+        return result
+
+    monkeypatch.setattr(repo_tools_patch, "run_hidden", truncated_listing)
+    expanded = _tools()._expand_context_directory(root, "docs/pages", pages, 2)
+
+    assert [relative for relative, _path in expanded] == [
+        "docs/pages/page-0.php", "docs/pages/page-1.php",
+    ]
+
+
 def test_search_paths_rejects_traversal_and_symlink_hints(tmp_path: Path, monkeypatch):
     root = tmp_path / "repo"
     outside = tmp_path / "outside"

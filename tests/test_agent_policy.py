@@ -61,10 +61,12 @@ def test_delegate_can_subset_parent_capabilities(engine: PolicyEngine):
     assert child.allowed == frozenset({"read"})
 
 
-def test_write_request_requires_precise_grant(engine: PolicyEngine):
+def test_local_write_is_permitted_unless_explicitly_denied(engine: PolicyEngine):
     decision = engine.authorize(write_action("src/app.py"), active_task())
-    assert decision.requires_approval is True
-    assert decision.allowed is False
+    assert decision.requires_approval is False
+    assert decision.allowed is True
+    grant = CapabilityGrant(grant_id="restricted", denied=frozenset({"write"}))
+    assert engine.authorize(write_action("src/app.py"), active_task(), grant=grant).allowed is False
 
 
 def test_write_request_succeeds_with_grant(engine: PolicyEngine):
@@ -206,9 +208,23 @@ def test_budget_exhaustion_diagnostic_includes_external_call_channel(engine):
     task = active_task()
     engine.set_budget(task.task_id, max_external_calls=1)
     engine.consume(task.task_id, BudgetCost(external_calls=1))
-    decision = engine.authorize(ActionRequest(action="read"), task)
+    assert engine.authorize(ActionRequest(action="read"), task).allowed is True
+    assert engine.authorize(write_action("src/app.py"), task).allowed is True
+    process_grant = CapabilityGrant(grant_id="local-process", allowed=frozenset({"run"}))
+    process = ActionRequest(action="run", details={"auxiliary_action": True})
+    assert engine.authorize(process, task, grant=process_grant).allowed is True
+    decision = engine.authorize(ActionRequest(action="network", risk_class=RiskClass.NETWORK), task)
     assert decision.allowed is False
     assert "external_calls=1/1" in decision.reason
+
+
+@pytest.mark.parametrize("cost", [BudgetCost(tokens=1), BudgetCost(compute_seconds=1)])
+def test_local_work_still_stops_at_its_own_budget(engine, cost):
+    task = active_task()
+    engine.set_budget(task.task_id, max_tokens=1, max_compute_seconds=1)
+    engine.consume(task.task_id, cost)
+    assert engine.authorize(ActionRequest(action="read"), task).allowed
+    assert not engine.authorize(write_action("src/app.py"), task).allowed
 
 
 def test_budget_storage_initialization_sqlite_error_is_logged_without_path(
@@ -272,3 +288,16 @@ def test_budget_storage_write_sqlite_error_is_logged(monkeypatch, tmp_path, capl
     assert "budget state persistence failed (OperationalError)" in caplog.text
     assert "database is locked" not in caplog.text
     assert str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize("action", ["stash_save", "stash_restore", "diff_hunk_stage"])
+def test_local_git_grant_survives_external_call_exhaustion(engine, action):
+    task = active_task()
+    engine.set_budget(task.task_id, max_external_calls=1)
+    engine.consume(task.task_id, BudgetCost(external_calls=1))
+    request = ActionRequest(action=action, details={"auxiliary_action": True})
+    grant = CapabilityGrant(grant_id="local-git", allowed=frozenset({action}))
+    assert not engine.authorize(request, task).allowed
+    assert engine.authorize(request, task, grant=grant).allowed
+    denied = CapabilityGrant(grant_id="denied", denied=frozenset({action}))
+    assert not engine.authorize(request, task, grant=denied).allowed

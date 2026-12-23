@@ -91,6 +91,7 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
             payload = {"root": root}
             if op == "worktree_release":
                 payload["worktree_path"] = bridge.explicit_root(args.get("id"))
+                payload["worktree_id"] = bridge.text_field(args, "worktree_id", 200)
             return bridge.checked_post(control, "/api/coord/" + op, payload)
         payload = {"root": root, "plan_id": bridge.text_field(args, "id", 85),
                    "expected_revision": bridge.text_field(args, "revision", 200),

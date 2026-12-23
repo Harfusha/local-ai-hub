@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 import hashlib
 import json
 import os
@@ -539,7 +541,7 @@ def test_code_index_reindexes_unchanged_content_after_analyzer_version_change(tm
 
     assert parse_calls == [("def caller():\n    target()", "python")]
     assert index._parse_blob_get_with_report(content_hash, "python") is not None
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         row = con.execute(
             "SELECT analyzer_version FROM files WHERE root=? AND path=?",
             (canonical_root(str(root)), "src/module.py"),
@@ -556,7 +558,7 @@ def test_code_index_reindexes_unchanged_content_after_analyzer_version_change(tm
     assert len(parse_calls) == 1
 
 
-def test_code_index_rebuilds_disposable_index_with_obsolete_file_shape(tmp_path: Path) -> None:
+def test_code_index_preserves_obsolete_file_shape_until_offline_migration(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     state_dir.mkdir()
     root = tmp_path / "repo"
@@ -576,25 +578,11 @@ def test_code_index_rebuilds_disposable_index_with_obsolete_file_shape(tmp_path:
         )
         con.commit()
 
-    index = CodeIndex({"server": {"state_dir": str(state_dir)}}, _SnapshotReader())
-    with closing(index._connect()) as con:
-        file_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(files)")}
-        old_row = con.execute(
-            "SELECT content_hash FROM files WHERE root=? AND path=?",
-            (root_key, "module.py"),
-        ).fetchone()
-
-    assert "analyzer_version" in file_columns
-    assert old_row is None
-    rebuilt = index.update_file(str(root), "module.py")
-    assert rebuilt["cached"] is False
-    with closing(index._connect()) as con:
-        row = con.execute(
-            "SELECT content_hash,analyzer_version FROM files WHERE root=? AND path=?",
-            (root_key, "module.py"),
-        ).fetchone()
-    assert row["content_hash"] == content_hash
-    assert row["analyzer_version"] == code_index_module._PARSER_ANALYZER_VERSION
+    with pytest.raises(RuntimeError, match="offline migration"):
+        CodeIndex({"server": {"state_dir": str(state_dir)}}, _SnapshotReader())
+    with closing(sqlite3.connect(db_path)) as con:
+        assert con.execute("SELECT content_hash FROM files WHERE root=? AND path=?",
+                           (root_key, "module.py")).fetchone() == (content_hash,)
 
 
 def test_code_index_impact_returns_all_dependents_above_legacy_ten_thousand_cap(tmp_path: Path) -> None:
@@ -607,7 +595,7 @@ def test_code_index_impact_returns_all_dependents_above_legacy_ten_thousand_cap(
 
     root_key = canonical_root(str(root))
     dependent_count = 10_001
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO files(root,path,content_hash,language,analyzer_version,updated_at) VALUES(?,?,?,?,?,?)",
             ((root_key, f"src/dependent_{i:05}.py", "fixture", "python", "fixture", 1.0) for i in range(dependent_count)),
@@ -800,7 +788,7 @@ def test_code_index_update_detects_same_size_rewrite_with_restored_mtime(tmp_pat
         pytest.skip("filesystem metadata already invalidates the decoded snapshot")
 
     second = index.update_file(str(root), "module.py")
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         row = con.execute(
             "SELECT content_hash FROM files WHERE root=? AND path=?",
             (canonical_root(str(root)), "module.py"),
@@ -853,7 +841,7 @@ def test_batch_reindex_detects_same_stat_rewrite_and_replaces_dependencies(
     assert second["files_processed"] == 1
     assert index.find_callers(str(root), "old_call")["callers"] == []
     assert index.find_callers(str(root), "new_call")["callers"]
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         import_targets = {
             str(row[0]) for row in con.execute(
                 "SELECT dst FROM edges WHERE root=? AND path=? AND kind='imports'",
@@ -1856,7 +1844,7 @@ def test_api_spec_extracts_supported_framework_routes_and_ignores_non_code(tmp_p
         ("GET", "/php-items"),
         ("GET", "/php-attribute"),
         ("POST", "/html-items"),
-        ("GET", "/health"),
+        ("GET", "/api/health"),
     }
 
 

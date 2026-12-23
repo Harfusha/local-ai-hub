@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from .change_commit_sequence import _blob_oid, _entries, parent_raw_to_index
-from .change_index_tree import index_tree_oid
+from .change_index_tree import index_has_intent_to_add, index_tree_oid
+from .change_tree_receipt import command_fingerprint, tree_commands_digest
 from .change_hunk_selection import patch_blob_pair, select_hunks
 from .change_semantics import _blob_matches
 from .change_patch_batch import MAX_PATCH_BYTES, patch_arguments
@@ -81,6 +82,14 @@ def commit_policy(root: str, manifest: Any = None, *, require_manifest: bool = F
     return policy
 
 
+def configured_verification_manifest(root: str, manifest: Any) -> Any:
+    """Use the project's declared commands when no separate manifest was supplied."""
+    if manifest is not None:
+        return manifest
+    policy, commands = _resolve_commit_policy(root)
+    return {"commands": commands} if policy["required"] else None
+
+
 def verification_manifest_template(root: str) -> dict[str, Any]:
     """Local operator-only preview of policy argv; no generated environment assertion."""
     try:
@@ -89,26 +98,24 @@ def verification_manifest_template(root: str) -> dict[str, Any]:
             return {"success": False, "error": "No configured git_commit project policy",
                     "commands_executed": False, "commit_ready": False}
         return {"success": True, "project_commit_policy": policy,
-                "verification_manifest": {"commands": commands, "environment_id": ""},
-                "requires_explicit_environment_id": True, "commands_executed": False,
+                "verification_manifest": {"commands": commands},
+                "requires_explicit_environment_id": False, "commands_executed": False,
                 "commit_ready": False,
-                "limitations": "Review local argv and supply the actual environment capsule SHA-256 before verification; no command has run."}
+                "limitations": "Review local argv before verification. The local execution environment is fingerprinted automatically; no command has run."}
     except (OSError, ValueError, RuntimeError) as exc:
         return {"success": False, "error": str(exc), "commands_executed": False, "commit_ready": False}
 
 
 def verification_identity(
-    manifest: Any, *, config_digest: str, dependency_digest: str,
+    manifest: Any, *, config_digest: str,
 ) -> tuple[str, str, list[list[str]], dict[str, str]]:
-    if not isinstance(manifest, dict) or set(manifest) != {"environment_id", "commands"}:
-        raise ValueError("Verification manifest requires environment_id and commands")
+    if not isinstance(manifest, dict) or set(manifest) not in ({"commands"}, {"environment_id", "commands"}):
+        raise ValueError("Verification manifest requires commands and optionally an environment_id")
     if not isinstance(config_digest, str) or not _HEX.fullmatch(config_digest):
         raise ValueError("Verification identity requires the current project configuration digest")
-    if not isinstance(dependency_digest, str) or not _HEX.fullmatch(dependency_digest):
-        raise ValueError("Verification identity requires the current dependency context digest")
-    external_id, commands = manifest["environment_id"], manifest["commands"]
-    if not isinstance(external_id, str) or not _HEX.fullmatch(external_id):
-        raise ValueError("Supply an explicit environment capsule SHA-256")
+    external_id, commands = manifest.get("environment_id"), manifest["commands"]
+    if external_id is not None and (not isinstance(external_id, str) or not _HEX.fullmatch(external_id)):
+        raise ValueError("Explicit environment_id must be a SHA-256")
     if not isinstance(commands, list) or not 1 <= len(commands) <= 4:
         raise ValueError("Supply 1–4 explicit verification argv arrays")
     executable_digests = []
@@ -134,8 +141,7 @@ def verification_identity(
     env = {k: v for k, v in os.environ.items() if k.upper() in {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "LANG", "LC_ALL"}}
     if "PATH" in env:
         env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if Path(p).is_absolute())
-    commands_id = _digest({"commands": canonical, "project_config_digest": config_digest,
-                           "dependency_context_digest": dependency_digest})
+    commands_id = tree_commands_digest([command_fingerprint(argv) for argv in canonical], config_digest)
     environment_id = _digest({"operator_capsule": external_id, "executables": executable_digests,
                               "environment": env, "platform": platform.platform(), "machine": platform.machine()})
     return commands_id, environment_id, canonical, env
@@ -200,16 +206,18 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
         return preview
     active_attempt: dict[str, str] | None = None
     try:
+        manifest = configured_verification_manifest(root, manifest)
         policy = commit_policy(root, manifest, require_manifest=True)
         if preview.get("project_commit_policy", policy) != policy:
             raise ValueError("Project commit policy changed after preview")
-        dependency_digest = preview.get("dependency_context_digest")
         command_id, environment_id, commands, base_env = verification_identity(
-            manifest, config_digest=policy["config_digest"], dependency_digest=dependency_digest,
+            manifest, config_digest=policy["config_digest"],
         )
         parent = preview["parent_oid"]
         entries = _entries(_git(root, "ls-tree", "-r", "-z", parent), staged=False)
         parent_entries = dict(entries)
+        if index_has_intent_to_add(lambda *args: _git(root, *args)):
+            raise ValueError("Intent-to-add entries require staging before sequence verification")
         target = _entries(_git(root, "ls-files", "--stage", "-z"), staged=True)
         if index_tree_oid(parent_raw_to_index(target), parent) != preview["tree_oid"]:
             raise ValueError("Index changed after sequence preview")
@@ -318,7 +326,8 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
                     complete = not any(getattr(cp, flag, False) for flag in (
                         "stdout_truncated", "stderr_truncated", "cleanup_unconfirmed", "output_capture_unconfirmed",
                     ))
-                    checks.append({"exit_code": cp.returncode, "output_complete": complete,
+                    checks.append({"command_sha256": command_fingerprint(argv),
+                                   "exit_code": cp.returncode, "output_complete": complete,
                                    "stdout_sha256": hashlib.sha256(cp.stdout or b"").hexdigest(),
                                    "stderr_sha256": hashlib.sha256(cp.stderr or b"").hexdigest()})
                     if cp.returncode or not complete:
@@ -328,11 +337,11 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
                                 "tree_oid": tree, "checks": checks, "verified_steps": results}
             if commit_policy(root, manifest, require_manifest=True) != policy:
                 raise ValueError("Project commit policy changed during verification")
-            if verification_identity(manifest, config_digest=policy["config_digest"],
-                                     dependency_digest=dependency_digest)[:2] != (command_id, environment_id):
+            if verification_identity(manifest, config_digest=policy["config_digest"])[:2] != (command_id, environment_id):
                 raise ValueError("Observed verification environment changed")
             receipt = journal.record_tree_checks(root=root, tree=tree, command_id=command_id,
-                                                 environment_id=environment_id, checks=checks, ttl=_TTL, attempt=attempt)
+                                                 environment_id=environment_id, checks=checks,
+                                                 config_digest=policy["config_digest"], ttl=_TTL, attempt=attempt)
             active_attempt = None
             results.append({"tree_oid": tree, "receipt_id": receipt, "checks": checks, "reused": False})
         if entries != target or index_tree_oid(parent_raw_to_index(entries), parent) != preview["tree_oid"]:
@@ -356,12 +365,16 @@ def verify_sequence(root: str, preview: dict[str, Any], manifest: Any, journal: 
 
 
 def require_sequence_receipts(root: str, preview: dict[str, Any], manifest: Any, journal: Any) -> list[str]:
+    manifest = configured_verification_manifest(root, manifest)
     policy = commit_policy(root, manifest, require_manifest=True)
     if preview.get("project_commit_policy", policy) != policy:
         raise ValueError("Project commit policy changed after preview")
+    if not policy["required"] and manifest is None:
+        return []
+    if journal is None:
+        raise ValueError("Verification receipt journal unavailable")
     command_id, environment_id, _, _ = verification_identity(
         manifest, config_digest=policy["config_digest"],
-        dependency_digest=preview.get("dependency_context_digest"),
     )
     receipts = []
     for step in preview["steps"]:
@@ -378,12 +391,20 @@ def sequence_receipt_status(root: str, preview: dict[str, Any], manifest: Any, j
     if preview.get("success") is not True or preview.get("cleanup_unconfirmed"):
         return preview
     try:
+        manifest = configured_verification_manifest(root, manifest)
         policy = commit_policy(root, manifest, require_manifest=True)
         if preview.get("project_commit_policy", policy) != policy:
             raise ValueError("Project commit policy changed after preview")
-        dependency_digest = preview.get("dependency_context_digest")
+        if not policy["required"] and manifest is None:
+            return {"success": True, "preview_digest": preview.get("preview_digest"),
+                    "verification_status": "not_required", "steps": [],
+                    "all_receipts_current": None, "project_commit_policy": policy,
+                    "commit_ready": False, "commands_executed": False,
+                    "publication_rechecks_receipts": False}
+        if journal is None:
+            raise ValueError("Verification receipt journal unavailable")
         command_id, environment_id, _, _ = verification_identity(
-            manifest, config_digest=policy["config_digest"], dependency_digest=dependency_digest,
+            manifest, config_digest=policy["config_digest"],
         )
         statuses = []
         for step in preview["steps"]:
@@ -391,7 +412,7 @@ def sequence_receipt_status(root: str, preview: dict[str, Any], manifest: Any, j
                                                           command_id=command_id, environment_id=environment_id)
             statuses.append({"tree_oid": step["tree_oid"], **observation})
         if commit_policy(root, manifest, require_manifest=True) != policy or verification_identity(
-            manifest, config_digest=policy["config_digest"], dependency_digest=dependency_digest,
+            manifest, config_digest=policy["config_digest"],
         )[:2] != (command_id, environment_id):
             raise ValueError("Policy or environment changed during inspection")
         missing = sum(step["status"] != "current" for step in statuses)

@@ -77,6 +77,50 @@ def test_uninstall_denies_symlink_target_without_stop_or_delete(tmp_path: Path, 
     assert install.is_dir() and link.is_symlink()
 
 
+def test_uninstall_denies_windows_junction_without_stop_or_delete(tmp_path: Path, monkeypatch) -> None:
+    import os
+
+    if os.name != "nt":
+        pytest.skip("Windows junctions")
+
+    from local_ai_hub.process_utils import hidden_run_kwargs
+
+    home = tmp_path / "home"
+    source = tmp_path / "source"
+    install = tmp_path / "install"
+    junction = tmp_path / "junction-install"
+    home.mkdir()
+    source.mkdir()
+    install.mkdir()
+    created = subprocess.run(
+        ["cmd.exe", "/d", "/c", "mklink", "/J", str(junction), str(install)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        **hidden_run_kwargs(),
+    )
+    if created.returncode != 0:
+        pytest.skip("junction creation unavailable")
+
+    stop_calls: list[Path] = []
+    delete_calls: list[Path] = []
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(uninstall, "configured_install_dir", lambda: junction)
+    monkeypatch.setattr(uninstall, "stop_hub", lambda path: stop_calls.append(path) or uninstall.StopResult("stopped"))
+    monkeypatch.setattr(uninstall.shutil, "rmtree", lambda path, **_kwargs: delete_calls.append(Path(path)))
+    monkeypatch.setattr(sys, "argv", ["uninstall.py"])
+
+    try:
+        with pytest.raises(ValueError, match="junction in target path"):
+            uninstall.build_uninstall_plan(junction, source_root=source, home=home)
+        assert uninstall.main() == 1
+        assert stop_calls == []
+        assert delete_calls == []
+        assert install.is_dir() and junction.is_dir()
+    finally:
+        os.rmdir(junction)
+
+
 def test_uninstall_unconfirmed_stop_preserves_owned_tree(tmp_path: Path, monkeypatch) -> None:
     install = tmp_path / "install"
     install.mkdir()

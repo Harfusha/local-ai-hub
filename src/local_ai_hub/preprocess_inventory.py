@@ -201,9 +201,15 @@ class PreprocessInventoryMixin:
             return False
         if not parent_root or not self._parent_snapshot_is_current(parent_root):
             now = services_module.time.time()
+            child = self._project_row(root)
+            registered_at = float(child["registered_at"] or 0) if child is not None else 0
+            # Parent reuse is an optimization. A blocked or unregistered parent
+            # must never prevent a worktree from indexing its own files.
+            if not registered_at or now - registered_at >= 30:
+                return False
             self._set_project(
-                root, status="waiting", phase="inventory", next_check_at=now + 30,
-                retry_after=now + 30, last_error=None,
+                root, status="waiting", phase="inventory", next_check_at=registered_at + 30,
+                retry_after=registered_at + 30, last_error=None,
             )
             return True
         self._seed_from_parent(root, parent_root)
@@ -211,7 +217,26 @@ class PreprocessInventoryMixin:
 
     def _step_inventory(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
+        from .preprocess_status import _metadata_only_worktree_alias
+
         root = str(row["root"])
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            request_state = con.execute(
+                "SELECT inventory_request_generation,inventory_completed_generation "
+                "FROM projects WHERE root=?", (root,),
+            ).fetchone()
+        request_generation = int(request_state["inventory_request_generation"] or 0) if request_state else 0
+        completed_generation = int(request_state["inventory_completed_generation"] or 0) if request_state else 0
+        request_pending = request_generation > completed_generation
+        metadata_only = _metadata_only_worktree_alias(root)
+        if metadata_only is not False:
+            # A Serena-only worktree folder has no checkout to index. Retain its
+            # registration and existing data, and retry after the checkout returns.
+            retry_at = services_module.time.time() + 300
+            self._set_project(root, status="queued", phase="inventory", retry_after=retry_at,
+                              next_check_at=retry_at, last_error=None)
+            # A successful step clears retry_after in _mark_step_recovered.
+            return False
         if self._wait_for_parent_preprocessing(root):
             return True
         _api, project_context = self._project_config_context(root)
@@ -294,7 +319,7 @@ class PreprocessInventoryMixin:
             "solution_path": getattr(settings, "solution_path", None),
             "language_overrides": getattr(settings, "language_overrides", {}),
         })
-        force = bool(row.get("force_refresh"))
+        force = bool(row.get("force_refresh")) or request_pending
         now = services_module.time.time()
         if (
             not changed
@@ -305,6 +330,7 @@ class PreprocessInventoryMixin:
             rag_allowed = self._project_phase_allowed(root, "rag")
             with self._db_lock, services_module.closing(self._connect()) as con:
                 uncarded = con.execute("SELECT COUNT(*) FROM file_refs WHERE root=? AND card_key IS NULL", (root,)).fetchone()[0]
+                project_card = con.execute("SELECT card_json FROM project_cards WHERE root=?", (root,)).fetchone()
                 unragged = (
                     con.execute("SELECT COUNT(*) FROM file_refs WHERE root=? AND (rag_hash IS NULL OR rag_hash<>content_hash)", (root,)).fetchone()[0]
                     if rag_allowed
@@ -312,11 +338,36 @@ class PreprocessInventoryMixin:
                 )
             pending_stubs = self._pending_stub_cards(root)
             if uncarded == 0 and unragged == 0 and pending_stubs == 0:
+                from .preprocess_cards import BUSINESS_SOURCE_SCAN_VERSION, PROJECT_PROMPT_VERSION
+                synthesis_pending = False
+                source_scan_changed = False
+                if project_card:
+                    try:
+                        project_data = services_module.json.loads(project_card["card_json"])
+                        version = project_data.get("project_prompt_version")
+                        synthesis_pending = project_data.get("synthesis_pending") is True
+                        scan = project_data.get("business_source_scan")
+                        source_scan_changed = (not isinstance(scan, dict)
+                                               or scan.get("version") != BUSINESS_SOURCE_SCAN_VERSION
+                                               or scan.get("status") == "authorization_unavailable")
+                    except (ValueError, TypeError, AttributeError):
+                        version = None
+                        synthesis_pending = False
+                    if source_scan_changed:
+                        from .repo_knowledge_discovery import source_business_scan_enabled
+
+                        source_scan_changed = source_business_scan_enabled(self.config, root)
+                    if version != PROJECT_PROMPT_VERSION or source_scan_changed or (synthesis_pending and not self._gpu_yield()):
+                        self._set_project(root, phase="project", status="queued", force_refresh=0)
+                        return True
                 # Matching source hashes can still have vectors in the old embedding space.
                 if rag_allowed and self._rag_reindex_paths(root, str(row["workspace"]), limit=1):
                     self._set_project(root, phase="rag", force_refresh=0)
                     return True
-                self._set_project(root, phase="complete", status="complete", force_refresh=0, next_check_at=now + float(self.cfg.get("auto_recheck_seconds", 1800)), updated_at=now)
+                recheck = float(self.cfg.get("auto_recheck_seconds", 1800))
+                if synthesis_pending:
+                    recheck = min(recheck, 30.0)
+                self._set_project(root, phase="complete", status="complete", force_refresh=0, next_check_at=now + recheck, updated_at=now)
                 return True
 
         ratio_min_files = max(2, int(self.cfg.get("major_change_ratio_min_files", 12)))
@@ -360,11 +411,30 @@ class PreprocessInventoryMixin:
             with self._stats_lock:
                 self._stats["major_invalidations"] += 1
         inventory_hash = services_module.stable_hash([(p, int(x.get("size", 0)), int(x.get("mtime_ns", 0))) for p, x in sorted(new_files.items())])
-        self._set_project(
-            root, phase="hash", status="running", generation=generation, force_refresh=int(force),
-            inventory_hash=inventory_hash, structural_hash=structural_hash,
-            last_error=None, retry_after=0,
-            stats_json=services_module.json_dumps({"changed_files": len(changed), "changed_paths": sorted(changed)[:256], "changed_ratio": round(changed_ratio, 4), "major_change": major, "incremental_watcher": False}),
-        )
+        stats_json = services_module.json_dumps({
+            "changed_files": len(changed), "changed_paths": sorted(changed)[:256],
+            "changed_ratio": round(changed_ratio, 4), "major_change": major,
+            "incremental_watcher": False,
+        })
+        updated_at = services_module.time.time()
+
+        def finish_inventory(con: Any) -> None:
+            latest = con.execute(
+                "SELECT inventory_request_generation FROM projects WHERE root=?", (root,),
+            ).fetchone()
+            latest_request_generation = int(latest[0] or 0) if latest else request_generation
+            con.execute(
+                """UPDATE projects SET phase='hash',status='running',generation=?,
+                       force_refresh=?,inventory_completed_generation=MAX(inventory_completed_generation,?),
+                       inventory_hash=?,structural_hash=?,last_error=NULL,retry_after=0,
+                       stats_json=?,updated_at=? WHERE root=?""",
+                (
+                    generation, int(force or latest_request_generation > request_generation),
+                    request_generation, inventory_hash, structural_hash, stats_json, updated_at, root,
+                ),
+            )
+
+        self._write_retry(finish_inventory, actor_priority=0)
+        self._invalidate_status_cache()
         return True
 

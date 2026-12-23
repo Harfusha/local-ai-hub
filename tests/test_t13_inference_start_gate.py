@@ -52,7 +52,8 @@ def test_queued_preprocess_rechecks_mode_before_runtime_start(tmp_path):
     assert runtime.calls == 0
 
 
-def test_queued_gpu_worker_rechecks_mode_before_runtime_start(tmp_path):
+def test_queued_gpu_worker_rechecks_mode_before_runtime_start(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
     state_dir = tmp_path / "state"
     set_operational_mode(state_dir, "gaming")
     runtime = _Runtime()

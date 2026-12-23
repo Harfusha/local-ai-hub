@@ -1,4 +1,5 @@
 import io
+import subprocess
 import time
 from urllib.error import HTTPError
 from unittest.mock import Mock
@@ -6,7 +7,9 @@ from unittest.mock import Mock
 from local_ai_hub import ollama as ollama_module
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.telemetry import TelemetryStore
-from local_ai_hub.telemetry_attempts import inference_attempt_callback, inference_attempt_error_type
+from local_ai_hub.telemetry_attempts import (
+    inference_attempt_callback, inference_attempt_error_type, run_auxiliary_inference_attempt,
+)
 
 
 def test_inference_attempt_callback_requires_explicit_runtime_support_and_records_metadata_only():
@@ -87,6 +90,7 @@ def test_model_attempts_exclude_cache_and_preserve_logical_call_fields(tmp_path)
         assert report_row["failures"] == 1
         assert report_row["last_used_at"] == now + 0.4
         assert report_row["inference_attempts"] == 2
+        assert report_row["cache_or_coalesced_calls"] == 2
         assert report_row["inference_attempts_status"] == "observed"
         assert report_row["last_attempt_at"] == now + 0.2
         assert report_row["last_attempt_status"] == "failure"
@@ -99,6 +103,7 @@ def test_model_attempts_exclude_cache_and_preserve_logical_call_fields(tmp_path)
         status_row = status_by_model["test-model"]
         assert status_row == report_row
         assert status_by_model["cache-only-model"]["inference_attempts_status"] == "observed_zero"
+        assert status_by_model["cache-only-model"]["cache_or_coalesced_calls"] == 1
         assert status_by_model["cache-only-model"]["last_attempt_status"] == "unknown"
         assert status_by_model["cache-only-model"]["last_attempt_error_type"] is None
         assert status_by_model["unmeasured-model"]["inference_attempts"] == 0
@@ -196,13 +201,101 @@ def test_model_mixed_cached_and_uncached_calls_without_markers_remain_unknown(tm
             row for row in store.report(scope="process")["by_model"]
             if row["model"] == "mixed-model"
         )
+        assert row["calls"] == 2
+        assert row["inference_attempts"] == 0
+        assert row["cache_or_coalesced_calls"] == 1
+        assert row["inference_attempts_status"] == "unknown"
     finally:
         store.close()
 
-    assert row["calls"] == 2
-    assert row["inference_attempts"] == 0
-    assert row["inference_attempts_status"] == "unknown"
 
+def test_auxiliary_attempt_recorder_keeps_only_bounded_metadata():
+    events = []
+    telemetry = type("Telemetry", (), {
+        "enabled": True,
+        "mode": "full",
+        "record_stage": lambda self, **event: events.append(event),
+    })()
+    result = run_auxiliary_inference_attempt(
+        telemetry, action="auxiliary.embedding", model="fixture-model",
+        operation=lambda: {"success": True, "text": "private model output"},
+    )
+    assert result["text"] == "private model output"
+    assert events[0]["stage"] == "auxiliary_inference_attempt"
+    assert events[0]["action"] == "auxiliary.embedding"
+    assert events[0]["model"] == "fixture-model"
+    assert events[0]["success"] is True
+    assert not {"text", "prompt", "response"}.intersection(events[0])
+
+    try:
+        run_auxiliary_inference_attempt(
+            telemetry, action="auxiliary.reranking", model="fixture-reranker",
+            operation=lambda: (_ for _ in ()).throw(TimeoutError("private path")),
+        )
+    except TimeoutError:
+        pass
+    else:
+        raise AssertionError("backend timeout must propagate")
+    assert events[1]["success"] is False
+    assert events[1]["error_type"] == "timeout"
+    assert "private path" not in str(events[1])
+
+    try:
+        run_auxiliary_inference_attempt(
+            telemetry, action="auxiliary.transcription", model="base",
+            operation=lambda: (_ for _ in ()).throw(subprocess.TimeoutExpired("worker", 1)),
+        )
+    except subprocess.TimeoutExpired:
+        pass
+    else:
+        raise AssertionError("subprocess timeout must propagate")
+    assert events[2]["success"] is False
+    assert events[2]["error_type"] == "timeout"
+
+    disabled_mode = type("Telemetry", (), {
+        "enabled": True, "mode": "minimal", "record_stage": lambda self, **event: events.append(event),
+    })()
+    run_auxiliary_inference_attempt(
+        disabled_mode, action="auxiliary.transcription", model="base",
+        operation=lambda: object(),
+    )
+    assert len(events) == 3
+
+
+def test_auxiliary_attempt_report_is_separate_and_absence_remains_unknown(tmp_path):
+    store = TelemetryStore(tmp_path, enabled=True)
+    try:
+        store.record_stage(
+            stage="auxiliary_inference_attempt", action="auxiliary.embedding",
+            model="fixture-model", success=True, created_at=time.time() + 0.1,
+        )
+        report = store.report(scope="process")
+        item = report["auxiliary_by_model"][0]
+        assert report["auxiliary_attempts_status"] == "observed"
+        assert item["operation"] == "auxiliary.embedding"
+        assert item["model"] == "fixture-model"
+        assert item["attempts"] == 1
+        assert item["last_attempt_status"] == "success"
+        assert report["by_model"] == []
+        realtime = store.realtime_summary(scope="process")
+        assert realtime["auxiliary_by_model"] == report["auxiliary_by_model"]
+        assert realtime["auxiliary_attempts_status"] == "observed"
+    finally:
+        store.close()
+
+    empty = TelemetryStore(tmp_path / "empty", enabled=True)
+    try:
+        assert empty.report(scope="process")["auxiliary_attempts_status"] == "unknown"
+        assert empty.realtime_summary(scope="process")["auxiliary_attempts_status"] == "unknown"
+    finally:
+        empty.close()
+
+    minimal = TelemetryStore(tmp_path / "minimal", enabled=True, mode="minimal")
+    try:
+        assert minimal.report(scope="process")["auxiliary_attempts_status"] == "unavailable"
+        assert minimal.realtime_summary(scope="process")["auxiliary_attempts_status"] == "unavailable"
+    finally:
+        minimal.close()
 
 def _bare_ollama_runtime():
     runtime = object.__new__(OllamaRuntime)
@@ -250,20 +343,23 @@ def test_ollama_attempt_telemetry_records_one_successful_http_dispatch(monkeypat
 def test_ollama_attempt_telemetry_records_failed_request_then_retry_success(monkeypatch):
     callback = Mock()
     dispatch = Mock(side_effect=[
-        HTTPError("http://127.0.0.1:11434/api/generate", 503, "busy", {}, io.BytesIO(b"")),
+        HTTPError("http://127.0.0.1:11434/api/generate", 500, "allocation failed", {}, io.BytesIO(b"CUDA out of memory")),
         _successful_response(),
     ])
     monkeypatch.setattr(ollama_module, "required_inference_device", lambda: None)
     monkeypatch.setattr(ollama_module, "admit_transport", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(ollama_module, "urlopen", dispatch)
 
-    result = _request(_bare_ollama_runtime(), callback)
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    runtime = _bare_ollama_runtime()
+    runtime.model_policy = ModelExecutionPolicy(runtime.config)
+    result = _request(runtime, callback)
 
     assert result["done"] is True
     assert dispatch.call_count == 2
     assert callback.call_count == 2
     first, second = [call.args for call in callback.call_args_list]
-    assert first[1:] == (False, "http_503")
+    assert first[1:] == (False, "http_500")
     assert second[1:] == (True, "")
     assert second[0] >= first[0]
 
@@ -299,3 +395,18 @@ def test_ollama_attempt_telemetry_does_not_count_before_transport_admission(monk
     assert result["request_not_sent"] is True
     dispatch.assert_not_called()
     callback.assert_not_called()
+
+
+def test_ollama_attempt_telemetry_does_not_replay_generic_503(monkeypatch):
+    callback = Mock()
+    dispatch = Mock(side_effect=HTTPError(
+        "http://127.0.0.1:11434/api/generate", 503, "busy", {}, io.BytesIO(b"busy"),
+    ))
+    monkeypatch.setattr(ollama_module, "required_inference_device", lambda: None)
+    monkeypatch.setattr(ollama_module, "admit_transport", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(ollama_module, "urlopen", dispatch)
+    result = _request(_bare_ollama_runtime(), callback)
+    assert result["error_code"] == "provider_http_error"
+    dispatch.assert_called_once()
+    callback.assert_called_once()
+    assert callback.call_args.args[1:] == (False, "http_503")

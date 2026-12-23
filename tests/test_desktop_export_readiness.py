@@ -81,12 +81,42 @@ def test_export_readiness_offline_state_never_starts_or_queries_the_hub(tmp_path
     with patch.object(desktop, "HubClient") as factory:
         client = factory.return_value
         client._online.return_value = False
+        client._readiness_local.retryable = None
         with pytest.raises(RuntimeError, match="not reachable"):
             desktop.HubControl().read(ARCHIVES, str(tmp_path))
         client.get.assert_not_called()
         client.post.assert_not_called()
         client.close.assert_called_once()
         assert factory.call_args.kwargs["auto_start"] is False
+
+
+def test_health_fallback_keeps_read_only_view_available_when_not_ready():
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = False
+        client._readiness_local.retryable = True
+        client.get.return_value = {"success": True, "hub_online": True}
+
+        assert desktop.HubControl().online() is True
+
+        client.get.assert_called_once_with(
+            "/health", timeout=2.0, requires_heavy_work=False,
+            startup_preflight_complete=True,
+        )
+        client.close.assert_called_once()
+
+
+@pytest.mark.parametrize("retryable", [None, False])
+def test_health_fallback_is_not_used_for_terminal_readiness_failure(retryable):
+    with patch.object(desktop, "HubClient") as factory:
+        client = factory.return_value
+        client._online.return_value = False
+        client._readiness_local.retryable = retryable
+
+        assert desktop.HubControl().online() is False
+
+        client.get.assert_not_called()
+        client.close.assert_called_once()
 
 
 @pytest.mark.parametrize("response", [

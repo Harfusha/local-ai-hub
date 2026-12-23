@@ -32,7 +32,7 @@ still apply.
 
 ## Choose the source revision
 
-Clone or update a separate source checkout, preserve any existing changes, and select the reviewed release/tag or commit. Do not use a dirty working tree as an installer source. Both bootstrap scripts check `git status` and the exact source commit before invoking setup; a clean commit is an identity check, not evidence that its tests passed.
+For personal local use, install from the checkout you already use. No manually supplied hash or separate release review is required. The bootstrap uses the current clean checkout by default; `--expected-revision` is optional and useful only when you need to verify one known revision. Both bootstrap scripts reject a dirty installer source so they do not install a different tree than the one identified by Git.
 
 ```sh
 git clone https://github.com/Harfusha/local-ai-hub.git
@@ -41,7 +41,7 @@ git status --short
 git rev-parse HEAD
 ```
 
-When the expected commit is already known, pass its full 40-character SHA. Windows PowerShell:
+If you choose to pin a known commit, pass its full 40-character SHA. Windows PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Interactive -Profile auto -ExpectedRevision "<verified-commit-sha>"
@@ -66,6 +66,9 @@ forwarded as one argument.
 
 By default, setup writes a managed installation at `~/.local-ai-hub` with its own `.venv`, configuration, generated integrations and `setup-report.json`. `server.state_dir` defaults to `~/.local-ai-hub/state`; `setup.install_dir` can change the installation directory. The source checkout and the managed installation have different roles.
 
+Setup does not create extra copies of existing agent configuration or state by
+default. Set `setup.backup_existing_configs = true` when you want those copies.
+
 The managed payload also includes the shipped `browser_bridge/` capture
 extension and `docs/` guides. They are updated and restored in the same
 transaction as the runtime files, so the installed browser assets and local
@@ -85,7 +88,12 @@ Selected companion skills include the generated `local-ai-orchestrator`, Token E
 When service installation is selected, setup creates **one per-user supervisor/service** shared by all clients, repositories and worktrees. By default, setup-managed Codex sessions share a loopback HTTP MCP route after setup verifies its handshake, including for an enabled native plugin. Set `mcp_http.enabled = false` to use stdio; other stdio clients keep a lightweight adapter per session. The MCP endpoint defaults to port 11436 and is separate from the REST API on port 11435. Multiple stdio adapters are expected when HTTP is disabled or unavailable; multiple Hub daemons for the same installation are not.
 
 The usual platform service identities are Windows `LocalAIHubSupervisor`, macOS `com.localai.hub`, and Linux `local-ai-hub.service`. [Operations](OPERATIONS.md) explains how to inspect the actual registration and distinguish a persistent service from a session-only process.
-On Windows, the default configuration owns the logon registration. An alternate configuration runs with a detached supervisor.
+The HTTP server tracks the supervisor identity verified at startup. If two
+consecutive checks confirm that supervisor has exited, the server shuts down
+and releases its port. An inconclusive process lookup leaves the server running.
+This check remains active when the disabled marker is ignored.
+
+On Windows, the default configuration owns the logon registration. If Task Scheduler registration is denied, the per-user Run-key fallback is used only when its complete command fits the legacy 260 UTF-16-unit limit; otherwise setup keeps a detached or already-running supervisor and does not claim that logon startup was registered. An alternate configuration runs with a detached supervisor.
 
 When setup installs the managed native desktop, it registers a per-user login
 item that opens the desktop in the tray. Later desktop updates refresh the
@@ -210,7 +218,7 @@ HTTP binds only to `127.0.0.1`; no Hub API token is needed. Host/origin and root
 
 `python -m pip install .` installs the Python package and its console entrypoints. It does not reproduce the managed installer, service registration, native binary or host integration. `local-ai-hub --config /absolute/path/config.toml` runs the service entrypoint.
 
-For development, install `.[dev]` in a separate environment. Optional extras are declared in [`pyproject.toml`](../pyproject.toml): `ast-index`, `local-nlp`, `intel-accelerators`, `laya-runtime`, `token-economy`, `performance`, `native`, and `profiling`. Laya's managed installer uses a separate `tool-envs/laya` environment. The `native` extra supplies Cython; it does not build the experimental extension automatically.
+For development, install `.[dev]` in a separate environment. Optional extras are declared in [`pyproject.toml`](../pyproject.toml): `ast-index`, `local-nlp`, `local-nlp-onnx`, `intel-accelerators`, `laya-runtime`, `token-economy`, `performance`, `native`, and `profiling`. The managed installer selects `requirements-local-nlp-onnx.txt` only when the enabled reranker explicitly selects ONNX or a DirectML/VitisAI provider; ordinary local NLP setup keeps using the smaller `requirements-local-nlp.txt`. For a development environment, install `.[local-nlp-onnx]` when using the CrossEncoder ONNX reranker. Laya's managed installer uses a separate `tool-envs/laya` environment. The `native` extra supplies Cython; it does not build the experimental extension automatically.
 
 Follow [CONTRIBUTING.md](../CONTRIBUTING.md) and [Testing](TESTING.md) for source checks. Source tests and installed-instance verification are separate forms of evidence.
 

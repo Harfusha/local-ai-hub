@@ -113,8 +113,11 @@ def test_native_transport_uses_recovery_alias_in_actual_openai_request(monkeypat
 
 
 def test_preset_recovery_binds_to_held_process_generation(tmp_path):
-    config = {"server": {"state_dir": str(tmp_path)}, "llama_cpp": {"models": {"fake": {
+    config = {"server": {"state_dir": str(tmp_path)}, "llama_cpp": {"backend": "cuda", "models": {"fake": {
         "url": "http://127.0.0.1:12438", "served_model": "original", "context_length": 8192,
+        "n_cpu_moe": 11, "moe_cache_mib": 1024,
+        "load_mode": "dio", "no_repack": True, "cache_type_k": "q4_0", "cache_type_v": "q4_0",
+        "batch_size": 128, "ubatch_size": 32,
     }}}}
     original = copy.deepcopy(config)
     runtime = LlamaCppManagedRuntime(config)
@@ -122,6 +125,12 @@ def test_preset_recovery_binds_to_held_process_generation(tmp_path):
     fallback = runtime._recovery_routes["fake"]
     preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
     assert f"[{fallback['served_model']}]" in preset and "ctx-size = 4096" in preset
+    assert preset.count("n-cpu-moe = 11") == 2
+    assert preset.count("moe-cache-mib = 1024") == 2
+    assert preset.count("load-mode = dio") == 2
+    assert preset.count("no-repack = true") == 2
+    assert preset.count("cache-type-k = q4_0") == 3 and preset.count("cache-type-v = q4_0") == 3
+    assert preset.count("batch-size = 128") == 2 and preset.count("ubatch-size = 32") == 2
     assert preset.count(f'model = {str(runtime.model_path.resolve()).replace(chr(92), "/")}') == 2
     assert runtime.recovery_entry("fake") is None
     process = SimpleNamespace(poll=lambda: None)
@@ -196,6 +205,10 @@ def test_recovery_inventory_and_unload_preserve_owner_bound_alias_identity(monke
     assert snapshot["complete"]
     row = snapshot["models"][0]
     assert row["name"] == "original" and row["served_model"] == fallback["served_model"]
+    assert row["placement_observed"] is False
+    assert row["size_bytes"] is None and row["vram_bytes"] is None and row["cpu_bytes"] is None
+    assert row["gpu_fraction"] is None and row["cpu_offload_fraction"] is None
+    assert row["context_length"] is None and row["quantization"] is None
     runtime = object.__new__(OllamaRuntime)
     runtime.llama_cpp = router
     unloaded = []
@@ -233,3 +246,23 @@ def test_excluded_vision_route_does_not_change_managed_text_server_port(tmp_path
         "qwen3-vl:4b": {"url": "http://127.0.0.1:12439", "served_model": "vision"},
     }}})
     assert runtime._port_and_url() == (12438, "http://127.0.0.1:12438")
+
+
+def test_multimodal_alias_never_gets_text_only_recovery(tmp_path):
+    runtime = LlamaCppManagedRuntime({
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"vision": "multimodal"},
+        "llama_cpp": {"models": {
+            "text": {"url": "http://127.0.0.1:12438", "served_model": "text", "context_length": 8192},
+            "multimodal": {"url": "http://127.0.0.1:12438", "served_model": "image", "context_length": 8192,
+                           "mmproj_filename": "projector.gguf"},
+            "shared-text": {"url": "http://127.0.0.1:12438", "served_model": "image", "context_length": 8192},
+        }},
+    })
+    runtime.model_dir.mkdir(parents=True)
+    (runtime.model_dir / "projector.gguf").write_bytes(b"GGUF-fixture")
+    runtime._write_preset()
+    preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    assert "[image]" in preset and "mmproj = " in preset
+    assert set(runtime._recovery_routes) == {"text"}
+    assert preset.count("[lah-oom-") == 1

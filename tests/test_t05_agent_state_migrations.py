@@ -148,7 +148,9 @@ def _assert_state_survives(db_path, task, event, memory):
         task_id=task.task_id,
         root=memory.provenance["root"],
     ).value == "durable memory"
-    assert VerificationStore(state, task_store=tasks, artifact_store=_MigrationArtifactStore(task)).completion(task.task_id).complete is True
+    result = VerificationStore(state, task_store=tasks, artifact_store=_MigrationArtifactStore(task)).completion(task.task_id)
+    assert result.receipts and not result.complete
+    assert "trusted_repository_revision_unavailable" in result.hard_blockers
 
 
 def _sqlite_file_snapshot(db_path):

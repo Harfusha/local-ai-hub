@@ -25,6 +25,7 @@ from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub import agent_verification
 from local_ai_hub.leases import ScopeLeaseStore
 from local_ai_hub.rag import RAGStore
+from local_ai_hub.http_server import _api_result_http_response
 from local_ai_hub.scheduler import QueueFullError
 
 
@@ -390,7 +391,27 @@ def test_rag_embedder_queue_exception_handling(
     services.embed.assert_called_once()
     assert res["success"] is False
     assert res["retryable"] is True
-    assert res["error"] == "embedder busy or timed out: queue full"
+    assert res["error_code"] == "queue_limit"
+    assert res["operation_not_started"] is True
+    assert res["request_not_sent"] is True
+    assert res["retry_after_seconds"] == 5
+
+    document_result = store.ingest_document(
+        root=str(root), workspace="workspace", title="deferred", content="A document.",
+        metadata={"language": "en"},
+    )
+    assert document_result["success"] is True
+    assert document_result["degraded"] is True
+    assert document_result["embedded"] is False
+    assert document_result["retrieval_mode"] == "lexical_only"
+    assert document_result["fallback"] == "embedding_admission_rejected"
+    assert document_result["embedding_failure_kind"] == "QueueFullError"
+    assert document_result["embedding_retryable"] is True
+    with closing(store._connect()) as con:
+        assert con.execute(
+            "SELECT COUNT(*) FROM rag_documents WHERE workspace=? AND path=?",
+            ("workspace", "doc:deferred"),
+        ).fetchone()[0] == 1
 
 def test_http_and_mcp_coordination_endpoints(tmp_path: Path) -> None:
     from local_ai_hub.client import HubClient

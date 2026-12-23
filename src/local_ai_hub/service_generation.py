@@ -1,44 +1,94 @@
 from __future__ import annotations
 
-from .scheduler import QueueFullError
 from .trace_context import current as current_trace_context, observer
 from .monotonic_deadline import DeadlineExceededError, current_deadline
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
 from .execution_admission import (advisory_text_generation, generation_boundary,
                                  measured_usage, model_input_tokens, request_budgeted)
 from .request_budget import BudgetExceededError, ExecutionBudget, current_execution_budget, execution_budget_scope
+from .scheduler import QueueFullError, shared_admission_rejection
 from .monotonic_deadline import MonotonicDeadline
-
-from .services import (
-    Any as Any,
-    Mapping as Mapping,
-    SchedulerCancelledError as SchedulerCancelledError,
-    _LinkedCancelEvent as _LinkedCancelEvent,
-    __version__ as __version__,
-    _backend_completion_metadata as _backend_completion_metadata,
-    _generation_cache_dispatch as _generation_cache_dispatch,
-    cache_decision_reason as cache_decision_reason,
-    capture_job_cancellation as capture_job_cancellation,
-    configured_state_dir as configured_state_dir,
-    copy as copy,
-    estimate_tokens as estimate_tokens,
-    fit_text as fit_text,
-    generation_cache_key as generation_cache_key,
-    is_retryable_local_backend_error as is_retryable_local_backend_error,
-    json_dumps as json_dumps,
-    logger as logger,
-    math as math,
-    normalize_context_for_hash as normalize_context_for_hash,
-    normalize_query as normalize_query,
-    postprocess_model_output as postprocess_model_output,
-    re as re,
-    reject_retired_tenancy_fields as reject_retired_tenancy_fields,
-    sqlite3 as sqlite3,
-    stable_hash as stable_hash,
-    threading as threading,
-    time as time,
+import copy
+import math
+import re
+import sqlite3
+import threading
+import time
+from . import (
+    __version__,
+)
+from .budget import (
+    estimate_tokens,
+    fit_text,
+)
+from .cache import (
+    _completed_cache_result,
+    stable_hash,
+)
+from .json_utils import (
+    dumps as json_dumps,
+)
+from .normalizer import (
+    normalize_query,
+    postprocess_model_output,
+)
+from .repository_scope import (
+    reject_retired_tenancy_fields,
+)
+from .scheduler import (
+    SchedulerAdmissionTimeoutError, SchedulerCancelledError,
+)
+from .model_policy import resource_device_for_model, task_strategy_for_role
+from .service_cancellation import (
+    _LinkedCancelEvent,
+    resolve_request_cancel_event,
+)
+from .service_helpers import (
+    _backend_completion_metadata,
+    _generation_cache_dispatch,
+    cache_decision_reason,
+    generation_cache_key,
+    is_retryable_local_backend_error,
+    logger,
+    normalize_context_for_hash,
+)
+from .state_paths import (
+    configured_state_dir,
+)
+from typing import (
+    Any,
+    Mapping,
 )
 
+
+def _completed_generation_cache_result(value: Any) -> bool:
+    """Only reuse actual completed generation products."""
+    return (isinstance(value, dict) and value.get("success") is True
+            and isinstance(value.get("text"), str) and bool(value["text"])
+            and _completed_cache_result(value))
+
+
+def _settle_generation_reservation(ticket: Any, response: dict[str, Any]) -> dict[str, Any] | None:
+    confirmed = bool(_backend_completion_metadata(response)) and not any(
+        response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")
+    ) and not response.get("_lah_retry_count")
+    try:
+        ticket.complete(input_tokens=measured_usage(response, "prompt_eval_count"),
+                        output_tokens=measured_usage(response, "eval_count"), confirmed=confirmed)
+    except BudgetExceededError as error:
+        # Accounting can discover an overrun after the backend has finished.
+        return {**error.result(), **({"_lah_backend_completed": True,
+                "completed_cleanly_with_app_error": True} if confirmed else {
+                "outcome_unknown": True, "cleanup_unconfirmed": True})}
+    return None
+
+
+def _record_generation_telemetry(telemetry: Any, method: str, *args: Any, **kwargs: Any) -> None:
+    """Optional telemetry must never replace a physical model result."""
+    try:
+        getattr(telemetry, method)(*args, **kwargs)
+    except Exception as exc:
+        logger.debug("Generation telemetry failed: %s", type(exc).__name__)
 
 class ServiceGenerationMixin:
     @request_budgeted
@@ -68,6 +118,7 @@ class ServiceGenerationMixin:
         request_timeout_seconds: float | None = None,
         route: Mapping[str, Any] | None = None,
         allow_model_fallback: bool = True,
+        adaptive_output: bool = False,
         raw: bool = False,
         stop: list[str] | None = None,
     ) -> dict[str, Any]:
@@ -108,27 +159,39 @@ class ServiceGenerationMixin:
         from .request_budget import current_request_budget, remaining_request_seconds, reserve_request_call
         mode_pause_result: dict[str, Any] | None = None
         effective_route = dict(route) if isinstance(route, Mapping) else {}
-        advisory_text = advisory_text_generation(source, effective_route)
-        if cancel_event is None:
-            from .client import CURRENT_REQUEST_CANCEL_EVENT
-            cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
-        request_cancel_event = cancel_event
-        if cancel_event is None:
-            cancel_event = threading.Event()
-        parent_stop = capture_job_cancellation()
-        if parent_stop is not None:
-            cancel_event = _LinkedCancelEvent(cancel_event, parent_stop)
-            request_cancel_event = cancel_event
+        request_cancel_event = resolve_request_cancel_event(cancel_event)
+        # Timeouts stop this invocation without cancelling its caller.
+        cancel_event = (_LinkedCancelEvent(threading.Event(), request_cancel_event.is_set)
+                        if request_cancel_event is not None else threading.Event())
         if project_settings is not None:
             model, project_payload = self.model_policy.apply_project_settings(
                 model,
                 {"model": model, "system": system},
                 settings=project_settings,
                 role=project_role,
+                preserve_model=effective_route.get("model_override") is True,
             )
             system = str(project_payload.get("system", system))
+        # An omitted route may use an existing configured role. Explicit model
+        # selections and callers that prohibit fallback keep their exact route.
+        if (model == "" and allow_model_fallback
+                and not (isinstance(route, Mapping) and route.get("model_override") is True)):
+            router = getattr(self, "router", None)
+            if router is not None:
+                role_hint = project_role or (
+                    "reasoning" if admission_action == "reason" else
+                    "heavy_code" if admission_action in {"review", "review_diff", "second_opinion"} else
+                    "fast_code"
+                )
+                model = router.model_for_role(role_hint)
+        if type(model) is not str or not model or model != model.strip() or "\x00" in model:
+            return {
+                "success": False, "error": "no configured model is available for this route",
+                "error_code": "model_unavailable", "status_code": 503,
+                "operation_not_started": True, "terminal": True, "retryable": False,
+            }
         saving = self.config.get("token_saving", {})
-        if not raw_mode and (saving.get("concise_local_output") is True or saving.get("compress_local_input") is True):
+        if not raw_mode and source != "complete_code" and (saving.get("concise_local_output") is True or saving.get("compress_local_input") is True):
             from .caveman_instructions import compact_local_prompt
             prompt, system = compact_local_prompt(
                 prompt, system,
@@ -137,8 +200,9 @@ class ServiceGenerationMixin:
                 structured=format is not None,
             )
         resilience = self.config.get("resilience", {})
-        default_request_timeout = float(self.config.get("server", {}).get("request_timeout_seconds", 300)) + 30.0
-        request_timeout = max(0.05, float(resilience.get("scheduler_wait_timeout_seconds", default_request_timeout)))
+        # Queue admission and the overall caller deadline are separate budgets.
+        request_timeout = max(0.05, float(self.config.get("server", {}).get("request_timeout_seconds", 300)))
+        queue_timeout = max(0.05, float(resilience.get("scheduler_wait_timeout_seconds", request_timeout)))
         if request_timeout_seconds is not None:
             if isinstance(request_timeout_seconds, bool):
                 raise ValueError("request_timeout_seconds must be finite and positive")
@@ -193,14 +257,35 @@ class ServiceGenerationMixin:
             else None
         )
         context_budget_factor = 0.5 if resource_status.get("battery_saver") is True else 1.0
+        route_complexity = str(effective_route.get("complexity", "")).strip().lower()
+        task_strategy = (
+            "smart" if route_complexity == "heavy" else
+            "fast" if route_complexity == "fast" else
+            task_strategy_for_role(role, background=source.startswith("preprocess:"))
+        )
+
         fixed_input_tokens = estimate_tokens(system)
         if format is not None:
             fixed_input_tokens += estimate_tokens(json_dumps(format, ensure_ascii=False))
+        if adaptive_output:
+            # Size an implicit output against the actual device/context
+            # envelope. Explicit caller budgets remain unchanged.
+            hint = self.model_policy.profile(
+                model, role=role, task_strategy=task_strategy,
+                input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
+                output_tokens=256, vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
+                resource_device=resource_device_for_model(getattr(self, "runtime", None), model),
+            )
+            available = max(0, hint.prompt_budget_tokens + 256 - fixed_input_tokens)
+            prompt_share = min(estimate_tokens(prompt), max(0, available - 256))
+            max_tokens = min(max_tokens, max(256, available - prompt_share))
         def prepare_candidate(candidate: str, resource_options: Mapping[str, Any] | None = None) -> tuple[Any, dict[str, Any], Any]:
             hint = self.model_policy.profile(
-                candidate, role=role, input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
+                candidate, role=role, task_strategy=task_strategy,
+                input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"), vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
+                resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
             )
             candidate_limit = min(int(saving.get("max_local_input_tokens", 56000)),
                                   hint.prompt_budget_tokens) - fixed_input_tokens
@@ -214,10 +299,12 @@ class ServiceGenerationMixin:
                             "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                         **dict(resource_options or {}),
                                         **({"stop": list(stop)} if stop is not None else {})}},
-                role=role, input_tokens=candidate_prepared.estimated_tokens + fixed_input_tokens,
+                role=role, task_strategy=task_strategy,
+                input_tokens=candidate_prepared.estimated_tokens + fixed_input_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"),
                 preserve_explicit_think=raw_mode, vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
+                resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
             )
             if candidate_prepared.estimated_tokens + fixed_input_tokens > candidate_profile.prompt_budget_tokens:
                 raise ValueError("selected context cannot fit the prepared prompt and system input")
@@ -248,7 +335,11 @@ class ServiceGenerationMixin:
 
         execution_scope = {
             **execution_profile.cache_scope(), "stream_completion_contract": 3, "raw": raw_mode,
-            **({"raw_prompt_identity": stable_hash({"prompt": prompt, "system": system})} if raw_mode else {}),
+            # Older entries can contain stale or approximate answers promoted
+            # to fresh generations. Separate them without deleting any data.
+            "generation_origin_contract": 1,
+            **({"raw_prompt_identity": stable_hash({"prompt": prompt, "system": system, "stop": stop}),
+                "raw_transport_contract": 2} if raw_mode else {}),
             "model_substitution_contract": MODEL_SUBSTITUTION_CONTRACT_VERSION,
             "independent_assessment": source.replace("-", "_").split(":", 1)[0] == "second_opinion" or source.endswith(":critic"),
         }
@@ -273,9 +364,9 @@ class ServiceGenerationMixin:
             prompt_context = stable_hash({"before": before, "after": after})
         semantic_scope_data = {
             "model": model, "system": system, "options": options, "think": base_payload.get("think"), "execution": execution_scope,
+            "format": base_payload.get("format"), "prompt_context": prompt_context,
             "context": norm_context_fp, "source": source.split(":", 1)[0], "app_version": __version__,
-            "repository_revision": repository_revision, "format": base_payload.get("format"),
-            "prompt_context": prompt_context,
+            "repository_revision": repository_revision,
         }
         if project_config_digest or project_namespace:
             semantic_scope_data.update({
@@ -292,13 +383,14 @@ class ServiceGenerationMixin:
             or bool(project_namespace)
             or bool(semantic_context_fingerprint)
         )
+        scoped_semantic_context = bool(semantic_context_fingerprint) or bool(repository_revision)
         # Compression prompts share a short semantic query (often just "compress")
         # while the source text varies per request. Reusing semantic results here
         # can return a summary of a different document, so only the exact prompt
         # cache is safe for compression.
-        scoped_semantic_context = bool(semantic_context_fingerprint) or bool(repository_revision)
         allow_semantic_cache = (
             use_cache
+            and request_cancel_event is None
             and not raw_mode
             and admission_action not in {"compress", "assist", "second_opinion"}
             and not execution_scope["independent_assessment"]
@@ -325,7 +417,13 @@ class ServiceGenerationMixin:
             if not isinstance(response, dict):
                 return None
             repetition_loop = response.get("_lah_repetition_loop_detected") is True
-            repetition_completed = completed_repetition(response)
+            repetition_completed = completed_repetition(response) or bool(
+                response.get("_lah_repetition_loop_detected") is True
+                and response.get("_lah_backend_completed") is True
+                and response.get("_lah_partial_response") is False
+                and response.get("retryable") is True
+                and not any(response.get(key) for key in ("in_progress", "outcome_unknown", "cleanup_unconfirmed"))
+            )
             if not (response.get("in_progress") or response.get("outcome_unknown")
                     or response.get("cleanup_unconfirmed") or (
                         (response.get("_lah_partial_response") or repetition_loop) and not repetition_completed
@@ -344,6 +442,8 @@ class ServiceGenerationMixin:
                 failure["outcome_unknown"] = True
             return failure
 
+        observed_attempts = []
+
         def compute_inner(*, skip_primary: bool = False, initial_error: str = "") -> dict[str, Any]:
             nonlocal semantic_score, semantic_miss_reason
             if allow_semantic_cache and semantic_query:
@@ -358,16 +458,24 @@ class ServiceGenerationMixin:
                 else:
                     semantic, semantic_score = self.semantic_cache.get(semantic_scope, semantic_query)
                     semantic_miss_reason = "reason_unavailable"
-                if isinstance(semantic, dict):
+                pending_semantic = unresolved_result(semantic)
+                if pending_semantic is not None:
+                    return pending_semantic
+                if _completed_generation_cache_result(semantic):
                     reused = copy.deepcopy(semantic)
                     reused["_lah_cache_origin"] = "semantic"
                     reused["_lah_semantic_similarity"] = semantic_score
+                    reused["_cacheable"] = False
                     return unresolved_result(reused) or reused
+                if isinstance(semantic, dict):
+                    semantic_miss_reason = "incomplete_cached_result"
             elif semantic_query:
                 semantic_miss_reason = "cache_disabled" if not use_cache else "context_ineligible"
 
             availability = getattr(self.runtime, "is_online", None)
-            if callable(availability):
+            # Managed backends may be offline until scheduler preparation starts them.
+            # Leave startup and its resource fences to that owner.
+            if callable(availability) and not callable(getattr(self.runtime, "ensure_running", None)):
                 try:
                     backend_online = bool(availability())
                 except Exception:
@@ -384,14 +492,13 @@ class ServiceGenerationMixin:
                         "model": requested_model,
                     }
 
-            # Fallback roles are explicitly configured. Model-name capability
-            # guesses cannot establish whether a physical request will work.
+            # Only configured fallback roles are considered. Model-name
+            # capability guesses do not qualify or disqualify an actual call.
             candidates = [requested_model]
             if allow_model_fallback and not sharing_active and not explicit_model:
                 candidates.extend(self._fallback_models(requested_model))
             errors: list[str] = [initial_error] if initial_error else []
             attempt_failures: list[dict[str, Any]] = []
-            retryable_error = False
             circuit_open_error = False
             timeout_error = False
             preempted_error = False
@@ -402,12 +509,14 @@ class ServiceGenerationMixin:
 
             def record_attempt_failures(*, recovered: bool) -> None:
                 for failed in attempt_failures:
-                    self.telemetry.record_error(
+                    _record_generation_telemetry(self.telemetry, "record_error",
                         "ollama", f"{source}:model_attempt", failed["error"],
                         error_type_override=failed["error_type"],
                         error_code_override=failed["error_code"],
+                        admission_reason=(failed.get("admission") or {}).get("reason", ""),
                         retryable=failed["retryable"], recovered=recovered,
                     )
+            result: dict[str, Any] = {}
             for index, candidate in enumerate(candidates):
                 if skip_primary and index == 0:
                     continue
@@ -420,7 +529,7 @@ class ServiceGenerationMixin:
                 if not breaker_admission:
                     circuit_open_error = True
                     errors.append(f"{candidate}: circuit open")
-                    self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate, success=False, degraded=True, error_type="circuit_open")
+                    _record_generation_telemetry(self.telemetry, "record_stage", action=source, stage="model_attempt", model=candidate, success=False, degraded=True, error_type="circuit_open")
                     continue
                 probe_generation = breaker_admission.probe_generation
                 work_attempt_admitted = reserve_work_model_candidate_attempt()
@@ -431,7 +540,21 @@ class ServiceGenerationMixin:
                     errors.append(f"{candidate}: work model-call budget exhausted")
                     break
 
-                def run(candidate_model: str = candidate) -> dict[str, Any]:
+                candidate_state: dict[str, Any] = {}
+                candidate_role = (
+                    str(effective_route.get("resident_execution_role") or role)
+                    if candidate == str(effective_route.get("model") or "")
+                    else role
+                )
+                candidate_hint = self.model_policy.profile(
+                    candidate, role=candidate_role, task_strategy=task_strategy,
+                    input_tokens=prepared.estimated_tokens + fixed_input_tokens,
+                    output_tokens=max_tokens, background=source.startswith("preprocess:"),
+                    vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
+                    resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
+                )
+
+                def run(candidate_model: str = candidate, candidate_state: dict[str, Any] = candidate_state) -> dict[str, Any]:
                     nonlocal mode_pause_result
                     def cancelled_result() -> dict[str, Any]:
                         return {
@@ -443,21 +566,9 @@ class ServiceGenerationMixin:
                         }
                     if cancel_event is not None and cancel_event.is_set():
                         return cancelled_result()
-                    candidate_role = (
-                        str(effective_route.get("resident_execution_role") or role)
-                        if candidate_model == str(effective_route.get("model") or "")
-                        else role
-                    )
                     # A smart->fast resilience fallback may have a smaller context window
                     # than the originally requested model. Re-fit locally instead of
                     # relying on implicit server truncation or turning an outage into OOM.
-                    candidate_hint = self.model_policy.profile(
-                        candidate_model, role=candidate_role,
-                        input_tokens=prepared.estimated_tokens + fixed_input_tokens, output_tokens=max_tokens,
-                        background=source.startswith("preprocess:"),
-                        vram_free_mb=vram_free,
-                        context_budget_factor=context_budget_factor,
-                    )
                     candidate_prompt_budget = min(
                         int(saving.get("max_local_input_tokens", 56000)),
                         candidate_hint.prompt_budget_tokens - fixed_input_tokens,
@@ -495,15 +606,19 @@ class ServiceGenerationMixin:
                                          if key in {"num_gpu", "num_thread", "native_backend_settings_hash"}}
                                         if candidate_model == requested_model else {}),
                                      **({"stop": list(stop)} if stop is not None else {})}},
-                        role=candidate_role,
+                        role=candidate_role, task_strategy=task_strategy,
                         input_tokens=candidate_prepared.estimated_tokens + fixed_input_tokens,
                         output_tokens=max_tokens,
                         background=source.startswith("preprocess:"), preserve_explicit_think=raw_mode,
                         vram_free_mb=vram_free,
                         context_budget_factor=context_budget_factor,
+                        resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
                     )
                     if format:
                         payload["format"] = format
+                    cpu_resource = candidate_state.get("cpu_resource")
+                    if cpu_resource is not None:
+                        payload = cpu_resource["payload"]
                     trace_observer = observer()
                     trace_payload = dict(payload)
                     if project_settings is not None or trace_system_override is not None:
@@ -517,15 +632,27 @@ class ServiceGenerationMixin:
                     ) is True
 
                     def record_http_attempt(started_at: float, success: bool, error_type: str) -> None:
-                        self.telemetry.record_stage(
-                            action=source, model=candidate_model, stage="inference_attempt",
-                            created_at=started_at, success=success, error_type=error_type,
+                        if error_type == "http_redirect":
+                            return
+                        observed_attempts.append(started_at)
+                        _record_generation_telemetry(
+                            self.telemetry, "record_stage", action=source, model=candidate_model,
+                            stage="inference_attempt", created_at=started_at, success=success, error_type=error_type,
                         )
 
                     def invoke_backend(call: Any, *, record_handoff: bool = False) -> dict[str, Any]:
                         attempt_started_at = time.time() if record_handoff else None
                         try:
                             response = call()
+                        except (TimeoutError, ConnectionError, OSError) as exc:
+                            if attempt_started_at is not None:
+                                record_http_attempt(attempt_started_at, False, "backend_attempt_failed")
+                            if isinstance(exc, ConnectionRefusedError) or getattr(exc, "request_not_sent", False) is True:
+                                return {"success": False, "error": "Local backend was not reached.",
+                                        "request_not_sent": True, "terminal": False, "retryable": True}
+                            return {"success": False, "error": "Local inference outcome is unknown.",
+                                    "error_code": "backend_outcome_unknown", "outcome_unknown": True,
+                                    "cleanup_unconfirmed": True, "terminal": False, "retryable": False}
                         except Exception:
                             if attempt_started_at is not None:
                                 record_http_attempt(attempt_started_at, False, "backend_attempt_failed")
@@ -548,7 +675,17 @@ class ServiceGenerationMixin:
 
                     def request_candidate_backend() -> dict[str, Any]:
                         if time.monotonic() >= request_deadline:
-                            return {"error": "model request deadline exceeded before backend handoff", "timed_out": True}
+                            return {
+                                "success": False, "error": "model request deadline exceeded before backend handoff",
+                                "error_code": "model_request_timeout", "timed_out": True,
+                                "request_not_sent": True, "operation_not_started": True,
+                                "terminal": True, "retryable": False,
+                            }
+                        strategy_kwargs = (
+                            {"task_strategy": task_strategy}
+                            if getattr(self.runtime, "supports_task_strategy_routing", False) is True
+                            else {}
+                        )
                         stream = getattr(self.runtime, "request_stream", None)
                         if callable(stream):
                             if trace_observer is not None:
@@ -561,6 +698,7 @@ class ServiceGenerationMixin:
                             }
                             if reports_http_attempts:
                                 stream_kwargs["on_request_attempt"] = record_http_attempt
+                            stream_kwargs.update(strategy_kwargs)
                             return invoke_backend(lambda: stream(
                                 "/api/generate", payload,
                                 trace_observer.output_delta if trace_observer is not None else (lambda _chunk: None),
@@ -574,25 +712,29 @@ class ServiceGenerationMixin:
                             result = invoke_backend(lambda: interruptible(
                                 "/api/generate", payload, should_stop=cancel_event.is_set,
                                 timeout=max(0.05, request_deadline - time.monotonic()),
-                                deadline=request_deadline, **attempt_kwargs,
+                                deadline=request_deadline, **attempt_kwargs, **strategy_kwargs,
                             ), record_handoff=single_direct_handoff and not reports_http_attempts)
-                            if trace_observer is not None and result.get("response"):
+                            if trace_observer is not None and isinstance(result, dict) and result.get("response"):
                                 trace_observer.output_delta(str(result["response"]))
                             return result
                         if trace_observer is not None:
                             trace_observer.model_request(trace_payload)
-                            return invoke_backend(lambda: self.runtime.request_stream(
-                                "/api/generate", payload, trace_observer.output_delta,
-                                on_thinking=getattr(trace_observer, "thinking_delta", None),
-                                timeout=max(0.05, request_deadline - time.monotonic()),
-                                deadline=request_deadline,
-                                should_stop=cancel_event.is_set,
-                            ), record_handoff=single_direct_handoff)
+                            result = invoke_backend(lambda: self.runtime.request(
+                                "/api/generate", payload,
+                                timeout=max(0.001, request_deadline - time.monotonic()),
+                                deadline=request_deadline, should_stop=cancel_event.is_set,
+                                **({"on_request_attempt": record_http_attempt} if reports_http_attempts else {}),
+                                **strategy_kwargs,
+                            ), record_handoff=single_direct_handoff and not reports_http_attempts)
+                            if isinstance(result, dict) and result.get("response"):
+                                trace_observer.output_delta(str(result["response"]))
+                            return result
                         return invoke_backend(lambda: self.runtime.request(
                             "/api/generate", payload,
                             **({"on_request_attempt": record_http_attempt} if reports_http_attempts else {}),
                             **({"timeout": max(0.001, request_deadline - time.monotonic()),
                                 "deadline": request_deadline} if parent_deadline is not None else {}),
+                            **strategy_kwargs,
                         ), record_handoff=single_direct_handoff and not reports_http_attempts)
 
                     def request_candidate() -> dict[str, Any]:
@@ -607,18 +749,20 @@ class ServiceGenerationMixin:
                                 )
                             except BudgetExceededError as error:
                                 return error.result()
-                        physical_route = (
-                            {**effective_route, "advisory_model": candidate_model}
-                            if advisory_text and not explicit_model else effective_route
-                        )
+                        physical_route = (effective_route if explicit_model else
+                                          {**effective_route, "advisory_model": candidate_model})
                         with generation_boundary(self.config, source, physical_route):
                             response = request_candidate_backend()
+                        if not isinstance(response, dict):
+                            # The handoff occurred but no provider completion was
+                            # reported. Do not retry or release ownership as if it did.
+                            response = {"success": False, "error": "local model returned a non-object response",
+                                        "error_code": "invalid_provider_response", "outcome_unknown": True,
+                                        "cleanup_unconfirmed": True, "terminal": True, "retryable": False}
                         if ticket is not None:
-                            confirmed = bool(_backend_completion_metadata(response)) and not any(
-                                response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")
-                            ) and not response.get("_lah_retry_count")
-                            ticket.complete(input_tokens=measured_usage(response, "prompt_eval_count"),
-                                            output_tokens=measured_usage(response, "eval_count"), confirmed=confirmed)
+                            settlement_error = _settle_generation_reservation(ticket, response)
+                            if settlement_error is not None:
+                                return settlement_error
                         return response
 
                     admission = getattr(self, "inference_admission", None)
@@ -655,7 +799,7 @@ class ServiceGenerationMixin:
                             mode_pause_result = mode_rejection
                             return mode_rejection
                         response = request_candidate()
-                    if response.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified"}:
+                    if response.get("error_code") in {"execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing"}:
                         return response
                     interrupted = unresolved_result(response, candidate_model)
                     if interrupted is not None:
@@ -673,6 +817,9 @@ class ServiceGenerationMixin:
                             "retryable": False,
                             "error_code": "model_request_cancelled",
                         }
+                    if response.get("cancelled") is True:
+                        return {**response, "success": False, "model": candidate_model,
+                                "terminal": True, "retryable": False, "_cacheable": False}
                     if response.get("timed_out"):
                         return {
                             "success": False,
@@ -684,15 +831,29 @@ class ServiceGenerationMixin:
                             "error_code": response.get("error_code") or "model_request_timeout",
                             **{key: response[key] for key in (
                                 "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response",
-                                "_lah_repetition_loop_detected",
+                                "request_not_sent", "operation_not_started", "_lah_repetition_loop_detected",
                             ) if type(response.get(key)) is bool},
                         }
                     if "error" in response:
-                        retryable = is_retryable_local_backend_error(response["error"])
+                        retryable = (response["retryable"] if type(response.get("retryable")) is bool
+                                     else completed_repetition(response) or is_retryable_local_backend_error(response["error"]))
                         return {
                             "success": False, "error": response["error"], "model": candidate_model,
                             "retryable": retryable, "terminal": not retryable,
-                            "error_code": "local_backend_transport" if retryable else "local_model_error",
+                            "_lah_model_load_failed": (
+                                "model failed to load before generation started" in str(response["error"]).lower()
+                                and not any(response.get(key) for key in (
+                                    "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
+                                    "cancelled", "preempted", "timed_out",
+                                ))
+                            ),
+                            "error_code": response.get("error_code") or (
+                                "model_repetition_detected" if completed_repetition(response) else
+                                "local_backend_transport" if retryable else "local_model_error"
+                            ),
+                            **({"request_not_sent": True} if response.get("request_not_sent") is True else {}),
+                            **({"operation_not_started": True} if response.get("operation_not_started") is True else {}),
+                            **({"admission": response["admission"]} if isinstance(response.get("admission"), dict) else {}),
                             "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
                             "_lah_partial_response": bool(response.get("_lah_partial_response")) and not completed_repetition(response),
                             "_lah_repetition_loop_detected": response.get("_lah_repetition_loop_detected") is True,
@@ -702,7 +863,12 @@ class ServiceGenerationMixin:
                             **_backend_completion_metadata(response),
                         }
                     raw_text = response.get("response", "")
-                    clean_text, parsed_thinking = (raw_text, "") if raw_mode else postprocess_model_output(raw_text, role=role)
+                    if not isinstance(raw_text, str):
+                        return {"success": False, "error": "local model returned a non-text response",
+                                "error_code": "invalid_provider_response", "model": candidate_model,
+                                "requested_model": requested_model, "terminal": True,
+                                "retryable": False, "_cacheable": False}
+                    clean_text, parsed_thinking = (raw_text, "") if raw_mode or source == "complete_code" else postprocess_model_output(raw_text, role=role)
                     thinking = response.get("thinking") or parsed_thinking
                     if response.get("done_reason") == "length":
                         return {"success": False, "error": "local model output reached its token limit",
@@ -717,6 +883,20 @@ class ServiceGenerationMixin:
                                     "outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled",
                                     "preempted", "_lah_partial_response",
                                 ) if type(response.get(key)) is bool}}
+                    if (response.get("success") is False or response.get("complete") is False or response.get("done") is False
+                            or any(response.get(key) is True for key in ("incomplete", "partial", "operation_not_started", "output_truncated"))
+                            or response.get("final_response_produced") is False
+                            or response.get("final_response_status") in ("empty", "truncated", "incomplete")):
+                        return {"success": False, "error": "local model response is incomplete",
+                                "error_code": "model_response_incomplete", "status_code": 502,
+                                "model": candidate_model, "requested_model": requested_model,
+                                "text": clean_text, "incomplete": True, "terminal": True,
+                                "retryable": False, "_cacheable": False,
+                                **{key: response[key] for key in (
+                                    "complete", "done", "partial", "operation_not_started", "output_truncated",
+                                    "final_response_produced", "final_response_status",
+                                ) if key in response},
+                                **_backend_completion_metadata(response)}
                     if not clean_text or (not raw_mode and not clean_text.strip()):
                         return {
                             "success": False, "error": "local model returned empty response",
@@ -739,7 +919,7 @@ class ServiceGenerationMixin:
                         "prompt_eval_duration_ns": response.get("prompt_eval_duration", 0),
                         "eval_duration_ns": response.get("eval_duration", 0), "total_duration_ns": response.get("total_duration", 0),
                         "_lah_retry_count": int(response.get("_lah_retry_count", 0) or 0),
-                        "execution_profile": candidate_profile.cache_scope(),
+                        "execution_profile": candidate_profile.to_dict(),
                         **({"context_recovery": response["context_recovery"]} if response.get("context_recovery") is not None else {}),
                         "_lah_provider": response.get("_lah_provider", "ollama"),
                         "_lah_cache_origin": "ollama", "fallback_used": candidate_model != requested_model,
@@ -748,11 +928,49 @@ class ServiceGenerationMixin:
 
                 try:
                     scheduler_options = {"background": True} if source.startswith("preprocess:") else {}
-                    result = self.scheduler.submit(
-                        candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
-                        wait_timeout=max(0.05, request_deadline - time.monotonic()),
-                        cancel_event=cancel_event, **scheduler_options,
-                    )
+                    scheduler_options["queue_timeout_seconds"] = queue_timeout
+                    scheduler_options["cpu_context_tokens"] = candidate_hint.num_ctx
+                    scheduler_options["request_context_tokens"] = candidate_hint.num_ctx
+                    native_device = getattr(self.runtime, "cpu_route_device_for_model", None)
+                    cpu_required = callable(native_device) and native_device(candidate) == "none"
+                    cpu_resource = None
+                    if cpu_required:
+                        from .backend_execution_identity import managed_cpu_execution_resource
+
+                        cpu_prepared, cpu_payload, _ = prepare_candidate(candidate, {"num_gpu": 0})
+                        if not cpu_prepared.truncated:
+                            cpu_resource = managed_cpu_execution_resource(
+                                self.runtime, candidate, cpu_payload, deadline=request_deadline,
+                                should_stop=cancel_event.is_set,
+                            )
+                        candidate_state["cpu_resource"] = cpu_resource
+                    if cpu_required and cpu_resource is None:
+                        result = {
+                            "success": False, "error_code": "cpu_resource_metadata_unavailable",
+                            "error": "Managed CPU route identity or current RAM estimate is unavailable",
+                            "request_not_sent": True, "operation_not_started": True,
+                            "terminal": False, "retryable": True,
+                        }
+                    else:
+                        if cpu_resource is not None:
+                            scheduler_options["execution_resource"] = cpu_resource
+                            # A cold CPU utilization sample needs a real delta.
+                            # Prime outside scheduler locks, once per admission.
+                            prime_cpu = getattr(self.scheduler, "prime_cpu_resource_status", None)
+                            if callable(prime_cpu) and not cancel_event.is_set():
+                                prime_cpu(deadline=request_deadline, should_stop=cancel_event.is_set)
+                        if cancel_event.is_set() or time.monotonic() >= request_deadline:
+                            if probe_generation is not None:
+                                self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                            return {"success": False, "cancelled": cancel_event.is_set(),
+                                    "timed_out": not cancel_event.is_set(), "operation_not_started": True,
+                                    "request_not_sent": True, "error_code": "cancelled" if cancel_event.is_set() else "model_request_timeout",
+                                    "terminal": True, "retryable": False, "_cacheable": False}
+                        result = self.scheduler.submit(
+                            candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
+                            wait_timeout=max(0.05, request_deadline - time.monotonic()),
+                            cancel_event=cancel_event, task_strategy=task_strategy, **scheduler_options,
+                        )
                 except SchedulerCancelledError as exc:
                     if shared_work is not None:
                         shared_work.retain_until(exc.job.done)
@@ -763,6 +981,15 @@ class ServiceGenerationMixin:
                             "error": str(exc), "model": candidate,
                             "terminal": True, "retryable": False,
                         }
+                        worker_result = getattr(exc.job, "result", {})
+                        worker_result = worker_result if isinstance(worker_result, dict) else {}
+                        if (getattr(exc.job, "gpu_outcome_unknown", False)
+                                or getattr(exc.job, "cpu_outcome_unknown", False)
+                                or any(worker_result.get(key) is True for key in
+                                       ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response"))):
+                            result.update(outcome_unknown=True, cleanup_unconfirmed=True, scheduler_job_id=exc.job_id)
+                        elif exc.state == "pending" or worker_result.get("operation_not_started") is True:
+                            result["operation_not_started"] = True
                     else:
                         result = {
                             "success": False, "error": "model worker cleanup unconfirmed after cancellation",
@@ -770,12 +997,16 @@ class ServiceGenerationMixin:
                             "cleanup_unconfirmed": True, "outcome_unknown": True,
                             "terminal": True, "retryable": False,
                         }
+                except SchedulerAdmissionTimeoutError as exc:
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    return exc.result(candidate)
                 except TimeoutError as exc:
                     draining = getattr(exc, "job", None)
                     if shared_work is not None and getattr(draining, "done", None) is not None:
                         shared_work.retain_until(draining.done)
                     timeout_error = True
-                    retryable_error = True
+                    safe_to_retry = getattr(exc, "retryable", False) is True
                     cancel_event.set()
                     result = {
                         "success": False,
@@ -783,12 +1014,14 @@ class ServiceGenerationMixin:
                         "error_type": type(exc).__name__,
                         "model": candidate,
                         "terminal": False,
-                        "retryable": True,
+                        "retryable": safe_to_retry,
                         "error_code": str(getattr(exc, "error_code", "model_request_timeout")),
                     }
                     job_id = getattr(exc, "job_id", None)
                     if job_id is not None:
                         result["scheduler_job_id"] = int(job_id)
+                        if getattr(exc, "outcome_unknown", False):
+                            result.update(outcome_unknown=True, retryable=False)
                         # A scheduler wait ending does not settle its physical
                         # execution. Preserve the handle and prevent a second
                         # model attempt while that worker is still draining.
@@ -802,24 +1035,13 @@ class ServiceGenerationMixin:
                         scheduler_state = str(state)
                     cancel_requested = True
                 except Exception as exc:
-                    if isinstance(exc, QueueFullError) and exc.reason in {
-                        "queue_limit", "gpu_outcome_unknown", "cpu_outcome_unknown",
-                    }:
-                        if probe_generation is not None:
-                            self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
-                        # Shared admission cannot be fixed by switching models.
-                        return {
-                            "success": False, "error": str(exc), "error_code": exc.reason,
-                            "model": candidate, "operation_not_started": True,
-                            "admission": exc.admission, "retryable": exc.retryable,
-                            "terminal": exc.terminal,
-                        }
                     retryable = getattr(exc, "retryable", None)
                     if retryable is None:
                         retryable = is_retryable_local_backend_error(exc)
                     error_code = getattr(exc, "error_code", None)
                     if not error_code:
-                        error_code = "local_backend_transport" if retryable else "local_model_error"
+                        error_code = (exc.reason if isinstance(exc, QueueFullError) else
+                                      "local_backend_transport" if retryable else "local_model_error")
                     result = {
                         "success": False, "error": str(exc), "error_type": type(exc).__name__, "model": candidate,
                         "retryable": bool(retryable), "terminal": not bool(retryable),
@@ -827,28 +1049,47 @@ class ServiceGenerationMixin:
                     }
                     if getattr(exc, "admission", None):
                         result["admission"] = exc.admission
+                    if isinstance(exc, QueueFullError):
+                        result["operation_not_started"] = True
                 if mode_pause_result is not None:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return mode_pause_result
-                if result.get("error_code") in {"execution_budget_exceeded", "model_task_not_qualified", "execution_estimate_exceeds_deadline", "execution_scope_blocked"}:
+                if result.get("error_code") in {"queue_limit", "gpu_outcome_unknown", "cpu_outcome_unknown", "opencode_priority", "execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing", "execution_scope_blocked"}:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return result
                 interrupted = unresolved_result(result, candidate)
                 if interrupted is not None:
+                    if result.get("cancelled") is True or result.get("preempted") is True:
+                        if probe_generation is not None:
+                            self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                        record_attempt_failures(recovered=False)
+                        return interrupted
                     self.breakers.failure(breaker_key, probe_generation=probe_generation)
                     attempt_failures.append({"error": str(interrupted["error"]),
                                              "error_type": "model_attempt_interrupted", "error_code": "model_attempt_interrupted",
                                              "retryable": False})
-                    self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate,
+                    _record_generation_telemetry(self.telemetry, "record_stage", action=source, stage="model_attempt", model=candidate,
                                                 success=False, degraded=index > 0, error_type="model_attempt_interrupted")
                     record_attempt_failures(recovered=False)
                     return interrupted
-                retryable_error = retryable_error or bool(result.get("retryable", False))
+                if result.get("error_code") == "model_response_incomplete":
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    record_attempt_failures(recovered=False)
+                    return result
+                if result.get("cancelled") is True:
+                    # Cancellation belongs to the caller, not to the model.
+                    # Never start a replacement attempt or penalize the circuit.
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                    record_attempt_failures(recovered=False)
+                    return {**result, "success": False, "model": candidate,
+                            "terminal": True, "retryable": False, "_cacheable": False}
                 if result.get("output_truncated") is True:
                     self.breakers.success(breaker_key, probe_generation=probe_generation)
-                    self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate,
+                    _record_generation_telemetry(self.telemetry, "record_stage", action=source, stage="model_attempt", model=candidate,
                                                 success=False, degraded=index > 0, error_type="model_output_truncated")
                     safe_completed_preprocess = (
                         source.startswith("preprocess:")
@@ -915,10 +1156,20 @@ class ServiceGenerationMixin:
                     break
                 if result.get("timed_out"):
                     timeout_error = True
-                self.breakers.failure(breaker_key, probe_generation=probe_generation)
+                if result.get("operation_not_started") is True:
+                    if probe_generation is not None:
+                        self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
+                else:
+                    self.breakers.failure(breaker_key, probe_generation=probe_generation)
                 attempt_error = str(result.get("error", "failed"))
                 attempt_retries = int(result.get("_lah_retry_count", 0) or 0)
-                self.telemetry.record_stage(action=source, stage="model_attempt", model=candidate, success=False, degraded=index > 0, retry_count=attempt_retries, error_type="model_attempt_failed")
+                not_started = result.get("operation_not_started") is True
+                _record_generation_telemetry(
+                    self.telemetry, "record_stage", action=source,
+                    stage="admission" if not_started else "model_attempt", model=candidate,
+                    success=False, degraded=index > 0, retry_count=attempt_retries,
+                    error_type="model_admission_rejected" if not_started else "model_attempt_failed",
+                )
                 attempt_failures.append({
                     "model": candidate,
                     "error": attempt_error,
@@ -928,13 +1179,16 @@ class ServiceGenerationMixin:
                     "_lah_backend_completed": result.get("_lah_backend_completed") is True,
                     "_lah_repetition_loop_detected": repetition_loop,
                     **{key: result[key] for key in (
-                        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal",
+                        "timed_out", "outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response", "terminal", "operation_not_started",
                     ) if type(result.get(key)) is bool},
                     "admission": result.get("admission") if isinstance(result.get("admission"), dict) else {},
                     **{key: result[key] for key in ("scheduler_job_id", "scheduler_state") if key in result},
                 })
                 errors.append(f"{candidate}: {attempt_error}")
-                if timeout_error:
+                # These rejections apply to the shared scheduler, so switching
+                # models cannot admit the request and only repeats the denial.
+                if (timeout_error or shared_admission_rejection(result)
+                        or (result.get("retryable") is False and result.get("_lah_model_load_failed") is not True)):
                     break
 
             if work_budget_exhausted:
@@ -945,12 +1199,21 @@ class ServiceGenerationMixin:
                     "retryable": False, "_cacheable": False,
                 }
 
+            retryable_error = bool(attempt_failures and attempt_failures[-1].get("retryable") is True)
             # Same exact prompt may be served stale only as a resilience fallback.
-            if use_cache and not execution_scope["independent_assessment"] and not preempted_error and not cancel_requested and not timeout_error and bool(resilience.get("serve_stale_on_error", True)):
-                stale = self.stale_generation_cache.get(cache_key)
-                if isinstance(stale, dict):
+            if (use_cache and (attempt_failures[-1].get("retryable") is True if attempt_failures else circuit_open_error)
+                    and not execution_scope["independent_assessment"] and not preempted_error
+                    and not cancel_requested and not timeout_error and not shared_admission_rejection(result)
+                    and bool(resilience.get("serve_stale_on_error", True))):
+                try:
+                    stale = self.stale_generation_cache.get(cache_key)
+                except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError) as cache_exc:
+                    logger.debug("Stale generation cache read skipped (%s)", type(cache_exc).__name__)
+                    stale = None
+                if _completed_generation_cache_result(stale):
                     reused = copy.deepcopy(stale)
                     reused["_lah_cache_origin"] = "stale"
+                    reused["_cacheable"] = False
                     reused["stale_fallback"] = True
                     reused["runtime_errors"] = errors[-3:]
                     record_attempt_failures(recovered=True)
@@ -987,6 +1250,12 @@ class ServiceGenerationMixin:
                     failure["last_admission_model"] = last_failure["model"]
             if retryable_error:
                 failure.update({"terminal": False, "retryable": True})
+            elif attempt_failures and attempt_failures[-1].get("retryable") is False:
+                failure["retryable"] = False
+            if attempt_failures and all(item.get("operation_not_started") is True for item in attempt_failures):
+                failure.update(operation_not_started=True)
+                if not retryable_error:
+                    failure.update(terminal=True, retryable=False)
             if circuit_open_error and not preempted_error and not cancel_requested:
                 failure.update({
                     "terminal": False,
@@ -1010,7 +1279,6 @@ class ServiceGenerationMixin:
             return failure
 
         def compute() -> dict[str, Any]:
-            nonlocal semantic_score
             if not semantic_query or not allow_semantic_cache:
                 return compute_inner()
             # Different phrasings with the same strict semantic scope serialize only on a cache miss.
@@ -1026,18 +1294,15 @@ class ServiceGenerationMixin:
             try:
                 if execution_deadline is not None:
                     execution_deadline.check("semantic cache wait")
-                semantic, semantic_score = self.semantic_cache.get(semantic_scope, semantic_query)
-                if isinstance(semantic, dict):
-                    reused = copy.deepcopy(semantic)
-                    reused["_lah_cache_origin"] = "semantic"
-                    reused["_lah_semantic_similarity"] = semantic_score
-                    return unresolved_result(reused) or reused
+                # compute_inner performs the single lookup after taking the lock.
                 result = compute_inner()
-                if allow_semantic_cache and isinstance(result, dict) and result.get("success", "error" not in result) and not result.get("fallback_used", False) and result.get("_cacheable", True) and not result.get("context_recovery"):
+                if (allow_semantic_cache and _completed_generation_cache_result(result)
+                        and not result.get("fallback_used", False) and result.get("_cacheable", True)
+                        and not result.get("context_recovery")):
                     clean = {k: v for k, v in result.items() if not str(k).startswith("_lah_")}
                     try:
                         self.semantic_cache.set(semantic_scope, semantic_query, clean)
-                    except (OSError, sqlite3.Error, ValueError) as cache_exc:
+                    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError) as cache_exc:
                         logger.debug(
                             "Semantic generation cache write skipped (%s)",
                             type(cache_exc).__name__,
@@ -1071,7 +1336,7 @@ class ServiceGenerationMixin:
                 if request_budget is not None:
                     logical_ticket = request_budget.reserve(
                         model, model_input_tokens(base_payload), max_tokens,
-                        physical=False, shared_work_id=work.work_id,
+                        retry=False, physical=False, shared_work_id=work.work_id,
                     )
                 work.capture_trace_identity(current_trace_context())
 
@@ -1088,12 +1353,18 @@ class ServiceGenerationMixin:
                 with execution_budget_scope(physical_budget, independent=True):
                     result = compute()
                     result["physical_execution_budget"] = physical_budget.snapshot()
+                    result["_lah_observed_attempts"] = (
+                        len(observed_attempts)
+                        if getattr(self.runtime, "_supports_http_attempt_telemetry", False) is True
+                        or getattr(self.runtime, "_single_direct_inference_handoff", False) is True
+                        else None
+                    )
                     return result
 
             raw, cache_hit, coalesced = shared_cache(
                 cache_key, compute_shared,
                 work_timeout_seconds=float(physical_budget.limits["timeout_seconds"]),
-                subscriber_timeout_seconds=parent_deadline.remaining_seconds if parent_deadline is not None else request_timeout,
+                subscriber_timeout_seconds=max(0.001, subscriber_deadline - time.monotonic()),
                 cancel_event=request_cancel_event, on_subscribe=subscribe,
             )
             if logical_ticket is not None:
@@ -1146,11 +1417,14 @@ class ServiceGenerationMixin:
         else:
             cache_layer = "ollama"
 
-        if use_cache and not independent and isinstance(raw, dict) and raw.get("success", "error" not in raw) and origin != "stale" and not raw.get("fallback_used", False) and not raw.get("context_recovery") and raw.get("final_response_produced", True):
+        if (use_cache and not independent and not cache_hit and not coalesced and origin == "ollama"
+                and _completed_generation_cache_result(raw)
+                and not raw.get("fallback_used", False) and not raw.get("context_recovery")
+                and raw.get("final_response_produced", True)):
             clean_stale = {k: v for k, v in raw.items() if not str(k).startswith("_lah_")}
             try:
                 self.stale_generation_cache.set(cache_key, clean_stale)
-            except (OSError, sqlite3.Error, ValueError) as cache_exc:
+            except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError) as cache_exc:
                 logger.debug(
                     "Stale generation cache write skipped (%s)",
                     type(cache_exc).__name__,
@@ -1159,15 +1433,18 @@ class ServiceGenerationMixin:
         result = copy.deepcopy(raw)
         queue_wait_ms = float(result.get("_lah_scheduler_queue_wait_ms", 0) or 0) if cache_layer == "ollama" else 0.0
         service_ms = float(result.get("_lah_scheduler_service_ms", 0) or 0) if cache_layer == "ollama" else 0.0
-        retry_count = int(result.get("_lah_retry_count", 0) or 0) if cache_layer == "ollama" else 0
-        for internal_key in ["_lah_cache_origin", "_lah_semantic_similarity", "_lah_scheduler_queue_wait_ms", "_lah_scheduler_service_ms", "_lah_scheduler_background", "_lah_retry_count"]:
+        physical_result = cache_layer in {"ollama", "disabled"} and not coalesced
+        reported_retries = result.get("_lah_retry_count", result.get("retry_count", 0))
+        retry_count = max(0, reported_retries) if physical_result and type(reported_retries) is int else 0
+        for internal_key in ["_cacheable", "_lah_observed_attempts", "_lah_cache_origin", "_lah_semantic_similarity", "_lah_scheduler_queue_wait_ms", "_lah_scheduler_service_ms", "_lah_scheduler_background", "_lah_retry_count"]:
             result.pop(internal_key, None)
+        result["retry_count"] = retry_count
         # Preserve semantic/stale provenance when another caller shared the result.
         effective_cache_hit = cache_hit or origin in {"semantic", "stale"}
         decision_reason = "cache_disabled" if not use_cache else cache_decision_reason(
             cache_layer, semantic_query=semantic_query, semantic_miss_reason=semantic_miss_reason,
         )
-        self.telemetry.record_stage(
+        _record_generation_telemetry(self.telemetry, "record_stage",
             action=source,
             stage="cache_decision",
             success=True,
@@ -1232,7 +1509,7 @@ class ServiceGenerationMixin:
                 (time.perf_counter() - started) * 1000,
             )
         error_type = "" if success else "model_request_failed"
-        self.telemetry.record(
+        _record_generation_telemetry(self.telemetry, "record",
             action=source, model=str(result.get("model", model)), cache_hit=effective_cache_hit, coalesced=coalesced,
             cache_layer=cache_layer, input_tokens=prepared.estimated_tokens,
             cache_read_tokens=cache_read_tokens, output_tokens=full_output_tokens,
@@ -1244,7 +1521,7 @@ class ServiceGenerationMixin:
             degraded=bool(result.get("stale_fallback", False) or result.get("fallback_used", False)), error_type=error_type,
         )
         if not success:
-            self.telemetry.record_error(
+            _record_generation_telemetry(self.telemetry, "record_error",
                 "ollama", source, result.get("error", "model request failed"),
                 error_type_override=str(result.get("error_type", "")),
                 error_code_override=str(result.get("error_code", "")),
@@ -1334,6 +1611,9 @@ class ServiceGenerationMixin:
         if cancel_event is not None and cancel_event.is_set():
             self.conversations.discard(conversation.conversation_id)
             return self._conversation_cancelled(conversation.conversation_id)
+        if not _completed_generation_cache_result(result):
+            self.conversations.discard(conversation.conversation_id)
+            return {**result, "success": False, "error_code": "incomplete_conversation_turn", "retryable": False}
         if not self.conversations.complete(conversation.conversation_id, prompt, str(result.get("text", ""))):
             return self._conversation_error(
                 conversation.conversation_id,
@@ -1363,6 +1643,11 @@ class ServiceGenerationMixin:
         user_prompt = self._conversation_user_prompt(task, str(args.get("context", "")))
         prompt = self._conversation_transcript(conversation.messages, user_prompt)
         settings = conversation.settings
+        requested_model = args.get("model")
+        if requested_model not in (None, "") and requested_model != settings["model"]:
+            self.conversations.abort(conversation_id)
+            return {**self._conversation_error(conversation_id, "Conversation uses a different model"),
+                    "status_code": 400, "error_code": "conversation_model_mismatch"}
         if estimate_tokens(prompt) + estimate_tokens(str(settings["system"])) > self._conversation_prompt_limit():
             self.conversations.abort(conversation_id)
             return self._conversation_error(conversation_id, "conversation prompt limit exceeded")
@@ -1384,6 +1669,9 @@ class ServiceGenerationMixin:
         if cancel_event is not None and cancel_event.is_set():
             self.conversations.abort(conversation_id)
             return self._conversation_cancelled(conversation_id)
+        if not _completed_generation_cache_result(result):
+            self.conversations.abort(conversation_id)
+            return {**result, "success": False, "error_code": "incomplete_conversation_turn", "retryable": False}
         if not self.conversations.complete(
             conversation_id, user_prompt, str(result.get("text", "")),
         ):

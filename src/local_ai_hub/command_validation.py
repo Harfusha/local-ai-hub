@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ntpath
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from .command_policy import _classification_result
@@ -65,9 +66,52 @@ def classify_validation_tool(
     return _validation_classification(config, reason)
 
 
+def is_source_editing_linter(executable_name: str, arguments: Sequence[str]) -> bool:
+    """Identify explicit source edits before classifying a lint as validation."""
+    executable_name = re.sub(r"-[0-9]+(?:\.[0-9]+)*$", "", executable_name.lower())
+    args = [arg.lower() for arg in arguments]
+    if any(arg in args for arg in {"--help", "-h", "--version"}):
+        return False
+    if executable_name == "prettier":
+        return "--write" in args or "-w" in args
+    if executable_name == "gofmt":
+        return "-w" in args
+    if executable_name == "clang-format":
+        return "-i" in args
+    if executable_name == "rustfmt":
+        if "--check" in args or "--emit=stdout" in args or "--emit=coverage" in args:
+            return False
+        if "--emit" in args and args[args.index("--emit") + 1:][:1] != ["files"]:
+            return False
+        return any(not arg.startswith("-") for arg in args)
+    if executable_name == "ruff":
+        if args and args[0] == "format":
+            return not any(flag in args for flag in {"--check", "--diff"})
+        return any(flag in args for flag in {"--fix", "--fix-only"})
+    if executable_name in {"eslint", "oxlint", "markdownlint"}:
+        return "--fix" in args
+    if executable_name == "biome":
+        return "--write" in args or "-w" in args
+    return False
+
+
 def classify_formatter_command(
     executable_name: str, arguments: Iterable[str], config: dict[str, Any]
 ) -> dict[str, Any] | None:
+    arguments = list(arguments)
+    if is_source_editing_linter(executable_name, arguments):
+        return _classification_result(
+            "mutating", cacheable=False,
+            allowed=bool(config.get("allow_mutating", False)),
+            reason=f"{executable_name} modifies source",
+        )
+    if (
+        (executable_name == "prettier" and any(flag in arguments for flag in {"--check", "-c", "--list-different", "-l"}))
+        or (executable_name == "gofmt" and any(flag in arguments for flag in {"-l", "-d"}))
+        or (executable_name == "rustfmt" and "--check" in arguments)
+        or (executable_name == "clang-format" and any(flag in arguments for flag in {"--dry-run", "-n"}))
+    ):
+        return _validation_classification(config, f"{executable_name} validation")
     if executable_name not in FORMATTER_EXECUTABLES:
         return None
 

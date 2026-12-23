@@ -124,4 +124,97 @@ def test_generate_mocks_typescript(tmp_path: Path) -> None:
     assert res["success"] is True
     assert res["language"] == "typescript"
     assert "mockPaymentGateway" in res["mock_code"]
-    assert "jest.mock" in res["fixture_code"]
+    assert "createMockPaymentGateway" in res["fixture_code"]
+    assert "jest.fn()" in res["fixture_code"]
+    assert "import type { PaymentGateway }" in res["fixture_code"]
+
+
+def test_generated_python_mock_and_fixtures_run_independently(tmp_path, monkeypatch):
+    import asyncio
+
+    package = tmp_path / "fixture_example_pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    (package / "service.py").write_text(
+        "class Service:\n    async def fetch(self): pass\n    def save(self): pass\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    result = DeterministicEngine({"server": {"state_dir": str(tmp_path / "state")}}).generate_mocks(
+        str(tmp_path), "fixture_example_pkg/service.py", "Service",
+    )
+    mock_scope = {}
+    exec(result["mock_code"], mock_scope)
+    mock = mock_scope["MockService"]()
+    assert asyncio.run(mock.fetch()) is not None
+    assert mock.save() is not None
+
+    fixture_scope = {}
+    exec(result["fixture_code"], fixture_scope)
+    instance = fixture_scope["mock_service"].__wrapped__()
+    assert instance is not None
+    assert fixture_scope["autospec_service"].__wrapped__() is not None
+
+
+def test_generated_javascript_mock_factory_executes(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable")
+    source = tmp_path / "service.js"
+    source.write_text("export class Service {}\nexport function fetchData() {}\n", encoding="utf-8")
+    engine = DeterministicEngine({"server": {"state_dir": str(tmp_path / "state")}})
+    obj = engine.generate_mocks(str(tmp_path), "service.js", "Service")
+    fn = engine.generate_mocks(str(tmp_path), "service.js", "fetchData")
+    (tmp_path / "object.mjs").write_text(obj["mock_code"], encoding="utf-8")
+    (tmp_path / "function.mjs").write_text(fn["fixture_code"], encoding="utf-8")
+    script = """
+import assert from 'node:assert/strict';
+globalThis.jest = {fn: () => { const f = (...args) => f.calls.push(args); f.calls = []; return f; }};
+const object = await import('./object.mjs');
+const fn = await import('./function.mjs');
+const mock = object.createMockService({name: 'fixture'});
+assert.equal(mock.name, 'fixture');
+assert.equal(mock.then, undefined);
+assert.equal(mock.fetch, mock.fetch);
+mock.fetch(42);
+assert.deepEqual(mock.fetch.calls, [[42]]);
+assert.equal(typeof fn.createMockfetchData(), 'function');
+"""
+    subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, check=True,
+                   capture_output=True, text=True, timeout=15)
+
+
+def test_generated_typescript_mock_factory_runs_after_type_stripping(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+
+    node = shutil.which("node")
+    if node is None or "--experimental-strip-types" not in subprocess.run(
+        [node, "--help"], capture_output=True, text=True, timeout=15,
+    ).stdout:
+        pytest.skip("Node TypeScript stripping is unavailable")
+    (tmp_path / "service.ts").write_text(
+        "export interface Service { fetch(): string; }\nexport function load(): void {}\n", encoding="utf-8",
+    )
+    engine = DeterministicEngine({"server": {"state_dir": str(tmp_path / "state")}})
+    obj = engine.generate_mocks(str(tmp_path), "service.ts", "Service")
+    fn = engine.generate_mocks(str(tmp_path), "service.ts", "load")
+    (tmp_path / "object.mts").write_text(obj["fixture_code"], encoding="utf-8")
+    (tmp_path / "function.mts").write_text(fn["fixture_code"], encoding="utf-8")
+    script = """
+import assert from 'node:assert/strict';
+globalThis.jest = {fn: () => { const f = (...args) => f.calls.push(args); f.calls = []; return f; }};
+const object = await import('./object.mts');
+const fn = await import('./function.mts');
+const mock = object.createMockService();
+mock.fetch('x');
+assert.deepEqual(mock.fetch.calls, [['x']]);
+assert.equal(typeof fn.createMockload(), 'function');
+"""
+    subprocess.run([node, "--experimental-strip-types", "--input-type=module", "-e", script],
+                   cwd=tmp_path, check=True, capture_output=True, text=True, timeout=15)

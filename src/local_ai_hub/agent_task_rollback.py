@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import time
 from typing import Any, Iterator
@@ -62,6 +63,20 @@ def _intent_path(root: str, task_id: str) -> Path:
 def assert_no_pending_rollback(task_id: str, root: str) -> None:
     if _intent_path(root, task_id).exists():
         raise TaskRollbackRecoveryError(task_id)
+
+
+def assert_no_pending_rollbacks(root: str, task_ids) -> None:
+    """Check the shared parent once when no recovery records exist."""
+    repository = checked_root(Path(root))
+    directory = confined_path(repository, repository / ".local-ai-hub" / "local" / "task-rollbacks")
+    try:
+        with os.scandir(directory) as entries:
+            if next(entries, None) is None:
+                return
+    except FileNotFoundError:
+        return
+    for task_id in task_ids:
+        assert_no_pending_rollback(task_id, root)
 
 
 def _write_intent(path: Path, record: dict[str, Any]) -> None:
@@ -254,19 +269,27 @@ def _writer_guard(store: Any, root: str, task_id: str, paths: list[str]) -> Iter
     fencing = getattr(store, "fencing_store", None)
     if not isinstance(fencing, FencingLeaseStore):
         fencing = FencingLeaseStore(Path(store.state_store.db_path).parent / "work_fencing.sqlite3")
-    owner = f"task-rollback-{uuid.uuid4().hex}"
-    attempt = fencing.claim_attempt(root, f"task-rollback:{task_id}", owner, ttl_seconds=300)
-    lease = None
-    try:
-        lease = fencing.acquire(root, owner, paths, ttl_seconds=300, attempt=attempt)
-        with fencing.commit_guard(lease, paths):
-            yield
-    finally:
+    work_id = f"task-rollback:{task_id}"
+    # Hold the same cross-process lock as commit_guard from attempt inspection
+    # through lease release. A process crash releases this OS lock but leaves
+    # its longer-lived SQLite attempt active; that orphan must not block recovery.
+    with exclusive_file_update(fencing.path, timeout=5.0, reentrant=True):
+        previous = fencing.get_active_attempt(root, work_id)
+        if previous is not None and re.fullmatch(r"task-rollback-[0-9a-f]{32}", previous.owner_id):
+            fencing.release_attempt(previous)
+        owner = f"task-rollback-{uuid.uuid4().hex}"
+        attempt = fencing.claim_attempt(root, work_id, owner, ttl_seconds=300)
+        lease = None
         try:
-            if lease is not None:
-                fencing.release(lease)
+            lease = fencing.acquire(root, owner, paths, ttl_seconds=300, attempt=attempt)
+            with fencing.commit_guard(lease, paths):
+                yield
         finally:
-            fencing.release_attempt(attempt)
+            try:
+                if lease is not None:
+                    fencing.release(lease)
+            finally:
+                fencing.release_attempt(attempt)
 
 
 def _same_identity(snapshot: TaskScopeSnapshot, record: dict[str, Any]) -> bool:
@@ -296,7 +319,7 @@ def _recover_locked(store: Any, current: TaskState, path: Path, record: dict[str
     if (record.get("task_id") != current.task_id or record.get("root") != _task_scope_root(current)
             or record.get("project_id") != scope.get("project_id")
             or record.get("worktree_id") != scope.get("worktree_id")
-            or not _same_identity(TaskScopeSnapshot.capture(record["root"]), record)):
+            or not _same_identity(TaskScopeSnapshot.capture(record["root"], require_current_snapshot=False), record)):
         raise TaskRollbackRecoveryError(current.task_id)
     event = store.state_store.event_by_idempotency_key(f"task:{current.task_id}", record["idempotency_key"])
     if event is not None:
@@ -330,7 +353,7 @@ def _recover_locked(store: Any, current: TaskState, path: Path, record: dict[str
             _capture_guarded_postimages(snapshot)
             _restore_rollback_scope(record["root"], replace(snapshot, files=before_files))
             _sync_source_directories(snapshot)
-        recovery_scope = TaskScopeSnapshot.capture(record["root"])
+        recovery_scope = TaskScopeSnapshot.capture(record["root"], require_current_snapshot="verified_execution" in current.contract.slo_profile)
         if not _same_identity(recovery_scope, record):
             raise TaskRollbackRecoveryError(current.task_id)
         if actual["record"] != record["canonical_before"]:
@@ -460,14 +483,16 @@ def rollback_task(store: Any, task_id: str, *, actor: str, idempotency_key: str,
     path = _intent_path(root, task_id)
     lock, pending = store._plan_sync_paths(task_id)
     snapshot = None
+    delivery_error: Exception | None = None
     with _writer_guard(store, root, task_id, [*paths, f".local-ai-hub/agent-os/tasks/{task_id}.json"]):
         with exclusive_file_update(store._plan_commit_lock(lock)):
             assert_no_pending_rollback(task_id, root)
             latest = store.get(task_id)
             if latest is None or store._plan_sync_task_digest(latest) != store._plan_sync_task_digest(current):
                 raise ConcurrentTaskUpdateError("task changed before rollback; reload and retry")
-            scope = TaskScopeSnapshot.capture(root)
-            if not scope.matches(current) or not scope.is_current():
+            formal = "verified_execution" in current.contract.slo_profile
+            scope = TaskScopeSnapshot.capture(root, require_current_snapshot=formal)
+            if not scope.matches(current, require_current_snapshot=formal) or not scope.is_current():
                 raise ConcurrentTaskUpdateError("repository changed before rollback; reload and retry")
             _, before, after = _canonical_records(store, current, updated, event, root)
             if pending.exists():
@@ -499,24 +524,30 @@ def rollback_task(store: Any, task_id: str, *, actor: str, idempotency_key: str,
                     if snapshot is not None:
                         _restore_rollback_scope(root, replace(snapshot, files={name: _decode_file(images["after"]) for name, images in files.items()}))
                         _sync_source_directories(snapshot)
-                    changed_scope = TaskScopeSnapshot.capture(root)
+                    changed_scope = TaskScopeSnapshot.capture(root, require_current_snapshot=formal)
                     if not _same_identity(changed_scope, record):
                         raise ConcurrentTaskUpdateError("repository identity changed during rollback")
                     result = store._commit_update(current, updated, event, allow_server_mutation_freshness=True,
                                                   _rollback_snapshot=changed_scope, _plan_commit_lock_held=True)
                 except Exception as exc:
                     try:
-                        committed = _recover_locked(store, store.get(task_id), path, record)
+                        result = store.get(task_id)
+                        committed = _recover_locked(store, result, path, record)
                     except Exception as recovery_error:
                         raise TaskRollbackRecoveryError(task_id, outcome_unknown=True) from recovery_error
-                    if committed:
-                        raise TaskRollbackRecoveryError(task_id, mutation_applied=True) from exc
-                    raise
-                _remove_intent(path, record)
+                    if not committed:
+                        raise
+                    # The event committed but its response was lost. Finish the same
+                    # guarded publication as a successful write after releasing locks.
+                    delivery_error = exc
+                else:
+                    _remove_intent(path, record)
             finally:
                 if snapshot is not None:
                     _close_rollback_root(snapshot.root_guard)
     _sync_plan(store, result)
+    if delivery_error is not None:
+        raise TaskRollbackRecoveryError(task_id, mutation_applied=True) from delivery_error
     return result
 
 

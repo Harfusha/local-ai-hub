@@ -117,8 +117,6 @@ _REASON_CODES = frozenset(
         "OPTION_UNSUPPORTED",
         "LOW_SIGNAL",
         "MODEL_UNAVAILABLE",
-        "MODEL_NOT_QUALIFIED",
-        "MODEL_TASK_NOT_QUALIFIED",
         "BUDGET_EXHAUSTED",
         "OUTCOME_UNKNOWN",
         "INVALID_OUTPUT",
@@ -158,24 +156,25 @@ def filter_available_model_route_options(server_verified_routes: Any) -> frozens
     return available if len(available) >= 2 else frozenset()
 
 
-def filter_verified_model_route_options(
+def filter_installed_model_route_options(
     models_by_role: Any,
-    installed_digests: Any,
+    installed_models: Any,
     current_role: Any,
 ) -> frozenset[str]:
-    """Return useful route options backed by installed model digests.
+    """Return distinct route options backed by the runtime's installed inventory.
 
     The caller supplies the effective (project-resolved) model for each Hub
-    role and a fresh server-verified digest map. ``smart`` follows the current
+    role and the runtime inventory. ``smart`` follows the current
     request's heavy-code or reasoning role; for fast/general requests it uses
     the heavy-code role. Identical model targets do not form a useful choice.
     """
-    if not isinstance(models_by_role, Mapping) or not isinstance(installed_digests, Mapping):
+    if not isinstance(models_by_role, Mapping) or type(installed_models) not in (list, tuple, set, frozenset):
         return frozenset()
     if any(not isinstance(role, str) or not isinstance(model, str) for role, model in models_by_role.items()):
         return frozenset()
-    if any(not isinstance(model, str) for model in installed_digests):
+    if any(not isinstance(model, str) or not model.strip() for model in installed_models):
         return frozenset()
+    installed = {model.strip().casefold() for model in installed_models}
     if not isinstance(current_role, str) or current_role not in {
         "fast_code", "heavy_code", "reasoning", "general"
     }:
@@ -190,14 +189,16 @@ def filter_verified_model_route_options(
     available: set[str] = set()
     available_models: set[str] = set()
     for route, role in route_roles.items():
-        model = models_by_role.get(role)
-        if not model.strip():
-            continue
-        digest = installed_digests.get(model)
-        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-fA-F]{64}", digest) is None:
+        model = models_by_role.get(role, "").strip()
+        identity = model.casefold()
+        # Ollama resolves an untagged name to :latest. Prefer an exact
+        # inventory entry so other providers' explicit names remain intact.
+        if identity not in installed and ":" not in identity.rsplit("/", 1)[-1]:
+            identity += ":latest"
+        if not model or identity not in installed:
             continue
         available.add(route)
-        available_models.add(model.casefold())
+        available_models.add(identity)
 
     if len(available_models) < 2:
         return frozenset()

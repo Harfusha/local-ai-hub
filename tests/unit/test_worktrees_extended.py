@@ -53,7 +53,7 @@ def test_get_worktree_status_and_is_git_worktree(tmp_path: Path, monkeypatch) ->
     assert is_git_worktree(tmp_path / "nonexistent") is False
 
     # Lock inspection runs Git from the worktree whose status it reports.
-    original_run = worktrees.subprocess.run
+    original_run = worktrees.run_hidden
     list_cwds = []
 
     def track_worktree_list(command, *args, **kwargs):
@@ -61,7 +61,7 @@ def test_get_worktree_status_and_is_git_worktree(tmp_path: Path, monkeypatch) ->
             list_cwds.append(command[command.index("-C") + 1])
         return original_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(worktrees.subprocess, "run", track_worktree_list)
+    monkeypatch.setattr(worktrees, "run_hidden", track_worktree_list)
 
     # Clean status
     status = get_worktree_status(wt)
@@ -85,14 +85,14 @@ def test_get_worktree_status_reports_unknown_when_git_lock_query_fails(
     tmp_path: Path, monkeypatch
 ) -> None:
     _, wt = _init_repo(tmp_path)
-    original_run = worktrees.subprocess.run
+    original_run = worktrees.run_hidden
 
     def fail_worktree_list(command, *args, **kwargs):
         if command[-3:] == ["worktree", "list", "--porcelain"]:
             return SimpleNamespace(returncode=1, stdout="", stderr="git unavailable")
         return original_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(worktrees.subprocess, "run", fail_worktree_list)
+    monkeypatch.setattr(worktrees, "run_hidden", fail_worktree_list)
     status = get_worktree_status(wt)
 
     assert status["locked"] is None
@@ -129,7 +129,7 @@ def test_unlock_fallback_never_unlinks_outside_common_dir(tmp_path: Path, monkey
             return SimpleNamespace(returncode=1, stdout="", stderr="not a worktree")
         return SimpleNamespace(returncode=0, stdout=str(common), stderr="")
 
-    monkeypatch.setattr(worktrees.subprocess, "run", fake_run)
+    monkeypatch.setattr(worktrees, "run_hidden", fake_run)
     assert unlock_worktree(repo, outside) is False
     assert unrelated_lock.read_text(encoding="utf-8") == "keep"
 
@@ -157,14 +157,14 @@ def test_unlock_fallback_uses_exact_worktree_metadata(
     git_dir = Path(_git(wt, "rev-parse", "--absolute-git-dir"))
     lock = git_dir / "locked"
     assert lock.is_file()
-    original_run = worktrees.subprocess.run
+    original_run = worktrees.run_hidden
 
     def fail_git_unlock(command, *args, **kwargs):
-        if command[2:4] == ["worktree", "unlock"]:
+        if command[-3:-1] == ["worktree", "unlock"]:
             return SimpleNamespace(returncode=1, stdout="", stderr="fallback test")
         return original_run(command, *args, **kwargs)
 
-    monkeypatch.setattr(worktrees.subprocess, "run", fail_git_unlock)
+    monkeypatch.setattr(worktrees, "run_hidden", fail_git_unlock)
     assert unlock_worktree(repo, wt) is True
     assert lock.exists() is False
 

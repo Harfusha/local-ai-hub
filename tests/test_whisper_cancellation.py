@@ -1,15 +1,12 @@
 from __future__ import annotations
 
 import io
-import subprocess
 import threading
-from pathlib import Path
 
 import pytest
 
 from local_ai_hub import process_utils
 from local_ai_hub.services import LocalAIServices
-from whisper_fixture_support import _verified_whisper_cache
 
 
 class _FakeProcess:
@@ -89,35 +86,20 @@ def test_run_hidden_cancellation_terminates_tree_and_drains_output(monkeypatch):
     assert process.stdout.closed and process.stderr.closed
 
 
-def test_transcribe_reports_cancellation_after_owned_output_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_transcribe_forwards_cancellation_to_owned_worker(tmp_path, monkeypatch):
     audio = tmp_path / "sample.wav"
-    audio.write_bytes(b"test audio")
-    output_directories: list[Path] = []
+    audio.write_bytes(b"fixture")
     cancel_event = threading.Event()
 
-    def cancelled_run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        output_dir = Path(args[args.index("--output_dir") + 1])
-        output_directories.append(output_dir)
-        assert output_dir.is_dir()
-        partial_output = output_dir / "sample.json"
-        partial_output.write_text('{"text": "partial"}', encoding="utf-8")
-        assert kwargs["cancel_event"] is cancel_event
-        cancel_event.set()
-        raise process_utils.ProcessCancelledError(args)
+    def cancelled_worker(services, args, path, model, language, event):
+        assert path == audio.resolve() and event is cancel_event
+        event.set()
+        return {"success": False, "reason": "cancelled", "cancelled": True,
+                "terminal": True, "retryable": False}
 
-    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper-cli")
-    monkeypatch.setattr(process_utils, "run_hidden", cancelled_run)
+    monkeypatch.setattr("local_ai_hub.whisper_execution.transcribe_bounded", cancelled_worker)
     service = object.__new__(LocalAIServices)
     service.config = {"transcription": {"allow_model_downloads": False, "device": "cpu"}}
-    result = service.transcribe(
-        {"audio": str(audio)}, cancel_event=cancel_event
-    )
-
-    assert result["success"] is False
-    assert result["reason"] == "cancelled"
-    assert result["cancelled"] is True
-    assert cancel_event.is_set()
-    assert output_directories
-    assert not output_directories[0].exists()
+    result = service.transcribe({"audio": str(audio)}, cancel_event=cancel_event)
+    assert result["cancelled"] and result["retryable"] is False
+    assert not result.get("text")

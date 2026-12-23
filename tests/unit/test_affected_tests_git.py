@@ -4,13 +4,14 @@ from unittest.mock import Mock
 
 import pytest
 
+from local_ai_hub import deterministic_tests as deterministic_tests_module
 from local_ai_hub.deterministic import DeterministicEngine
 
 
 def test_failed_git_status_does_not_claim_no_changes(tmp_path, monkeypatch):
     engine = object.__new__(DeterministicEngine)
     engine._root = lambda root: root
-    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", Mock(return_value=subprocess.CompletedProcess(
         ["git"], 128, stdout="", stderr="fatal: not a git repository"
     )))
     result = engine.affected_tests(str(tmp_path), None)
@@ -21,6 +22,24 @@ def test_failed_git_status_does_not_claim_no_changes(tmp_path, monkeypatch):
     assert "changed_files" not in result
 
 
+def test_truncated_git_status_does_not_claim_complete_changed_path_inventory(tmp_path, monkeypatch):
+    engine = object.__new__(DeterministicEngine)
+    engine._root = lambda root: root
+    result = subprocess.CompletedProcess(["git"], 0, stdout=b" M partial.py\0", stderr=b"")
+    result.stdout_truncated = True
+    run = Mock(return_value=result)
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", run)
+
+    response = engine.affected_tests(str(tmp_path), None)
+
+    assert response["success"] is False
+    assert response["error_code"] == "git_status_incomplete"
+    assert response["truncated"] is True
+    assert response["terminal"] is True and response["retryable"] is False
+    assert "changed_files" not in response
+    assert run.call_args.kwargs["max_output_bytes"] == 1_000_000
+
+
 @pytest.mark.parametrize(("failure", "code", "terminal", "retryable"), [
     (subprocess.TimeoutExpired(["git"], 5), "git_status_timeout", False, True),
     (FileNotFoundError("git unavailable"), "git_status_unavailable", True, False),
@@ -28,7 +47,7 @@ def test_failed_git_status_does_not_claim_no_changes(tmp_path, monkeypatch):
 def test_git_status_exception_is_reported(tmp_path, monkeypatch, failure, code, terminal, retryable):
     engine = object.__new__(DeterministicEngine)
     engine._root = lambda root: root
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=failure))
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", Mock(side_effect=failure))
     result = engine.affected_tests(str(tmp_path), None)
     assert result["success"] is False and result["error_code"] == code
     assert result["terminal"] is terminal and result["retryable"] is retryable
@@ -77,7 +96,7 @@ def test_git_status_lists_files_inside_untracked_directories(tmp_path):
 def test_malformed_porcelain_is_not_no_changes(tmp_path, monkeypatch, stdout):
     engine = object.__new__(DeterministicEngine)
     engine._root = lambda root: root
-    monkeypatch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", Mock(return_value=subprocess.CompletedProcess(
         ["git"], 0, stdout=stdout, stderr=b""
     )))
     result = engine.affected_tests(str(tmp_path), None)
@@ -91,7 +110,7 @@ def test_git_status_preserves_leading_dot_in_filename(tmp_path, monkeypatch):
     engine.test_matrix = Mock(return_value={"framework": "pytest", "test_files": []})
     engine.get_test_source_links = Mock(return_value=[])
     engine.code_index = SimpleNamespace(impact=lambda *_args: {"success": True, "graph_complete": True, "suggested_tests": []})
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=[
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", Mock(side_effect=[
         subprocess.CompletedProcess(["git"], 0, stdout=b" M .hidden.py\0", stderr=b""),
         subprocess.CompletedProcess(["git"], 0, stdout=b"\n", stderr=b""),
     ]))
@@ -105,7 +124,7 @@ def test_git_status_keeps_copy_source_and_target(tmp_path, monkeypatch):
     engine.test_matrix = Mock(return_value={"framework": "pytest", "test_files": []})
     engine.get_test_source_links = Mock(return_value=[])
     engine.code_index = SimpleNamespace(impact=lambda *_args: {"success": True, "graph_complete": True, "suggested_tests": []})
-    monkeypatch.setattr(subprocess, "run", Mock(side_effect=[
+    monkeypatch.setattr(deterministic_tests_module, "run_hidden", Mock(side_effect=[
         subprocess.CompletedProcess(["git"], 0, stdout=b"C  target file.py\0source file.py\0 M .hidden.py\0", stderr=b""),
         subprocess.CompletedProcess(["git"], 0, stdout=b"\n", stderr=b""),
     ]))

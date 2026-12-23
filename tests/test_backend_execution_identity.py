@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+import math
 from pathlib import Path
 import struct
 import sys
@@ -25,12 +26,59 @@ def gguf_bytes(*, split=1):
     entries = [
         ("general.architecture", 8, string("test")), ("general.file_type", 4, struct.pack("<I", 15)),
         ("test.context_length", 4, struct.pack("<I", 8192)),
+        ("test.block_count", 4, struct.pack("<I", 4)),
+        ("test.embedding_length", 4, struct.pack("<I", 64)),
+        ("test.attention.head_count", 4, struct.pack("<I", 8)),
+        ("test.attention.head_count_kv", 4, struct.pack("<I", 4)),
         ("tokenizer.ggml.model", 8, string("test-tokenizer")),
         ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 2) + string("a") + string("b")),
         ("split.count", 4, struct.pack("<I", split)),
     ]
     return b"GGUF" + struct.pack("<IQQ", 3, 1, len(entries)) + b"".join(
         string(key) + struct.pack("<I", kind) + value for key, kind, value in entries) + b"test-only-tensor-bytes"
+
+
+def test_cpu_memory_estimate_uses_exact_gguf_header_and_context(tmp_path):
+    model = tmp_path / "model.gguf"
+    model.write_bytes(gguf_bytes())
+
+    estimate = module.inspect_gguf_cpu_memory(model, 4096, slots=2)
+
+    assert estimate is not None
+    assert estimate["size_bytes"] == model.stat().st_size
+    assert estimate["context_tokens"] == 4096
+    assert estimate["context_slots"] == 2
+    expected_kv = 4096 * 2 * 4 * 64 * 4 * (4 / 8)
+    assert estimate["kv_cache_bytes"] == expected_kv
+    assert estimate["required_memory_bytes"] == math.ceil(model.stat().st_size * 1.25) + expected_kv
+    assert module.inspect_gguf_cpu_memory(model, 8193) is None
+    assert module.inspect_gguf_cpu_memory(model, 4096, slots=0) is None
+
+
+def test_managed_runtime_cpu_estimate_uses_configured_model_file(tmp_path):
+    config = {
+        "server": {"state_dir": str(tmp_path)},
+        "llama_cpp": {
+            "mode": "on", "managed_model_filename": "default.gguf", "parallel": 1,
+            "models": {"logical": {
+                "url": "http://127.0.0.1:12438/v1", "served_model": "alias",
+                "model_filename": "selected.gguf", "context_length": 4096, "parallel": 2,
+            }},
+        },
+    }
+    runtime = LlamaCppManagedRuntime(config)
+    runtime.model_dir.mkdir(parents=True)
+    selected = runtime.model_dir / "selected.gguf"
+    selected.write_bytes(gguf_bytes())
+    (runtime.model_dir / "default.gguf").write_bytes(b"not-selected")
+
+    estimate = runtime.cpu_memory_estimate("logical", 2048)
+
+    assert estimate is not None
+    assert estimate["size_bytes"] == selected.stat().st_size
+    assert estimate["context_tokens"] == 4096
+    assert estimate["context_slots"] == 2
+    assert estimate["cpu_threads"] == 1
 
 
 class Process:
@@ -262,10 +310,47 @@ def test_cpu_load_plan_reads_owned_preset_and_never_loads_a_model(native):
     result = module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed))
     assert result["model_digest"] == observed["model_digest"]
     assert result["allocated_context_tokens"] == 4096
+    assert result["runtime_version"] == observed["runtime_version"]
+    assert result["provider_settings_hash"] == observed["provider_settings_hash"]
     assert result["semantic_qualified"] is False
-    assert native.urls == ["http://127.0.0.1:12438/models"]
+    assert native.urls == ["http://127.0.0.1:12438/models", "http://127.0.0.1:12438/props?model=served"]
     native.rows.append({"id": "unrelated", "status": {"value": "loaded"}})
     assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed)) is None
+
+
+def test_cpu_load_plan_binds_configured_moe_values_to_serving_child(native):
+    native.preset.write_text(native.preset.read_text().replace(
+        "[served]", "[served]\nn-cpu-moe = 11\nmoe-cache-mib = 1024\nload-mode = dio\n"
+        "no-repack = true\ncache-type-k = q4_0\ncache-type-v = q4_0\nbatch-size = 128\nubatch-size = 32"
+    ))
+    native.child.command.extend([
+        "--n-cpu-moe", "11", "--moe-cache-mib", "1024", "--load-mode", "dio", "--no-repack",
+        "--cache-type-k", "q4_0", "--cache-type-v", "q4_0", "--batch-size", "128", "--ubatch-size", "32",
+    ])
+
+    observed = module.observe_llama_cpp_identity(native.runtime, "logical")
+    plan = module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed))
+
+    assert observed is not None and plan is not None
+    assert plan["provider_settings_hash"] == observed["provider_settings_hash"]
+    native.preset.write_text(native.preset.read_text().replace("n-cpu-moe = 11", "n-cpu-moe = 12"))
+    assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=final_payload(observed)) is None
+
+
+def test_managed_cpu_resource_resolves_threads_before_dispatch(native):
+    native.runtime.cpu_memory_estimate_for_model = lambda model, context, **kwargs: {"required_memory_bytes": 123456}
+    payload = {"model": "logical", "options": {"num_gpu": 0, "num_ctx": 4096}}
+    resource = module.managed_cpu_execution_resource(native.runtime, "logical", payload)
+    assert resource is not None
+    assert resource["payload"] is payload
+    assert resource["required_memory_bytes"] == 123456
+    assert payload["options"]["num_thread"] == 1
+    assert payload["options"]["native_backend_settings_hash"] == resource["provider_settings_hash"]
+    assert module.verify_llama_cpp_cpu_load_plan(native.runtime, "logical", payload=payload) is not None
+    conflicting = {"model": "logical", "options": {"num_gpu": 0, "num_ctx": 4096, "num_thread": 2}}
+    assert module.managed_cpu_execution_resource(native.runtime, "logical", conflicting) is None
+    conflicting["options"]["num_thread"] = True
+    assert module.managed_cpu_execution_resource(native.runtime, "logical", conflicting) is None
 
 
 def test_cpu_load_plan_rejects_edited_preset_and_thread_mismatch(native):

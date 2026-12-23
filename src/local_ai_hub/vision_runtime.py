@@ -37,8 +37,9 @@ def vision_capability_error(response: Any, model: str) -> dict[str, Any] | None:
         return {
             "success": False,
             "model": model_name,
-            "terminal": True,
-            "retryable": False,
+            "terminal": False,
+            "retryable": True,
+            "error_code": "vision_preflight_failed",
             "error": "Vision model capability preflight returned an invalid response.",
         }
     if response.get("error"):
@@ -64,15 +65,17 @@ def vision_capability_error(response: Any, model: str) -> dict[str, Any] | None:
             "error": "Vision service temporarily unavailable; retry the request." if transient else "Vision model capability preflight failed; inspect the configured local backend and vision model.",
             "error_code": "vision_preflight_failed",
         }
-    raw_capabilities = response.get("capabilities", [])
+    raw_capabilities = response.get("capabilities")
     capability_values = {
         value.strip().casefold()
         for value in raw_capabilities
         if isinstance(value, str) and value.strip()
     } if isinstance(raw_capabilities, list) else set()
-    # Family names and model tags (for example "clip" or "*-vl") describe
-    # lineage, not image-to-text support. Require an explicit runtime modality
-    # capability; this is only an input-support check, not task-quality evidence.
+    # Older providers may omit capability metadata. Let the actual request
+    # establish compatibility in that case. Family names are not evidence.
+    if not capability_values:
+        return None
+    # A provider's explicit capability list can reject an incompatible model.
     supports_vision = bool(capability_values.intersection({"vision", "image"}))
     if not supports_vision:
         return {
@@ -98,6 +101,22 @@ def vision_generation_error(response: Any, model: str) -> dict[str, Any] | None:
             "retryable": False,
             "error": "Vision runtime returned an invalid response.",
         }
+    if response.get("operation_not_started") is True:
+        # Scheduler admission is not a vision-model failure. Preserve its
+        # retry decision and reason for the caller without exposing payloads.
+        return {"success": False, "model": model_name,
+                "error": str(response.get("error") or "Vision request was not started."),
+                "operation_not_started": True,
+                **{key: response[key] for key in (
+                    "error_code", "terminal", "retryable", "admission", "job_id",
+                    "request_not_sent", "cancelled", "timed_out", "scheduler_state", "scheduler_job_id",
+                ) if key in response}}
+    if response.get("success") is False and not response.get("error"):
+        return {"success": False, "model": model_name,
+                "terminal": response.get("terminal") is True,
+                "retryable": response.get("retryable") is True,
+                "error": "Vision runtime did not produce a result.",
+                **{key: response[key] for key in ("error_code", "cancelled", "preempted") if key in response}}
     if response.get("error"):
         error_text = str(response.get("error", "")).lower()
         missing_model = is_vision_model_missing_error(error_text)

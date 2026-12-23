@@ -10,8 +10,8 @@ class ClaudeAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="claude",
         display_name="Anthropic Claude Code",
-        hook_support=HookSupport.SESSION_PRE_POST_TOOL,
-        hook_events=("SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse", "PermissionRequest", "PostToolUse"),
+        hook_support=HookSupport.SESSION_START,
+        hook_events=("SessionStart", "SubagentStart"),
         instruction_targets=(InstructionTarget.CLAUDE_MD, InstructionTarget.AGENTS_MD),
         has_token_tracking=False,
         has_reasoning_tokens=True,

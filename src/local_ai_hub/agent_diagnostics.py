@@ -13,6 +13,8 @@ _DETAIL_FIELDS = frozenset({
     "phase_timings_ms", "token_efficiency", "retrieval", "routing",
     "request_id", "response_budget", "reused", "original_tokens",
     "model_trace", "trace", "prompt_budget", "net_cloud_token_delta_est", "cache_hits",
+    "last_attempt_at", "last_attempt_status", "last_attempt_success", "last_attempt_error_type",
+    "attempt_status", "attempt_error_type",
     "coalesced_waiters", "context_budget_factor", "path_hint_usage",
     "model_debug", "raw_model_output", "raw_output", "model_response", "full_trace",
     "raw_model_response", "model_output", "response_raw", "prompt",
@@ -76,9 +78,10 @@ _DETAIL_FIELDS = frozenset({
     "cloud_token_overhead", "cloud_token_overhead_est",
     "estimated_input_savings_usd", "estimated_output_savings_usd", "estimated_savings_pricing_mode", "estimated_savings_usd",
     "tool_request_tokens", "tool_response_tokens", "tool_schema_tokens", "tool_schema_tokens_exposure_est",
-    "realistic_net_cloud_token_delta_est", "realistic_savings_breakdown", "realistic_savings_usd",
+    # Retain this explicitly modeled aggregate through the telemetry report only.
+    "cloud_usage_scenario",
     "local_compute_tokens_avoided", "local_compute_tokens_avoided_est",
-    "effective_context_tokens", "effective_prompt_budget_tokens", "dynamic_depth_tokens",
+    "effective_context_tokens", "effective_prompt_budget_tokens",
     "largest_review_chunk_tokens", "review_chunk_token_budget",
     "tokens_per_second", "tokens_generated", "used_tokens", "total_tokens",
     "schema_token_reduction_verified",
@@ -88,7 +91,7 @@ _DETAIL_FIELDS = frozenset({
     "ttft_ms", "call_latency_ms", "db_wait_ms", "eval_duration_ns", "exec_ms", "fairness_wait_ms",
     "histogram_bucket_ceiling_ms", "latency_ms", "load_duration_ms", "load_duration_ns",
     "p50_duration_ms", "p95_duration_ms", "p99_duration_ms", "prompt_eval_duration_ns",
-    "queue_age_ms", "queue_wait_ms", "avg_queue_wait_ms", "avg_ms", "serialization_ms", "service_ms",
+    "job_age_ms", "queue_age_ms", "queue_wait_ms", "avg_queue_wait_ms", "avg_ms", "serialization_ms", "service_ms",
     "throughput_per_second", "total_duration_ns", "wait_duration_ms", "wait_ms", "wall_ms",
     "foreground_idle_seconds", "idle_seconds", "idle_timeout_seconds", "idle_unload_seconds", "last_foreground_activity_ms",
     "cpu_utilization_pct", "gpu_utilization_pct", "igpu_utilization_pct", "npu_utilization_pct", "vram_used_pct",
@@ -121,6 +124,20 @@ _STATUS_DETAIL_FIELDS = frozenset({
     "global_diagnostic", "vram_telemetry", "vram_pressure", "context_budget_factor",
     "status_age_ms", "snapshot_cached", "snapshot_warming",
 })
+
+
+def configured_diagnostics_enabled() -> bool:
+    """Resolve the dashboard setting for standalone hooks without probing hardware."""
+    try:
+        from .config import _configuration_paths
+        config_path, defaults_path, runtime_path, _ = _configuration_paths()
+        return detailed_diagnostics_enabled({
+            "_config_path": str(config_path),
+            "_defaults_path": str(defaults_path),
+            "_runtime_override_path": str(runtime_path),
+        })
+    except (OSError, ValueError):
+        return False
 
 
 def detailed_diagnostics_enabled(config: dict[str, Any], *, store: Any = None) -> bool:
@@ -206,12 +223,14 @@ def project_agent_response(
     extra_fields: Any = None, _top_level: bool = True, include_response_budget: bool | None = None,
     authorized_opencode_goal_binding: tuple[str, str, str, str, str] | None = None,
     _authorized_opencode_goal_task: dict[str, Any] | None = None,
+    _coverage_payload: bool = False,
 ) -> Any:
     """Remove internal observations without changing outcomes or caller documents."""
     if isinstance(value, list):
         return [project_agent_response(item, enabled=enabled, _aggregate=_aggregate,
                                        extra_fields=extra_fields, _top_level=False,
-                                       include_response_budget=include_response_budget) for item in value]
+                                       include_response_budget=include_response_budget,
+                                       _coverage_payload=_coverage_payload) for item in value]
     if not isinstance(value, dict):
         return value
     if (
@@ -288,12 +307,21 @@ def project_agent_response(
             item = {"semantic_handoff": safe_handoff}
         aggregate_metric = _aggregate and key in {
             "cache_hits", "coalesced_waiters", "net_cloud_token_delta_est", "token_efficiency",
-            "p50_duration_ms", "p95_duration_ms", "p99_duration_ms",
+            "p50_duration_ms", "p95_duration_ms", "p99_duration_ms", "cloud_usage_scenario",
         }
-        if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"})
+        if not enabled and ((key in _DETAIL_FIELDS and not aggregate_metric and key not in {"routing", "response_budget"}
+                             and not (_coverage_payload and key in {"scan_complete_within_scope", "inventory_omissions_unknown"}))
                             or (str(key).startswith("_") and key not in _DOCUMENT_FIELDS)
                             or (key == "diagnostics" and isinstance(item, dict))):
-            if key == "request_id" and (recovery_metadata or key in requested_extra):
+            if (_top_level and ((key == "total_tokens" and type(item) is int and item >= 0)
+                    or (key == "token_count_provenance" and isinstance(item, dict))
+                    or (key == "slice_recommendations_estimated" and type(item) is bool))
+                    and isinstance(value.get("file_breakdown"), list)
+                    and isinstance(value.get("token_count_provenance"), dict)
+                    and value["token_count_provenance"].get("scope") == "sum_of_decoded_file_counts"):
+                # Context-budget totals are requested results, not diagnostic accounting.
+                pass
+            elif key == "request_id" and (recovery_metadata or key in requested_extra):
                 pass
             elif key == "selection_complete" and item is False:
                 pass
@@ -453,6 +481,7 @@ def project_agent_response(
             item if key in _DOCUMENT_FIELDS else project_agent_response(
                 item, enabled=enabled, _aggregate=_aggregate, _top_level=False,
                 extra_fields=extra_fields if key == "requests" else None,
+                _coverage_payload=_coverage_payload or key == "coverage",
                 _authorized_opencode_goal_task=(
                     _authorized_opencode_goal_task
                     if not _top_level or key == "task" and item is _authorized_opencode_goal_task

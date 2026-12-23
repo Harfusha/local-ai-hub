@@ -62,6 +62,17 @@ def _review_text_error(value: Any) -> str | None:
     return None
 
 
+def _review_result_truncated(response: Any) -> bool:
+    return isinstance(response, dict) and (response.get("output_truncated") is True or response.get("stop_reason") == "length")
+
+
+def _review_result_pending(response: Any) -> bool:
+    """A pending execution cannot supply a completed review."""
+    return isinstance(response, dict) and any(response.get(key) is True for key in (
+        "in_progress", "outcome_unknown", "cleanup_unconfirmed", "timed_out", "cancelled", "preempted", "partial",
+    ))
+
+
 def _review_failure_details(response: Any) -> dict[str, Any]:
     """Preserve bounded execution state when a chunked review fails."""
     if not isinstance(response, dict):
@@ -80,6 +91,9 @@ def _review_failure_details(response: Any) -> dict[str, Any]:
         "cancelled",
         "cleanup_unconfirmed",
         "output_truncated",
+        "in_progress",
+        "preempted",
+        "partial",
         "terminal",
     ):
         value = response.get(key)
@@ -134,7 +148,8 @@ def _merge_review_segment_results(
                 "priority": int(priority),
             },
         )
-        if isinstance(merged, dict) and merged.get("success") is not False:
+        if (isinstance(merged, dict) and merged.get("success") is True
+                and not _review_result_pending(merged) and not _review_result_truncated(merged)):
             output_error = _review_text_error(merged.get("text"))
             if output_error is None:
                 return str(merged["text"]), {

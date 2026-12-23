@@ -179,7 +179,7 @@ def test_copilot_hook_setup_removes_only_its_new_managed_file_on_uninstall(tmp_p
 
     assert setup_script.sync_copilot_tool_hooks(path, install, tmp_path / "python.exe", False)
     configured = json.loads(path.read_text(encoding="utf-8"))
-    assert set(configured["hooks"]) == {"preToolUse", "postToolUse"}
+    assert set(configured["hooks"]) == {"preToolUse"}
 
     uninstall.clean_external_configurations(read_install_manifest(install)["external_ownership"], install)
 

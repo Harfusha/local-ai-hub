@@ -107,8 +107,8 @@ def test_decide_delivery_nan_inf_bool_and_helpers() -> None:
         max_queue_age_ms=float("nan"),
     )
     assert res_nan["mode"] == "sync"
-    assert res_nan["observed_p95_ms"] == 0.0
-    assert res_nan["samples"] == 0
+    assert res_nan["observed_p95_ms"] is None
+    assert res_nan["samples"] is None
     assert "queue_age_ms" not in res_nan
     assert is_async_delivery(res_nan) is False
     assert is_bypass_delivery(res_nan) is False
@@ -123,7 +123,8 @@ def test_decide_delivery_nan_inf_bool_and_helpers() -> None:
     )
     assert res_bool["mode"] == "sync"
     assert res_bool["reason"] == "latency_budget_not_provided"
-    assert res_bool["samples"] == 0
+    assert res_bool["samples"] is None
+    assert res_bool["observed_p95_ms"] is None
 
     res_async = decide_delivery(
         "auto",

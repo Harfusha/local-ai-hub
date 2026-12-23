@@ -1,9 +1,28 @@
 from __future__ import annotations
 
 import threading
+import time
 from unittest.mock import patch
 import pytest
 from local_ai_hub.vram_balancer import VRAMBalancer
+
+
+def test_cached_gpu_sample_age_advances_before_admission():
+    balancer = VRAMBalancer()
+    timestamp = time.time() - 3
+    with balancer._condition:
+        balancer._last_status = {
+            "available": True, "sample_timestamp": timestamp,
+            "sample_age_seconds": 0, "telemetry_stale": False,
+        }
+        balancer._last_check_time = time.monotonic()
+    with patch("local_ai_hub.vram_balancer.time.time", return_value=timestamp + 6):
+        status = balancer.status()
+    assert status["sample_age_seconds"] == 6
+    from local_ai_hub.scheduler import _gpu_telemetry_freshness_reason
+    assert _gpu_telemetry_freshness_reason(status) == "vram_telemetry_stale"
+    with patch("local_ai_hub.vram_balancer.time.time", return_value=timestamp + 9):
+        assert balancer.status()["telemetry_stale"] is True
 
 
 def test_vram_balancer_nominal_pressure():

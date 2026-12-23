@@ -70,6 +70,16 @@ def test_detect_client_from_header():
     assert detect_client(agent_header="gemini-cli") == "gemini_cli"
 
 
+@pytest.mark.parametrize("header", [
+    "gemini_antigravity", "Gemini-Antigravity/1.0", " gemini_antigravity/2 ", "MultiGravity/1.0",
+])
+def test_antigravity_header_takes_priority_over_gemini_prefix_and_environment(header):
+    with patch.dict(os.environ, {"CLAUDE_ENV": "1"}, clear=True):
+        assert detect_client(header) == "antigravity"
+        assert isinstance(get_adapter(agent_header=header), AntigravityAdapter)
+        assert isinstance(get_adapter(agent_header="gemini-cli/1.0"), GeminiCliAdapter)
+
+
 def test_detect_client_from_env():
     with patch.dict(os.environ, {"CLAUDE_ENV": "1"}, clear=True):
         assert detect_client() == "claude"
@@ -88,6 +98,14 @@ def test_detect_client_from_env():
 
     with patch.dict(os.environ, {}, clear=True):
         assert detect_client() == "generic_mcp"
+
+
+def test_registry_repo_root_fallback_calls_host_detector(monkeypatch, tmp_path):
+    from local_ai_hub.repo_plan import host_adapters
+
+    monkeypatch.setattr(host_adapters, "detect_host_environment", lambda: "codex")
+    with patch.dict(os.environ, {}, clear=True):
+        assert ClientRegistry.detect(repo_root=tmp_path) == "codex"
 
 
 def test_get_adapter_resolution():
@@ -112,7 +130,7 @@ def test_get_adapter_resolution():
 
     adapter_windsurf = get_adapter("windsurf")
     assert isinstance(adapter_windsurf, WindsurfAdapter)
-    assert adapter_windsurf.capabilities.hook_support.value == "pre_post_tool"
+    assert adapter_windsurf.capabilities.hook_support.value == "none"
 
     assert isinstance(get_adapter("devin"), DevinAdapter)
 

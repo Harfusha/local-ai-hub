@@ -99,10 +99,12 @@ def test_cache_fingerprint_does_not_hide_unexpected_project_config_error(tmp_pat
 
     preprocessor = ProjectPreprocessor.__new__(ProjectPreprocessor)
     preprocessor._watcher_active = True
+    preprocessor._watched_roots = {str(tmp_path)}
     preprocessor._root = lambda root: root
     preprocessor._db_lock = threading.RLock()
     preprocessor._sqlite_busy_seconds = 1.0
     preprocessor._connect = connect
+    preprocessor._read_connection = lambda: connect(read_only=True)
     preprocessor._dirty_lock = threading.RLock()
     preprocessor._watch_revisions = {}
     preprocessor._dirty_paths = {}

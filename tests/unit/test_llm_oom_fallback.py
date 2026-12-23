@@ -14,7 +14,7 @@ def _runtime():
     runtime.base_url = "http://fake.invalid"
     runtime.timeout = 5
     runtime.llama_cpp = None
-    runtime.model_policy = SimpleNamespace(profile=lambda _model: SimpleNamespace(num_ctx=8192))
+    runtime.model_policy = SimpleNamespace(profile=lambda _model, **_kwargs: SimpleNamespace(num_ctx=8192))
     return runtime
 
 
@@ -138,3 +138,25 @@ def test_incomplete_eof_never_returns_success_on_either_path(monkeypatch):
     ):
         result = method()
         assert result["incomplete_stream"] and result["_lah_partial_response"] and "error" in result
+
+
+def test_http_allocation_failure_still_uses_one_reduced_context(monkeypatch):
+    from urllib.error import HTTPError
+
+    runtime = _runtime()
+    bodies = []
+
+    def open_request(request, **_kwargs):
+        bodies.append(json.loads(request.data))
+        if len(bodies) == 1:
+            raise HTTPError("http://fake.invalid", 500, "allocation failed", {},
+                            BytesIO(b"CUDA out of memory"))
+        return _response([{"response": "ok", "done": True}])
+
+    monkeypatch.setattr(module, "urlopen", open_request)
+    payload = {"model": "fake", "prompt": "small input",
+               "options": {"num_ctx": 8192, "num_predict": 32}}
+    result = runtime.request_stream("/api/generate", payload, None)
+    assert result["response"] == "ok"
+    assert [body["options"]["num_ctx"] for body in bodies] == [8192, 4096]
+    assert result["context_recovery"]["input_truncated"] is False

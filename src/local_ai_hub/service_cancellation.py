@@ -61,6 +61,21 @@ def resolve_cancel_event(
     return _LinkedCancelEvent(base, parent_stop)
 
 
+def resolve_request_cancel_event(cancel_event: Any | None = None) -> Any | None:
+    """Link explicit, HTTP/MCP and async-job cancellation for one operation."""
+    from .async_jobs import capture_job_cancellation
+    from .client import CURRENT_REQUEST_CANCEL_EVENT
+
+    request_event = CURRENT_REQUEST_CANCEL_EVENT.get()
+    job_stop = capture_job_cancellation()
+    parents = [event for event in (cancel_event, request_event) if event is not None]
+    if not parents and job_stop is None:
+        return None
+    def stopped() -> bool:
+        return any(event.is_set() for event in parents) or bool(job_stop and job_stop())
+    return _LinkedCancelEvent(threading.Event(), stopped)
+
+
 def is_cancel_requested(cancel_event: Any | None) -> bool:
     """Check if cancellation has been requested on an event, callback, or token."""
     if cancel_event is None:

@@ -4,7 +4,7 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-from local_ai_hub import code_index as code_index_module
+from local_ai_hub import code_index_query as code_index_module
 from local_ai_hub.code_index import CodeIndex
 from local_ai_hub.repo_tools import RepositoryTools
 
@@ -32,11 +32,10 @@ def _insert_symbols(index, root, records):
         con.commit()
 
 
-def test_trigram_replacement_streams_long_fields_in_bounded_chunks(tmp_path):
+def test_search_replacement_handles_long_fields_without_expanding_postings(tmp_path):
     root, index = _index(tmp_path)
     path = "src/large.py"
     long_name = "a" * 12000
-    batch_sizes = []
 
     with closing(sqlite3.connect(index.db_path)) as con:
         con.execute(
@@ -46,29 +45,11 @@ def test_trigram_replacement_streams_long_fields_in_bounded_chunks(tmp_path):
             (str(root), path, long_name, "function", 1, 2, "", long_name, "", "public", ""),
         )
 
-        class TrackingConnection:
-            def execute(self, *args, **kwargs):
-                return con.execute(*args, **kwargs)
-
-            def executemany(self, sql, parameters):
-                if sql.startswith("INSERT OR IGNORE INTO symbol_trigrams"):
-                    batch_sizes.append(len(parameters))
-                return con.executemany(sql, parameters)
-
-        index._replace_symbol_trigrams(TrackingConnection(), str(root), [path])
+        index._replace_symbol_trigrams(con, str(root), [path])
         con.commit()
-
-        assert batch_sizes
-        assert max(batch_sizes) == 2048
-        assert all(size <= 2048 for size in batch_sizes)
-        postings = dict(
-            con.execute(
-                "SELECT field,COUNT(*) FROM symbol_trigrams WHERE root=? AND path=? GROUP BY field",
-                (str(root), path),
-            )
-        )
-        assert postings["name"] == 1
-        assert postings["name_path"] == 1
+        assert con.execute("SELECT COUNT(*) FROM symbol_trigram_postings").fetchone()[0] == 0
+        assert con.execute("SELECT COUNT(*) FROM symbol_search WHERE symbol_search MATCH ?",
+                           ('"aaaaaa"',)).fetchone()[0] == 1
 
 
 def test_trigram_candidates_preserve_full_results_scores_and_pages(tmp_path):
@@ -95,7 +76,7 @@ def test_trigram_candidates_preserve_full_results_scores_and_pages(tmp_path):
     # Dropping only disposable postings exercises the complete-scan fallback as
     # an oracle over the same canonical symbols and scorer.
     with closing(sqlite3.connect(index.db_path)) as con:
-        con.execute("DROP TABLE symbol_trigrams")
+        con.execute("DROP TABLE symbol_search")
         con.commit()
     index._query_l1.clear()
     scanned = [
@@ -152,7 +133,7 @@ def test_trigram_candidates_reduce_scored_rows_for_selective_term(tmp_path, monk
     indexed = index.query(str(root), "needle")
     indexed_calls = calls
     with closing(sqlite3.connect(index.db_path)) as con:
-        con.execute("DROP TABLE symbol_trigrams")
+        con.execute("DROP TABLE symbol_search")
         con.commit()
     index._query_l1.clear()
     calls = 0

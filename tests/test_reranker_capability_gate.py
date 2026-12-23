@@ -102,15 +102,14 @@ def test_reranker_requires_latency_budget_and_rejects_over_budget_alternatives(t
     assert over["state"] == "red"
     assert over["reason"] == "latency_budget_exceeded"
 
-    alternative_receipt = {**evidence["reranker_qualifications"][0],
-                           "receipt_id": "eligible-alternative", "run_id": "alternative-run"}
-    alternative_host = {**host, "qualification_receipt_id": "eligible-alternative", "p95_total_ms": 550}
-    evidence["reranker_qualifications"].append(alternative_receipt)
+    alternative_host = {**host, "qualification_receipt_id": None, "p95_total_ms": 550}
+    evidence["reranker_qualifications"] = []
     evidence["reranker_host_results"].append(alternative_host)
     evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
     accepted = load_assist_manifest(config)["capabilities"]["reranking"]
     assert accepted["state"] == "green"
-    assert [route["receipt_id"] for route in accepted["routes"]] == ["eligible-alternative"]
+    assert [route["p95_total_ms"] for route in accepted["routes"]] == [550]
+    assert "receipt_id" not in accepted["routes"][0]
 
 
 def test_stale_mcp_search_client_uses_configured_reranker_without_evidence(tmp_path, monkeypatch):

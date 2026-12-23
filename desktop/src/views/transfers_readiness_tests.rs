@@ -5,7 +5,7 @@ fn observed(project: Value) -> Value {
 }
 
 fn app(snapshot: Value) -> Desktop {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = "/nonexistent-archive-ui-test-installation".into();
     (app.page, app.view) = view_destination("Project and diagnostics archives").unwrap();

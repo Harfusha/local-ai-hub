@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -27,11 +28,13 @@ from .process_utils import (
     process_executable,
     process_identity as read_process_identity,
     terminate_tree,
+    windows_console_attached,
 )
 from .inference_route import required_inference_device
 from .llm_context_recovery import recovery_route
 
 LLAMA_VERSION = "b10964"
+DEFAULT_MANAGED_MODEL_FILENAME = "hub-qwen-15.gguf"
 MODEL_REVISION = "38f6bab61d341b23a6c00226f32c0d6148bf9f43"
 MODEL_FILENAME = "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"
 MODEL_SHA256 = "cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046"
@@ -84,10 +87,10 @@ SYCL_WINDOWS_X64 = (
     "18820bc29cd38ceb664034acd426a59b3bae3704c580added5fd17dd1ddd632e",
     "zip",
 )
-CUDA_VERSION = "b12054"
+CUDA_VERSION = "b13584"
 CUDA_WINDOWS_X64 = (
-    ("llama-b12054-bin-win-cuda-13.4-x64.zip", "74f8777a14924275e72d3c83d7c7f57f92aeae9e7020dd41b95449236c825ca1", "zip"),
-    ("cudart-llama-bin-win-cuda-13.4-x64.zip", "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668", "zip"),
+    ("llama-b13584-bin-win-cuda-13.5-x64.zip", "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd", "zip"),
+    ("cudart-llama-bin-win-cuda-13.5-x64.zip", "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba", "zip"),
 )
 
 
@@ -138,7 +141,7 @@ class LlamaCppManagedRuntime:
         vision_model = model_routes.get("vision")
         self.vision_model_logical = (
             vision_model
-            if features.get("local_vision") is True
+            if features.get("vision", True) is not False
             and isinstance(vision_model, str)
             and vision_model.strip()
             else None
@@ -152,7 +155,7 @@ class LlamaCppManagedRuntime:
         runtime_name = f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else f"llama.cpp-{LLAMA_VERSION}"
         self.runtime_dir = self.state_dir / "runtime" / runtime_name
         self.model_dir = self.state_dir / "models" / "llama.cpp"
-        filename = str(llama.get("managed_model_filename", "hub-qwen-15.gguf")).strip()
+        filename = str(llama.get("managed_model_filename", DEFAULT_MANAGED_MODEL_FILENAME)).strip()
         if not filename or Path(filename).name != filename or not filename.lower().endswith(".gguf"):
             raise RuntimeError("llama_cpp.managed_model_filename must be a .gguf filename inside the managed model directory")
         self.model_path = self.model_dir / filename
@@ -176,6 +179,7 @@ class LlamaCppManagedRuntime:
         self._recovery_routes: dict[str, dict[str, Any]] = {}
         self._prepared_recovery_routes: dict[str, dict[str, Any]] = {}
         self._recovery_process: subprocess.Popen[Any] | None = None
+        self._runner_option_cache: dict[tuple[str, int, int], frozenset[str]] = {}
 
     @staticmethod
     def _host_platform() -> tuple[str, str]:
@@ -184,6 +188,54 @@ class LlamaCppManagedRuntime:
         machine = platform.machine().lower()
         arch = {"amd64": "amd64", "x86_64": "x86_64", "aarch64": "aarch64", "arm64": "arm64"}.get(machine, machine)
         return os_name, arch
+
+    def _runner_options(self, binary: Path) -> frozenset[str]:
+        """Return CLI options advertised by this exact runner, with pinned fallback."""
+        try:
+            info = binary.stat()
+            cache_key = (str(binary.resolve()), info.st_size, info.st_mtime_ns)
+            cached = self._runner_option_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            result = subprocess.run(
+                [str(binary), "--help"], capture_output=True, timeout=3.0,
+                check=False, text=True, errors="replace", **hidden_run_kwargs(),
+            )
+            help_text = (result.stdout or "") + "\n" + (result.stderr or "")
+            if result.returncode == 0 and len(help_text) <= 1_000_000:
+                option_set = {"--" + name for name in re.findall(r"(?<![A-Za-z0-9])--([a-z0-9]+(?:-[a-z0-9]+)*)", help_text)}
+                if re.search(r"\bLLAMA_MOE_RAM_CACHE_MIB\b", help_text):
+                    option_set.add("env:LLAMA_MOE_RAM_CACHE_MIB")
+                if "--spec-type" in option_set and re.search(r"\bdraft-dspark\b", help_text):
+                    option_set.add("spec-type:draft-dspark")
+                options = frozenset(option_set)
+            else:
+                options = frozenset()
+        except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
+            options = frozenset()
+            cache_key = (str(binary), -1, -1)
+        if not options:
+            # The packaged builds have a known minimum surface. Optional newer
+            # flags are never inferred from version labels or user config.
+            options = frozenset({
+                "--load-mode", "--lazy-mode", "--no-repack", "--cache-type-k", "--cache-type-v", "--flash-attn",
+                "--batch-size", "--ubatch-size", "--spec-type", "--spec-draft-n-max", "--model-draft",
+                "--n-cpu-moe",
+            })
+            if self.cuda_selected:
+                options |= frozenset({"--moe-cache-mib"})
+        self._runner_option_cache = {cache_key: options}
+        return options
+
+    def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
+        """Whether the pinned managed CUDA route will let the runner fit this model."""
+        models = self.llama_config.get("models", {})
+        entry = models.get(str(model or "").strip()) if isinstance(models, dict) else None
+        return bool(
+            self.cuda_selected and CUDA_VERSION == "b13584"
+            and isinstance(entry, dict) and entry.get("moe_cache_fit") is True
+            and (entry.get("n_cpu_moe") is None or entry.get("moe_cache_mib") is None)
+        )
 
     @classmethod
     def runtime_asset(cls, os_name: str | None = None, arch: str | None = None) -> tuple[str, str, str]:
@@ -349,13 +401,17 @@ class LlamaCppManagedRuntime:
                 shutil.rmtree(stage, ignore_errors=True)
         if binary is None:
             raise RuntimeError("llama-server was not installed from the verified archive.")
-        if self.managed_model_sha256 is not None:
+        if self._uses_global_model_file():
             if self.model_path.is_symlink() or self.model_path.resolve().parent != self.model_dir.resolve():
                 raise RuntimeError("The configured managed model cannot be a link outside its model directory")
-            if not self.model_path.is_file() or self._sha256(self.model_path) != self.managed_model_sha256:
-                raise RuntimeError("The configured managed model is missing or has the wrong SHA-256 digest")
-        elif not self.model_path.exists() or self._sha256(self.model_path) != MODEL_SHA256:
-            self._download(MODEL_URL, self.model_path, MODEL_SHA256, MAX_MODEL_BYTES, timeout=60)
+            if self.managed_model_sha256 is not None:
+                if not self.model_path.is_file() or self._sha256(self.model_path) != self.managed_model_sha256:
+                    raise RuntimeError("The configured managed model is missing or has the wrong SHA-256 digest")
+            elif self.model_path.name == DEFAULT_MANAGED_MODEL_FILENAME:
+                if not self.model_path.is_file() or self._sha256(self.model_path) != MODEL_SHA256:
+                    self._download(MODEL_URL, self.model_path, MODEL_SHA256, MAX_MODEL_BYTES, timeout=60)
+            elif not self.model_path.is_file():
+                raise RuntimeError(f"The configured local managed model is missing: {self.model_path.name}")
         self._write_preset()
         return binary
 
@@ -392,11 +448,11 @@ class LlamaCppManagedRuntime:
         models = self.llama_config.get("models", {})
         selected = self.llama_config.get("managed_model_logical")
         if "managed_model_logical" in self.llama_config and (
-            self.managed_model_sha256 is None or not isinstance(selected, str) or not selected
+            not isinstance(selected, str) or not selected
             or selected != selected.strip() or not isinstance(models, dict)
             or not isinstance(models.get(selected), dict) or "vl" in selected.lower()
         ):
-            raise ValueError("llama_cpp.managed_model_logical must select one configured text model with a managed model digest")
+            raise ValueError("llama_cpp.managed_model_logical must select one configured text model")
         rows: list[tuple[str, str]] = []
         port = 12438
         if isinstance(models, dict):
@@ -417,10 +473,29 @@ class LlamaCppManagedRuntime:
             rows.append(("hub-qwen-15", "qwen2.5-coder:1.5b"))
         return port, rows
 
-    def _write_preset(self, device: str | None = None) -> None:
+    def _uses_global_model_file(self) -> bool:
+        models = self.llama_config.get("models")
+        selected = self.llama_config.get("managed_model_logical")
+        if not isinstance(models, dict) or not models:
+            return True
+        entries = [models.get(selected)] if selected is not None else list(models.values())
+        if not entries:
+            return True
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return True
+            filename = entry.get("model_filename")
+            if filename is None or filename == self.model_path.name:
+                return True
+        return False
+
+    def _write_preset(
+        self, device: str | None = None, *, supported_options: frozenset[str] | None = None,
+        require_capabilities: bool = False,
+    ) -> None:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         _, aliases = self._configured_routes()
-        cache_types = {"q4_0", "q4_1", "iq4_nl"}
+        cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
         cache_options: list[str] = []
         for key, option in (("cache_type_k", "cache-type-k"), ("cache_type_v", "cache-type-v")):
             value = self.llama_config.get(key, "q4_0")
@@ -446,15 +521,39 @@ class LlamaCppManagedRuntime:
             if path.is_symlink() or path.resolve().parent != model_dir:
                 raise ValueError(f"The configured {filename_key} must be a regular file inside the managed model directory")
             expected = entry.get(digest_key)
-            if not isinstance(expected, str) or len(expected) != 64 or any(char not in "0123456789abcdef" for char in expected):
+            if expected is not None and (
+                not isinstance(expected, str) or len(expected) != 64
+                or any(char not in "0123456789abcdef" for char in expected)
+            ):
                 raise ValueError(f"Invalid llama.cpp managed asset digest: {digest_key}")
             if not path.is_file():
                 raise RuntimeError(f"The configured llama.cpp asset is missing: {filename}")
             resolved = path.resolve()
-            already_verified = resolved == managed_path and expected in {self.managed_model_sha256, MODEL_SHA256}
-            if not already_verified and self._sha256(resolved) != expected:
+            already_verified = expected is not None and resolved == managed_path and expected in {self.managed_model_sha256, MODEL_SHA256}
+            if expected is not None and not already_verified and self._sha256(resolved) != expected:
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
             return resolved
+
+        available_options = supported_options or frozenset({
+            "--load-mode", "--lazy-mode", "--no-repack", "--cache-type-k", "--cache-type-v", "--flash-attn",
+            "--batch-size", "--ubatch-size", "--spec-type", "--spec-draft-n-max", "--model-draft",
+            "--n-cpu-moe",
+            *(set() if not self.cuda_selected else {"--moe-cache-mib"}),
+        })
+
+        def require_option(config_key: str, option: str, logical: str, value: Any) -> bool:
+            if option in available_options:
+                return True
+            if option == "--moe-cache-mib" and not self.cuda_selected and not require_capabilities:
+                raise ValueError(
+                    f"llama.cpp {LLAMA_VERSION} runner does not support moe-cache-mib; "
+                    f"the managed CUDA {CUDA_VERSION} runner does"
+                )
+            if require_capabilities:
+                raise ValueError(f"llama.cpp runner does not advertise {option} required by {logical}.{config_key}")
+            if option in {"--moe-cache-fit", "--moe-cache-cpu-share"}:
+                return False
+            raise ValueError(f"llama.cpp runner does not support {option} required by {logical}.{config_key}")
 
         sections = ["version = 1", "", "[*]", f"n-gpu-layers = {0 if device == 'none' else 99}"]
         if device is not None:
@@ -474,6 +573,14 @@ class LlamaCppManagedRuntime:
         sections.extend(["models-max = 1", ""])
         default_alias = aliases[0][0]
         configured = self.llama_config.get("models", {})
+        # Context recovery is text-only. A shared vision alias must never be
+        # replaced by a smaller preset without its multimodal projector.
+        vision_aliases = {
+            str(entry.get("served_model", logical)).strip()
+            for logical, entry in configured.items()
+            if isinstance(entry, dict) and (logical == self.vision_model_logical
+                or "vl" in str(logical).lower() or entry.get("mmproj_filename"))
+        } if isinstance(configured, dict) else set()
         recoveries: dict[str, dict[str, Any]] = {}
         alias_contexts: dict[str, int] = {}
         fast_model = str((self.config.get("models", {}) or {}).get("fast_code", "qwen2.5-coder:3b"))
@@ -487,6 +594,8 @@ class LlamaCppManagedRuntime:
             if model_path is None:
                 raise ValueError(f"No managed llama.cpp model file is configured for {logical}")
             path_value = str(model_path).replace("\\", "/")
+            resolved_model_options: dict[str, str] = {}
+            draft_model_path = asset_path(entry, "spec_draft_model_filename", "spec_draft_model_sha256")
             mmproj_path = asset_path(entry, "mmproj_filename", "mmproj_sha256")
             raw_context = entry.get("context_length", 0) if isinstance(entry, dict) else 0
             try:
@@ -500,11 +609,122 @@ class LlamaCppManagedRuntime:
             sections.extend([f"[{alias}]", f"model = {path_value}", f'alias = "{alias}"', f"load-on-startup = {'true' if load_on_startup else 'false'}"])
             if mmproj_path is not None:
                 sections.append(f"mmproj = {str(mmproj_path).replace(chr(92), '/')}")
+            if entry.get("spec_type") == "draft-dspark" and require_capabilities:
+                require_option("spec_type", "spec-type:draft-dspark", logical, "draft-dspark")
+            if draft_model_path is not None:
+                if entry.get("spec_type") not in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"}:
+                    raise ValueError(f"Invalid llama.cpp spec_draft_model_filename for {logical}")
+                if not require_option("spec_draft_model_filename", "--model-draft", logical, draft_model_path):
+                    draft_model_path = None
+                else:
+                    draft_value = str(draft_model_path).replace("\\", "/")
+                    resolved_model_options["model-draft"] = draft_value
+                    sections.append(f"model-draft = {draft_value}")
             gpu_layers = entry.get("gpu_layers")
             if gpu_layers is not None:
                 if type(gpu_layers) is not int or not 0 <= gpu_layers <= 999:
                     raise ValueError(f"Invalid llama.cpp gpu_layers for {logical}")
                 sections.append(f"n-gpu-layers = {gpu_layers}")
+            moe_options: list[tuple[str, str, int]] = [
+                ("n_cpu_moe", "n-cpu-moe", 999),
+                ("moe_cache_mib", "moe-cache-mib", 262_144),
+            ]
+            for config_key, preset_key, maximum in moe_options:
+                value = entry.get(config_key)
+                if value is None:
+                    continue
+                if type(value) is not int or not 0 <= value <= maximum:
+                    raise ValueError(f"Invalid llama.cpp {config_key} for {logical}")
+                option = "--" + preset_key
+                if not require_option(config_key, option, logical, value):
+                    continue
+                resolved_model_options[preset_key] = str(value)
+                sections.append(f"{preset_key} = {value}")
+            flash_attention = entry.get("flash_attention")
+            if flash_attention is not None and (not isinstance(flash_attention, str) or flash_attention not in {"auto", "on", "off"}):
+                raise ValueError(f"Invalid llama.cpp flash_attention for {logical}")
+            if flash_attention == "off" and entry.get("cache_type_v", self.llama_config.get("cache_type_v", "q4_0")) != "f16":
+                raise ValueError(f"llama.cpp flash_attention=off requires f16 cache_type_v for {logical}")
+            for config_key, preset_key in (
+                ("load_mode", "load-mode"),
+                ("lazy_mode", "lazy-mode"),
+                ("cache_type_k", "cache-type-k"),
+                ("cache_type_v", "cache-type-v"),
+                ("flash_attention", "flash-attn"),
+                ("batch_size", "batch-size"),
+                ("ubatch_size", "ubatch-size"),
+                ("spec_type", "spec-type"),
+                ("spec_draft_n_max", "spec-draft-n-max"),
+            ):
+                value = entry.get(config_key)
+                if value is not None:
+                    if not require_option(config_key, "--" + preset_key, logical, value):
+                        continue
+                    if config_key == "load_mode" and (
+                        not isinstance(value, str)
+                        or value not in {"auto", "none", "mmap", "mlock", "mmap+mlock", "dio"}
+                    ):
+                        raise ValueError(f"Invalid llama.cpp load_mode for {logical}")
+                    if config_key in {"cache_type_k", "cache_type_v"} and (
+                        not isinstance(value, str) or value not in {"f16", "q4_0", "q4_1", "iq4_nl"}
+                    ):
+                        raise ValueError(f"Invalid llama.cpp {config_key} for {logical}")
+                    if config_key == "lazy_mode" and (
+                        not isinstance(value, str) or value not in {"auto", "on", "off"}
+                    ):
+                        raise ValueError(f"Invalid llama.cpp lazy_mode for {logical}")
+                    if config_key == "spec_type" and (
+                        not isinstance(value, str) or value not in {
+                            "none", "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash",
+                            "draft-dflash2", "draft-dspark",
+                            "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache",
+                        }
+                    ):
+                        raise ValueError(f"Invalid llama.cpp spec_type for {logical}")
+                    if config_key == "spec_draft_n_max" and (
+                        type(value) is not int or not 1 <= value <= 256
+                        or entry.get("spec_type") not in {
+                            "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dflash2", "draft-dspark",
+                        }
+                    ):
+                        raise ValueError(f"Invalid llama.cpp spec_draft_n_max for {logical}")
+                    if config_key in {"batch_size", "ubatch_size"} and (
+                        type(value) is not int or not 1 <= value <= 131_072
+                    ):
+                        raise ValueError(f"Invalid llama.cpp {config_key} for {logical}")
+                    resolved_model_options[preset_key] = str(value)
+                    sections.append(f"{preset_key} = {value}")
+            for config_key, preset_key, option, value in (
+                ("moe_cache_fit", "moe-cache-fit", "--moe-cache-fit", entry.get("moe_cache_fit")),
+                ("moe_cache_cpu_share", "moe-cache-cpu-share", "--moe-cache-cpu-share", entry.get("moe_cache_cpu_share")),
+            ):
+                if value is None or value is False:
+                    continue
+                if config_key == "moe_cache_cpu_share" and device in {None, "none"}:
+                    # The CPU-share knob distributes GPU cache misses; a CPU
+                    # fallback has no GPU expert cache to share misses with.
+                    continue
+                if config_key == "moe_cache_cpu_share" and (
+                    type(value) not in {int, float} or not 0 <= value <= 1
+                ):
+                    raise ValueError(f"Invalid llama.cpp {config_key} for {logical}")
+                if not require_option(config_key, option, logical, value):
+                    continue
+                rendered = "true" if value is True else str(value)
+                resolved_model_options[preset_key] = rendered
+                sections.append(f"{preset_key} = {rendered}")
+            batch_size, ubatch_size = entry.get("batch_size"), entry.get("ubatch_size")
+            if (type(batch_size) is int and type(ubatch_size) is int
+                    and ubatch_size > batch_size):
+                raise ValueError(f"Invalid llama.cpp ubatch_size for {logical}: it must not exceed batch_size")
+            no_repack = entry.get("no_repack")
+            if no_repack is not None:
+                if type(no_repack) is not bool:
+                    raise ValueError(f"Invalid llama.cpp no_repack for {logical}")
+                if no_repack:
+                    require_option("no_repack", "--no-repack", logical, no_repack)
+                    resolved_model_options["no-repack"] = "true"
+                    sections.append("no-repack = true")
             for key, option in (("threads", "threads"), ("threads_batch", "threads-batch")):
                 value = entry.get(key)
                 if value is not None:
@@ -519,22 +739,24 @@ class LlamaCppManagedRuntime:
             if context_length:
                 sections.append(f"ctx-size = {context_length}")
             sections.append("")
-            fallback = None if "vl" in logical.lower() else recovery_route(logical, entry)
+            fallback = None if alias in vision_aliases else recovery_route(logical, entry)
             if fallback is not None:
                 fallback_alias = fallback["served_model"]
                 sections.extend([f"[{fallback_alias}]", f"model = {path_value}", "load-on-startup = false"])
                 if gpu_layers is not None:
                     sections.append(f"n-gpu-layers = {gpu_layers}")
+                for preset_key, value in resolved_model_options.items():
+                    sections.append(f"{preset_key} = {value}")
                 sections.extend([f"ctx-size = {fallback['context_length']}", ""])
                 recoveries[logical] = fallback
         if isinstance(configured, dict):
             for logical, entry in configured.items():
                 if self.llama_config.get("managed_model_logical") is not None and logical != self.llama_config["managed_model_logical"]:
                     continue
-                if not isinstance(entry, dict) or "vl" in str(logical).lower():
+                if not isinstance(entry, dict):
                     continue
                 alias = str(entry.get("served_model", logical)).strip()
-                if alias not in alias_contexts:
+                if alias in vision_aliases or alias not in alias_contexts:
                     continue
                 try:
                     declared = int(entry.get("context_length", 0) or 0)
@@ -589,6 +811,159 @@ class LlamaCppManagedRuntime:
         """Return the exact ordered device choices used by managed startup."""
         return self._device_attempts(self._intel_windows_gpu_available())
 
+    def _adaptive_moe_auto_load_mode_selected(self) -> bool:
+        models = self.llama_config.get("models", {})
+        if not isinstance(models, dict):
+            return False
+        logical = self.llama_config.get("managed_model_logical")
+        if isinstance(logical, str):
+            entry = models.get(logical)
+        elif len(models) == 1:
+            entry = next(iter(models.values()))
+        else:
+            return False
+        if not isinstance(entry, dict) or entry.get("moe_cache_fit") is not True:
+            return False
+        load_mode = entry.get("load_mode")
+        return load_mode is None or load_mode == "auto"
+
+    def _adaptive_moe_prefers_direct_io(self) -> bool:
+        """Choose direct I/O when Windows commit or physical memory cannot hold the model plus reserve."""
+        if os.name != "nt" or not self._adaptive_moe_auto_load_mode_selected():
+            return False
+        models = self.llama_config.get("models", {})
+        logical = self.llama_config.get("managed_model_logical")
+        entry = models.get(logical) if isinstance(logical, str) else next(iter(models.values()), None)
+        if not isinstance(entry, dict):
+            return False
+        filename = entry.get("model_filename")
+        if filename is not None and (not isinstance(filename, str) or Path(filename).name != filename):
+            return False
+        model_path = self.model_dir / filename if isinstance(filename, str) else self.model_path
+        try:
+            if model_path.is_symlink() or model_path.resolve().parent != self.model_dir.resolve():
+                return False
+            model_bytes = model_path.stat().st_size
+            if type(model_bytes) is not int or model_bytes <= 0:
+                return False
+            from .hardware import _windows_commit_available_bytes, available_memory_mb
+            commit_available = _windows_commit_available_bytes()
+        except Exception:
+            return False
+        if self._memory_budget_requires_direct_io(model_bytes, commit_available):
+            return True
+        try:
+            physical_available_mb = available_memory_mb()
+        except Exception:
+            return False
+        # Commit headroom alone cannot prevent mapped-expert working-set pressure.
+        physical_available = (physical_available_mb * 1024**2
+                              if type(physical_available_mb) is int and physical_available_mb >= 0 else None)
+        return self._memory_budget_requires_direct_io(model_bytes, physical_available)
+
+    @staticmethod
+    def _memory_budget_requires_direct_io(model_bytes: Any, commit_available: Any) -> bool:
+        if (type(model_bytes) is not int or model_bytes <= 0
+                or type(commit_available) is not int or commit_available < 0):
+            return False
+        # b13584's auto pin budget retains 4 GiB before pinning mapped experts.
+        return commit_available < model_bytes + 4 * 1024**3
+
+    def _runner_memory_reporting_needed(self) -> bool:
+        """Enable runner allocation telemetry for routes with explicit MoE placement."""
+        models = self.llama_config.get("models", {})
+        if not isinstance(models, dict):
+            return False
+        return any(
+            isinstance(entry, dict) and (
+                entry.get("moe_cache_fit") is True
+                or type(entry.get("n_cpu_moe")) is int and entry["n_cpu_moe"] > 0
+                or type(entry.get("moe_cache_mib")) is int and entry["moe_cache_mib"] > 0
+                or type(entry.get("moe_ram_cache_mib")) is int and entry["moe_ram_cache_mib"] > 0
+            )
+            for entry in models.values()
+        )
+
+    def _configured_moe_ram_cache_mib(self) -> int | None:
+        models = self.llama_config.get("models", {})
+        if not isinstance(models, dict):
+            return None
+        logical = self.llama_config.get("managed_model_logical")
+        if isinstance(logical, str):
+            entry = models.get(logical)
+        elif len(models) == 1:
+            entry = next(iter(models.values()))
+        else:
+            configured_values = [
+                value.get("moe_ram_cache_mib") if isinstance(value, dict) else None
+                for value in models.values()
+            ]
+            if not any(value is not None for value in configured_values):
+                return None
+            if (all(type(value) is int and value >= 0 for value in configured_values)
+                    and len(set(configured_values)) == 1):
+                return configured_values[0]
+            raise ValueError(
+                "moe_ram_cache_mib requires one selected route or the same explicit value "
+                "for every managed model route"
+            )
+        if not isinstance(entry, dict):
+            return None
+        value = entry.get("moe_ram_cache_mib")
+        return value if type(value) is int and value >= 0 else None
+
+    def _child_environment(
+        self, device: str, supported_options: frozenset[str] | None = None,
+    ) -> dict[str, str] | None:
+        """Apply narrowly scoped backend environment requirements to the child."""
+        child_env: dict[str, str] | None = None
+        if device.startswith("SYCL"):
+            child_env = os.environ.copy()
+            # Intel Arc's Level Zero VMM pool can fail during startup on Windows.
+            child_env["GGML_SYCL_ENABLE_VMM"] = "0"
+        if device.startswith("CUDA") and self._adaptive_moe_auto_load_mode_selected():
+            if (
+                supported_options is not None
+                and {"--moe-cache-fit", "--load-mode"}.issubset(supported_options)
+                and self._adaptive_moe_prefers_direct_io()
+            ):
+                if child_env is None:
+                    child_env = os.environ.copy()
+                child_env["LLAMA_MOE_CACHE_DIRECT_IO"] = "1"
+            else:
+                direct_io = os.environ.get("LLAMA_MOE_CACHE_DIRECT_IO", "").strip().casefold()
+                if direct_io in {"0", "false", "off", "no"}:
+                    if child_env is None:
+                        child_env = os.environ.copy()
+                    child_env.pop("LLAMA_MOE_CACHE_DIRECT_IO", None)
+        ram_cache_mib = self._configured_moe_ram_cache_mib()
+        if ram_cache_mib == 0:
+            if child_env is None:
+                child_env = os.environ.copy()
+            child_env["LLAMA_MOE_RAM_CACHE_MIB"] = "0"
+        elif (ram_cache_mib is not None and device.startswith("CUDA") and supported_options is not None
+                and "env:LLAMA_MOE_RAM_CACHE_MIB" in supported_options):
+            if child_env is None:
+                child_env = os.environ.copy()
+            child_env["LLAMA_MOE_RAM_CACHE_MIB"] = str(ram_cache_mib)
+        return child_env
+
+    def _router_start_args(
+        self, binary: Path, port: int, device: str, supported_options: frozenset[str],
+    ) -> list[str]:
+        args = [
+            str(binary), "--models-preset", str(self.runtime_dir / "hub.models.ini"),
+            "--models-max", "1", "--host", "127.0.0.1", "--port", str(port),
+            "--device", device,
+        ]
+        if (device.startswith("CUDA") and self._runner_memory_reporting_needed()
+                and "--models-memory-margin" in supported_options):
+            # b13584 exposes memory.effective only when router memory reporting
+            # is enabled. One MiB is the smallest positive device margin; MoE
+            # placement remains runner-configured and models-max stays one.
+            args.extend(["--models-memory-margin", "1"])
+        return args
+
     def guaranteed_cpu_device(self) -> str | None:
         """Return CPU only when every managed startup/restart is CPU-only."""
         if not llama_cpp_managed_selected(self.config):
@@ -597,6 +972,39 @@ class LlamaCppManagedRuntime:
         if len(attempts) == 1 and attempts[0][0] == "none":
             return "none"
         return None
+
+    def cpu_memory_estimate(
+        self, model: str, context_tokens: int, *, deadline: float | None = None,
+    ) -> dict[str, int] | None:
+        """Return a bounded RAM estimate for this exact managed CPU model route."""
+        configured = self.llama_config.get("models", {})
+        entry = configured.get(model) if isinstance(configured, dict) else None
+        if not isinstance(entry, dict):
+            return None
+        filename = entry.get("model_filename", self.llama_config.get("managed_model_filename", self.model_path.name))
+        if not isinstance(filename, str) or not filename or Path(filename).name != filename or not filename.lower().endswith(".gguf"):
+            return None
+        path = self.model_dir / filename
+        try:
+            if path.is_symlink() or path.resolve(strict=True).parent != self.model_dir.resolve(strict=True):
+                return None
+        except OSError:
+            return None
+        declared_context = entry.get("context_length", 0)
+        if isinstance(declared_context, bool) or not isinstance(declared_context, int) or declared_context < 0:
+            return None
+        parallel = entry.get("parallel", self.llama_config.get("parallel", 1))
+        if type(parallel) is not int or not 1 <= parallel <= 64:
+            return None
+        threads = entry.get("threads", self.llama_config.get("threads", 1))
+        if type(threads) is not int or not 1 <= threads <= 256:
+            return None
+        effective_context = max(context_tokens, declared_context)
+        from .backend_execution_identity import inspect_gguf_cpu_memory
+        estimate = inspect_gguf_cpu_memory(path, effective_context, slots=parallel, deadline=deadline)
+        if estimate is None:
+            return None
+        return {**estimate, "cpu_threads": threads}
 
     def current_device(self) -> str | None:
         """Return device only when the marker belongs to this live owned listener."""
@@ -865,28 +1273,47 @@ class LlamaCppManagedRuntime:
                     self._last_error = "required CPU route is unavailable"
                     return False
                 attempts = required_attempts
+            try:
+                ram_cache_mib = self._configured_moe_ram_cache_mib()
+            except ValueError as exc:
+                self._last_error = str(exc)
+                return False
+            if ram_cache_mib is not None and ram_cache_mib > 0 and not any(device.startswith("CUDA") for device, _ in attempts):
+                self._last_error = "moe_ram_cache_mib requires an available CUDA startup route"
+                return False
             failed_attempts: list[str] = []
             for device, wait_seconds in attempts:
                 if stopped():
                     return False
+                if ram_cache_mib is not None and ram_cache_mib > 0 and not device.startswith("CUDA"):
+                    continue
                 # Router child servers do not inherit the parent CLI's --device.
                 # Put the selected backend in the wildcard preset for each attempt.
-                self._write_preset(device=device)
+                supported_options = self._runner_options(binary)
+                if (ram_cache_mib is not None and ram_cache_mib > 0
+                        and "env:LLAMA_MOE_RAM_CACHE_MIB" not in supported_options):
+                    self._last_error = (
+                        "moe_ram_cache_mib requires a managed llama-server binary whose --help "
+                        "advertises LLAMA_MOE_RAM_CACHE_MIB"
+                    )
+                    return False
+                self._write_preset(device=device, supported_options=supported_options, require_capabilities=True)
                 self.log_path.parent.mkdir(parents=True, exist_ok=True)
-                args = [str(binary), "--models-preset", str(self.runtime_dir / "hub.models.ini"), "--models-max", "1", "--host", "127.0.0.1", "--port", str(port), "--device", device]
-                kwargs = hidden_run_kwargs(new_group=True)
-                if device.startswith("SYCL"):
-                    # Intel Arc's Level Zero VMM pool can fail during startup on Windows.
-                    # Disable VMM for this child process so SYCL uses its non-VMM allocator.
-                    child_env = os.environ.copy()
-                    child_env["GGML_SYCL_ENABLE_VMM"] = "0"
+                args = self._router_start_args(binary, port, device, supported_options)
+                share_console = windows_console_attached()
+                kwargs = hidden_run_kwargs(new_group=True, share_console=share_console)
+                child_env = self._child_environment(device, supported_options)
+                if child_env is not None:
                     kwargs["env"] = child_env
                 if os.name != "nt":
                     kwargs["start_new_session"] = True
                 proc: subprocess.Popen[Any] | None = None
                 with self.log_path.open("ab") as log_file:
                     try:
-                        proc = popen_managed(args, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT, **kwargs)
+                        proc = popen_managed(
+                            args, stdin=subprocess.DEVNULL, stdout=log_file,
+                            stderr=subprocess.STDOUT, share_console=share_console, **kwargs,
+                        )
                         self.pid_path.write_text(str(proc.pid), encoding="utf-8")
                     except Exception:
                         if proc is not None:
@@ -955,18 +1382,26 @@ class LlamaCppManagedRuntime:
             except (OSError, ValueError):
                 return False
             process = self._managed_process
-            if process is not None and process.pid == pid:
+            if process is not None:
+                # The Popen handle is the ownership proof. A PID file may be
+                # stale or replaced; never turn that mismatch into authority
+                # to terminate another llama-server by its numeric PID.
+                if process.pid != pid:
+                    return False
                 stopped = self._terminate_owned_process(process, 3.0)
                 if stopped:
                     self._managed_process = None
                     self._managed_process_identity = None
                     self._managed_device = None
             else:
-                executable = Path(process_executable(pid) or "").name.lower()
-                if not pid_alive(pid) or executable not in {"llama-server", "llama-server.exe"}:
+                # Without the original process handle this instance has no
+                # proof that a live PID belongs to it. Only remove a stale
+                # marker after the recorded process is confirmed gone.
+                if pid_alive(pid):
+                    return False
+                else:
                     self.pid_path.unlink(missing_ok=True)
                     return False
-                stopped = terminate_tree(pid, grace_seconds=3.0)
             if stopped:
                 self.pid_path.unlink(missing_ok=True)
             return stopped

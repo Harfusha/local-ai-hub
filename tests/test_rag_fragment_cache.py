@@ -965,7 +965,7 @@ def test_independent_stores_publish_concurrently_without_partial_snapshot(tmp_pa
     assert all(
         result["success"] is True
         or result.get("error_code") == "language_provenance_changed_before_publish"
-        and result.get("retryable") is True
+        and result.get("retryable") is False
         for result in results
     )
     with closing(store_one._connect()) as con:

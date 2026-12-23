@@ -85,17 +85,41 @@ def test_invalid_or_oversized_slices_are_rejected_before_post(monkeypatch, slice
     assert not any(path in {"/api/artifact/get", "/api/evidence/get"} for path, _ in posts)
 
 
-def test_multi_slice_rejects_binary_and_evidence_ids_before_post(monkeypatch) -> None:
+def test_multi_slice_rejects_binary_and_reads_evidence_once(monkeypatch) -> None:
     posts = []
-    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *args, **kwargs: posts.append(args))
+    def post(path, payload, **_kwargs):
+        posts.append((path, payload))
+        return {"success": True, "evidence_id": payload["evidence_id"], "root": "repo",
+                "path": "a.py", "file_sha256": "a" * 64, "start_line": 1, "end_line": 1,
+                "text": "abcdefghij", "stale": False, "source_verified": True}
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
     slices = [{"offset": 0, "max_chars": 5}]
 
     binary = mcp_server.local_ai_artifact(action="slice", artifact_id="artifact-1", binary=True, slices=slices)
-    evidence = mcp_server.local_ai_artifact(action="slice", artifact_id="E" + "a" * 20, slices=slices)
-
     assert binary["success"] is False
-    assert evidence["success"] is False
-    assert not any(path in {"/api/artifact/get", "/api/evidence/get"} for path, _ in posts)
+    artifact_posts = [post for post in posts if post[0] in {"/api/artifact/get", "/api/evidence/get"}]
+    assert artifact_posts == []
+    evidence_id = "E" + "a" * 20
+    evidence = mcp_server.local_ai_artifact(action="slice", artifact_id=evidence_id, slices=slices)
+    assert evidence["success"] is True
+    assert evidence["slices"] == [{"offset": 0, "text": "abcde"}]
+    artifact_posts = [post for post in posts if post[0] in {"/api/artifact/get", "/api/evidence/get"}]
+    assert artifact_posts == [("/api/evidence/get", {"evidence_id": evidence_id, "verify": True})]
+
+
+@pytest.mark.parametrize("action", ["get", "slice"])
+def test_artifact_text_output_matches_declared_contract(monkeypatch, action: str) -> None:
+    response = {
+        "success": True, "artifact_id": "artifact-1", "kind": "log", "text": "payload",
+        "offset": 0, "next_offset": None, "total_chars": 7, "sections": [],
+        "truncated": False, "budget_limited": False,
+    }
+    monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_args, **_kwargs: response)
+
+    result = mcp_server.local_ai_artifact(action=action, artifact_id="artifact-1")
+
+    assert validate_operation_output("local_ai_artifact", action, result) is None
 
 
 def test_artifact_http_handler_forwards_slices_to_temporary_store(tmp_path, monkeypatch) -> None:

@@ -37,3 +37,25 @@ def test_uuid_normalization_rejects_incomplete_values():
     assert host_identity._normalize_uuid("{00112233-4455-6677-8899-aabbccddeeff}") == "00112233445566778899aabbccddeeff"
     assert host_identity._normalize_uuid("not-a-machine-id") == ""
     assert host_identity._normalize_uuid("00000000-0000-0000-0000-000000000000") == ""
+
+
+def test_darwin_identity_rejects_truncated_ioreg_output(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def truncated_ioreg(argv, **kwargs):
+        calls.append((argv, kwargs["max_output_bytes"], kwargs["timeout"]))
+        return SimpleNamespace(
+            returncode=0,
+            stdout='"IOPlatformUUID" = "00112233-4455-6677-8899-aabbccddeeff"',
+            stderr="",
+            stdout_truncated=True,
+            stderr_truncated=False,
+        )
+
+    monkeypatch.setattr(host_identity.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(host_identity, "run_hidden", truncated_ioreg)
+
+    assert host_identity._read_machine_id() == ""
+    assert calls == [(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], 8_000, 2)]

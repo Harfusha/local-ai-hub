@@ -10,6 +10,7 @@ import time
 from typing import Any, Iterable
 
 from .cache import stable_hash
+from .code_index_compact_graph import CompactCodeGraph
 from .code_index_scoring import _root_archive_path_sql
 from .json_utils import dumps as json_dumps
 from .process_utils import canonical_root
@@ -44,14 +45,18 @@ class CodeIndexSymbolMixin:
         ):
             return {"success": False, "terminal": True, "retryable": False,
                     "error_code": "project_path_excluded", "error": "project policy excludes this indexed path"}
+        eviction_coverage = self._eviction_coverage(str(base))
         with self._lock, closing(self._connect()) as con:
             con.execute("BEGIN")
             metadata = con.execute(
                 "SELECT mtime_ns,size_bytes,language FROM files WHERE root=? AND path=?", (str(base), relative),
             ).fetchone()
             if metadata is None or metadata[0] != before.st_mtime_ns or metadata[1] != before.st_size:
-                return {"success": False, "stale": metadata is not None, "terminal": True, "retryable": False,
-                        "error_code": "indexed_skeleton_unavailable", "error": "index this file or supply source text explicitly"}
+                result = {"success": False, "stale": metadata is not None, "terminal": True, "retryable": False,
+                          "error_code": "indexed_skeleton_unavailable", "error": "index this file or supply source text explicitly"}
+                if eviction_coverage is not None:
+                    result["coverage"] = eviction_coverage
+                return result
             rows = con.execute(
                 "SELECT name,kind,name_path,signature,line,end_line FROM symbols WHERE root=? AND path=? "
                 "ORDER BY line,name LIMIT 2001", (str(base), relative),
@@ -71,11 +76,14 @@ class CodeIndexSymbolMixin:
             lines.append(text)
             used += len(text) + 1
         skeleton = "\n".join(lines)
-        return {"success": True, "path": relative, "source": "code_index", "language": metadata[2],
-                "skeleton_code": skeleton, "skeleton_chars": len(skeleton), "source_size_bytes": before.st_size,
-                "skeleton_format": "symbol_outline", "symbols_returned": len(lines), "truncated": truncated,
-                "freshness_verification": "mtime_ns_and_size", "imports_included": False,
-                "omissions": ["imports", "decorators", "docstrings", "bodies"]}
+        result = {"success": True, "path": relative, "source": "code_index", "language": metadata[2],
+                  "skeleton_code": skeleton, "skeleton_chars": len(skeleton), "source_size_bytes": before.st_size,
+                  "skeleton_format": "symbol_outline", "symbols_returned": len(lines), "truncated": truncated,
+                  "freshness_verification": "mtime_ns_and_size", "imports_included": False,
+                  "omissions": ["imports", "decorators", "docstrings", "bodies"]}
+        if eviction_coverage is not None:
+            result["coverage"] = eviction_coverage
+        return result
 
     def symbol_bounds_at(
         self, root: str, path: str, line: int, *, content_hash: str
@@ -111,6 +119,7 @@ class CodeIndexSymbolMixin:
         if not pat:
             return {"success": False, "error": "name_path_pattern required"}
 
+        eviction_coverage = self._eviction_coverage(resolved_root)
         cache_generation = self._cache_generation()
         cache_key = stable_hash({
             "root": resolved_root,
@@ -125,7 +134,7 @@ class CodeIndexSymbolMixin:
             "limit": limit,
             "generation": cache_generation,
         })
-        cached = self._symbol_l1.get(cache_key)
+        cached = None if eviction_coverage is not None else self._symbol_l1.get(cache_key)
         if isinstance(cached, dict):
             return copy.deepcopy(cached)
 
@@ -229,7 +238,10 @@ class CodeIndexSymbolMixin:
             "returned_count": len(results),
             "symbols": results,
         }
-        self._symbol_l1.set(cache_key, copy.deepcopy(result))
+        if eviction_coverage is not None:
+            result["coverage"] = eviction_coverage
+        else:
+            self._symbol_l1.set(cache_key, copy.deepcopy(result))
         return result
 
     def find_declaration(self, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
@@ -254,10 +266,13 @@ class CodeIndexSymbolMixin:
                 "retryable": False,
                 "error_code": "declaration_not_found",
                 "error": f"Declaration of '{symbol_name}' not found in indexed symbols; repository coverage is not verified",
-                "coverage": {"complete": False, "scope": "indexed_symbols"},
+                "coverage": res.get("coverage", {"complete": False, "scope": "indexed_symbols"}),
                 "freshness": {"status": "not_checked"},
             }
-        return {"success": True, "declaration": symbols[0]}
+        result = {"success": True, "declaration": symbols[0]}
+        if "coverage" in res:
+            result["coverage"] = res["coverage"]
+        return result
 
     def find_implementations(
         self, root: str, symbol_name: str, path: str | None = None, limit: int = 50, offset: int = 0,
@@ -268,6 +283,7 @@ class CodeIndexSymbolMixin:
         if not isinstance(symbol_name, str) or not symbol_name.strip():
             return {"success": False, "status_code": 400, "terminal": True, "retryable": False, "error": "symbol cannot be empty"}
         resolved_root = canonical_root(root)
+        eviction_coverage = self._eviction_coverage(resolved_root)
         where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(dst)=lower(?) OR dst LIKE ?) AND kind IN ('inherits', 'implements')"
         args: list[Any] = [resolved_root, symbol_name, f"%{symbol_name}%"]
         if path:
@@ -278,7 +294,7 @@ class CodeIndexSymbolMixin:
                 deadline = time.monotonic() + 1.0
                 con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
                 edges = con.execute(
-                    f"SELECT src, dst, kind, path, line FROM edges WHERE {where} ORDER BY path, line, src, dst, kind LIMIT ? OFFSET ?",
+                    f"SELECT src, dst, kind, path, line FROM compact_graph_edge_kinds WHERE {where} ORDER BY path, line, src, dst, kind LIMIT ? OFFSET ?",
                     (*args, limit + 1, offset),
                 ).fetchall()
                 con.set_progress_handler(None, 0)
@@ -324,10 +340,13 @@ class CodeIndexSymbolMixin:
             result["total_matches"] = offset + len(implementations)
         if has_more:
             result["next_offset"] = offset + len(implementations)
+        if eviction_coverage is not None:
+            result["coverage"].update(eviction_coverage)
         return result
 
     def find_referencing_symbols(self, root: str, symbol_name: str, path: str | None = None) -> dict[str, Any]:
         resolved_root = canonical_root(root)
+        eviction_coverage = self._eviction_coverage(resolved_root)
         where = f"root=? AND {_root_archive_path_sql('path')} AND (lower(name)=lower(?) OR name LIKE ?)"
         args: list[Any] = [resolved_root, symbol_name, f"%{symbol_name}%"]
         if path:
@@ -335,7 +354,7 @@ class CodeIndexSymbolMixin:
             args.append(path.replace("\\", "/").strip("/"))
         with self._lock, closing(self._connect()) as con:
             rows = con.execute(
-                f"SELECT path, name, line, kind FROM refs WHERE {where} ORDER BY path, line LIMIT 100",
+                f"SELECT path,name,line,kind FROM compact_graph_ref_names WHERE {where} ORDER BY path,line,ordinal LIMIT 100",
                 tuple(args),
             ).fetchall()
 
@@ -344,15 +363,19 @@ class CodeIndexSymbolMixin:
             for r in rows
         ]
 
-        return {
+        result = {
             "success": True,
             "symbol": symbol_name,
             "references_count": len(references),
             "references": references,
         }
+        if eviction_coverage is not None:
+            result["coverage"] = eviction_coverage
+        return result
 
     def get_symbols_overview(self, root: str, path: str, depth: int = 1) -> dict[str, Any]:
         resolved_root = canonical_root(root)
+        eviction_coverage = self._eviction_coverage(resolved_root)
         norm_path = path.replace("\\", "/").strip("/")
 
         with self._lock, closing(self._connect()) as con:
@@ -374,12 +397,15 @@ class CodeIndexSymbolMixin:
                 "access": str(r["access"] or "public"),
             })
 
-        return {
+        result = {
             "success": True,
             "path": norm_path,
             "symbols_count": len(overview),
             "symbols": overview,
         }
+        if eviction_coverage is not None:
+            result["coverage"] = eviction_coverage
+        return result
 
     def get_diagnostics_for_file(self, root: str, path: str) -> dict[str, Any]:
         resolved_root = Path(canonical_root(root)).resolve()
@@ -455,6 +481,7 @@ class CodeIndexSymbolMixin:
     def file_summary(self, root: str, path: str, limit: int = 80) -> dict[str, Any]:
         """Return compact pre-indexed facts for one file without reopening source text."""
         resolved_root = canonical_root(root)
+        eviction_coverage = self._eviction_coverage(resolved_root)
         norm_path = self._norm_rel(path)
         limit = max(1, min(int(limit), 250))
         try:
@@ -479,8 +506,11 @@ class CodeIndexSymbolMixin:
         except sqlite3.DatabaseError as exc:
             return {"success": False, "root": resolved_root, "path": norm_path, "error": str(exc), "busy": is_busy_error(exc)}
         if file_row is None:
-            return {"success": False, "root": resolved_root, "path": norm_path, "indexed": False, "symbols": [], "references": [], "edges": []}
-        return {
+            missing = {"success": False, "root": resolved_root, "path": norm_path, "indexed": False, "symbols": [], "references": [], "edges": []}
+            if eviction_coverage is not None:
+                missing["coverage"] = eviction_coverage
+            return missing
+        summary = {
             "success": True,
             "root": resolved_root,
             "path": norm_path,
@@ -492,6 +522,9 @@ class CodeIndexSymbolMixin:
             "references": refs,
             "edges": edges,
         }
+        if eviction_coverage is not None:
+            summary["coverage"] = eviction_coverage
+        return summary
 
     def related_paths(
         self,
@@ -582,8 +615,11 @@ class CodeIndexSymbolMixin:
                     with write_transaction(
                         con, max_duration_seconds=5.0, rollback_label="code index prune"
                     ):
-                        con.executemany("DELETE FROM symbol_trigrams WHERE root=? AND path=?", batch)
-                        for table in ("symbols", "refs", "edges", "files"):
+                        con.executemany("DELETE FROM symbol_trigram_paths WHERE root=? AND path=?", batch)
+                        graph = CompactCodeGraph(con)
+                        for root_path, file_path in batch:
+                            graph.remove_file(root_path, file_path)
+                        for table in ("symbols", "files"):
                             con.executemany(f"DELETE FROM {table} WHERE root=? AND path=?", batch)
                         con.executemany("DELETE FROM file_usage WHERE root=? AND path=?", batch)
                     pruned_count += len(batch)

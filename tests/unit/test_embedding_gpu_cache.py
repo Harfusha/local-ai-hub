@@ -10,6 +10,7 @@ def _model(tmp_path):
         'cache': {'embeddings': True},
     })
     model._active_cache_identity = 'sentence-transformers:cuda:test-model'
+    model._record_model_provenance(model._active_cache_identity, revision='a' * 40)
     model.active_backend = 'sentence-transformers'
     model.active_device = 'cuda'
     model._loaded_model_name = 'test-model'

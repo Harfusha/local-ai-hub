@@ -94,6 +94,14 @@ def test_trim_run_rejects_unlisted_or_command_executing_options(command, args, c
     assert "trim-run:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_trim_run_help_is_available_without_allowing_command_execution(flag, capsys):
+    assert trim_run_main([flag]) == 0
+    output = capsys.readouterr().out
+    assert "Usage: trim-run" in output
+    assert "Maximum output lines" in output
+
+
 def test_generate_repo_map(tmp_path: Path):
     mod = tmp_path / "module.py"
     mod.write_text(
@@ -173,8 +181,11 @@ def test_agent_instructions_keep_safe_fallback_without_token_telemetry(generated
 
 def test_token_economizer_skill_md(tmp_path: Path):
     assert "name: token-economizer" in TOKEN_ECONOMIZER_SKILL_MD
-    assert "Use when starting any coding or repository task" in TOKEN_ECONOMIZER_SKILL_MD
-    assert "Load and follow this skill before any coding or repository task" in TOKEN_ECONOMIZER_SKILL_MD
+    assert "- Skip: Self-contained questions." in TOKEN_ECONOMIZER_SKILL_MD
+    assert "before any coding or repository task" not in TOKEN_ECONOMIZER_SKILL_MD
+    assert "not create formal tracking for routine solo work" in TOKEN_ECONOMIZER_SKILL_MD
+    assert "For work already tracked in an Agent OS task" in TOKEN_ECONOMIZER_SKILL_MD
+    assert "do not create\n   a task or checkpoint just to save context" in TOKEN_ECONOMIZER_SKILL_MD
     write_all_generated({"models": {"fast_code": "qwen2.5-coder:7b"}}, tmp_path)
     generated = (tmp_path / "skills" / "token-economizer" / "SKILL.md").read_text(encoding="utf-8")
     assert generated.strip() == TOKEN_ECONOMIZER_SKILL_MD.strip()

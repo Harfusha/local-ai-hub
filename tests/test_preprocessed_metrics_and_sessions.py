@@ -163,14 +163,15 @@ def test_telemetry_sessions_aggregates_all_session_windows_in_one_query(tmp_path
         assert by_id[second_id]["status"] == "active"
         assert by_id[second_id]["events"] == 2
         assert by_id[second_id]["cache_hits"] == 1
-        assert by_id[second_id]["cache_hit_rate"] == 0.5
+        # HTTP requests do not contribute to the generation cache denominator.
+        assert by_id[second_id]["cache_hit_rate"] == 1.0
         assert by_id[second_id]["tokens_saved"] == -7
         assert by_id[second_id]["failures"] == 1
 
         assert by_id[empty_id]["status"] == "clean_stop"
         assert by_id[empty_id]["duration_seconds"] == 0.0
         assert by_id[empty_id]["events"] == 0
-        assert by_id[empty_id]["cache_hit_rate"] == 0.0
+        assert by_id[empty_id]["cache_hit_rate"] is None
     finally:
         telemetry.close()
 

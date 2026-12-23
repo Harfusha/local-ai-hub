@@ -369,6 +369,40 @@ class UpdateTransactionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "managed generation conflict"):
             publish_generation(self.install, {relative: b"next skill\n"}, capability_generation="three")
 
+    def test_update_refuses_to_replace_setup_owned_codex_http_manifest_with_stdio_template(self) -> None:
+        relative = "plugins/codex/local-ai-hub/mcp.json"
+        source_manifest = self.source / relative
+        source_manifest.parent.mkdir(parents=True)
+        stdio_manifest = b'{"mcpServers":{"local-ai":{"type":"stdio","command":"python"}}}\n'
+        source_manifest.write_bytes(stdio_manifest)
+        installed_manifest = self.install / relative
+        installed_manifest.parent.mkdir(parents=True)
+        installed_manifest.write_text(
+            '{"mcpServers":{"local-ai":{"type":"streamable-http",'
+            '"url":"http://127.0.0.1:11436/mcp"}}}\n',
+            encoding="utf-8",
+        )
+        before = installed_manifest.read_bytes()
+        (self.install / "pyproject.toml").write_text('[project]\nversion = "8.2.0"\n', encoding="utf-8")
+        release_assets = self.root / "legacy_release_assets.json"
+        release_assets.write_text(json.dumps({
+            "schema_version": 1,
+            "releases": {"8.2.0": {"files": {
+                relative: hashlib.sha256(stdio_manifest).hexdigest(),
+            }}},
+        }), encoding="utf-8")
+
+        with patch.object(update_transaction, "_LEGACY_RELEASE_ASSETS", release_assets, create=True):
+            for incoming_verified in (False, True):
+                with self.subTest(incoming_verified=incoming_verified):
+                    success, detail = update_transaction.replace_install_payload(
+                        self.source, self.install, self.config, (), incoming_verified=incoming_verified,
+                    )
+                    self.assertFalse(success)
+                    self.assertIn("unowned plugins/codex/local-ai-hub/mcp.json", detail)
+                    self.assertIn("differs from incoming payload", detail)
+                    self.assertEqual(installed_manifest.read_bytes(), before)
+
     def test_missing_manifest_preserves_unowned_addition(self) -> None:
         (self.install / "generated" / "capability-generation.json").unlink()
         custom = self.install / "skills" / "operator" / "custom.md"

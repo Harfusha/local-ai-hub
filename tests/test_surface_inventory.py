@@ -24,6 +24,19 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
+@pytest.mark.parametrize("drift", [[], ["source drift"]])
+def test_source_check_ignores_local_reports_but_rejects_source_drift(tmp_path, monkeypatch, capsys, drift):
+    report = tmp_path / "build" / "api-coverage"
+    report.mkdir(parents=True)
+    (report / "API_COVERAGE.json").write_bytes(b"\xff")
+    monkeypatch.setattr(MODULE, "collect_inventory", lambda root: {"drift": list(drift)})
+    monkeypatch.setattr(MODULE, "_findings", lambda inventory: [1, 2])
+    assert MODULE.main(["--root", str(tmp_path), "--check-source"]) == int(bool(drift))
+    result = json.loads(capsys.readouterr().out)
+    assert result == {"success": not drift, "scope": "source_inventory", "coverage_rows": 2, "drift": drift}
+    assert (report / "API_COVERAGE.json").read_bytes() == b"\xff"
+
+
 def test_git_ignore_check_uses_hidden_process_options(tmp_path, monkeypatch):
     captured = {}
 
@@ -242,7 +255,10 @@ def test_operation_owner_tasks_follow_surface_families():
     )
 
     assert all(MODULE._operation_owner_task(finding) == expected for finding, expected in cases)
-    assert all(row["owner_task"] in MODULE._OPERATION_OWNER_TASKS for row in ROOT_COVERAGE_ROWS)
+    assert all(
+        row["owner_task"] is None or row["owner_task"] in MODULE._OPERATION_OWNER_TASKS
+        for row in ROOT_COVERAGE_ROWS
+    )
     assert all(
         row["owner_task"] == MODULE._operation_owner_task({**row, "owner_task": None})
         for row in ROOT_COVERAGE_ROWS
@@ -263,7 +279,7 @@ def test_operation_contract_metadata(row):
     assert row["owner"]
     expected_owner_task = MODULE._operation_owner_task({**row, "owner_task": None})
     assert row["owner_task"] == expected_owner_task
-    assert row["owner_task"] in MODULE._OPERATION_OWNER_TASKS
+    assert row["owner_task"] is None or row["owner_task"] in MODULE._OPERATION_OWNER_TASKS
     assert row["acceptance"]
     assert row["evidence"]
     assert row["state"] in {"verified", "conditional", "unsupported", "removed", "not_verified"}
@@ -280,13 +296,18 @@ def test_operation_contract_metadata(row):
     assert required_contract_fields <= row["contract"].keys()
     assert all(row["contract"][field] not in (None, "") for field in required_contract_fields)
     assert row["contract_gaps"]
-    assert all(gap["reason"] and gap["owner_task"] and gap["owner"] and gap["disposition"] for gap in row["contract_gaps"])
+    assert all(
+        set(gap) == {"field", "scope", "reason"}
+        and gap["scope"] == "static_inventory_only"
+        and "does not change runtime behavior" in gap["reason"]
+        for gap in row["contract_gaps"]
+    )
     assert "not statically identified" not in json.dumps(row)
     assert "not statically classified" not in json.dumps(row)
     assert "not measured" not in json.dumps(row)
 
 
-def test_unmeasured_contract_fields_have_concrete_gate_dispositions():
+def test_unmeasured_contract_fields_are_informational_not_runtime_gates():
     row = MODULE.coverage_rows(
         [{
             "surface": "Feature gate",
@@ -304,12 +325,11 @@ def test_unmeasured_contract_fields_have_concrete_gate_dispositions():
     assert "not measured" not in json.dumps(row)
     gaps = {gap["field"]: gap for gap in row["contract_gaps"]}
     assert {"backend_availability", "quality"} <= gaps.keys()
-    assert gaps["backend_availability"]["owner_task"] == "T11"
-    assert gaps["quality"]["owner_task"] == "T02"
-    assert all(
-        gap["reason"] and gap["owner"] and gap["disposition"]
-        for gap in row["contract_gaps"]
-    )
+    assert all(gap["scope"] == "static_inventory_only" for gap in row["contract_gaps"])
+    serialized = json.dumps(row["contract_gaps"]).lower()
+    assert "gate" not in serialized
+    assert "receipt" not in serialized
+    assert "owner_task" not in serialized
 
 
 def test_http_inventory_extracts_handler_contract_facts_without_pack_body():
@@ -542,6 +562,20 @@ def test_current_client_inventory_includes_urllib_targets():
         ("GET", "/ready"),
         ("GET", "/api/agent-state/events/stream"),
     }
+
+
+def test_action_literals_exclude_mode_defaults_and_registry_lookup_keys():
+    tree = ast.parse("""
+def local_ai_repo(action):
+    resolved = action.strip().lower()
+    mode = "adaptive" if action == "context" else "fast"
+    if mode in {"fast", "adaptive"} and resolved == "search":
+        return "found"
+    if action not in operation_actions("local_ai_repo", None):
+        return "invalid"
+""")
+    handlers = MODULE._mcp_action_handlers(tree, tree.body[0])
+    assert handlers["action_literals"] == ["context", "search"]
 
 
 def test_inventory_recognizes_action_alias_checked_against_dynamic_detail_type(tmp_path):
@@ -1027,8 +1061,9 @@ def test_check_with_disabled_source_tools_is_read_only_and_not_drift(tmp_path, c
     summary = json.loads(capsys.readouterr().out)
 
     assert result == 1
-    assert summary["coverage_matches"] is False
-    assert any("rendered coverage document differs" in item for item in summary["drift"])
+    assert summary["report_present"] is False
+    assert summary["coverage_matches"] is None
+    assert not any("rendered coverage document differs" in item for item in summary["drift"])
     assert not any(
         "source MCP tool local_ai_task has no generated schema" in item
         or "source MCP tool local_ai_work has no generated schema" in item
@@ -1041,14 +1076,14 @@ def test_check_with_disabled_source_tools_is_read_only_and_not_drift(tmp_path, c
 def test_check_mode_detects_drift_without_mutating_coverage(tmp_path, capsys):
     make_repo(tmp_path)
     stale_coverage = "# API surface coverage\n\n| Surface | Name |\n|---|---|\n| stale | `row` |\n"
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
-    write(tmp_path, "docs/API_COVERAGE.md", stale_coverage)
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", stale_coverage)
     before_bytes = coverage_path.read_bytes()
     before_mtime = coverage_path.stat().st_mtime_ns
 
     assert MODULE.main(["--root", str(tmp_path), "--check"]) == 1
     output = json.loads(capsys.readouterr().out)
-    assert any("rendered coverage document differs" in item for item in output["drift"])
+    assert any("rendered coverage index differs" in item for item in output["drift"])
     assert output["coverage_matches"] is False
     assert "written" not in output
     assert coverage_path.read_bytes() == before_bytes
@@ -1057,7 +1092,7 @@ def test_check_mode_detects_drift_without_mutating_coverage(tmp_path, capsys):
 
 def test_check_cli_preserves_stale_coverage_hash_on_drift(tmp_path):
     make_repo(tmp_path)
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     stale_coverage = b"# API surface coverage\n\n| Surface | Name |\n|---|---|\n| stale | `row` |\n"
     coverage_path.parent.mkdir(parents=True, exist_ok=True)
     coverage_path.write_bytes(stale_coverage)
@@ -1082,17 +1117,19 @@ def test_check_cli_preserves_stale_coverage_hash_on_drift(tmp_path):
     after_hash = hashlib.sha256(coverage_path.read_bytes()).hexdigest()
     assert after_hash == before_hash
 
-def test_check_mode_reports_missing_coverage_without_creating_doc(tmp_path, capsys):
+def test_check_mode_reports_source_drift_without_creating_report(tmp_path, capsys):
     make_repo(tmp_path)
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     assert not coverage_path.exists()
 
     result = MODULE.main(["--root", str(tmp_path), "--check"])
     summary = json.loads(capsys.readouterr().out)
 
-    assert result == 1
-    assert summary["coverage_matches"] is False
-    assert any("rendered coverage document differs" in item for item in summary["drift"])
+    assert result == 0
+    assert summary["report_present"] is False
+    assert summary["coverage_matches"] is None
+    assert summary["artifact_matches"] is None
+    assert summary["drift"] == []
     assert "written" not in summary
     assert not coverage_path.exists()
 
@@ -1100,12 +1137,12 @@ def test_check_mode_reports_missing_coverage_without_creating_doc(tmp_path, caps
 def test_check_mode_infers_task_id_and_preserves_matching_document(tmp_path, capsys, monkeypatch):
     make_repo(tmp_path)
     task_id = "task-from-coverage-doc"
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     inventory = MODULE.collect_inventory(tmp_path)
-    write(tmp_path, "docs/API_COVERAGE.md", MODULE.render_coverage(inventory, task_id))
-    write(tmp_path, "docs/API_COVERAGE.json", MODULE.render_coverage_artifact(inventory, task_id))
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", MODULE.render_coverage(inventory, task_id))
+    write(tmp_path, "build/api-coverage/API_COVERAGE.json", MODULE.render_coverage_artifact(inventory, task_id))
     before = coverage_path.read_bytes()
-    artifact_path = tmp_path / "docs" / "API_COVERAGE.json"
+    artifact_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.json"
     artifact_before = artifact_path.read_bytes()
     before_mtime = coverage_path.stat().st_mtime_ns
     writes = []
@@ -1135,7 +1172,7 @@ def test_check_mode_infers_task_id_and_preserves_matching_document(tmp_path, cap
 def test_check_mode_with_real_schema_generator_does_not_write_coverage(tmp_path, monkeypatch, capsys):
     make_repo(tmp_path)
     write(tmp_path, "defaults.toml", (ROOT / "defaults.toml").read_text(encoding="utf-8"))
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     schema_dir = tmp_path / "generated" / "schemas"
     for schema_path in schema_dir.glob("*.json"):
         schema_path.unlink()
@@ -1146,7 +1183,7 @@ def test_check_mode_with_real_schema_generator_does_not_write_coverage(tmp_path,
         "config.toml",
         f'[server]\nstate_dir = "{state_dir.as_posix()}"\n[hardware]\nauto_tune = false\n',
     )
-    write(tmp_path, "docs/API_COVERAGE.md", "# Existing coverage\n")
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", "# Existing coverage\n")
     monkeypatch.syspath_prepend(str(ROOT / "src"))
     for name in tuple(sys.modules):
         if name == "local_ai_hub" or name.startswith("local_ai_hub."):
@@ -1182,7 +1219,9 @@ def test_check_mode_with_real_schema_generator_does_not_write_coverage(tmp_path,
         # The process-local write guard below still rejects writes to this root.
         return snapshot_tree(root, ignore_python_cache=root == source_root)
 
-    before = {root: scoped_snapshot(root) for root in scoped_roots}
+    # Other processes may edit the shared source while this check runs.
+    # The write guard below still protects it from this process.
+    before = scoped_snapshot(tmp_path)
 
     def reject_write(file, *args, **kwargs):
         try:
@@ -1258,23 +1297,24 @@ def test_check_mode_with_real_schema_generator_does_not_write_coverage(tmp_path,
     assert "written" not in summary
     assert coverage_path.read_text(encoding="utf-8") == "# Existing coverage\n"
     assert coverage_path.read_bytes() == coverage_before
-    after = {root: scoped_snapshot(root) for root in scoped_roots}
+    after = scoped_snapshot(tmp_path)
     assert after == before
     assert coverage_path.is_file()
 
 
 def test_check_and_write_doc_are_rejected_before_mutating_coverage(tmp_path, capsys):
     make_repo(tmp_path)
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     sentinel = "# Do not overwrite during check\n"
-    write(tmp_path, "docs/API_COVERAGE.md", sentinel)
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", sentinel)
 
     with pytest.raises(SystemExit) as error:
-        MODULE.main(["--root", str(tmp_path), "--check", "--write-doc"])
+        MODULE.main(["--root", str(tmp_path), "--check", "--write-report"])
 
     assert error.value.code == 2
     assert coverage_path.read_text(encoding="utf-8") == sentinel
-    assert "cannot be used together" in capsys.readouterr().err
+    error_text = capsys.readouterr().err
+    assert "--check" in error_text and "--write-report" in error_text
 
 
 def test_check_cli_accepts_coverage_without_writing_it(tmp_path):
@@ -1282,10 +1322,10 @@ def test_check_cli_accepts_coverage_without_writing_it(tmp_path):
     inventory = MODULE.collect_inventory(tmp_path)
     expected = MODULE.render_coverage(inventory)
     expected_artifact = MODULE.render_coverage_artifact(inventory)
-    write(tmp_path, "docs/API_COVERAGE.md", expected)
-    write(tmp_path, "docs/API_COVERAGE.json", expected_artifact)
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
-    artifact_path = tmp_path / "docs" / "API_COVERAGE.json"
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", expected)
+    write(tmp_path, "build/api-coverage/API_COVERAGE.json", expected_artifact)
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
+    artifact_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.json"
     before_bytes = coverage_path.read_bytes()
     before_mtime = coverage_path.stat().st_mtime_ns
     artifact_before = artifact_path.read_bytes()
@@ -1314,7 +1354,7 @@ def test_check_cli_accepts_coverage_without_writing_it(tmp_path):
 
 def test_check_cli_reports_drift_without_rewriting_coverage(tmp_path):
     make_repo(tmp_path)
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     coverage_path.parent.mkdir(parents=True, exist_ok=True)
     coverage_path.write_text("# Stale coverage\n", encoding="utf-8")
     before_bytes = coverage_path.read_bytes()
@@ -1338,7 +1378,7 @@ def test_check_cli_reports_drift_without_rewriting_coverage(tmp_path):
     assert result.returncode == 1, result.stdout + result.stderr
     summary = json.loads(result.stdout)
     assert summary["coverage_matches"] is False
-    assert any("rendered coverage document differs" in item for item in summary["drift"])
+    assert any("rendered coverage index differs" in item for item in summary["drift"])
     assert "written" not in summary
     assert coverage_path.read_bytes() == before_bytes
     assert coverage_path.stat().st_mtime_ns == before_mtime
@@ -1349,7 +1389,7 @@ def test_check_cli_reports_drift_without_rewriting_coverage(tmp_path):
 def test_write_doc_cli_process_generates_coverage(tmp_path):
     make_repo(tmp_path)
     task_id = "task-write-coverage-cli-test"
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     assert not coverage_path.exists()
     expected = MODULE.render_coverage(MODULE.collect_inventory(tmp_path), task_id=task_id)
     expected_artifact = MODULE.render_coverage_artifact(MODULE.collect_inventory(tmp_path), task_id=task_id)
@@ -1359,7 +1399,7 @@ def test_write_doc_cli_process_generates_coverage(tmp_path):
         "tools/surface_inventory.py",
         "--root",
         str(tmp_path),
-        "--write-doc",
+        "--write-report",
         "--task-id",
         task_id,
     ]
@@ -1373,28 +1413,28 @@ def test_write_doc_cli_process_generates_coverage(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert coverage_path.read_text(encoding="utf-8") == expected
-    assert (tmp_path / "docs" / "API_COVERAGE.json").read_text(encoding="utf-8") == expected_artifact
+    assert (tmp_path / "build" / "api-coverage" / "API_COVERAGE.json").read_text(encoding="utf-8") == expected_artifact
     summary = json.loads(result.stdout)
-    assert summary["written"] == "docs/API_COVERAGE.md"
+    assert summary["written"] == "build/api-coverage/API_COVERAGE.md"
     assert summary["coverage_rows"] > 0
 
 
 def test_write_doc_mode_updates_coverage(tmp_path, capsys):
     make_repo(tmp_path)
     task_id = "task-write-coverage-test"
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
-    write(tmp_path, "docs/API_COVERAGE.md", "# Stale coverage\n")
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", "# Stale coverage\n")
     inventory = MODULE.collect_inventory(tmp_path)
     expected = MODULE.render_coverage(inventory, task_id=task_id)
     expected_artifact = MODULE.render_coverage_artifact(inventory, task_id=task_id)
 
-    result = MODULE.main(["--root", str(tmp_path), "--write-doc", "--task-id", task_id])
+    result = MODULE.main(["--root", str(tmp_path), "--write-report", "--task-id", task_id])
 
     assert result == 0
     assert coverage_path.read_text(encoding="utf-8") == expected
-    assert (tmp_path / "docs" / "API_COVERAGE.json").read_text(encoding="utf-8") == expected_artifact
+    assert (tmp_path / "build" / "api-coverage" / "API_COVERAGE.json").read_text(encoding="utf-8") == expected_artifact
     summary = json.loads(capsys.readouterr().out)
-    assert summary["written"] == "docs/API_COVERAGE.md"
+    assert summary["written"] == "build/api-coverage/API_COVERAGE.md"
     assert summary["coverage_rows"] > 0
 
 
@@ -1404,14 +1444,14 @@ def test_write_doc_without_task_id_preserves_existing_provenance(tmp_path, catal
     inventory = MODULE.collect_inventory(tmp_path)
     task_id = "task-existing-coverage"
     if catalog == "markdown":
-        write(tmp_path, "docs/API_COVERAGE.md", MODULE.render_coverage(inventory, task_id))
+        write(tmp_path, "build/api-coverage/API_COVERAGE.md", MODULE.render_coverage(inventory, task_id))
     else:
-        write(tmp_path, "docs/API_COVERAGE.json", MODULE.render_coverage_artifact(inventory, task_id))
+        write(tmp_path, "build/api-coverage/API_COVERAGE.json", MODULE.render_coverage_artifact(inventory, task_id))
 
-    assert MODULE.main(["--root", str(tmp_path), "--write-doc"]) == 0
+    assert MODULE.main(["--root", str(tmp_path), "--write-report"]) == 0
 
-    markdown = (tmp_path / "docs/API_COVERAGE.md").read_text(encoding="utf-8")
-    artifact = json.loads((tmp_path / "docs/API_COVERAGE.json").read_text(encoding="utf-8"))
+    markdown = (tmp_path / "build/api-coverage/API_COVERAGE.md").read_text(encoding="utf-8")
+    artifact = json.loads((tmp_path / "build/api-coverage/API_COVERAGE.json").read_text(encoding="utf-8"))
     assert MODULE._coverage_task_id(markdown) == task_id
     assert artifact["task_id"] == task_id
     assert json.loads(capsys.readouterr().out)["success"] is True
@@ -1422,14 +1462,14 @@ def test_write_doc_preserves_catalogs_on_source_drift(tmp_path, capsys, monkeypa
     inventory = MODULE.collect_inventory(tmp_path)
     markdown = MODULE.render_coverage(inventory, "task-existing-coverage")
     artifact = MODULE.render_coverage_artifact(inventory, "task-existing-coverage")
-    write(tmp_path, "docs/API_COVERAGE.md", markdown)
-    write(tmp_path, "docs/API_COVERAGE.json", artifact)
+    write(tmp_path, "build/api-coverage/API_COVERAGE.md", markdown)
+    write(tmp_path, "build/api-coverage/API_COVERAGE.json", artifact)
     monkeypatch.setattr(MODULE, "collect_inventory", lambda _root: {**inventory, "drift": ["missing handler evidence"]})
 
-    assert MODULE.main(["--root", str(tmp_path), "--write-doc"]) == 1
+    assert MODULE.main(["--root", str(tmp_path), "--write-report"]) == 1
 
-    assert (tmp_path / "docs/API_COVERAGE.md").read_text(encoding="utf-8") == markdown
-    assert (tmp_path / "docs/API_COVERAGE.json").read_text(encoding="utf-8") == artifact
+    assert (tmp_path / "build/api-coverage/API_COVERAGE.md").read_text(encoding="utf-8") == markdown
+    assert (tmp_path / "build/api-coverage/API_COVERAGE.json").read_text(encoding="utf-8") == artifact
     summary = json.loads(capsys.readouterr().out)
     assert summary["success"] is False
     assert summary["drift"] == ["missing handler evidence"]
@@ -1704,7 +1744,7 @@ def test_inventory_contract_rows_include_required_machine_readable_fields(tmp_pa
     assert all(row["test_ids"] and row["test_coverage"] for row in artifact["coverage_rows"])
     assert all(row["behavioral_disposition"] for row in artifact["coverage_rows"])
     assert all(
-        row["owner_task"] == (MODULE._operation_owner_task({**row, "owner_task": None}) or task_id)
+        row["owner_task"] == MODULE._operation_owner_task({**row, "owner_task": None})
         for row in rows
     )
     assert all(row["operation_id"] and row["handler"] and row["test_ids"] for row in rows)
@@ -1716,7 +1756,7 @@ def test_inventory_contract_rows_include_required_machine_readable_fields(tmp_pa
 def test_check_cli_preserves_coverage_until_explicit_write_doc(tmp_path):
     make_repo(tmp_path)
     task_id = "task-check-is-read-only"
-    coverage_path = tmp_path / "docs" / "API_COVERAGE.md"
+    coverage_path = tmp_path / "build" / "api-coverage" / "API_COVERAGE.md"
     stale_coverage = b"# Stale coverage; check must not replace it.\n"
     stale_hash = hashlib.sha256(stale_coverage).hexdigest()
     coverage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1742,7 +1782,7 @@ def test_check_cli_preserves_coverage_until_explicit_write_doc(tmp_path):
     assert root_coverage_path.stat().st_mtime_ns == root_before_mtime
 
     write_doc = subprocess.run(
-        [*command, "--write-doc", "--task-id", task_id],
+        [*command, "--write-report", "--task-id", task_id],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -1751,7 +1791,7 @@ def test_check_cli_preserves_coverage_until_explicit_write_doc(tmp_path):
 
     assert write_doc.returncode == 0, write_doc.stdout + write_doc.stderr
     write_summary = json.loads(write_doc.stdout)
-    assert write_summary["written"] == "docs/API_COVERAGE.md"
+    assert write_summary["written"] == "build/api-coverage/API_COVERAGE.md"
     assert coverage_path.read_text(encoding="utf-8") == MODULE.render_coverage(
         MODULE.collect_inventory(tmp_path), task_id
     )
@@ -2193,6 +2233,46 @@ def test_existing_cli_argv_calls_link_each_operation():
     assert selector in links["CLI operation::cleanup"]
 
 
+def test_behavioral_test_link_cache_reuses_unchanged_files_and_invalidates_edits(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    tests_root = root / "tests"
+    tests_root.mkdir(parents=True)
+    test_file = tests_root / "test_example.py"
+    test_file.write_text("def test_example():\n    assert True\n", encoding="utf-8")
+    inventory = {
+        "mcp_tools": [],
+        "client_methods": [],
+        "mcp_action_aliases": {},
+        "mcp_actions": {},
+        "conditional_mcp_actions": {},
+        "mcp_contracts": {},
+        "mcp_variants": {},
+        "client_targets": [],
+        "http_routes": [],
+        "cli_operations": [],
+    }
+    scans = []
+    original_scan = MODULE._scan_behavioral_test_links
+
+    def scan(scan_root, scan_inventory):
+        scans.append(scan_root)
+        return original_scan(scan_root, scan_inventory)
+
+    monkeypatch.setattr(MODULE, "_scan_behavioral_test_links", scan)
+    first = MODULE._behavioral_test_links(root, inventory)
+    second = MODULE._behavioral_test_links(root, inventory)
+    assert first == second
+    assert len(scans) == 1
+
+    test_file.write_text("def test_example():\n    assert True\n\n# changed source\n", encoding="utf-8")
+    MODULE._behavioral_test_links(root, inventory)
+    assert len(scans) == 2
+
+    changed_inventory = {**inventory, "cli_operations": ["doctor"]}
+    MODULE._behavioral_test_links(root, changed_inventory)
+    assert len(scans) == 3
+
+
 def test_dynamic_client_target_matches_concrete_coord_routes():
     target = {"method": "POST", "path": "/api/coord/{act}"}
     route = {"method": "POST", "path": "/api/coord/plan_init"}
@@ -2340,3 +2420,42 @@ def test_behavioral_disposition_excludes_metadata_only_selectors():
         and all("test_operation_contract_metadata" not in selector for selector in row["test_ids"])
         for row in behavioral_rows
     )
+
+def test_declared_disabled_action_is_not_a_schema_gap():
+    declared = {"automation": {}, "review": {}}
+    assert MODULE._disabled_declared_action("automation", declared, ["review"])
+    assert not MODULE._disabled_declared_action("review", declared, ["review"])
+    assert not MODULE._disabled_declared_action("unknown", declared, ["review"])
+    assert not MODULE._disabled_declared_action("automation", declared, None)
+
+def test_generated_inventory_retains_disabled_action_declarations():
+    schemas, _, errors, _ = MODULE._generated_mcp_schemas(ROOT)
+    assert not errors
+    task = schemas["local_ai_task"]
+    assert "automation" in task["x-inventory-declared-actions"]
+    assert MODULE._disabled_declared_action(
+        "automation", task["x-inventory-declared-actions"], task["x-inventory-enabled-actions"]
+    )
+
+def test_mcp_session_links_only_bound_protocol_results(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_session.py").write_text(
+        "from local_ai_hub import mcp_server\n"
+        "from mcp.shared.memory import create_connected_server_and_client_session as connect\n"
+        "async def test_bound():\n"
+        "    async with connect(mcp_server.mcp) as session:\n"
+        "        result = await session.call_tool('local_ai_repo', {'action': 'search'})\n"
+        "        assert result.structuredContent['success']\n"
+        "async def test_unrelated():\n"
+        "    result = await fake.call_tool('local_ai_repo', {'action': 'search'})\n"
+        "    assert result.structuredContent['success']\n",
+        encoding="utf-8",
+    )
+    inventory = {
+        "mcp_tools": [{"name": "local_ai_repo"}], "mcp_action_aliases": {},
+        "mcp_actions": {"local_ai_repo": ["search"]}, "client_methods": [],
+        "client_targets": [], "http_routes": [], "cli_operations": [],
+    }
+    links = MODULE._behavioral_test_links(tmp_path, inventory)
+    assert links["MCP action local_ai_repo::search"] == ["tests/test_session.py::test_bound"]

@@ -15,19 +15,49 @@ import sys
 from functools import lru_cache
 from typing import Any
 
-# Optional import of compiled Cython extension
-_NATIVE_SIMHASH_MODULE: Any | None = None
-_NATIVE_IMPORT_ERROR: str | None = None
+def _load_cython_simhash():
+    import cython_simhash_votes
+    return cython_simhash_votes
 
-for _mod_name in ("cython_simhash_votes", "local_ai_hub._simhash_native", "_simhash_native"):
+
+def _load_package_simhash():
+    from . import _simhash_native
+    return _simhash_native
+
+
+def _load_standalone_simhash():
+    import _simhash_native
+    return _simhash_native
+
+
+def _load_optional_simhash():
+    error = None
+
     try:
-        _NATIVE_SIMHASH_MODULE = __import__(_mod_name, fromlist=["simhash_votes"])
-        break
-    except (ImportError, ModuleNotFoundError) as _err:
-        _NATIVE_IMPORT_ERROR = str(_err)
-    except Exception as _err:
-        _NATIVE_IMPORT_ERROR = str(_err)
-        break
+        return _load_cython_simhash(), None
+    except ImportError as exc:
+        error = str(exc)
+    except Exception as exc:
+        return None, str(exc)
+
+    try:
+        return _load_package_simhash(), None
+    except ImportError as exc:
+        error = str(exc)
+    except Exception as exc:
+        return None, str(exc)
+
+    try:
+        return _load_standalone_simhash(), None
+    except ImportError as exc:
+        error = str(exc)
+    except Exception as exc:
+        return None, str(exc)
+
+    return None, error
+
+
+_NATIVE_SIMHASH_MODULE, _NATIVE_IMPORT_ERROR = _load_optional_simhash()
 
 # Enablement flag: can be toggled at runtime or controlled via LOCAL_AI_SIMHASH_NATIVE
 # Defaults to True on Windows when native module is available, False if unavailable or disabled.

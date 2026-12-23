@@ -2,6 +2,50 @@
 from __future__ import annotations
 
 from typing import Any, Callable
+from concurrent.futures import Future
+from threading import Lock
+
+
+# Each entry is (running, next). Requests arriving after a read starts
+# must not consume its result: a write may already have committed.
+_page_lock = Lock()
+_pages: dict[tuple, tuple[Future, Future | None]] = {}
+
+
+def grouped_task_page(key: tuple, read: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    with _page_lock:
+        running, queued = _pages.get(key, (None, None))
+        if running is None:
+            current = Future()
+            _pages[key] = (current, None)
+        elif queued is None:
+            current = Future()
+            _pages[key] = (running, current)
+        else:
+            current = queued
+    if queued is not None:
+        return current.result()
+    if running is not None:
+        # The previous reader promotes this group before waking us.
+        # Its failure never replaces a fresh read.
+        running.exception()
+    try:
+        page = read()
+    except BaseException as exc:
+        _finish_group(key)
+        current.set_exception(exc)
+        raise
+    _finish_group(key)
+    current.set_result(page)
+    return page
+
+
+def _finish_group(key: tuple) -> None:
+    with _page_lock:
+        _, queued = _pages.pop(key)
+        if queued is not None:
+            _pages[key] = (queued, None)
+
 
 
 def page_scoped_tasks(

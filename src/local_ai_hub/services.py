@@ -3,6 +3,16 @@ from __future__ import annotations
 # Retain module globals as monkeypatch targets for service mixins.
 # ruff: noqa: F401
 
+from .service_helpers import (
+    _active_sqlite_databases as _active_sqlite_databases,
+    _backend_completion_metadata as _backend_completion_metadata,
+    _generation_cache_dispatch as _generation_cache_dispatch,
+    cache_decision_reason as cache_decision_reason,
+    generation_cache_key as generation_cache_key,
+    is_retryable_local_backend_error as is_retryable_local_backend_error,
+    normalize_context_for_hash as normalize_context_for_hash,
+    normalize_generation_cache_prompt as normalize_generation_cache_prompt,
+)
 from .json_utils import dumps as json_dumps
 
 import copy
@@ -110,53 +120,12 @@ def _safe_float(val: Any, default: float, min_val: float | None = None, max_val:
     return res
 
 
-def is_retryable_local_backend_error(value: Any) -> bool:
-    """Recognize transport/runtime failures that must keep async work retryable."""
-    if getattr(value, "retryable", None) is True:
-        return True
-    text = str(value or "").lower()
-    return any(marker in text for marker in (
-        "winerror 10054", "winerror 10061", "connection reset", "connection refused",
-        "connection aborted", "broken pipe", "temporarily unavailable", "ollama unavailable",
-        "timed out", "timeout", "eof", "queue limit reached", "queue full", "resource pressure",
-    ))
 
 
-def _generation_cache_dispatch(cache: Any, key: str, compute: Any, compute_inner: Any, *,
-                               use_cache: bool, request_cancel_event: threading.Event | None,
-                               wait_timeout_seconds: float | None = None) -> tuple[Any, bool, bool]:
-    # Cancellation belongs to one request, so its in-flight computation must never
-    # become the shared leader for another caller.
-    if use_cache and request_cancel_event is None:
-        return cache.get_or_compute(
-            key, compute,
-            **({"wait_timeout_seconds": wait_timeout_seconds} if wait_timeout_seconds is not None else {}),
-        )
-    return compute_inner(), False, False
 
 
-def normalize_generation_cache_prompt(prompt: str) -> str:
-    """Normalize only transport-level line endings for exact prompt reuse."""
-    return str(prompt).replace("\r\n", "\n").replace("\r", "\n")
 
 
-def cache_decision_reason(cache_layer: str, *, semantic_query: str, semantic_miss_reason: str = "") -> str:
-    layer = str(cache_layer or "").strip().lower()
-    query = str(semantic_query or "").strip()
-    if layer == "semantic":
-        return "semantic_reuse"
-    if layer == "single-flight":
-        return "singleflight_reuse"
-    if layer == "stale-on-error":
-        return "stale_on_error"
-    if layer == "ollama" and query:
-        reason = str(semantic_miss_reason or "").strip().lower()
-        if reason and all(char.isalnum() or char == "_" for char in reason):
-            return f"semantic_miss_{reason}"
-        return "semantic_not_reused"
-    if layer == "ollama":
-        return "new_exact_key"
-    return "exact_reuse"
 
 
 # enclosing_symbol_at_line re-exported above
@@ -190,49 +159,8 @@ def _redact_guard_reason(reason: Any) -> str:
     return text[:500]
 
 
-def generation_cache_key(
-    *,
-    model: str,
-    prompt: str,
-    system: str,
-    options: dict[str, Any],
-    think: Any,
-    execution: Any,
-    format: Any = None,
-    repository_revision: str = "",
-    phase: str = "",
-    memory_revision: str = "",
-    focus: Any = None,
-    preload_profile: str = "",
-    project_config_digest: str = "",
-    project_namespace: str = "",
-) -> str:
-    key_data = {
-        "model": model,
-        "prompt": normalize_generation_cache_prompt(prompt),
-        "system": normalize_generation_cache_prompt(system),
-        "options": options,
-        "think": think,
-        "execution": execution,
-        "format": format,
-        "repository_revision": repository_revision,
-        "phase": phase,
-        "memory_revision": memory_revision,
-        "focus": focus,
-        "preload_profile": preload_profile,
-        "app_version": __version__,
-    }
-    if project_config_digest or project_namespace:
-        key_data["project_config_digest"] = project_config_digest
-        key_data["project_namespace"] = project_namespace
-    return stable_hash(key_data)
 
 
-def normalize_context_for_hash(context: str) -> str:
-    """Strip variable whitespace from context to ensure identical code/evidence matches fingerprint."""
-    raw = str(context).replace("\r\n", "\n").replace("\r", "\n")
-    lines = [line.strip() for line in raw.splitlines() if line.strip()]
-    return "\n".join(lines)
 from .resilience import CircuitBreakerRegistry
 
 _GLOBAL_VRAM_LOCK = threading.RLock()
@@ -245,25 +173,11 @@ def vram_priority(is_generation: bool = True):
         yield
 
 
-def _active_sqlite_databases(state_dir: Path) -> list[Path]:
-    legacy_names = {"agent_state.sqlite3", "cache.sqlite3", "leases.sqlite3", "agent_blackboard.sqlite3"}
-    recovery_markers = (".path-migration-", ".schema-mismatch-", ".corrupt-")
-    return sorted(
-        db
-        for pattern in ("*.sqlite", "*.sqlite3")
-        for db in state_dir.glob(pattern)
-        if db.name not in legacy_names and not any(marker in db.name for marker in recovery_markers)
-    )
 
 
 # _SOURCE_FOCUS_TERMS / _context_path_priority re-exported above
 
 
-def _backend_completion_metadata(response: Mapping[str, Any]) -> dict[str, bool]:
-    """Propagate backend completion only from an explicit terminal marker."""
-    return {"_lah_backend_completed": True} if (
-        response.get("done") is True or response.get("_lah_backend_completed") is True
-    ) else {}
 
 
 from . import service_generation as _service_generation
@@ -331,8 +245,12 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         external_tools: Any | None = None,
     ):
         from .model_capability_matrix import capability_evidence_path, load_execution_manifest
-        config["_capability_evidence_path"] = str(capability_evidence_path(config) or "")
-        config["_execution_manifest"] = load_execution_manifest(config)
+        # Configuration loading already resolves this snapshot. Reuse it for
+        # service construction; explicit refresh and status paths load it again.
+        if "_capability_evidence_path" not in config:
+            config["_capability_evidence_path"] = str(capability_evidence_path(config) or "")
+        if not isinstance(config.get("_execution_manifest"), dict):
+            config["_execution_manifest"] = load_execution_manifest(config)
         self.config = config
         self.runtime = runtime
         self.scheduler = scheduler
@@ -465,6 +383,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         if evaluator is not None and not callable(evaluator):
             raise TypeError("Laya decision evaluator must be callable")
         self.laya_decision_evaluator = evaluator
+        # Repeated identical advisory requests can reuse a validated choice.
+        # Keep it local, short-lived, and reset it when the evaluator changes.
+        self._laya_advisory_cache = MemoryLRUCache(128, ttl_seconds=15)
 
     def laya_advisory_available(self) -> bool:
         """Check configured runtime and evaluator before doing advisory-only work."""
@@ -490,6 +411,20 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         if not self.laya_advisory_available():
             return None
         evaluator = self.laya_decision_evaluator
+        cache = getattr(self, "_laya_advisory_cache", None)
+        cache_key = ""
+        if cache is not None:
+            try:
+                cache_key = stable_hash({
+                    "root": canonical_root(root), "operation": operation,
+                    "baseline": baseline, "configuration": self.config.get("laya", {}),
+                    "evaluator": id(evaluator),
+                })
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    return cached
+            except (TypeError, ValueError, OSError):
+                cache_key = ""
         try:
             result = evaluator(operation, root=root, _server_baseline=baseline)
         except Exception as exc:
@@ -509,6 +444,8 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             or suggestion not in options
         ):
             return None
+        if cache is not None and cache_key:
+            cache.set(cache_key, suggestion)
         return suggestion
 
     def set_verification_store(self, verification_store: Any) -> None:
@@ -652,7 +589,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def _guard_task_state(self, request: ConsistencyRequest, warnings: tuple[GuardWarning, ...], revision: str) -> tuple[str, bool, bool]:
         store = getattr(self.consistency_guard, "task_store", None)
-        if store is None or not request.task_id or not callable(getattr(store, "get", None)):
+        if not request.task_id:
+            return "", False, self._guard_truthy(request.approval)
+        if store is None or not callable(getattr(store, "get", None)):
             return "", False, False
         try:
             state = store.get(request.task_id)
@@ -710,11 +649,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             raise RuntimeError("refreshed context task state could not be read") from exc
 
     def _guard_stop_code(self, request: ConsistencyRequest, boundary: bool) -> str:
-        """Return terminal stop code when high-risk delivery lacks Agent OS state."""
-        if not boundary:
+        """Check task state only when a boundary request names a task."""
+        if not boundary or not request.task_id:
             return ""
-        if not request.task_id:
-            return "guard_task_id_required"
         agent_state = getattr(self, "agent_state", None)
         if agent_state is not None and getattr(agent_state, "enabled", True) is False:
             return "agent_os_disabled"
@@ -751,11 +688,6 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         return {}
 
     def _resident_optimize(self, route: dict[str, Any], task_type_override: str, complexity_override: str) -> dict[str, Any]:
-        if "_execution_manifest" in self.config or "_capability_evidence_path" in self.config:
-            # Scoped preference needs the final prompt/settings/envelope, which
-            # is available only at generation admission. Name-only history is
-            # diagnostic and cannot change an installed task's execution route.
-            return route
         cfg = self.config.get("routing", {})
         if (not cfg.get("prefer_resident_model", True)
                 or complexity_override == "heavy" or route.get("model_override") is True):
@@ -767,38 +699,23 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         if not active:
             return route
 
-        from .prompt_contracts import can_substitute_model
-
-        # Residency and timing observations cannot grant task competence. Keep
-        # substitutions within the original model's declared scope for this
-        # task; unrelated modalities do not constrain textual work. These are
-        # intended scopes, not a claim of measured semantic quality.
-        if not can_substitute_model(route.get("model"), active, route.get("task_type")):
-            return route
-
         models = self.config["models"]
         desired = route["model"]
         reason = None
         resident_execution_role = None
         if route["task_type"] in {"code", "review"}:
             if desired == models.get("fast_code") and active == models.get("heavy_code"):
-                # The task-scope check above is independent of the role label.
-                # Keep a suitable model resident only when timing observations
-                # actually predict a benefit.
-                tuner_ready = bool(self.tuner is not None and self.tuner.ready(str(desired), str(active)))
-                if tuner_ready and self.tuner.prefer_resident(str(desired), str(active)):
-                    desired = active
-                    reason = "resident-heavy-substitutes-fast-autotuned"
+                # Both roles are explicitly configured; timing history is optional.
+                desired = active
+                reason = "resident-heavy-substitutes-fast"
             elif desired == models.get("heavy_code") and active == models.get("fast_code"):
                 margin = int(cfg.get("resident_fast_margin", 1))
                 threshold = int(cfg.get("heavy_min_score", 3))
                 # Do not override an explicit heavy request. Only collapse borderline auto-routing.
                 borderline = complexity_override == "auto" and route.get("complexity_score", 0) < threshold + margin
                 if borderline:
-                    tuner_ready = bool(self.tuner is not None and self.tuner.ready(str(desired), str(active)))
-                    if tuner_ready and self.tuner.prefer_resident(str(desired), str(active)):
-                        desired = active
-                        reason = "resident-fast-borderline-heavy-autotuned"
+                    desired = active
+                    reason = "resident-fast-borderline-heavy"
         elif (
             route["task_type"] == "reasoning"
             and cfg.get("reasoning_resident_fallback", False)
@@ -840,16 +757,22 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             and preprocessing_model != requested
         ):
             return [preprocessing_model][: int(cfg.get("max_model_fallbacks", 2))]
-        mapping = {
-            models.get("heavy_code"): [models.get("reasoning"), models.get("fast_code"), models.get("general")],
-            models.get("reasoning"): [models.get("heavy_code"), models.get("fast_code")],
-            models.get("fast_code"): [models.get("general")],
-            models.get("general"): [models.get("fast_code")],
-        }
+        # Multiple configured roles may share one model. A dict keyed by model
+        # would silently overwrite earlier role fallbacks in that case.
+        role_fallbacks = (
+            ("heavy_code", ("reasoning", "fast_code", "general")),
+            ("reasoning", ("heavy_code", "fast_code")),
+            ("fast_code", ("general",)),
+            ("general", ("fast_code",)),
+        )
         out: list[str] = []
-        for candidate in mapping.get(requested, []):
-            if candidate and candidate != requested and candidate not in out:
-                out.append(str(candidate))
+        for role, fallbacks in role_fallbacks:
+            if models.get(role) != requested:
+                continue
+            for fallback in fallbacks:
+                candidate = models.get(fallback)
+                if isinstance(candidate, str) and candidate and candidate != requested and candidate not in out:
+                    out.append(candidate)
         return out[: int(cfg.get("max_model_fallbacks", 2))]
 
     def _semantic_scope_lock(self, scope: str) -> threading.Lock:

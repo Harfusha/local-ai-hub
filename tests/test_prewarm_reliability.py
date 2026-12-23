@@ -102,7 +102,30 @@ def test_prewarm_retries_while_gpu_is_temporarily_busy() -> None:
         def status(self) -> dict[str, str]:
             return {"gpu_admission_state": "external_reservation"}
 
+        class _ReservationStore:
+            @staticmethod
+            def status_snapshot():
+                return ({"owner": "external-session"}, True, None, [], None)
+
+        _external_gpu_store = _ReservationStore()
+
     assert _prewarm_should_retry(_BusyScheduler()) is True
+
+
+def test_prewarm_stops_retrying_unknown_external_fence() -> None:
+    class _UnknownReservationStore:
+        @staticmethod
+        def status_snapshot():
+            return (None, True, "reservation_fence_without_owner_metadata", None, None)
+
+    class _UnknownOwnerScheduler:
+        _external_gpu_store = _UnknownReservationStore()
+
+        @staticmethod
+        def status() -> dict[str, str]:
+            return {"gpu_admission_state": "external_reservation"}
+
+    assert _prewarm_should_retry(_UnknownOwnerScheduler()) is False
 
 
 def test_prewarm_stops_retrying_while_capacity_is_shared() -> None:

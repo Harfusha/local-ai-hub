@@ -728,7 +728,7 @@ def _dependency_cluster(path: str, index: int, *, status: str = " M", before: tu
     atom = {
         "atom_id": f"{index:064x}", "scope": "unstaged", "hunks": [],
         "semantic": {
-            "status": "observed", "method": "python_ast_v2", "imports_before": list(before),
+            "status": "observed", "method": "python_ast_v3", "imports_before": list(before),
             "imports_after": list(after), "imports_before_truncated": False, "imports_truncated": False,
             "declarations_before": [], "declarations_after": [],
             "declarations_before_truncated": False, "declarations_truncated": False,

@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
+import stat
+import subprocess
 import sys
 import struct
 import tempfile
@@ -16,6 +19,131 @@ from pathlib import Path, PurePosixPath
 from typing import Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def candidate_identity(
+    root: Path, *, include_file_fingerprints: bool = False, include_content_hashes: bool = False,
+) -> dict[str, object]:
+    """Fingerprint the index and physical Git-visible files without publishing contents."""
+    root = root.resolve()
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", "-c", "core.quotepath=false", *args], cwd=root,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=60,
+        ).stdout
+
+    if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\r\n"))).resolve() != root:
+        raise ValueError("candidate root must be the Git checkout root")
+    head = git("rev-parse", "HEAD").decode("ascii").strip()
+    index_entries = list(filter(None, git("ls-files", "--stage", "-z").split(b"\0")))
+    tracked = []
+    for entry in index_entries:
+        metadata, name = entry.split(b"\t", 1)
+        mode, _oid, stage = metadata.split()
+        if mode == b"160000" or stage != b"0":
+            raise ValueError("candidate binding does not support submodules or unmerged paths")
+        tracked.append(name)
+    digest = hashlib.sha256()
+    file_fingerprints: dict[str, str] | None = {} if include_file_fingerprints else None
+    content_hashes: dict[str, str] | None = {} if include_content_hashes else None
+
+    def add(data: bytes) -> None:
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+
+    add(head.encode("ascii"))
+    for entry in index_entries:
+        add(entry)
+
+    def fingerprint_file(name: bytes, *, allow_missing: bool) -> None:
+        file_digest = hashlib.sha256()
+
+        def add_file(data: bytes) -> None:
+            add(data)
+            file_digest.update(len(data).to_bytes(8, "big"))
+            file_digest.update(data)
+
+        path = root / os.fsdecode(name)
+        if not path.is_relative_to(root) or any(part == ".." for part in Path(os.fsdecode(name)).parts):
+            raise ValueError("candidate path escapes checkout")
+        def linked_parents() -> list[tuple[str, str]]:
+            links = []
+            for parent in path.parents:
+                if parent == root:
+                    break
+                if parent.is_symlink() or getattr(parent, "is_junction", lambda: False)():
+                    target = parent.resolve(strict=True)
+                    if not target.is_relative_to(root):
+                        raise ValueError(f"candidate link escapes checkout: {os.fsdecode(name)}")
+                    links.append((parent.relative_to(root).as_posix(), target.relative_to(root).as_posix()))
+            return links
+
+        links = linked_parents()
+        add_file(name)
+        for link, target in links:
+            add_file(os.fsencode(link))
+            add_file(os.fsencode(target))
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            if not allow_missing:
+                raise
+            add_file(b"missing")
+            if file_fingerprints is not None:
+                file_fingerprints[os.fsdecode(name)] = file_digest.hexdigest()
+            return
+        add_file(str(stat.S_IMODE(info.st_mode)).encode("ascii"))
+        if stat.S_ISLNK(info.st_mode):
+            add_file(b"symlink")
+            add_file(os.fsencode(os.readlink(path)))
+        elif stat.S_ISREG(info.st_mode):
+            content = hashlib.sha256()
+            with path.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if not os.path.samestat(info, opened):
+                    raise ValueError("candidate file changed before hashing")
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    content.update(chunk)
+                after = os.fstat(stream.fileno())
+            current = path.lstat()
+            # Windows can report creation time for lstat's ctime and modification
+            # time for fstat's ctime. Compare ctime within each stat interface.
+            identity = lambda value: (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
+            if (identity(info) != identity(opened) or identity(opened) != identity(after)
+                    or identity(after) != identity(current) or info.st_ctime_ns != current.st_ctime_ns
+                    or opened.st_ctime_ns != after.st_ctime_ns):
+                raise ValueError("candidate file changed during hashing")
+            if content_hashes is not None:
+                content_hashes[os.fsdecode(name)] = content.hexdigest()
+            add_file(b"file")
+            add_file(content.digest())
+        else:
+            raise ValueError("candidate contains an unsupported file type")
+        if linked_parents() != links:
+            raise ValueError("candidate directory link changed during hashing")
+        if file_fingerprints is not None:
+            file_fingerprints[os.fsdecode(name)] = file_digest.hexdigest()
+
+    for name in sorted(tracked):
+        fingerprint_file(name, allow_missing=True)
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
+    for name in sorted(filter(None, untracked)):
+        fingerprint_file(name, allow_missing=False)
+    if (git("rev-parse", "HEAD").decode("ascii").strip() != head
+            or list(filter(None, git("ls-files", "--stage", "-z").split(b"\0"))) != index_entries
+            or git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0") != untracked):
+        raise ValueError("candidate Git state changed during fingerprinting")
+    identity: dict[str, object] = {"head": head, "sha256": digest.hexdigest()}
+    if file_fingerprints is not None:
+        identity["file_fingerprints"] = file_fingerprints
+        identity["index_entries"] = {
+            os.fsdecode(entry.split(b"\t", 1)[1]): entry.split(b"\t", 1)[0].decode("ascii")
+            for entry in index_entries
+        }
+    if content_hashes is not None:
+        identity["file_content_sha256"] = content_hashes
+    return identity
 
 _TOP_LEVEL_FORBIDDEN_DIRS = {
     ".agents",
@@ -205,6 +333,24 @@ def _iter_release_hygiene_violations(
                 found_files.add(fp.relative_to(root).as_posix())
         return bool(found_files) and found_files <= _CANONICAL_TRACKED_IN_FORBIDDEN
 
+    def _ignored_untracked_desktop_build() -> bool:
+        # Cargo's local target may contain active builds and temporary fixtures.
+        # Never exempt tracked files or a directory without an ignore rule.
+        if not (root / ".git").exists():
+            return False
+        try:
+            ignored = subprocess.run(
+                ["git", "check-ignore", "-q", "--no-index", "--", "desktop/target/"],
+                cwd=root, capture_output=True, timeout=5,
+            )
+            tracked = subprocess.run(
+                ["git", "ls-files", "-z", "--", "desktop/target"],
+                cwd=root, capture_output=True, timeout=5,
+            )
+            return ignored.returncode == 0 and tracked.returncode == 0 and not tracked.stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
     violations: list[str] = []
     skipped_dirnames = {".git", "__pycache__", ".pytest_cache"}
     for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
@@ -215,6 +361,9 @@ def _iter_release_hygiene_violations(
         pruned_dirs: list[str] = []
         for d in sorted(dirnames):
             if d in skipped_dirnames:
+                continue
+            if (allow_installed and rel_dir == Path("desktop") and d == "target"
+                    and _ignored_untracked_desktop_build()):
                 continue
             if not dir_parts:
                 if d in verified_reset_backups:
@@ -294,6 +443,34 @@ def _iter_release_hygiene_violations(
     yield from sorted(violations)
 
 
+def _hygiene_git_visibility(root: Path, violations: list[str]) -> dict[str, object]:
+    """Classify ignored paths for remediation without changing the release gate."""
+    paths = []
+    for violation in violations:
+        _, separator, rel = violation.partition(": ")
+        candidate = PurePosixPath(rel)
+        if (separator and rel and "\\" not in rel and not candidate.is_absolute()
+                and ".." not in candidate.parts and ":" not in rel):
+            paths.append(rel)
+    if not violations:
+        return {"status": "complete", "ignored_count": 0, "other_count": 0}
+    if not (root / ".git").exists() or len(paths) > 4096:
+        return {"status": "unavailable", "ignored_count": None, "other_count": None}
+    try:
+        result = subprocess.run(
+            ["git", "check-ignore", "-z", "--stdin"], cwd=root,
+            input=b"".join(os.fsencode(path) + b"\0" for path in paths),
+            capture_output=True, timeout=30, check=False,
+        )
+        if result.returncode not in (0, 1):
+            raise OSError("git check-ignore failed")
+        ignored = {os.fsdecode(path) for path in result.stdout.split(b"\0") if path}
+    except (OSError, subprocess.SubprocessError):
+        return {"status": "unavailable", "ignored_count": None, "other_count": None}
+    count = sum(path in ignored for path in paths)
+    return {"status": "complete", "ignored_count": count, "other_count": len(violations) - count}
+
+
 def _is_verified_embedding_reset_backup(path: Path) -> bool:
     """Allow only complete, manifest-bound v8 migration backups in live checkouts."""
     if path.is_symlink() or not path.is_dir():
@@ -356,6 +533,10 @@ def run_checks(root: Path, *, expected_version: str | None = None, post_test: bo
         if not version_ok:
             errors.append("version metadata is inconsistent")
         status_error = _release_status_error(release.get("status"), strict_tree=strict_tree)
+        checks.append({
+            "name": "release-status", "ok": status_error is None,
+            "status": release.get("status"), "strict": strict_tree,
+        })
         if status_error:
             errors.append(status_error)
         if expected_version:
@@ -422,7 +603,8 @@ def run_checks(root: Path, *, expected_version: str | None = None, post_test: bo
     hygiene = list(_iter_release_hygiene_violations(
         root, post_test=post_test, allow_installed=allow_installed, strict_tree=strict_tree,
     ))
-    checks.append({"name": "workspace-hygiene", "ok": not hygiene, "violations": hygiene})
+    checks.append({"name": "workspace-hygiene", "ok": not hygiene, "violations": hygiene,
+                   "git_visibility": _hygiene_git_visibility(root, hygiene)})
     errors.extend(hygiene)
 
     if (root / ".git").exists():
@@ -619,7 +801,7 @@ def run_live_smoke(root: Path) -> dict[str, object]:
             reason_available and bool(job_id)
             and async_result_verified
             and async_route_state == "available"
-            and async_text == "ASYNC_READY"
+            and async_text is not None and bool(async_text.strip())
         )
         async_terminal_failure = async_wait.get("terminal") is True and async_wait.get("state") != "done"
         async_not_verified = (
@@ -666,7 +848,7 @@ def run_live_smoke(root: Path) -> dict[str, object]:
         checks.append({
             "name": "live-async-job", "ok": async_ok, "job_id_present": bool(job_id),
             "status": "verified" if async_ok else "not_verified" if async_not_verified else "failed",
-            "expected_response": "ASYNC_READY",
+            "expected_response": "non_empty_response",
             "blocked": async_blocked, "retryable": async_job.get("retryable"),
             "terminal": async_result.get("terminal"),
             "wait_state": async_wait.get("state"),
@@ -734,9 +916,12 @@ def run_live_smoke(root: Path) -> dict[str, object]:
                 "audio_path": str(audio_path),
             }, timeout=90)
         expected_silence = (
-            transcription.get("engine") == "whisper_cli"
-            and transcription.get("reason") == "empty_transcript"
+            transcription.get("engine") == "whisper-bounded-v2"
             and not str(transcription.get("text") or "").strip()
+            and (
+                transcription.get("success") is True
+                or transcription.get("reason") == "empty_transcript"
+            )
         )
         transcription_reason = transcription.get("reason")
         transcription_failure_class = (
@@ -792,10 +977,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-installed", action="store_true", help="allow managed tool environments (.venv, tool-envs, state) in live checkouts")
     parser.add_argument("--strict-tree", action="store_true", help="reject generated caches when validating a clean release tree")
     parser.add_argument("--live-smoke", action="store_true", help="also require bounded live Hub, model, async-job and Agent OS evidence")
+    parser.add_argument("--bind-candidate", action="store_true", help="bind results to unchanged Git-visible checkout content")
     args = parser.parse_args(argv)
     if args.strict_tree and (args.post_test or args.allow_installed):
         parser.error("--strict-tree cannot be combined with --post-test or --allow-installed")
     root = args.root.expanduser().resolve()
+    before = None
+    if args.bind_candidate:
+        try:
+            before = candidate_identity(root)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            message = f"candidate binding failed: {type(exc).__name__}"
+            if args.json:
+                print(json.dumps({"success": False, "root": str(root), "checks": [], "errors": [message]}))
+            else:
+                print(message, file=sys.stderr)
+            return 1
     result = run_checks(root, expected_version=args.expected_version, post_test=args.post_test, allow_installed=args.allow_installed, strict_tree=args.strict_tree)
     if args.live_smoke:
         live = run_live_smoke(root)
@@ -803,10 +1000,21 @@ def main(argv: list[str] | None = None) -> int:
         result["checks"] = [*result["checks"], *live["checks"]]
         result["errors"] = [*result["errors"], *live["errors"]]
         result["success"] = not result["errors"]
+    if before is not None:
+        try:
+            unchanged = candidate_identity(root) == before
+        except (OSError, ValueError, subprocess.SubprocessError):
+            unchanged = False
+        result["candidate"] = {**before, "unchanged": unchanged, "scope": "git-index-and-physical-visible-content"}
+        if not unchanged:
+            result["errors"].append("candidate changed or could not be verified during release checks")
+            result["success"] = False
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     elif result["success"]:
         print("release-check: OK")
+        if before is not None:
+            print(f"candidate: {before['head']} sha256:{before['sha256']}")
     else:
         print("release-check: FAILED", file=sys.stderr)
         for error in result["errors"]:

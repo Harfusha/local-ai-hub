@@ -8,9 +8,24 @@ import pytest
 from local_ai_hub import code_tokens
 
 
+def test_token_cache_separates_encodings(monkeypatch):
+    class Encoding:
+        def __init__(self, count):
+            self.count = count
+
+        def encode(self, text, **kwargs):
+            return list(range(self.count))
+
+    monkeypatch.setattr(code_tokens, "_GLOBAL_FAST_TOKENIZER_CACHE", None)
+    monkeypatch.setattr(code_tokens, "offline_encoding", lambda name: Encoding(2 if name == "cl100k_base" else 3))
+    assert code_tokens.count_code_tokens("same source", encoding="cl100k_base")["tokens"] == 2
+    assert code_tokens.count_code_tokens("same source", encoding="o200k_base")["tokens"] == 3
+    assert code_tokens.count_code_tokens("same source", encoding="cl100k_base")["method"] == "fast_tokenizer_cache_hit"
+
+
 def test_missing_tokenizer_cache_never_loads_package_or_downloads(tmp_path, monkeypatch):
     monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path))
-    code_tokens.offline_encoding.cache_clear()
+    code_tokens._load_offline_encoding.cache_clear()
     monkeypatch.setitem(sys.modules, "tiktoken", SimpleNamespace(
         Encoding=lambda **_kwargs: pytest.fail("missing cache must not load tokenizer"),
         get_encoding=lambda *_args: pytest.fail("implicit downloads forbidden"),
@@ -21,7 +36,7 @@ def test_missing_tokenizer_cache_never_loads_package_or_downloads(tmp_path, monk
         assert result["exact"] is False
         assert result["accuracy_bound_verified"] is False
     finally:
-        code_tokens.offline_encoding.cache_clear()
+        code_tokens._load_offline_encoding.cache_clear()
 
 
 def test_corrupt_cache_is_preserved_and_never_triggers_download(tmp_path, monkeypatch):
@@ -30,17 +45,17 @@ def test_corrupt_cache_is_preserved_and_never_triggers_download(tmp_path, monkey
     url = f"https://openaipublic.blob.core.windows.net/encodings/{name}.tiktoken"
     target = tmp_path / hashlib.sha1(url.encode(), usedforsecurity=False).hexdigest()
     target.write_bytes(b"corrupt cache")
-    code_tokens.offline_encoding.cache_clear()
+    code_tokens._load_offline_encoding.cache_clear()
     try:
         assert code_tokens.offline_encoding(name) is None
         assert target.read_bytes() == b"corrupt cache"
     finally:
-        code_tokens.offline_encoding.cache_clear()
+        code_tokens._load_offline_encoding.cache_clear()
 
 
 @pytest.mark.parametrize("name", ["cl100k_base", "o200k_base"])
 def test_offline_code_count_matches_real_reference_within_five_percent(name, monkeypatch):
-    code_tokens.offline_encoding.cache_clear()
+    code_tokens._load_offline_encoding.cache_clear()
     tokenizer = code_tokens.offline_encoding(name)
     if tokenizer is None:
         pytest.skip("real cached tokenizer unavailable: accuracy target remains NOT VERIFIED")
@@ -83,3 +98,30 @@ def test_context_budget_uses_counter_and_rejects_out_of_root_files(tmp_path, mon
         observer = getattr(engine, "_cache_observer", None)
         if observer is not None:
             observer.close()
+
+
+def test_offline_encoding_notices_cache_appearance_and_directory_change(tmp_path, monkeypatch):
+    name = "cl100k_base"
+    data = b"YQ== 0\n"
+    monkeypatch.setitem(code_tokens._ENCODINGS, name, (hashlib.sha256(data).hexdigest(), "pattern"))
+    monkeypatch.setitem(sys.modules, "tiktoken", SimpleNamespace(
+        Encoding=lambda **kwargs: SimpleNamespace(ranks=kwargs["mergeable_ranks"]),
+        get_encoding=lambda *_args: pytest.fail("implicit downloads forbidden"),
+    ))
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(first))
+    assert code_tokens.offline_encoding(name) is None
+    key = hashlib.sha1(f"https://openaipublic.blob.core.windows.net/encodings/{name}.tiktoken".encode(),
+                       usedforsecurity=False).hexdigest()
+    (first / key).write_bytes(data)
+    assert code_tokens.offline_encoding(name).ranks == {b"a": 0}
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(second))
+    assert code_tokens.offline_encoding(name) is None
+    (second / key).write_bytes(b"corrupt")
+    assert code_tokens.offline_encoding(name) is None
+    (second / key).write_bytes(data)
+    assert code_tokens.offline_encoding(name).ranks == {b"a": 0}
+    code_tokens._load_offline_encoding.cache_clear()

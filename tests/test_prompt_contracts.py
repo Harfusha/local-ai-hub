@@ -18,7 +18,8 @@ def test_candidate_fast_model_has_own_conservative_advisory_scope():
     assert "final_verification" in candidate.cannot
     package = build_prompt(operation="review_diff", model="qwen3.5:4b-nvfp4", task="Review this change")
     assert package.capability.model == candidate.model
-    assert "bounded_review" in package.system
+    assert "review_diff specialist" in package.system
+    assert "Allowed strengths" not in package.system
 
 
 def test_supported_vision_model_keeps_identity_without_assuming_backend_support():
@@ -30,7 +31,16 @@ def test_supported_vision_model_keeps_identity_without_assuming_backend_support(
     assert "final_verification" in candidate.cannot
     package = build_prompt(operation="vision", model="qwen3-vl:4b", task="Describe the UI")
     assert package.capability.model == candidate.model
-    assert "visual_review" in package.system
+    assert "vision specialist" in package.system
+    assert "Allowed strengths" not in package.system
+
+
+def test_operation_prompt_does_not_limit_custom_models_by_catalog_identity():
+    known = build_prompt(operation="review", model="qwen2.5-coder:7b", task="Review")
+    custom = build_prompt(operation="review", model="custom:latest", task="Review")
+    assert known.system == custom.system
+    assert known.user == custom.user
+    assert known.capability.model != custom.capability.model
 
 
 @pytest.mark.parametrize("model", [
@@ -50,7 +60,9 @@ def test_unknown_model_cannot_borrow_capability_from_a_name_or_role(model):
     prompt = build_prompt(operation="reason", model=model, task="Diagnose this supplied source.")
     assert prompt.capability.model == model
     assert prompt.capability.tier == "unknown"
-    assert "Allowed strengths: none declared" in prompt.system
+    assert "Allowed strengths" not in prompt.system
+    assert "Out of scope for this model" not in prompt.system
+    assert "Diagnose" in prompt.user
 
 
 @pytest.mark.parametrize("model", ["qwen2.5-coder:3b", "qwen2.5-coder:7b-instruct-q4_K_M"])
@@ -153,8 +165,8 @@ def test_heavy_model_names_preserve_security_and_write_boundaries():
         assert "apply_changes" in candidate.cannot
         assert "final_verification" in candidate.cannot
         package = build_prompt(operation="code", model=model, task="Propose a bounded diff")
-        assert "security_decision" in package.system
-        assert "apply_changes" in package.system
+        assert "make security decisions" in package.system
+        assert "do not edit files" in package.system
     vision = capability_for("qwen3.5:9b-q4_K_M", role="vision")
     assert "security_decision" in vision.cannot
     assert "apply_changes" in vision.cannot

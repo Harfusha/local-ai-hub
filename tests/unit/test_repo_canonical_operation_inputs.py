@@ -61,6 +61,7 @@ def test_registered_repo_dispatch_rejects_retired_aliases_before_client(
 
 @pytest.mark.parametrize(("action", "canonical", "required", "forbidden"), [
     ("ast_outline", {"root": ".", "path": "src/a.py"}, ["path"], ["query", "task"]),
+    ("test_matrix", {"root": ".", "changed_paths": ["tests/test_one.py"]}, [], []),
     ("affected_tests", {"root": "."}, [], ["query", "task"]),
     ("code_invariants", {"root": "."}, [], ["query", "task"]),
     ("profile_digest", {"root": ".", "path": "profile.prof"}, ["path"], ["query", "task"]),
@@ -86,6 +87,7 @@ def test_repo_operation_schemas_match_canonical_inputs(action, canonical, requir
 
 @pytest.mark.parametrize(("action", "arguments", "url", "payload_key", "expected"), [
     ("ast_outline", {"path": "src/a.py"}, "/api/code/ast_outline", "path", "src/a.py"),
+    ("test_matrix", {"changed_paths": ["tests/test_one.py"]}, "/api/test_matrix", "changed_paths", ["tests/test_one.py"]),
     ("affected_tests", {}, "/api/repo/affected_tests", "paths", None),
     ("code_invariants", {"path": "src/a.py"}, "/api/repo/code_invariants", "path", "src/a.py"),
     ("profile_digest", {"path": "profile.prof"}, "/api/repo/profile_digest", "profile_path", None),

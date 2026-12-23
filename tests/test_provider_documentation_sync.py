@@ -316,15 +316,15 @@ def test_operator_prompts_preserve_safe_install_and_update_guidance(prompt, requ
         assert guidance in text, f"{prompt} lost guidance: {guidance}"
 
 
-def test_generated_task_creation_example_has_current_typed_obligations():
+def test_generated_routine_task_creation_example_has_no_invented_obligations():
     skill = generate_skill_references({})["workflows.md"]
     line = next(line for line in skill.splitlines() if 'local_ai_coord(action="task_create",' in line)
     call = ast.parse(line.strip().strip("`"), mode="eval").body
     arguments = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
     assert validate_operation_call("local_ai_coord", arguments) is None
     contract = GoalContract.from_dict(arguments["contract"])
-    assert set(contract_evidence_types(contract)) == set(contract.acceptance_criteria)
-    assert set(contract_evidence_types(contract).values()) == {"test"}
+    assert contract.acceptance_criteria == ()
+    assert contract_evidence_types(contract) == {}
 
 
 def test_mcp_guide_task_contract_passes_current_contract_parser():

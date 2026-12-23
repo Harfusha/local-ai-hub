@@ -174,6 +174,11 @@ def test_task_completion_http_receipt_and_memory_matrix(
 
     app = LocalAIApp(str(config_path))
     request.addfinalizer(app.close)
+    revision_snapshot = app.repo_state.fingerprint(str(project_root), force=True)
+    assert revision_snapshot.get("success") is True
+    assert revision_snapshot.get("kind") == "git"
+    assert revision_snapshot.get("degraded") is False
+    revision = revision_snapshot["fingerprint"]
     app.commands.set_task_store(app.agent_tasks)
     app.commands.set_verification_store(app.agent_verification)
     app.agent_verification.set_command_execution_record_lookup(

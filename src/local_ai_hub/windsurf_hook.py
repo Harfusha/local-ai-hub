@@ -1,15 +1,10 @@
-"""Windsurf Cascade hooks for bounded command, read, and MCP checks."""
+"""Handle previously registered Windsurf hooks without duplicating host policy."""
 from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
 from typing import Any
 
-if __package__ in {None, ""}:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from local_ai_hub.repo_plan.host_hooks import _check_codex_tool_use
 
 MAX_INPUT_BYTES = 65536
 MAX_COMMAND_BYTES = 16000
@@ -29,37 +24,10 @@ def _policy_decision(payload: Any) -> dict[str, str]:
         command = info.get("command_line")
         if not isinstance(command, str) or len(command.encode("utf-8")) > MAX_COMMAND_BYTES:
             raise ValueError("invalid Windsurf command payload")
-        return _check_codex_tool_use("Bash", {"command": command})
+        return {}
 
     if event == "pre_mcp_tool_use":
-        server_name = info.get("mcp_server_name")
-        if not isinstance(server_name, str) or len(server_name.encode("utf-8")) > 128:
-            raise ValueError("invalid Windsurf MCP server name")
-        if server_name != "local-ai":
-            return {}
-        tool_name = info.get("mcp_tool_name")
-        arguments = info.get("mcp_tool_arguments")
-        if (
-            not isinstance(tool_name, str)
-            or len(tool_name) > 128
-            or not isinstance(arguments, dict)
-            or len(arguments) > 64
-        ):
-            raise ValueError("invalid Local AI Hub MCP call")
-        from .operation_contracts import operation_contract, validate_operation_call
-
-        if operation_contract(tool_name) is None:
-            return {"decision": "deny", "reason": "Unknown Local AI Hub MCP tool."}
-        try:
-            validation_error = validate_operation_call(tool_name, arguments)
-        except Exception as exc:
-            raise ValueError("Local AI Hub MCP arguments could not be validated") from exc
-        if validation_error is not None:
-            status, _message = validation_error
-            return {
-                "decision": "deny",
-                "reason": f"Invalid Local AI Hub MCP request (contract status {status}); correct its arguments before retrying.",
-            }
+        # The MCP server validates its own live schema and permissions.
         return {}
 
     file_path = info.get("file_path")
@@ -68,7 +36,7 @@ def _policy_decision(payload: Any) -> dict[str, str]:
     if event == "post_write_code":
         # Previously installed hooks may still send this event.
         return {}
-    return _check_codex_tool_use("read_file", {"path": file_path})
+    return {}
 
 
 def main() -> int:

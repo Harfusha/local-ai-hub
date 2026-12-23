@@ -30,7 +30,9 @@ from local_ai_hub.repo_plan.schema_validation import RepoPlanValidationError
 from local_ai_hub.agent_incidents import _incident_scope_key
 from local_ai_hub.agent_events import AgentEvent, AgentStateStore
 from local_ai_hub.agent_identity import ScopeContext
-from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError, TaskCheckpoint, TaskStatus
+from local_ai_hub.agent_task_models import (
+    ConcurrentTaskUpdateError, TaskCheckpoint, TaskPlanCheckpointSyncError, TaskStatus,
+)
 from local_ai_hub.agent_tasks import GoalContract, TaskStore
 
 
@@ -80,6 +82,21 @@ def test_task_projection_uses_one_source_snapshot_for_the_whole_page(tmp_path, m
             "SELECT DISTINCT json_extract(checkpoint, '$.state_data._agent_task_scope.snapshot_id') "
             "FROM agent_tasks_projection"
         ).fetchall() == [("a" * 64,)]
+    # A rewritten record invalidates the inventory, not the original
+    # source pin. A changed contract must still bind to current content.
+    path = root / ".local-ai-hub/agent-os/tasks/task-projection-page-2.json"
+    path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    refreshed = repo_agent_state.ensure_agent_state_projection_current(root, state)
+    assert refreshed["success"] and refreshed["rebuilt"]["tasks"] == 3
+    assert snapshots == [root.resolve()]
+    updated = build_project_task_record(store, {
+        "task_id": task_id, "status": "planned",
+        "contract": _verified_contract(goal="New goal", acceptance_criteria=("Check the task page",)).to_dict(),
+        "checkpoint": {"phase": "", "next_action": "", "blockers": [], "affected_paths": []},
+    })
+    path.write_text(json.dumps(updated), encoding="utf-8")
+    assert repo_agent_state.ensure_agent_state_projection_current(root, state)["success"]
+    assert snapshots == [root.resolve(), root.resolve()]
 
 
 def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
@@ -190,7 +207,7 @@ def test_rebuild_projection_from_canonical_git(tmp_path: Path, monkeypatch):
     (root / ".local-ai-hub/agent-os/tasks/task-rebuild-1.json").write_text(
         json.dumps(t_rec, indent=2), encoding="utf-8"
     )
-    def interrupt_rebuild(_cls, _con):
+    def interrupt_rebuild(_cls, _con, *, task_ids=None):
         raise RuntimeError("simulated projection interruption")
 
     with monkeypatch.context() as failure:
@@ -930,6 +947,7 @@ def test_old_task_attempt_cannot_write_after_head_changes(tmp_path: Path, monkey
             self.response = (status, body)
 
     handler = Handler()
+    handler.command = "POST"
     assert handler._request_task(task.task_id, str(repo)) is None
     assert handler.response[0] == 409
     assert handler.response[1]["error_code"] == "task_snapshot_conflict"
@@ -1210,6 +1228,11 @@ def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_
             return "committed"
         except ConcurrentTaskUpdateError:
             return "conflict"
+        except TaskPlanCheckpointSyncError as exc:
+            # Separate local projections may both commit before the canonical CAS.
+            assert exc.mutation_applied
+            assert isinstance(exc.__cause__, ConcurrentTaskUpdateError)
+            return "conflict"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = [
@@ -1226,7 +1249,7 @@ def test_concurrent_same_checkout_agents_cannot_overwrite_shared_checkpoint(tmp_
     assert (checkpoint["phase"] == "agent_a") == (checkpoint["next_action"] == "agent-a progress")
 
 
-def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Path, monkeypatch):
+def test_local_checkpoint_recovers_after_git_projection_write_fails(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
@@ -1260,18 +1283,43 @@ def test_git_checkpoint_recovers_after_local_projection_write_fails(tmp_path: Pa
         {"phase": "recovered", "next_action": "rebuild local projection"}, actor="agent-a",
     )
 
-    def fail_local_projection(*args, **kwargs):
-        raise OSError("simulated local projection outage")
+    def fail_project_projection(*args, **kwargs):
+        raise OSError("simulated project projection outage")
 
-    monkeypatch.setattr(store, "_run_ordered_task_write", fail_local_projection)
-    with pytest.raises(OSError, match="simulated local projection outage"):
-        store._commit_update(current, updated, event)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_apply_project_task_update", fail_project_projection)
+        with pytest.raises(TaskPlanCheckpointSyncError) as failure:
+            store._commit_update(current, updated, event)
+        assert failure.value.mutation_applied
+        assert isinstance(failure.value.__cause__, OSError)
 
     canonical = RepoKnowledgeStore(repo).get("task", task.task_id, verify_sources=False)["record"]
-    assert canonical["payload"]["checkpoint"]["phase"] == "recovered"
+    assert canonical["payload"]["checkpoint"]["phase"] != "recovered"
     restored = TaskStore(AgentStateStore(state_dir / "agent_state.sqlite")).get(
         task.task_id, repo_root=str(repo),
     )
     assert restored is not None
     assert restored.checkpoint.phase == "recovered"
     assert restored.checkpoint.next_action == "rebuild local projection"
+    assert store._sync_project_plan_checkpoint(restored, only_if_pending=True) == "reconciled"
+    canonical = RepoKnowledgeStore(repo).get("task", task.task_id, verify_sources=False)["record"]
+    assert canonical["payload"]["checkpoint"]["phase"] == "recovered"
+
+
+def test_projection_rebuild_retries_transient_database_lock(tmp_path, monkeypatch):
+    import sqlite3
+    from local_ai_hub import repo_agent_state
+
+    calls = []
+
+    def rebuild(*args, **kwargs):
+        calls.append(kwargs["preflight"])
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return {"success": True}
+
+    monkeypatch.setattr(repo_agent_state, "RepoKnowledgeStore", lambda root: object())
+    monkeypatch.setattr(repo_agent_state, "_rebuild_agent_state_projection", rebuild)
+    result = repo_agent_state._rebuild_after_projection_miss(tmp_path, tmp_path, (), "epoch")
+    assert result["success"] is True
+    assert len(calls) == 2

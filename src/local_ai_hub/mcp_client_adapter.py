@@ -51,20 +51,7 @@ class _MCPHubClientAdapter:
         cancel_event = services_module.CURRENT_REQUEST_CANCEL_EVENT.get()
         if cancel_event is not None:
             kwargs.setdefault("cancel_event", cancel_event)
-        if getattr(self._client, "auto_start", False):
-            request_timeout = min(
-                max(0.2, float(kwargs.get("timeout", 15.0))),
-                max(0.2, float(getattr(self._client, "max_request_timeout", 15.0))),
-            )
-            startup_wait = float(getattr(self._client, "startup_wait", request_timeout))
-            request_budget = max(0.2, request_timeout + max(0.0, startup_wait) - 1.0)
-            deadline = services_module.time.monotonic() + request_budget
-            self.ensure_server(timeout=min(request_budget, startup_wait))
-            kwargs["timeout"] = min(request_timeout, max(0.2, deadline - services_module.time.monotonic()))
-            # Do not repeat the startup wait inside HubClient.get when the
-            # preflight timed out. The preflight owns the startup budget; the
-            # remaining request budget is reserved for the bounded HTTP probe.
-            kwargs["startup_preflight_complete"] = True
+        # HubClient.get owns connection failure and bounded startup recovery.
         if self._supports_operational_metadata:
             action, requires_heavy_work = services_module._CURRENT_OPERATIONAL_CONTEXT.get()
             kwargs.setdefault("operational_action", action or None)

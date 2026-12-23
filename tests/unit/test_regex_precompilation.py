@@ -80,6 +80,7 @@ def test_regex_backed_parser_fixtures_keep_their_facts(tmp_path: Path) -> None:
     api_root = tmp_path / "api"
     api_root.mkdir()
     (api_root / "server.js").write_text(
+        "const express = require('express');\n"
         "const app = express();\napp.get('/health', handler);\n", encoding="utf-8"
     )
     api = engine.extract_api_spec(str(api_root), framework="express")

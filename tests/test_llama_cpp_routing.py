@@ -19,9 +19,17 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from local_ai_hub.hardware import profile_overrides
+from local_ai_hub import llama_cpp as llama_cpp_module
 from local_ai_hub.llama_cpp import LlamaCppRouter, _loopback_url, _open_interruptible_response
 from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.telemetry import TelemetryStore
+from local_ai_hub.trace_context import scoped_context
 from local_ai_hub.work_contracts import WorkModelCallBudget, _WORK_MODEL_ATTEMPT
+
+
+class _SocketProxy:
+    def __getattr__(self, name):
+        return getattr(socket, name)
 
 
 class _Response:
@@ -102,6 +110,19 @@ def _connected_socket(*_args, **_kwargs):
 
 
 class LlamaCppRoutingTests(unittest.TestCase):
+    def setUp(self):
+        # Patch only this module's socket reference. Other HTTP servers and
+        # background threads share the standard-library socket module.
+        socket_patch = patch.object(llama_cpp_module, "socket", _SocketProxy())
+        socket_patch.start()
+        self.addCleanup(socket_patch.stop)
+
+    def test_socket_mocks_do_not_replace_global_socket(self):
+        original = socket.socket
+        with patch("local_ai_hub.llama_cpp.socket.socket") as mocked:
+            self.assertIs(llama_cpp_module.socket.socket, mocked)
+            self.assertIs(socket.socket, original)
+
     def _config(self, vendor: str = "intel", mode: str = "auto") -> dict:
         return {
             "server": {"request_timeout_seconds": 10},
@@ -110,9 +131,9 @@ class LlamaCppRoutingTests(unittest.TestCase):
                 "mode": mode,
                 "models": {
                     "qwen2.5-coder:0.5b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-05", "context_length": 16384},
-                    "qwen2.5-coder:1.5b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-15", "context_length": 32768},
-                    "qwen2.5-coder:3b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-3", "context_length": 32768},
-                    "qwen2.5-coder:7b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-7", "context_length": 32768},
+                    "qwen2.5-coder:1.5b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-15", "context_length": 32768, "digest": 'a' * 64},
+                    "qwen2.5-coder:3b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-3", "context_length": 32768, "digest": 'a' * 64},
+                    "qwen2.5-coder:7b": {"url": "http://127.0.0.1:12438", "served_model": "hub-qwen-7", "context_length": 32768, "digest": 'a' * 64},
                 },
             },
         }
@@ -257,18 +278,20 @@ class LlamaCppRoutingTests(unittest.TestCase):
             context = {"budget": shared, "base_pending": False,
                        "candidate_first_attempt_pending": 1, "lock": threading.Lock()}
             token = _WORK_MODEL_ATTEMPT.set(context)
+            attempt_callback = lambda *_args: None
             try:
                 with patch.object(runtime.llama_cpp, "request_stream",
                                   return_value={"_lah_backend_unavailable": "test"}) as backend:
                     result = runtime.request_stream(
                         "/api/generate", {"model": "qwen2.5-coder:1.5b", "prompt": "x"},
-                        lambda _chunk: None, timeout=1,
+                        lambda _chunk: None, timeout=1, on_request_attempt=attempt_callback,
                     )
             finally:
                 _WORK_MODEL_ATTEMPT.reset(token)
 
         self.assertIn("llama.cpp unavailable", result["error"])
         backend.assert_called_once()
+        self.assertIs(backend.call_args.kwargs["on_request_attempt"], attempt_callback)
         self.assertEqual(context["candidate_first_attempt_pending"], 0)
         self.assertEqual(shared.used, 1)
 
@@ -335,7 +358,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
                 def inventory(**kwargs):
                     if kwargs.get("include_llama") is False:
                         return {"complete": True, "models": [
-                            {"backend": "ollama", "name": model, "context_length": 32768},
+                            {"backend": "ollama", "name": model, "context_length": 32768, "digest": 'a' * 64},
                         ]}
                     return {"complete": True, "models": [
                         {"backend": "llama.cpp-cuda", "name": model,
@@ -343,6 +366,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
                     ]}
 
                 runtime.loaded_model_inventory = inventory
+                runtime.model_digest = lambda _model, **_kwargs: "a" * 64
                 shared = WorkModelCallBudget(limit)
                 self.assertTrue(shared.reserve())
                 context = {"budget": shared, "base_pending": False,
@@ -374,6 +398,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
             config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
             config["ollama"] = {"enabled": True}
             runtime = OllamaRuntime(config)
+            runtime.loaded_model_inventory = lambda **_kwargs: {"complete": True, "models": []}
             with patch.object(runtime.llama_cpp, "request_stream", side_effect=AssertionError("Ollama is selected")):
                 with patch("local_ai_hub.ollama._open_interruptible_response", return_value=_Response(lines=[b'{"response":"ok","done":true}\n'])):
                     result = runtime.request_stream("/api/generate", {"model": "qwen2.5-coder:1.5b", "prompt": "hi"}, lambda _chunk: None, timeout=1)
@@ -424,23 +449,80 @@ class LlamaCppRoutingTests(unittest.TestCase):
             self.fail(f"unexpected URL: {req.full_url}")
 
         chunks: list[str] = []
-        with patch("local_ai_hub.llama_cpp.socket.create_connection", side_effect=_connected_socket), patch("local_ai_hub.llama_cpp._open_interruptible_response", side_effect=lambda req, deadline, stop: fake_urlopen(req, deadline - time.monotonic())):
-            result = router.request_stream(
-                "/api/generate",
-                {
-                    "model": "qwen2.5-coder:3b",
-                    "system": "be exact",
-                    "prompt": "reply only PASS-27",
-                    "options": {"num_predict": 8, "temperature": 0},
-                    "format": schema,
-                },
-                chunks.append,
-                timeout=2,
+        attempts: list[tuple[float, bool, str]] = []
+        state_dir = tempfile.TemporaryDirectory()
+        telemetry = TelemetryStore(Path(state_dir.name), enabled=True)
+
+        def record_attempt(started_at, success, error_type):
+            attempts.append((started_at, success, error_type))
+            telemetry.record_stage(
+                action="reason", model="qwen2.5-coder:3b", stage="inference_attempt",
+                created_at=started_at, success=success, error_type=error_type,
             )
+
+        def fake_open(req, deadline, stop, **kwargs):
+            if req.full_url.endswith("/v1/chat/completions") and callable(kwargs.get("on_dispatch")):
+                kwargs["on_dispatch"](time.time())
+            return fake_urlopen(req, deadline - time.monotonic())
+
+        try:
+            with patch("local_ai_hub.llama_cpp.socket.create_connection", side_effect=_connected_socket), patch("local_ai_hub.llama_cpp._open_interruptible_response", side_effect=fake_open):
+                with scoped_context(request_id="req-llama-exact-01", trace_id="trace-llama-exact-01"):
+                    result = router.request_stream(
+                        "/api/generate",
+                        {
+                            "model": "qwen2.5-coder:3b",
+                            "system": "be exact",
+                            "prompt": "reply only PASS-27",
+                            "options": {"num_predict": 8, "temperature": 0},
+                            "format": schema,
+                        },
+                        chunks.append,
+                        timeout=2,
+                        on_request_attempt=record_attempt,
+                    )
+            timeline = telemetry.get_timeline_page(limit=10, event_type="stage")["timeline"]
+        finally:
+            telemetry.close()
+            state_dir.cleanup()
         self.assertEqual(result["response"], "PASS-27")
         self.assertEqual(result["prompt_eval_count"], 12)
         self.assertEqual(chunks, ["PASS-27"])
         self.assertEqual(result["_lah_provider"], "llama.cpp-sycl")
+        self.assertEqual(len(attempts), 1)
+        self.assertTrue(attempts[0][1])
+        self.assertEqual(attempts[0][2], "")
+        attempt = next(row for row in timeline if row["stage"] == "inference_attempt")
+        self.assertEqual(attempt["request_id"], "req-llama-exact-01")
+        self.assertEqual(attempt["trace_id"], "trace-llama-exact-01")
+        self.assertEqual(attempt["attempt_status"], "success")
+
+    def test_internal_attempt_category_is_removed_without_telemetry_callback(self):
+        result = {"error": "backend unavailable", "_lah_attempt_error_type": "http_503"}
+        LlamaCppRouter._report_request_attempts(None, [], result)
+        self.assertNotIn("_lah_attempt_error_type", result)
+
+    def test_request_attempt_redirects_keep_only_safe_final_error_category(self):
+        attempts: list[tuple[float, bool, str]] = []
+        result = {
+            "error": "llama.cpp HTTP 503: private response body",
+            "_lah_attempt_error_type": "http_503",
+        }
+
+        LlamaCppRouter._report_request_attempts(
+            lambda started_at, success, error_type: attempts.append(
+                (started_at, success, error_type)
+            ),
+            [1.0, 2.0],
+            result,
+        )
+
+        self.assertEqual(
+            attempts,
+            [(1.0, False, "http_redirect"), (2.0, False, "http_503")],
+        )
+        self.assertNotIn("private response body", repr(attempts))
+        self.assertNotIn("_lah_attempt_error_type", result)
 
     def test_model_readiness_consumes_request_deadline(self):
         router = LlamaCppRouter(self._config())
@@ -758,6 +840,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
             config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
             config["ollama"] = {"enabled": True, "request_attempts": 1}
             runtime = OllamaRuntime(config)
+            runtime.loaded_model_inventory = lambda **_kwargs: {"complete": True, "models": []}
             sock = _RecordingSocket()
             response = _Response(lines=[b'{"response":"ok"}\n', b'{"done":true}\n'], sock=sock)
             with patch("local_ai_hub.ollama.time.monotonic", side_effect=[100.0 + step * 0.01 for step in range(50)]), \
@@ -813,6 +896,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
             config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
             config["ollama"] = {"enabled": True, "request_attempts": 1}
             runtime = OllamaRuntime(config)
+            runtime.loaded_model_inventory = lambda **_kwargs: {"complete": True, "models": []}
             sock = _BlockingSocket()
             response = _BlockingResponse(sock)
             cancelled = threading.Event()
@@ -838,6 +922,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
             config["server"].update({"ollama_url": "http://127.0.0.1:11434", "state_dir": state_dir})
             config["ollama"] = {"enabled": True, "request_attempts": 1}
             runtime = OllamaRuntime(config)
+            runtime.loaded_model_inventory = lambda **_kwargs: {"complete": True, "models": []}
             sock = _BlockingSocket()
             response = _BlockingResponse(sock)
             deadline = time.monotonic() + 0.15

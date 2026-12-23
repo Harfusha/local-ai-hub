@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import errno
 import hashlib
 import json
@@ -32,7 +33,25 @@ from .rag_constants import (
     _RAGSourceChangedBeforePublish,
 )
 from .rag_text import decode_rag_text
+from .rag_outcomes import unconfirmed_embedding_result
 from .scheduler import QueueFullError
+from .request_budget import BudgetExceededError
+
+
+def _simhash_band_keys(fingerprint: int, max_hamming: int) -> tuple[tuple[int, int], ...]:
+    """Return LSH bands that preserve all SimHash matches within the threshold."""
+    if max_hamming >= 64:
+        return ()
+    band_count = max(1, max_hamming + 1)
+    base_width, extra_bits = divmod(64, band_count)
+    keys: list[tuple[int, int]] = []
+    offset = 0
+    for band in range(band_count):
+        width = base_width + (1 if band < extra_bits else 0)
+        key = (fingerprint >> offset) & ((1 << width) - 1)
+        keys.append((band, key))
+        offset += width
+    return tuple(keys)
 from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
 
@@ -45,6 +64,10 @@ class _RAGIndexLanguageProvenanceChanged(RuntimeError):
 
 class _RAGIndexDeletedPathChanged(RuntimeError):
     pass
+
+
+class RAGWorkspaceBindingConflict(ValueError):
+    """Existing workspace belongs to a different or unresolved repository root."""
 
 
 class RAGIndexMixin:
@@ -98,6 +121,17 @@ class RAGIndexMixin:
             "model", "backend", "device", "model_digest", "model_revision",
         ))
 
+    def _embedding_route_disabled(self) -> bool:
+        features = self.config.get("features", {})
+        models = self.config.get("models", {})
+        if isinstance(models, dict) and "embedding" in models:
+            model = models["embedding"]
+            if not isinstance(model, str) or not model.strip() or "\0" in model:
+                return True
+        return isinstance(features, dict) and (
+            features.get("rag", True) is False or features.get("local_models", True) is False
+        )
+
     def _embedding_retrieval_route(
         self, operation: str, *, language: str | None = None,
     ) -> dict[str, Any] | None:
@@ -125,7 +159,8 @@ class RAGIndexMixin:
         revision must match at least one observed identity; any identity that
         is present on both sides must agree.
         """
-        if not isinstance(route, dict) or not isinstance(result, dict) or result.get("success") is not True:
+        if (not isinstance(route, dict) or not isinstance(result, dict) or result.get("success") is not True
+                or unconfirmed_embedding_result(result) is not None):
             return False
         expected_model = route.get("model")
         actual_model = result.get("model")
@@ -194,6 +229,29 @@ class RAGIndexMixin:
                         if exc.result().get("error_code") == "invalid_auxiliary_input":
                             return False
                         raise
+
+                # Tokenizer batch calls avoid repeating Python overhead for
+                # every ordinary chunk. Keep exact, untruncated token counts;
+                # oversized chunks still use the conservative recursive check.
+                tokenizer = getattr(model, "tokenizer", None)
+                if callable(tokenizer):
+                    try:
+                        encoded = tokenizer(
+                            [prompt + part for part in chunks],
+                            add_special_tokens=True, truncation=False, padding=False,
+                        )
+                        token_ids = encoded["input_ids"]
+                        lengths = [len(ids) for ids in token_ids]
+                        if len(lengths) == len(chunks):
+                            result: list[str] = []
+                            for part, token_count in zip(chunks, lengths):
+                                if token_count <= max_length:
+                                    result.append(part)
+                                else:
+                                    result.extend(self._split_chunks_by_fit([part], fits))
+                            return [part for part in result if part.strip()]
+                    except Exception:
+                        pass
 
                 return [part for part in self._split_chunks_by_fit(chunks, fits) if part.strip()]
 
@@ -408,7 +466,7 @@ class RAGIndexMixin:
             ).fetchone()
             if bound is None:
                 if self._workspace_has_rows(con, workspace):
-                    raise ValueError(
+                    raise RAGWorkspaceBindingConflict(
                         "populated RAG workspace has no repository binding; existing rows were preserved; "
                         "index the repository under a new workspace"
                     )
@@ -417,7 +475,7 @@ class RAGIndexMixin:
             self._set_workspace_repository_id(workspace, "")
             return
         if str(bound[0]) != expected_identity:
-            raise ValueError("RAG workspace is already bound to a different repository root")
+            raise RAGWorkspaceBindingConflict("RAG workspace is already bound to a different repository root")
 
         repository_id = ""
         try:
@@ -842,7 +900,11 @@ class RAGIndexMixin:
             return str(service_space)
         embedder = getattr(self.services, "embeddings", None)
         identity_factory = getattr(embedder, "embedding_space_id", None)
-        if callable(identity_factory):
+        # Ollama vectors are produced by the runtime, not the local embedding
+        # object. Its cached identity cannot identify this result.
+        observed_ollama = (isinstance(result, dict) and result.get("backend") == "ollama"
+                           and bool(result.get("model_digest")))
+        if callable(identity_factory) and not observed_ollama:
             return str(identity_factory())
         models = self.config.get("models", {})
         backend = str((result or {}).get("backend") or models.get("embedding_backend", "unknown"))
@@ -878,8 +940,11 @@ class RAGIndexMixin:
             normalized_languages = self._document_languages(resolved_root, document_languages)
         except ValueError as exc:
             return {"success": False, "error_code": "invalid_document_language", "error": str(exc), "terminal": True, "retryable": False}
-        from .cache import stable_hash
-        flight_key = (resolved_root, resolved_workspace, stable_hash(normalized_languages))
+        from .rag_index_wait import RAGIndexWait
+
+        waits = RAGIndexWait(should_yield, self._index_wait_timeout_seconds)
+        # Keep caller-specific cancellation and yield policies isolated.
+        flight_key = (resolved_root, resolved_workspace, stable_hash(normalized_languages), waits.scope_key())
         with self._index_flights_lock:
             flight = self._index_flights.get(flight_key)
             if flight is None:
@@ -890,13 +955,11 @@ class RAGIndexMixin:
                 owner = False
 
         if not owner:
-            if not flight["event"].wait(self._index_wait_timeout_seconds):
-                return {
-                    "success": False,
-                    "error": "timed out waiting for identical RAG indexing work",
-                    "retryable": True,
-                    "coalesced": True,
-                }
+            while not flight["event"].is_set():
+                stopped = waits.stopped(coalesced=True)
+                if stopped is not None:
+                    return stopped
+                flight["event"].wait(min(0.05, max(0.0, waits.until - time.monotonic())))
             shared_result = flight.get("result")
             if isinstance(shared_result, dict):
                 result = dict(shared_result)
@@ -910,12 +973,14 @@ class RAGIndexMixin:
             }
 
         result: dict[str, Any] = {
-            "success": False,
-            "error": "RAG indexing cancelled before publish completed",
-            "retryable": True,
+            "success": False, "error": "RAG indexing ended without a confirmed result",
+            "outcome_unknown": True, "terminal": True, "retryable": False,
         }
         try:
-            with self._get_workspace_lock(resolved_workspace):
+            with waits.workspace_lock(self._get_workspace_lock(resolved_workspace)) as stopped:
+                if stopped is not None:
+                    result = stopped
+                    return result
                 result = self._index_locked(
                     resolved_root, resolved_workspace, should_yield=should_yield,
                     document_languages=normalized_languages,
@@ -938,6 +1003,12 @@ class RAGIndexMixin:
         document_languages: dict[str, str | None] | None = None,
         _space_override: str | None = None, _identity_retry: bool = False,
     ) -> dict[str, Any]:
+        from .async_jobs import current_job_should_stop
+        from .rag_index_wait import RAGIndexStopped
+
+        def cancelled_result() -> dict[str, Any]:
+            return {"success": False, "error": "RAG indexing cancelled before publish completed", "retryable": True}
+
         try:
             root_path = Path(root).resolve()
             root_available = root_path.exists() and root_path.is_dir()
@@ -1043,6 +1114,8 @@ class RAGIndexMixin:
             root_path, project_context,
             discovery_errors,
         ):
+            if current_job_should_stop():
+                return cancelled_result()
             metadata_scanned += 1
             if metadata_scanned == 1 or metadata_scanned % 25 == 0:
                 report_progress(5.0, f"scanning files ({metadata_scanned} found)")
@@ -1253,47 +1326,56 @@ class RAGIndexMixin:
         max_hamming = int(rag_cfg.get("near_duplicate_max_hamming", 4))
         near_duplicates_skipped = 0
 
-        total_changed_files = max(1, len(changed_paths))
-        for file_index, rel in enumerate(changed_paths, 1):
-            report_progress(
-                35.0 + 15.0 * (file_index - 1) / total_changed_files,
-                f"reading changed files ({file_index - 1}/{len(changed_paths)})",
-            )
+        preparation_stopped = threading.Event()
+
+        def prepare_changed_file(rel: str) -> tuple[Any, ...]:
+            if preparation_stopped.is_set():
+                return rel, None, (), 0, 0
             path, mtime_ns, size = current_meta[rel]
             try:
                 raw = verified_raw_by_path.pop(rel, None)
                 if raw is None:
                     raw = _read_bounded_file(path, max_file_bytes, root=root_path)
                 if raw is None:
-                    skipped += 1
-                    read_uncertain_paths.add(rel)
-                    continue
-                read_files += 1
+                    return rel, None, (), 0, 1
                 text = decode_rag_text(raw)
                 if text is None:
-                    skipped += 1
-                    read_uncertain_paths.add(rel)
-                    continue
+                    return rel, None, (), 0, 1
                 file_hash = hashlib.sha1(raw, usedforsecurity=False).hexdigest()
             except Exception:
-                skipped += 1
-                read_uncertain_paths.add(rel)
-                continue
+                return rel, None, (), 0, 1
             language = language_by_path[rel]
             route = route_by_path[rel]
             route_id = route_id_by_path[rel]
             cache_hash = stable_hash({"content_hash": file_hash, "language": language, "route_id": route_id})
             file_chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
-            seen_simhashes: list[int] = []
+            seen_simhashes: set[int] = set()
+            simhash_bands: dict[tuple[int, int], set[int]] = {}
             chunk_seq = 0
-            for chunk in file_chunks:
-                if dedup_near_duplicates and len(chunk) > 80:
+            records: list[dict[str, Any]] = []
+            skipped_duplicates = 0
+            for chunk_index, chunk in enumerate(file_chunks):
+                if preparation_stopped.is_set():
+                    return rel, None, (), 0, 0
+                if (
+                    dedup_near_duplicates and len(chunk) > 80
+                    and (seen_simhashes or chunk_index + 1 < len(file_chunks))
+                ):
                     fp = _simhash(chunk)
-                    if fp != 0 and any((fp ^ s_fp).bit_count() <= max_hamming for s_fp in seen_simhashes):
-                        near_duplicates_skipped += 1
-                        continue
                     if fp != 0:
-                        seen_simhashes.append(fp)
+                        if max_hamming >= 64:
+                            candidates = seen_simhashes
+                        else:
+                            candidates: set[int] = set()
+                            for band_key in _simhash_band_keys(fp, max_hamming):
+                                candidates.update(simhash_bands.get(band_key, ()))
+                        if any((fp ^ prior).bit_count() <= max_hamming for prior in candidates):
+                            skipped_duplicates += 1
+                            continue
+                        seen_simhashes.add(fp)
+                        if max_hamming < 64:
+                            for band_key in _simhash_band_keys(fp, max_hamming):
+                                simhash_bands.setdefault(band_key, set()).add(fp)
 
                 source_chunk_hash = _fragment_hash(chunk)
                 chunk_hash = (
@@ -1311,15 +1393,57 @@ class RAGIndexMixin:
                 }
                 record["embedding_space"] = embedding_space if record["embedding"] is not None else ""
                 chunk_seq += 1
-                idx = len(changed_records)
-                changed_records.append(record)
-                if record["embedding"] is None and route is not None:
-                    changed_indices.append(idx)
-                elif record["embedding"] is None:
+                if record["embedding"] is None and route is None:
                     record["embedding"] = ""
+                records.append(record)
+            row = (rel, mtime_ns, size, cache_hash, file_hash, language, route_id, chunk_seq)
+            return rel, row, tuple(records), 1, skipped_duplicates
+
+        total_changed_files = max(1, len(changed_paths))
+        worker_count = min(32, max(1, os.cpu_count() or 1), len(changed_paths) or 1)
+        with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="rag-index-read") as pool:
+            pending = {}
+            paths = iter(changed_paths)
+            for _ in range(worker_count * 2):
+                rel = next(paths, None)
+                if rel is None:
+                    break
+                pending[pool.submit(prepare_changed_file, rel)] = rel
+            file_index = 0
+            while pending:
+                if current_job_should_stop():
+                    preparation_stopped.set()
+                    for future in pending:
+                        future.cancel()
+                    return cancelled_result()
+                completed, _ = wait(pending, timeout=0.25, return_when=FIRST_COMPLETED)
+                if not completed:
+                    continue
+                future = next(iter(completed))
+                rel = pending.pop(future)
+                result_rel, file_row, records, read_count, duplicates = future.result()
+                file_index += 1
+                report_progress(
+                    35.0 + 15.0 * (file_index - 1) / total_changed_files,
+                    f"reading changed files ({file_index - 1}/{len(changed_paths)})",
+                )
+                if file_row is None:
+                    skipped += 1
+                    read_uncertain_paths.add(result_rel)
                 else:
-                    reused_chunks += 1
-            file_rows.append((rel, mtime_ns, size, cache_hash, file_hash, language, route_id, chunk_seq))
+                    read_files += read_count
+                    near_duplicates_skipped += duplicates
+                    file_rows.append(file_row)
+                    for record in records:
+                        idx = len(changed_records)
+                        changed_records.append(record)
+                        if record["embedding"] is None and route_by_path[result_rel] is not None:
+                            changed_indices.append(idx)
+                        elif record["embedding"] is not None:
+                            reused_chunks += 1
+                next_rel = next(paths, None)
+                if next_rel is not None:
+                    pending[pool.submit(prepare_changed_file, next_rel)] = next_rel
 
         report_progress(50.0, f"changed-file chunks prepared ({len(changed_paths)} files)")
         self._publish_workspace_read_uncertainty(workspace, read_uncertain_paths)
@@ -1432,6 +1556,107 @@ class RAGIndexMixin:
                     record["embedding"] = ""
                     record["embedding_space"] = ""
 
+        if changed_indices and not lexical_only:
+            runtime = getattr(self.services, "embeddings", None)
+            prepare_contract = getattr(runtime, "prepare_document_chunking", None)
+            runtime_model = getattr(runtime, "model_name", None)
+            runtime_backend = str(getattr(runtime, "backend", "")).casefold()
+            pending_routes = [
+                route_by_path.get(str(record["path"]))
+                for record in changed_records
+                if record["embedding"] is None
+                and route_by_path.get(str(record["path"])) is not None
+            ]
+            route_models = {
+                str(route.get("model", "")).casefold()
+                for route in pending_routes if isinstance(route, dict)
+            }
+            uses_sentence_transformers = (
+                runtime_backend not in {"", "ollama", "auto"}
+                or (runtime_backend == "auto" and isinstance(runtime_model, str) and "/" in runtime_model)
+            )
+            cold_known_bge = route_models == {"harfusha/local-ai-hub-bge-small-en-v1-5-code"}
+            if (
+                runtime is not None
+                and getattr(runtime, "_model", None) is None
+                and callable(prepare_contract)
+                and uses_sentence_transformers
+                and isinstance(runtime_model, str)
+                and route_models == {runtime_model.casefold()}
+                and not cold_known_bge
+            ):
+                prepared = prepare_contract()
+                if not isinstance(prepared, dict) or prepared.get("success") is not True:
+                    failure = dict(prepared) if isinstance(prepared, dict) else {}
+                    failure.update({"workspace": workspace, "processed_paths": []})
+                    return failure
+                loaded_model = getattr(runtime, "_model", None)
+                loaded_name = getattr(runtime, "_loaded_model_name", None)
+                if loaded_model is None or not isinstance(loaded_name, str):
+                    return {
+                        "success": False, "workspace": workspace, "processed_paths": [],
+                        "error_code": "embedding_chunk_limit_unavailable",
+                        "error": "The selected embedding model did not expose its loaded input limit.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False,
+                    }
+                if loaded_name.casefold() != runtime_model.casefold():
+                    return {
+                        "success": False, "workspace": workspace, "processed_paths": [],
+                        "error_code": "embedding_route_identity_changed",
+                        "error": "The loaded embedding model differs from the selected route.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False,
+                    }
+                max_length = getattr(loaded_model, "max_seq_length", None)
+                if type(max_length) is not int or max_length <= 0:
+                    return {
+                        "success": False, "workspace": workspace, "processed_paths": [],
+                        "error_code": "embedding_chunk_limit_unavailable",
+                        "error": "The selected embedding model did not expose its loaded input limit.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False,
+                    }
+
+                expanded_records: list[dict[str, Any]] = []
+                chunk_counts: dict[str, int] = {}
+                for record in changed_records:
+                    path = str(record["path"])
+                    route = route_by_path.get(path)
+                    parts = (
+                        self._embedding_safe_chunks([str(record["text"])], route)
+                        if record["embedding"] is None and route is not None
+                        else [str(record["text"])]
+                    )
+                    for part in parts:
+                        expanded = dict(record)
+                        expanded["chunk_no"] = chunk_counts.get(path, 0)
+                        chunk_counts[path] = expanded["chunk_no"] + 1
+                        if part != record["text"]:
+                            expanded["text"] = part
+                            source_chunk_hash = _fragment_hash(part)
+                            language = expanded["language"]
+                            route_id = route_id_by_path[path]
+                            expanded["hash"] = (
+                                stable_hash({"chunk_hash": source_chunk_hash,
+                                             "language": language, "route_id": route_id})
+                                if language is not None or route_id is not None else source_chunk_hash
+                            )
+                            expanded["embedding"] = None
+                            expanded["embedding_space"] = ""
+                        expanded_records.append(expanded)
+
+                changed_records = expanded_records
+                file_rows = [
+                    (*row[:7], chunk_counts.get(str(row[0]), int(row[7])))
+                    for row in file_rows
+                ]
+                pending_by_hash = {}
+                for index, record in enumerate(changed_records):
+                    if record["embedding"] is None and route_by_path.get(str(record["path"])) is not None:
+                        pending_by_hash.setdefault(str(record["hash"]), []).append(index)
+                changed_indices = [indices[0] for indices in pending_by_hash.values()]
+
         if changed_indices:
             observed_embedding_space: str | None = None
             total_embedding_chunks = len(changed_indices)
@@ -1459,22 +1684,97 @@ class RAGIndexMixin:
                     }
                 batch_texts = [str(changed_records[idx]["text"]) for idx in batch_indices]
                 try:
-                    vectors_result = self.services.embed(
-                        batch_texts, priority=2, query=False,
-                        _embedding_operation="document", language=language,
-                    )
-                except (TimeoutError, QueueFullError) as exc:
-                    return {"success": False, "retryable": True, "error": f"embedder busy or timed out: {exc}"}
+                    admission_deadline = time.monotonic() + 15.0
+                    admission_delay = 0.5
+                    while True:
+                        if current_job_should_stop():
+                            return cancelled_result()
+                        vectors_result = self.services.embed(
+                            batch_texts, priority=0 if callable(should_yield) else 2,
+                            background=callable(should_yield), query=False,
+                            _embedding_operation="document", language=language,
+                        )
+                        # Retry only a confirmed admission rejection. An encoder
+                        # failure or unknown outcome must never replay the batch.
+                        if not (
+                            isinstance(vectors_result, dict)
+                            and vectors_result.get("error_code") == "gpu_reserved"
+                            and vectors_result.get("retryable") is True
+                            and vectors_result.get("operation_not_started") is True
+                            and unconfirmed_embedding_result(vectors_result) is None
+                        ):
+                            break
+                        # Background project scheduling owns retry and fairness.
+                        # Release this worker so other roots can make progress.
+                        if callable(should_yield):
+                            break
+                        remaining = admission_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(admission_delay, remaining))
+                        admission_delay = min(2.0, admission_delay * 2)
+                except QueueFullError as exc:
+                    # Admission rejection happens before this batch is sent to
+                    # an encoder. Preserve the scheduler's actual retryability
+                    # and let the project scheduler re-queue this root soon;
+                    # its shared age/order policy gives other roots a turn.
+                    retryable = bool(exc.retryable)
+                    return {
+                        "success": False,
+                        "error_code": str(exc.reason or "embedding_admission_rejected"),
+                        "error": "document embedding admission deferred",
+                        "status_code": 503,
+                        "operation_not_started": True,
+                        "request_not_sent": True,
+                        "terminal": not retryable,
+                        "retryable": retryable,
+                        "retry_after_seconds": 5 if retryable else 0,
+                    }
+                except BudgetExceededError as exc:
+                    if exc.reason == "cancelled" and callable(should_yield) and should_yield():
+                        return {"success": True, "workspace": workspace, "preempted": True,
+                                "processed_paths": [], "embedded_chunks": completed_embeddings,
+                                "reused_chunks": reused_chunks}
+                    return exc.result()
+                except TimeoutError as exc:
+                    return {
+                        "success": False, "error_code": "embedding_timeout",
+                        "error": "document embedding timed out",
+                        "status_code": 503, "failure_kind": type(exc).__name__[:64],
+                        "outcome_unknown": True, "terminal": True, "retryable": False,
+                    }
                 except Exception as exc:
-                    return {"success": False, "retryable": False, "error": f"embedder failed: {exc}"}
-                if not isinstance(vectors_result, dict) or not vectors_result.get("success"):
-                    return vectors_result if isinstance(vectors_result, dict) else {"success": False, "error": "embed failed"}
+                    return {
+                        "success": False, "error_code": "document_embedding_failed",
+                        "error": "document embedding failed",
+                        "status_code": 502, "failure_kind": type(exc).__name__[:64],
+                        "request_not_sent": False, "outcome_unknown": True, "terminal": True, "retryable": False,
+                    }
+                unconfirmed = unconfirmed_embedding_result(vectors_result)
+                if unconfirmed is not None:
+                    return unconfirmed
+                if not vectors_result.get("success"):
+                    failure = dict(vectors_result)
+                    # A backend may return a plain failure without a retry contract.
+                    # Do not let the project scheduler retry it indefinitely.
+                    failure["success"] = False
+                    failure.setdefault("error_code", "document_embedding_failed")
+                    if type(failure.get("retryable")) is not bool:
+                        failure["retryable"] = False
+                        failure["terminal"] = not any(failure.get(key) for key in (
+                            "outcome_unknown", "cleanup_unconfirmed", "in_progress",
+                        ))
+                    return failure
                 if not self._embedding_route_matches(route, vectors_result):
                     return {"success": False, "degraded": True, "error_code": "embedding_route_identity_changed",
                             "request_not_sent": False, "terminal": True, "retryable": False}
                 vectors = vectors_result.get("embeddings", [])
+                if not isinstance(vectors, (list, tuple)):
+                    return {"success": False, "error_code": "invalid_embedding_vectors", "retryable": False,
+                            "terminal": True, "error": "embedding backend returned invalid vectors"}
                 if len(vectors) != len(batch_indices):
-                    return {"success": False, "error": f"embedding count mismatch: {len(vectors)} != {len(batch_indices)}"}
+                    return {"success": False, "error_code": "embedding_count_mismatch", "retryable": False,
+                            "terminal": True, "error": f"embedding count mismatch: {len(vectors)} != {len(batch_indices)}"}
                 batch_space = self._embedding_space_id(vectors_result)
                 if observed_embedding_space is not None and observed_embedding_space != batch_space:
                     return {"success": False, "error": "embedding identity changed during atomic index build", "retryable": True}
@@ -1492,7 +1792,8 @@ class RAGIndexMixin:
                 for idx, vector in zip(batch_indices, vectors):
                     embedding = _serialize_embedding(vector)
                     if embedding is None:
-                        return {"success": False, "error": "embedding backend returned an invalid vector"}
+                        return {"success": False, "error_code": "invalid_embedding_vectors", "retryable": False,
+                                "terminal": True, "error": "embedding backend returned an invalid vector"}
                     for duplicate_idx in pending_by_hash[str(changed_records[idx]["hash"])]:
                         changed_records[duplicate_idx]["embedding"] = embedding
                         changed_records[duplicate_idx]["embedding_space"] = batch_space
@@ -1703,6 +2004,8 @@ class RAGIndexMixin:
                 retries=self._sqlite_write_retries,
                 base_delay_seconds=min(0.25, max(0.01, self._sqlite_busy_seconds / 10.0)),
             )
+        except RAGIndexStopped as exc:
+            return dict(exc.result, workspace=workspace, processed_paths=[])
         except _RAGSourceChangedBeforePublish as exc:
             return {
                 "success": False, "retryable": True, "workspace": workspace,
@@ -1712,16 +2015,31 @@ class RAGIndexMixin:
             }
         except _RAGIndexLanguageProvenanceChanged as exc:
             return {
-                "success": False, "workspace": workspace,
+                "success": False, "workspace": workspace, "status_code": 409,
                 "error_code": "language_provenance_changed_before_publish",
                 "error": str(exc), "stale_language_paths": [str(exc)],
-                "retryable": True, "terminal": False,
+                "retryable": False, "terminal": True,
             }
         except _RAGIndexDeletedPathChanged as exc:
             return {
                 "success": False, "workspace": workspace,
                 "error_code": "deleted_path_changed_before_publish",
                 "error": str(exc), "retryable": True, "terminal": False,
+            }
+        except Exception as exc:
+            timed_out = isinstance(exc, TimeoutError)
+            retryable = is_busy_error(exc) or timed_out
+            return {
+                "success": False, "workspace": workspace,
+                "error": "publish_failed",
+                "error_code": ("rag_publish_timeout" if timed_out else
+                               "rag_workspace_busy" if retryable else "publish_failed"),
+                "status_code": 503 if retryable else 500,
+                "terminal": not retryable,
+                "retryable": retryable,
+                "failure_kind": type(exc).__name__[:64],
+                **({"timed_out": True} if timed_out else {}),
+                **({"retry_after_seconds": 5} if retryable else {}),
             }
 
         with closing(self._connect()) as con:

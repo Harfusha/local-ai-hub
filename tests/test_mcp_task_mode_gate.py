@@ -1,5 +1,12 @@
+import pytest
+
 from local_ai_hub import mcp_server
 from local_ai_hub.operational_mode import set_operational_mode
+
+
+@pytest.fixture(autouse=True)
+def disable_accounting_recording(monkeypatch):
+    monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
 
 
 def test_gaming_defers_mcp_inference_with_bounded_retry(tmp_path, monkeypatch):
@@ -29,12 +36,15 @@ def test_gaming_allows_cheap_artifact_read(tmp_path, monkeypatch):
     assert calls and calls[0][0] == "/api/artifact/list"
 
 
-def test_maintenance_blocks_all_agent_actions_before_job_dispatch(tmp_path, monkeypatch):
+def test_maintenance_blocks_heavy_work_but_preserves_existing_job_status(tmp_path, monkeypatch):
     set_operational_mode(tmp_path, "maintenance")
     monkeypatch.setattr(mcp_server, "CFG", {"server": {"state_dir": str(tmp_path)}})
     calls = []
 
     def post(path, payload, **kwargs):
+        # A previously queued accounting flush may arrive during this test.
+        if path == "/api/telemetry/tool-accounting":
+            return {"success": True}
         calls.append((path, payload))
         return {"success": True, "state": "completed", "job_id": payload["job_id"]}
 
@@ -46,6 +56,6 @@ def test_maintenance_blocks_all_agent_actions_before_job_dispatch(tmp_path, monk
     assert blocked["success"] is False
     assert blocked["terminal"] is False
     assert blocked["retryable"] is True
-    assert status["success"] is False
-    assert status["operational_mode"] == "maintenance"
-    assert calls == []
+    assert status["success"] is True
+    assert status["state"] == "completed"
+    assert calls == [("/api/async-jobs", {"action": "status", "job_id": "existing-job"})]

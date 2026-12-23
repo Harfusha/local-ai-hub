@@ -37,6 +37,80 @@ def test_unsplittable_review_diff_returns_terminal_client_error():
     assert result["retryable"] is False
 
 
+def test_review_diff_reduces_output_budget_to_fit_selected_model_context():
+    requested_outputs = []
+    payloads = []
+
+    def profile(_model, *, output_tokens, **_kwargs):
+        requested_outputs.append(output_tokens)
+        if output_tokens > 1024:
+            raise ValueError("context cannot fit requested output, reserve and minimum prompt budget")
+        return SimpleNamespace(prompt_budget_tokens=8192)
+
+    def delegate(payload, **_kwargs):
+        payloads.append(payload)
+        return {
+            "success": True,
+            "model": "fast-model",
+            "text": 'SUMMARY: No actionable defects found.\n```json\n{"verdict":"pass","findings":[]}\n```',
+        }
+
+    service = SimpleNamespace(
+        config={},
+        _battery_context_budget_factor=lambda: 1.0,
+        deterministic=None,
+        incident_store=None,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        model_policy=SimpleNamespace(
+            tier_for=lambda _model: "fast",
+            profile=profile,
+        ),
+        vram_balancer=None,
+        delegate=delegate,
+    )
+
+    result = LocalAIServices.review_diff(
+        service,
+        {"diff": "diff --git a/file.py b/file.py\n+def changed(): pass\n", "max_tokens": 4096},
+    )
+
+    review_calls = [payload for payload in payloads if payload.get("operation") == "review_diff"]
+    assert result["success"] is True
+    assert requested_outputs == [4096, 2048, 1024]
+    assert len(review_calls) == 1
+    assert review_calls[0]["max_tokens"] == 1024
+
+
+def test_review_diff_fails_before_dispatch_when_even_minimum_output_cannot_fit():
+    delegate_calls = []
+
+    def profile(*_args, **_kwargs):
+        raise ValueError("context cannot fit requested output, reserve and minimum prompt budget")
+
+    service = SimpleNamespace(
+        config={},
+        _battery_context_budget_factor=lambda: 1.0,
+        deterministic=None,
+        incident_store=None,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        model_policy=SimpleNamespace(tier_for=lambda _model: "fast", profile=profile),
+        vram_balancer=None,
+        delegate=lambda payload: delegate_calls.append(payload),
+    )
+
+    result = LocalAIServices.review_diff(
+        service,
+        {"diff": "diff --git a/file.py b/file.py\n+def changed(): pass\n", "max_tokens": 4096},
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "review_context_budget_too_small"
+    assert result["status_code"] == 422
+    assert delegate_calls == []
+
+
 def test_chunked_review_uses_available_synthesis_output_budget(monkeypatch):
     monkeypatch.setattr(services_module, "_REVIEW_SYNTHESIS_CONTEXT_TOKENS", 4096)
     monkeypatch.setattr(services_module, "_REVIEW_DIFF_CONTEXT_FRACTION", 0.15)
@@ -185,3 +259,78 @@ def test_chunked_review_keeps_safe_output_floor_when_synthesis_budget_is_empty(m
     assert 2 <= len(review_budgets) <= 8
     assert min(review_budgets) >= 256
     assert max(review_budgets) <= 4096
+
+
+def test_review_uses_nonblocking_vram_snapshot():
+    calls = []
+    service = SimpleNamespace(
+        config={}, _battery_context_budget_factor=lambda: 1.0, deterministic=None, incident_store=None,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        model_policy=SimpleNamespace(
+            tier_for=lambda _model: "fast",
+            profile=lambda *_args, **_kwargs: SimpleNamespace(prompt_budget_tokens=32000),
+        ),
+        vram_balancer=SimpleNamespace(status=lambda *, force: calls.append(force) or {"available": False}),
+        delegate=lambda _payload: {"success": True, "model": "fast-model", "text": "SUMMARY: No findings."},
+    )
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+    result = LocalAIServices.review_diff(service, {"diff": diff})
+    assert result["success"] is True
+    assert calls == [False]
+
+def test_review_diff_respects_small_requested_output():
+    calls = []
+
+    def delegate(payload, **_kwargs):
+        calls.append(payload)
+        return {"success": True, "model": "fast-model",
+                "text": 'SUMMARY: No actionable defects found.\n```json\n{"verdict":"pass","findings":[]}\n```'}
+
+    service = SimpleNamespace(
+        config={}, _battery_context_budget_factor=lambda: 1.0, deterministic=None, incident_store=None,
+        router=SimpleNamespace(classify=lambda *_args: {"model": "fast-model", "complexity": "fast"}),
+        _resident_optimize=lambda route, *_args: route,
+        model_policy=SimpleNamespace(tier_for=lambda _: "fast",
+                                     profile=lambda *a, **k: SimpleNamespace(prompt_budget_tokens=8192)),
+        vram_balancer=None, delegate=delegate,
+    )
+    result = LocalAIServices.review_diff(service, {"diff": "diff --git a/a.py b/a.py\n+x=1\n", "max_tokens": 16})
+    assert result["success"] is True
+    assert next(call for call in calls if call.get("operation") == "review_diff")["max_tokens"] == 16
+
+
+def test_invalid_review_budget_does_not_start_project_retrieval():
+    calls = []
+    service = SimpleNamespace(
+        config={}, deterministic=None, incident_store=None,
+        _hybrid_context=lambda *a, **k: calls.append((a, k)),
+    )
+    result = LocalAIServices.review_diff(
+        service, {"root": ".", "diff": "diff --git a/a.py b/a.py\n+x=1\n", "max_tokens": 0}
+    )
+    assert result["error_code"] == "invalid_output_budget"
+    assert result["operation_not_started"] is True
+    assert calls == []
+
+
+def test_review_cancelled_during_project_retrieval_never_dispatches():
+    import threading
+
+    cancel = threading.Event()
+    calls = []
+
+    def retrieve(*_args, **_kwargs):
+        calls.append("retrieve")
+        cancel.set()
+        return {"success": True, "context": "context", "evidence": []}
+
+    service = SimpleNamespace(
+        config={}, deterministic=None, incident_store=None, _hybrid_context=retrieve,
+        delegate=lambda *_a, **_k: calls.append("delegate"),
+    )
+    result = LocalAIServices.review_diff(
+        service, {"root": ".", "diff": "diff --git a/a.py b/a.py\n+x=1\n"}, cancel_event=cancel
+    )
+    assert result["cancelled"] is True
+    assert calls == ["retrieve"]

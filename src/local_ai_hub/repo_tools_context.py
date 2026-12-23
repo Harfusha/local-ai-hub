@@ -10,7 +10,7 @@ import time
 from typing import Any
 
 from .budget import chars_for_tokens, estimate_tokens
-from .process_utils import hidden_run_kwargs, popen_managed
+from .process_utils import hidden_run_kwargs, popen_managed, run_hidden
 from .repo_tools_constants import (
     _IMPACT_RIPGREP_TIMEOUT_SECONDS,
     _IMPACT_SCAN_MAX_FILES,
@@ -27,17 +27,34 @@ class RepoToolsContextMixin:
         base = self._root(root)
         checked: list[dict[str, Any]] = []
         stale = 0
+        actual_by_path: dict[Path, str] = {}
+        unreadable_paths: set[Path] = set()
         for item in evidence[:200]:
             rel = str(item.get("path", ""))
             expected = str(item.get("file_sha256", ""))
-            candidate = (base / rel).resolve(strict=False)
             try:
+                if chr(0) in rel:
+                    raise ValueError("invalid path")
+                candidate = (base / rel).resolve(strict=False)
                 candidate.relative_to(base)
-            except ValueError:
+            except (OSError, RuntimeError, ValueError):
                 checked.append({"path": rel, "status": "invalid-path"}); stale += 1; continue
             if not candidate.is_file():
                 checked.append({"path": rel, "status": "missing"}); stale += 1; continue
-            actual = hashlib.sha256(candidate.read_bytes()).hexdigest()
+            actual = actual_by_path.get(candidate)
+            if actual is None and candidate not in unreadable_paths:
+                try:
+                    digest = hashlib.sha256()
+                    with candidate.open("rb") as source:
+                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                            digest.update(chunk)
+                    actual = actual_by_path[candidate] = digest.hexdigest()
+                except OSError:
+                    unreadable_paths.add(candidate)
+            if actual is None:
+                checked.append({"path": rel, "status": "unreadable"})
+                stale += 1
+                continue
             status = "current" if expected and actual == expected else "stale"
             if status != "current":
                 stale += 1
@@ -360,8 +377,13 @@ class RepoToolsContextMixin:
                 cmd.extend(["-e", name])
             cmd.append(str(repo))
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=min(float(self.ripgrep_timeout), _IMPACT_RIPGREP_TIMEOUT_SECONDS), check=False, encoding="utf-8", errors="replace", **hidden_run_kwargs())
-                if proc.returncode in {0, 1}:
+                proc = run_hidden(
+                    cmd, capture_output=True, text=True,
+                    timeout=min(float(self.ripgrep_timeout), _IMPACT_RIPGREP_TIMEOUT_SECONDS),
+                    max_output_bytes=1_000_000, check=False,
+                    encoding="utf-8", errors="replace", **hidden_run_kwargs(),
+                )
+                if proc.returncode in {0, 1} and not bool(getattr(proc, "stdout_truncated", False)):
                     dependent_candidates = set()
                     for raw in proc.stdout.splitlines():
                         try:

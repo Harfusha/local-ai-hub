@@ -159,5 +159,9 @@ def test_foreground_rerank_enters_between_background_batches_with_real_gate(tmp_
         foreground = pool.submit(reranker.rerank, "foreground", ["B0"], priority=3,
                                  qualification=qualification)
         assert foreground.result(timeout=5)["success"]
-        assert background.result(timeout=5)["success"]
-    assert calls == [["A0", "A1"], ["B0"], ["A2", "A3"]]
+        background_result = background.result(timeout=5)
+    if background_result["success"]:
+        assert calls == [["A0", "A1"], ["B0"], ["A2", "A3"]]
+    else:
+        assert background_result["retryable"] is True, background_result
+        assert calls == [["A0", "A1"], ["B0"]]

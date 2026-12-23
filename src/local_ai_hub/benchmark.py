@@ -22,6 +22,7 @@ import psutil
 from . import model_quality
 from .execution_admission import explicit_evaluation_request, installed_policy, request_budgeted
 from .monotonic_deadline import current_deadline
+from .request_budget import BudgetExceededError
 
 
 _T12_EVALUATOR_ID = "model_quality.evaluate_case:t12.v1"
@@ -578,18 +579,21 @@ class HardwareBenchmarkRunner:
             except Exception:
                 loaded_rows = []
             loaded_rows = loaded_rows if isinstance(loaded_rows, list) else []
-            matching_vram = [
-                row["vram_bytes"] for row in loaded_rows
+            matching_placement = [
+                row for row in loaded_rows
                 if isinstance(row, Mapping)
                 and str(row.get("name", row.get("model", ""))).strip().casefold() == target_model.casefold()
+                and row.get("placement_observed") is True
                 and isinstance(row.get("vram_bytes"), (int, float))
                 and not isinstance(row.get("vram_bytes"), bool)
                 and math.isfinite(row["vram_bytes"])
-                and row["vram_bytes"] > 0
+                and row["vram_bytes"] >= 0
             ]
-            if matching_vram:
-                measurements["vram_required_bytes"] = int(sum(matching_vram))
+            if len(matching_placement) == 1:
+                vram = int(matching_placement[0]["vram_bytes"])
+                measurements["vram_required_bytes"] = vram
                 measurements["vram_required_source"] = "loaded_model_details"
+                measurements["observed_device_kind"] = "gpu" if vram else "cpu"
         with sampled_vram_lock:
             if sampled_vram_bytes:
                 measurements["peak_vram_bytes"] = max(sampled_vram_bytes)
@@ -1018,6 +1022,7 @@ class HardwareBenchmarkRunner:
             nonlocal prompt_eval_count, prompt_eval_duration_ns
             nonlocal context_recovery
             nonlocal backend_provider
+            dispatch_started = False
             try:
                 # Scheduler prepares the requested model before invoking this callback.
                 observe_loaded_model_vram()
@@ -1030,6 +1035,7 @@ class HardwareBenchmarkRunner:
                 if callable(getattr(self.runtime, "generate_stream", None)) and not installed_policy(self.config):
                     streaming = True
                     # Keep reasoning work out of this short hardware measurement.
+                    dispatch_started = True
                     for chunk in self.runtime.generate_stream(
                         target_model,
                         prompt,
@@ -1120,12 +1126,14 @@ class HardwareBenchmarkRunner:
                         except Exception:
                             battery_saver = False
                             vram_free_mb = None
+                        dispatch_started = True
                         result = explicit_evaluation_request(
                             self.runtime, request_payload, on_delta=record_stream_chunk,
                             context_budget_factor=0.5 if battery_saver else 1.0,
                             vram_free_mb=vram_free_mb,
                         )
                     else:
+                        dispatch_started = True
                         result = self.runtime.request_stream("/api/generate", request_payload, record_stream_chunk)
                     if not isinstance(result, dict):
                         return {"success": False, "error": "benchmark stream runtime returned a non-object response"}
@@ -1135,8 +1143,24 @@ class HardwareBenchmarkRunner:
                     provider = result.get("_lah_provider")
                     if isinstance(provider, str) and provider.strip():
                         backend_provider = provider.strip()[:120]
-                    if result.get("error") or result.get("success") is False:
+                    incomplete = any(result.get(key) for key in (
+                        "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
+                        "cancelled", "preempted", "partial", "_lah_partial_response", "output_truncated",
+                    ))
+                    if result.get("error") or result.get("success") is False or incomplete:
                         failure = {"success": False, "error": str(result.get("error", "benchmark stream request failed"))}
+                        for key in ("error_code", "job_id", "timed_out", "outcome_unknown", "cleanup_unconfirmed",
+                                    "in_progress", "cancelled", "preempted", "partial", "_lah_partial_response",
+                                    "output_truncated", "request_not_sent", "operation_not_started", "terminal",
+                                    "_lah_backend_completed", "retryable"):
+                            if key in result:
+                                failure[key] = result[key]
+                        if incomplete:
+                            failure["retryable"] = False
+                            if (result.get("cleanup_unconfirmed") or result.get("in_progress") or
+                                (result.get("timed_out") and not result.get("request_not_sent") and
+                                 not result.get("operation_not_started"))):
+                                failure["outcome_unknown"] = True
                         if context_recovery is not None:
                             failure["context_recovery"] = context_recovery
                         return failure
@@ -1171,6 +1195,7 @@ class HardwareBenchmarkRunner:
                             failure["context_recovery"] = context_recovery
                         return failure
                 elif callable(getattr(self.runtime, "generate", None)):
+                    dispatch_started = True
                     res = self.runtime.generate(
                         target_model,
                         prompt,
@@ -1209,8 +1234,12 @@ class HardwareBenchmarkRunner:
                         return failure
                 else:
                     return {"success": False, "error": "Runtime does not support generation"}
+            except BudgetExceededError as exc:
+                return exc.result()
             except Exception as exc:
-                return {"success": False, "error": f"Benchmark generation failed: {exc}"}
+                return {"success": False, "error": f"Benchmark generation failed: {exc}",
+                        "retryable": False, **({"outcome_unknown": True} if dispatch_started else
+                        {"operation_not_started": True, "request_not_sent": True})}
             finally:
                 sampler_stop.set()
                 if sampler_thread is not None:
@@ -1273,14 +1302,25 @@ class HardwareBenchmarkRunner:
             if not isinstance(scheduled, Mapping):
                 return {"success": False, "model": target_model, "error": "scheduler returned a non-object result"}
             scheduler_result = scheduled
-            if scheduled.get("success") is not True:
+            incomplete_schedule = any(scheduled.get(key) for key in (
+                "outcome_unknown", "cleanup_unconfirmed", "in_progress", "timed_out",
+                "cancelled", "preempted", "partial", "_lah_partial_response", "output_truncated",
+            ))
+            if scheduled.get("success") is not True or incomplete_schedule:
                 result = {"success": False, "model": target_model,
                           "error": str(scheduled.get("error", "benchmark inference was not admitted"))}
                 for key in ("error_code", "job_id", "admission", "admission_state", "timed_out",
-                            "outcome_unknown", "request_not_sent", "operation_not_started", "in_progress",
-                            "retryable", "terminal"):
+                            "outcome_unknown", "cleanup_unconfirmed", "request_not_sent", "operation_not_started",
+                            "in_progress", "cancelled", "preempted", "partial", "_lah_partial_response",
+                            "output_truncated", "retryable", "terminal"):
                     if key in scheduled:
                         result[key] = scheduled[key]
+                if incomplete_schedule:
+                    result["retryable"] = False
+                    if (scheduled.get("cleanup_unconfirmed") or scheduled.get("in_progress") or
+                            (scheduled.get("timed_out") and not scheduled.get("request_not_sent") and
+                             not scheduled.get("operation_not_started"))):
+                        result["outcome_unknown"] = True
                 return result
         else:
             llama_config = self.config.get("llama_cpp", {})
@@ -1465,6 +1505,22 @@ class HardwareBenchmarkRunner:
             replace_with_windows_retry(tmp_file, self.benchmarks_path)
 
     def get_latest_summary(self) -> dict[str, Any]:
+        # Status is polled frequently. Reparse only when the stored history
+        # changes; callers receive a copy so they cannot alter the cache.
+        try:
+            stat = self.benchmarks_path.stat()
+        except OSError:
+            return {"available": False}
+        identity = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        cached = getattr(self, "_latest_summary_cache", None)
+        if cached is not None and cached[0] == identity:
+            return dict(cached[1])
+        summary = self._read_latest_summary()
+        if summary.get("available"):
+            self._latest_summary_cache = (identity, dict(summary))
+        return summary
+
+    def _read_latest_summary(self) -> dict[str, Any]:
         if not self.benchmarks_path.exists():
             return {"available": False}
         try:
@@ -1492,9 +1548,9 @@ class HardwareBenchmarkRunner:
                 "ttft_ms": ttft_ms,
                 "call_latency_ms": call_latency_ms,
                 "latency_basis": latency_basis,
-                "tokens_per_second": latest.get("tokens_per_second", 0.0),
-                "hardware_score": latest.get("hardware_score", 0.0),
-                "timestamp": latest.get("timestamp", 0.0),
+                "tokens_per_second": latest.get("tokens_per_second"),
+                "hardware_score": latest.get("hardware_score"),
+                "timestamp": latest.get("timestamp"),
             }
         except Exception:
             return {"available": False}

@@ -125,6 +125,10 @@ class _RecordingCodeIndex:
     def _connect(self):
         return sqlite3.connect(":memory:")
 
+    def files_needing_reindex(self, root, refs):
+        indexed = {path for path, _digest in self.pending}
+        return [(path, digest) for path, digest in refs if path not in indexed]
+
     def update_files_batch(self, root, pending):
         self.pending.extend(pending)
         return {"files_processed": len(pending), "cached": 0}
@@ -502,6 +506,7 @@ def test_active_watcher_suppresses_periodic_full_inventory(tmp_path: Path):
             con.commit()
 
         pre._watcher_active = True
+        pre._watched_roots = frozenset({root})
         assert pre._next_cpu_project() is None
 
         pre._watcher_active = False
@@ -537,6 +542,7 @@ def test_project_completion_requeues_pending_watcher_paths():
     pre._root = lambda root: root
     pre._dirty_lock = threading.Lock()
     pre._dirty_paths = {"repo": {"overflow.py"}}
+    pre._project_row = lambda _root: None
     con = _Connection()
     pre._write_retry = lambda operation, **kwargs: operation(con)
 

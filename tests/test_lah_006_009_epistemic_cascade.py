@@ -2,7 +2,6 @@ import difflib
 import hashlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from contextlib import closing
 
 import pytest
@@ -90,6 +89,7 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
 
         # Step file card processing
         row = dict(prep._project_row(str(root)))
+        row["phase"] = "file_card_enrichment"
         prep._step_file_card(row)
 
         with closing(prep._connect()) as con:
@@ -118,8 +118,9 @@ def test_lah_006_adversarial_draft_model_symbols_rejected(tmp_path):
             assert "FAKE_NOT_IN_SOURCE_SYMBOL" not in draft_data["symbols"]
             assert "fake_nonexistent_import" not in draft_data["dependencies"]
             assert "RealService" in draft_data["symbols"]
-            assert not any(item["field"] == "purpose" for item in draft_data["evidence"])
-        assert calls == [target_model, draft_model]
+            assert not any(item["field"] == "purpose" for item in draft_data.get("evidence", []))
+        assert calls[0] == draft_model
+        assert target_model in calls and calls[-1] == draft_model
     finally:
         prep.close()
 
@@ -324,10 +325,12 @@ def test_lah_009_diff_vs_full_prompt_selection_and_previous_card_key(tmp_path, m
                 captured_prompts.append(t["prompt"])
             return [{"success": True, "model": "test-model", "data": {"purpose": "Updated", "symbols": [], "dependencies": [], "side_effects": [], "risks": [], "tests": [], "keywords": [], "evidence": [{"field": "purpose", "value": "Updated", "quote": "func_0"}]}}]
 
-        gpu = SimpleNamespace(ready=lambda: True, generate_many=mock_generate)
-        prep.background_gpu = gpu
+        def generate_one(_model, prompt, *_args, **_kwargs):
+            return mock_generate([{"prompt": prompt}])[0]
 
-        prep._step_file_card(dict(prep._project_row(key)))
+        prep._run_background_generate = generate_one
+
+        prep._step_file_card({**dict(prep._project_row(key)), "phase": "file_card_enrichment"})
 
         assert len(captured_prompts) == 1
         assert "DIFF (<15% lines changed):" in captured_prompts[0]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -143,3 +144,39 @@ def test_app_close_does_not_duplicate_an_inflight_cleanup_owner(monkeypatch):
 
     assert app.close_report["success"] is True
     assert calls == 1
+
+
+def test_app_close_reports_status_probe_that_outlives_deadline(monkeypatch):
+    from local_ai_hub.status_executor import StatusDependencyExecutor
+
+    entered = threading.Event()
+    release = threading.Event()
+    executor = StatusDependencyExecutor(max_workers=1, capacity=1)
+
+    def blocked_probe():
+        entered.set()
+        release.wait(timeout=2.0)
+
+    executor.submit(blocked_probe)
+    assert entered.wait(timeout=1.0)
+    app, _calls, _helper = _app_with_faulty_phase(monkeypatch, None)
+    app._status_dependency_executor = executor
+
+    before = time.monotonic()
+    try:
+        app.close(timeout=0.05)
+        elapsed = time.monotonic() - before
+        assert elapsed < 0.5
+
+        coordinator = app._close_coordinator["thread"]
+        coordinator.join(timeout=0.5)
+        assert not coordinator.is_alive()
+        assert app.close_report["success"] is False
+        assert app.close_report["failed"] == ["status_dependencies"]
+
+        release.set()
+        app.close(timeout=1.0)
+        assert app.close_report["success"] is True
+    finally:
+        release.set()
+        executor.shutdown(wait=True, cancel_futures=True)

@@ -532,7 +532,7 @@ def _migrate_unversioned_desktop(root: Path) -> None:
 
 
 def install(binary: Path, root: Path, expected_sha256: str, *, version: str | None = None,
-            install_launcher: bool = True) -> Path:
+            install_launcher: bool = True, consume_built_binary: bool = False) -> Path:
     from tools.update_transaction import _has_link_component
     if version is None:
         raise ValueError("A version is required for every desktop installation")
@@ -557,6 +557,24 @@ def install(binary: Path, root: Path, expected_sha256: str, *, version: str | No
     target = destination_dir / name
     if _has_link_component(target):
         raise ValueError("Desktop destination must not be a symbolic link")
+    if consume_built_binary:
+        # Replace an existing installation without copying the build or touching
+        # its launcher, autostart or settings. Cross-device moves must fail.
+        expected = root / "desktop" / "target" / "release" / name
+        if (_has_link_component(binary) or binary.absolute() != expected
+                or not target.is_file() or binary.samefile(target)):
+            raise ValueError("Consume requires a distinct local release build and existing installation")
+        with binary.open("rb") as source:
+            before = os.fstat(source.fileno())
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+            after = os.fstat(source.fileno())
+        current = binary.stat()
+        if (not os.path.samestat(before, after) or not os.path.samestat(after, current)
+                or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                or digest != expected_sha256.lower()):
+            raise ValueError("Desktop build changed or SHA-256 verification failed")
+        os.replace(binary, target)
+        return target
     fd, filename = tempfile.mkstemp(prefix=".desktop-install-", dir=destination_dir)
     tmp = Path(filename)
     try:
@@ -707,16 +725,21 @@ def main() -> int:
     parser.add_argument("--version")
     parser.add_argument("--revision")
     parser.add_argument("--from-release", action="store_true")
+    parser.add_argument("--consume-built-binary", action="store_true",
+                        help="Move the verified local release build over the existing desktop; preserve launcher and settings")
     args = parser.parse_args()
     try:
         if args.from_release:
+            if args.consume_built_binary:
+                parser.error("--consume-built-binary cannot be used with --from-release")
             if args.binary or args.sha256 or not args.version or not args.revision:
                 parser.error("Official release install requires --version and --revision, without binary or SHA argument")
             target = install_release(args.root, args.version, args.revision)
         else:
             if args.binary is None or not args.sha256 or not args.version or args.revision:
                 parser.error("Local install requires binary, --sha256 and --version")
-            target = install(args.binary, args.root, args.sha256, version=args.version)
+            target = install(args.binary, args.root, args.sha256, version=args.version,
+                             consume_built_binary=args.consume_built_binary)
     except (ValueError, OSError, KeyError, RuntimeError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"Desktop installation failed: {exc}\n")
     print(f"Installed {target}. Run python tools/hubctl.py desktop.")

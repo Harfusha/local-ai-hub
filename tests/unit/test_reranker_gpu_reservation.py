@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
+from types import SimpleNamespace
 
 import local_ai_hub.external_gpu_reservation as gpu_reservation_module
 from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
@@ -10,6 +11,7 @@ from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
 
 
 def _cuda_reranker(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     reranker = OfflineEvaluationReranker({
         "server": {"state_dir": str(tmp_path)},
         "models": {"reranker_backend": "torch", "reranker_device": "cuda"},
@@ -23,6 +25,32 @@ def _cuda_reranker(tmp_path, monkeypatch):
     return reranker
 
 
+def test_opencode_reranker_respects_capacity_and_releases_after_prediction(tmp_path, monkeypatch):
+    from local_ai_hub import gpu_sharing
+
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: True)
+    monkeypatch.setattr("local_ai_hub.gpu_monitor.get_gpu_telemetry", lambda: {})
+    monkeypatch.setattr(reranker, "_local_snapshot_for_model", lambda: tmp_path)
+    (tmp_path / "model.safetensors").write_bytes(b"fixture")
+    needed = gpu_sharing.estimate_weight_budget(7)
+    available = needed - 1
+    monkeypatch.setattr(gpu_sharing, "sharing_budget", lambda *_: (2 * needed, available))
+    calls = []
+
+    def predict(*args, **kwargs):
+        calls.append(True)
+        return {"success": True, "results": []}
+
+    monkeypatch.setattr(reranker, "_rerank_uncached", predict)
+    denied = reranker.rerank("query", ["document"])
+    assert denied["error_code"] == "gpu_reserved" and not calls
+    available = needed
+    for query in ("first", "second"):
+        assert reranker.rerank(query, ["document"])["success"]
+    assert len(calls) == 2
+
+
 def test_cuda_reranker_uses_shared_gpu_reservation(tmp_path, monkeypatch):
     reranker = _cuda_reranker(tmp_path, monkeypatch)
 
@@ -31,6 +59,85 @@ def test_cuda_reranker_uses_shared_gpu_reservation(tmp_path, monkeypatch):
     assert result["success"] is True
     assert not (tmp_path / "external-gpu-reservation").exists()
     assert not (tmp_path / "external-gpu-reservation.lease.json").exists()
+
+
+def test_budgeted_cuda_reranker_admits_before_loading(tmp_path, monkeypatch):
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+    monkeypatch.setattr(reranker_module, "current_execution_budget", lambda: SimpleNamespace(
+        deadline=SimpleNamespace(deadline=time.monotonic() + 60)))
+    monkeypatch.setattr(reranker, "_claim_gpu_reservation", lambda: False)
+    loads = []
+    monkeypatch.setattr(reranker, "_ensure_model", lambda **kwargs: loads.append(True))
+
+    result = reranker.rerank("query", ["document"])
+
+    assert result["error_code"] == "gpu_reserved"
+    assert not loads
+
+
+def test_budgeted_cuda_reranker_holds_reservation_during_execution(tmp_path, monkeypatch):
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+    monkeypatch.setattr(reranker_module, "current_execution_budget", lambda: SimpleNamespace(
+        deadline=SimpleNamespace(deadline=time.monotonic() + 60)))
+    observed = []
+
+    def execute(*args, **kwargs):
+        observed.append(reranker._gpu_reservation_store.read())
+        return {"success": True, "results": []}
+
+    monkeypatch.setattr(reranker, "_rerank_budgeted", execute)
+    assert reranker.rerank("query", ["document"])["success"]
+    assert observed[0]["state"] == "active"
+    assert reranker._gpu_reservation_store.read() is None
+
+
+def test_resident_cuda_storage_is_counted_once_and_only_on_active_device(tmp_path, monkeypatch):
+    from local_ai_hub.owned_model import cuda_storage_bytes
+
+    def tensor(device, pointer, size):
+        storage = SimpleNamespace(data_ptr=lambda: pointer, nbytes=lambda: size)
+        return SimpleNamespace(device=device, untyped_storage=lambda: storage)
+
+    first = tensor("cuda:0", 123, 100)
+    module = SimpleNamespace(parameters=lambda: iter([first, tensor("cuda:1", 456, 200)]),
+                             buffers=lambda: iter([first, tensor("cpu", 789, 300)]))
+    model = SimpleNamespace(model=module)
+    assert cuda_storage_bytes(model, "cuda:0") == 100
+    assert cuda_storage_bytes(model, "cpu") == 0
+
+
+def test_shared_capacity_credits_residency_only_after_fresh_sample(monkeypatch):
+    from local_ai_hub import gpu_sharing
+
+    requests = []
+    sample = {"timestamp": 9}
+    monkeypatch.setattr("local_ai_hub.gpu_monitor.get_gpu_telemetry", lambda **kwargs: sample)
+    monkeypatch.setattr(gpu_sharing, "sharing_budget", lambda *_: (1000, 1000))
+    store = SimpleNamespace(acquire_capacity_lease=lambda **kw: requests.append(kw["requested_bytes"])
+                            or {"lease_id": "id", "owner": "owner", "generation": "gen"})
+    assert gpu_sharing.claim_shared_capacity(store, 500, {}, "reranker", resident_bytes=100, resident_since=10)
+    sample["timestamp"] = 11
+    assert gpu_sharing.claim_shared_capacity(store, 500, {}, "reranker", resident_bytes=100, resident_since=10)
+    assert requests == [500, 400]
+
+
+def test_cuda_prewarm_requires_and_releases_admission(tmp_path, monkeypatch):
+    reranker = _cuda_reranker(tmp_path, monkeypatch)
+    loads = []
+
+    def load(**kwargs):
+        loads.append(reranker._gpu_reservation_store.read())
+        return True
+
+    claim = reranker._claim_gpu_reservation
+    monkeypatch.setattr(reranker, "_ensure_model", load)
+    monkeypatch.setattr(reranker, "_claim_gpu_reservation", lambda: False)
+    assert not reranker.prewarm()
+    assert not loads
+    monkeypatch.setattr(reranker, "_claim_gpu_reservation", claim)
+    assert reranker.prewarm()
+    assert loads[0]["state"] == "active"
+    assert reranker._gpu_reservation_store.read() is None
 
 
 def test_pre_cancelled_cuda_reranker_skips_gpu_admission(tmp_path, monkeypatch):
@@ -157,7 +264,7 @@ def test_cuda_reranker_releases_reservation_after_completed_failure(tmp_path, mo
     assert not (tmp_path / "external-gpu-reservation").exists()
 
 
-def test_cuda_reranker_releases_reservation_when_call_raises(tmp_path, monkeypatch):
+def test_cuda_reranker_preserves_reservation_when_call_raises(tmp_path, monkeypatch):
     reranker = _cuda_reranker(tmp_path, monkeypatch)
 
     def raise_error(*_args, **_kwargs):
@@ -172,7 +279,8 @@ def test_cuda_reranker_releases_reservation_when_call_raises(tmp_path, monkeypat
     else:
         raise AssertionError("reranker exception was swallowed")
 
-    assert not (tmp_path / "external-gpu-reservation").exists()
+    record = reranker._gpu_reservation_store.read()
+    assert record is not None and record["state"] == "active"
 
 
 def test_disabled_cuda_reranker_does_not_claim_gpu(tmp_path, monkeypatch):

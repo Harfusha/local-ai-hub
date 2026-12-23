@@ -24,6 +24,19 @@ from local_ai_hub.repo_knowledge import build_finding_review
 from local_ai_hub.repo_project_tasks import list_project_tasks
 
 
+def _rebuild_in_fresh_process(root: Path, state: Path):
+    script = (
+        "import json, sys; from pathlib import Path; "
+        "from local_ai_hub.repo_agent_state import rebuild_agent_state_projection; "
+        "print(json.dumps(rebuild_agent_state_projection(Path(sys.argv[1]), Path(sys.argv[2]))))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(root), str(state)],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+    return json.loads(result.stdout)
+
+
 def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
     """End-to-end scenario:
     1. Node A creates and publishes canonical task, memory, and incident under .local-ai-hub/
@@ -124,11 +137,35 @@ def test_e2e_git_first_multi_clone_collaboration(tmp_path: Path):
         con.commit()
 
     # Node B runs rebuild from Git
-    rebuild_res = rebuild_agent_state_projection(repo_b, state_b)
+    rebuild_res = _rebuild_in_fresh_process(repo_b, state_b)
     assert rebuild_res["success"]
     assert rebuild_res["rebuilt"]["tasks"] == 1
     assert rebuild_res["rebuilt"]["memory"] == 1
     assert rebuild_res["rebuilt"]["incidents"] == 2
+    restarted = _rebuild_in_fresh_process(repo_b, state_b)
+    assert restarted["success"]
+    assert restarted["rebuilt"] == rebuild_res["rebuilt"]
+
+    # Restore the clone's private projection without affecting its sibling.
+    # Inspect the restored database before rebuilding it again.
+    from tools.state_migrations import _make_backup, restore_state_backup
+
+    backup = _make_backup(state_b, 1)
+    with closing(sqlite3.connect(db_b)) as con:
+        con.execute("DELETE FROM agent_tasks_projection WHERE task_id='task-collab-v4'")
+        con.commit()
+    failed = restore_state_backup(state_b, backup)
+    assert failed is not None and failed.is_dir()
+    with closing(sqlite3.connect(failed / "agent_state.sqlite")) as con:
+        assert con.execute("SELECT status FROM agent_tasks_projection WHERE task_id='task-collab-v4'").fetchone() is None
+    with closing(sqlite3.connect(db_b)) as con:
+        assert con.execute("SELECT status FROM agent_tasks_projection WHERE task_id='task-collab-v4'").fetchone() == ("active",)
+        assert con.execute("SELECT COUNT(*) FROM leases").fetchone() == (0,)
+    with closing(sqlite3.connect(db_a)) as con:
+        assert con.execute("SELECT lease_id FROM leases").fetchone() == ("lease-private-node-a",)
+    restored_restart = _rebuild_in_fresh_process(repo_b, state_b)
+    assert restored_restart["success"]
+    assert restored_restart["rebuilt"] == rebuild_res["rebuilt"]
 
     decision_state = tmp_path / "state_decision"
     assert rebuild_agent_state_projection(repo_b, decision_state)["success"] is True

@@ -1,4 +1,4 @@
-"""Exercise fail-closed rejection of an unqualified action over MCP stdio."""
+"""Exercise fail-closed rejection of an unknown action over MCP stdio."""
 
 import json
 import os
@@ -11,7 +11,7 @@ from mcp.client.stdio import stdio_client
 from local_ai_hub.token_accounting import json_tokens
 
 
-def test_unqualified_compress_is_rejected_with_compact_error_over_mcp(tmp_path):
+def test_unknown_action_is_rejected_with_compact_error_over_mcp(tmp_path):
     from tools.state_migrations import run_state_migrations
 
     state_dir = tmp_path / "state"
@@ -36,9 +36,9 @@ def test_unqualified_compress_is_rejected_with_compact_error_over_mcp(tmp_path):
                 listed = await session.list_tools()
                 task_tool = next(tool for tool in listed.tools if tool.name == "local_ai_task")
                 advertised = task_tool.inputSchema["properties"]["action"]["enum"]
-                assert "compress" not in advertised
+                assert "unknown_action" not in advertised
                 result = await session.call_tool("local_ai_task", {
-                    "action": "compress", "task": "preserve facts", "input": "source",
+                    "action": "unknown_action", "task": "preserve facts", "input": "source",
                     "response_profile": "minimal", "max_response_tokens": 256,
                 })
                 return result
@@ -48,7 +48,7 @@ def test_unqualified_compress_is_rejected_with_compact_error_over_mcp(tmp_path):
     assert payload["success"] is False
     assert payload["status_code"] == 400
     assert payload["terminal"] is True and payload["retryable"] is False
-    assert "invalid action 'compress'" in payload["error"]
+    assert "invalid action 'unknown_action'" in payload["error"]
     assert json_tokens({
         "content": [item.model_dump(mode="json", exclude_none=True) for item in result.content],
         "structuredContent": result.structuredContent, "isError": result.isError,
@@ -127,7 +127,7 @@ def test_portable_source_catalog_stdio_reports_compress_input_alias(tmp_path):
     # test. It supplies no execution receipt and makes no live qualification claim.
     (tmp_path / "sitecustomize.py").write_text(
         "from local_ai_hub import model_capability_matrix\n"
-        "model_capability_matrix.load_execution_manifest = lambda config: None\n",
+        "model_capability_matrix.load_execution_manifest = lambda config, **kwargs: None\n",
         encoding="utf-8",
     )
     env = {key: value for key, value in os.environ.items()

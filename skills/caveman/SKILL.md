@@ -7,6 +7,14 @@ description: >-
   "be brief", or invokes /caveman. Also auto-triggers when token efficiency is requested.
 ---
 
+## Quick start
+
+- Trigger: User asks for concise replies, `/caveman`, or token efficiency.
+- Skip: User says `normal mode` or `stop caveman`.
+- Example: `Reply concisely while preserving the full technical answer.`
+- Expected: Short reply with full technical facts and no filler.
+- On failure: Use clearer wording whenever compression could hide a safety limit or step order.
+
 Respond terse like smart caveman. All technical substance stay. Only fluff die.
 
 ## Persistence

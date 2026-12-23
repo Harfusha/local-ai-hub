@@ -11,21 +11,34 @@ from typing import Any
 _MAX_DEPENDENCY_RELATIONS = 64
 
 
-def _dependency_coverage(input_scope: str, uncertain_candidates: list[dict[str, Any]]) -> dict[str, Any]:
+def _dependency_coverage(input_scope: str, uncertain_candidates: list[dict[str, Any]],
+                         relations: list[dict[str, Any]]) -> dict[str, Any]:
     """Classify only the candidate evidence actually returned with this graph."""
     workspace_observed = any(
         item.get("kind") == "workspace_package_dependency_candidate"
         for item in uncertain_candidates
     )
+    kinds = {item.get("kind") for relation in relations for item in relation.get("evidence", [])
+             if isinstance(item, dict)}
+    classes = set()
+    for kind in kinds:
+        if kind in {"import_candidate", "python_ast_import_requires_provider", "js_ts_ast_import_requires_provider"}:
+            classes.add("unique_import_resolution")
+        if kind in {"import_removal_candidate", "python_ast_import_removal", "js_ts_ast_import_removal"}:
+            classes.add("unique_import_removal_resolution")
+        if kind == "python_ast_import_requires_provider":
+            classes.add("complete_python_ast_import_ordering")
+        if kind == "python_ast_import_removal":
+            classes.add("complete_python_ast_import_removal_ordering")
+        if kind == "js_ts_ast_import_requires_provider":
+            classes.add("complete_js_ts_ast_import_ordering")
+        if kind == "js_ts_ast_import_removal":
+            classes.add("complete_js_ts_ast_import_removal_ordering")
     return {
         "complete": False,
         "input_scope": input_scope,
         "candidate_only_edge_classes": ["workspace_package_dependency"] if workspace_observed else [],
-        "observed_edge_classes": [
-            "unique_import_resolution", "unique_import_removal_resolution",
-            "complete_python_ast_import_removal_ordering", "complete_python_ast_import_ordering",
-            "complete_js_ts_ast_import_removal_ordering", "complete_js_ts_ast_import_ordering",
-        ],
+        "observed_edge_classes": sorted(classes),
         "unmodeled_edge_classes": [
             "unchanged_consumers", "symbol_and_call_graph", "task_associations",
             "test_mappings", "database_migrations", "configuration", "build_and_package",
@@ -48,12 +61,14 @@ def _overlaps(start: int, count: int, span: Any) -> bool:
 
 def annotate_hunks(atom: dict[str, Any]) -> None:
     semantic = atom.get("semantic", {})
-    symbols = semantic.get("symbols", []) if semantic.get("method") == "python_ast_v2" else []
+    symbols = semantic.get("symbols", []) if semantic.get("method") == "python_ast_v3" else []
     for hunk in atom.get("hunks", []):
         names = sorted({
-            item["symbol"] for item in symbols
+            item.get("previous_symbol", item["symbol"]) for item in symbols
             if _overlaps(hunk["old_start"], hunk["old_count"], item.get("before_range"))
-            or _overlaps(hunk["new_start"], hunk["new_count"], item.get("after_range"))
+        } | {
+            item["symbol"] for item in symbols
+            if _overlaps(hunk["new_start"], hunk["new_count"], item.get("after_range"))
         })
         hunk["symbol_candidates"] = names[:8]
         hunk["symbol_candidates_omitted"] = max(0, len(names) - 8)
@@ -97,7 +112,7 @@ def _js_module_paths(path: str, name: str, available: set[str]) -> set[str]:
 
 def _hard_python_import(fact: dict[str, Any], suffix: str, *, provider_removed: bool = False) -> bool:
     return (suffix == ".py" and fact.get("status") == "observed"
-            and fact.get("method") == "python_ast_v2" and not provider_removed)
+            and fact.get("method") == "python_ast_v3" and not provider_removed)
 
 
 def _hard_js_ts_import(fact: dict[str, Any], suffix: str, *, provider_removed: bool = False) -> bool:
@@ -409,7 +424,7 @@ def annotate_dependencies(
                     other = owner[target]
                     if target not in removed_paths or other == key:
                         continue
-                    hard_python_removal = suffix == ".py" and semantic.get("method") == "python_ast_v2"
+                    hard_python_removal = suffix == ".py" and semantic.get("method") == "python_ast_v3"
                     hard_js_ts_removal = _hard_js_ts_import(semantic, suffix)
                     hard_removal = hard_python_removal or hard_js_ts_removal
                     if hard_removal:
@@ -495,7 +510,8 @@ def annotate_dependencies(
     )
     return {
         "method": "observed_import_edges_v4",
-        "coverage": _dependency_coverage(input_scope, uncertain_candidates),
+        "coverage": _dependency_coverage(input_scope, uncertain_candidates,
+                                         hard_dependencies[:_MAX_DEPENDENCY_RELATIONS] + soft_dependencies[:_MAX_DEPENDENCY_RELATIONS]),
         "hard_dependencies": hard_dependencies[:_MAX_DEPENDENCY_RELATIONS],
         "hard_dependencies_omitted": max(0, len(hard_dependencies) - _MAX_DEPENDENCY_RELATIONS),
         "soft_dependencies": soft_dependencies[:_MAX_DEPENDENCY_RELATIONS],
@@ -1039,7 +1055,7 @@ def _advance_snapshot_dependency_edges(
             if not target.get("removed") or target["group_key"] == group_key:
                 continue
             target_group = target["group_key"]
-            hard_python = suffix == ".py" and fact.get("method") == "python_ast_v2"
+            hard_python = suffix == ".py" and fact.get("method") == "python_ast_v3"
             hard_js_ts = _hard_js_ts_import(fact, suffix)
             hard = hard_python or hard_js_ts
             if hard:
@@ -1568,7 +1584,7 @@ def _advance_snapshot_dependency_annotations(
     uncertain = [{key: value for key, value in item.items() if key != "key"} for item in uncertain_records]
     plan = {
         "method": "observed_import_edges_v4",
-        "coverage": _dependency_coverage(state["input_scope"], uncertain),
+        "coverage": _dependency_coverage(state["input_scope"], uncertain, hard + soft),
         "hard_dependencies": hard, "hard_dependencies_omitted": hard_omitted,
         "soft_dependencies": soft, "soft_dependencies_omitted": soft_omitted,
         "uncertain_candidates": uncertain, "uncertain_candidates_omitted": max(0, uncertain_count - 256),

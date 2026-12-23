@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import tomllib
 from typing import Any
 
 from .batch_replace_dirty_hunks import parse_dirty_hunks
@@ -21,12 +22,29 @@ from .deterministic_constants import (
 )
 from .deterministic_test_paths import is_test_file as _is_test_file
 from .migration_drift import detect_migration_drift
-from .process_utils import canonical_root, hidden_run_kwargs
+from .process_utils import canonical_root, hidden_run_kwargs, run_hidden
 from .reparse_points import _is_symlink_or_reparse_point
 from .schema_file_bounds import _bounded_schema_files
 from .sqlite_support import connect_sqlite
 from .state_paths import configured_state_dir
 from .structural_search import search_structurally
+
+
+def _source_offset(text: str, normalized_offset: int) -> int:
+    """Map a universal-newline text offset back to the original source."""
+    if "\r" not in text:
+        return normalized_offset
+    index = 0
+    for _ in range(normalized_offset):
+        index += 2 if text[index:index + 2] == "\r\n" else 1
+    return index
+
+
+def _source_newlines(text: str) -> str:
+    first = text.find("\n")
+    if first >= 0:
+        return "\r\n" if first and text[first - 1] == "\r" else "\n"
+    return "\r" if "\r" in text else "\n"
 
 
 class DeterministicSearchMixin:
@@ -255,6 +273,38 @@ class DeterministicSearchMixin:
             return {"success": False, "error": f"Root directory does not exist: {root_path}"}
 
         ep_candidates = list(entrypoints or [])
+        script_targets: list[tuple[str, str, str]] = []
+        entrypoint_errors: list[str] = []
+        project_metadata: dict[str, Any] = {}
+        pyproject_path = root_path / "pyproject.toml"
+        if pyproject_path.is_file():
+            try:
+                project_metadata = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+                project_table = project_metadata.get("project", {})
+                if not isinstance(project_table, dict):
+                    entrypoint_errors.append("pyproject.toml")
+                    project_table = {}
+                declared_scripts = project_table.get("scripts", {})
+                if isinstance(declared_scripts, dict):
+                    for script_name, target in declared_scripts.items():
+                        if not isinstance(script_name, str) or not isinstance(target, str):
+                            entrypoint_errors.append("pyproject.toml")
+                            continue
+                        module, separator, callable_name = target.partition(":")
+                        if (
+                            not separator
+                            or not module
+                            or not all(part.isidentifier() for part in module.split("."))
+                            or not callable_name.isidentifier()
+                        ):
+                            entrypoint_errors.append("pyproject.toml")
+                            continue
+                        script_targets.append((script_name, module, callable_name))
+                elif declared_scripts is not None:
+                    entrypoint_errors.append("pyproject.toml")
+            except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+                entrypoint_errors.append("pyproject.toml")
+
         all_py_files: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(root_path):
             dirnames[:] = [d for d in dirnames if not d.startswith((".", "node_modules", "venv", "__pycache__", "build", "dist"))]
@@ -266,12 +316,55 @@ class DeterministicSearchMixin:
                     if not entrypoints and fn.lower() in ("main.py", "app.py", "cli.py", "__main__.py", "server.py"):
                         ep_candidates.append(relative_path.as_posix())
 
+        all_py_relatives = {
+            str(path.relative_to(root_path)).replace("\\", "/") for path in all_py_files
+        }
+        tool_metadata = project_metadata.get("tool", {})
+        setuptools_metadata = (
+            tool_metadata.get("setuptools", {}) if isinstance(tool_metadata, dict) else {}
+        )
+        package_dirs = (
+            setuptools_metadata.get("package-dir", {})
+            if isinstance(setuptools_metadata, dict)
+            else {}
+        )
+        package_dir = package_dirs.get("") if isinstance(package_dirs, dict) else ""
+        source_roots = [""]
+        if isinstance(package_dir, str) and package_dir:
+            source_roots.append(package_dir)
+        source_roots.append("src")
+        source_roots = list(dict.fromkeys(source_roots))
+
+        script_module_callables: dict[str, set[str]] = {}
+        for script_name, module, callable_name in script_targets:
+            module_path = module.replace(".", "/")
+            candidates = set()
+            for source_root in source_roots:
+                rooted_module = (
+                    str(Path(source_root) / module_path).replace("\\", "/").lstrip("./")
+                    if source_root
+                    else module_path
+                )
+                candidates.add(f"{rooted_module}.py")
+                candidates.add(f"{rooted_module}/__init__.py")
+            matches = sorted(candidates & all_py_relatives)
+            if not matches:
+                entrypoint_errors.append(script_name)
+                continue
+            # Seed every matching source form. When both a module and package
+            # exist, keeping both is conservative for dead-code reporting.
+            for module_file in matches:
+                script_module_callables.setdefault(module_file, set()).add(callable_name)
+                if module_file not in ep_candidates:
+                    ep_candidates.append(module_file)
+
         if not ep_candidates and all_py_files:
             ep_candidates.append(str(all_py_files[0].relative_to(root_path)).replace("\\", "/"))
 
         defs: dict[str, dict[str, Any]] = {}
         defs_by_name: dict[str, list[str]] = {}
         module_calls: dict[str, set[str]] = {}
+        top_level_functions: dict[tuple[str, str], list[str]] = {}
         parse_errors: list[str] = []
 
         for p in all_py_files:
@@ -290,6 +383,8 @@ class DeterministicSearchMixin:
                         symbol_id = f"{rel}:{node.lineno}:{name}"
                         defs[symbol_id] = {"name": name, "file": rel, "line": node.lineno, "kind": type(node).__name__}
                         defs_by_name.setdefault(name, []).append(symbol_id)
+                        if isinstance(node, ast.FunctionDef) and node.col_offset == 0:
+                            top_level_functions.setdefault((rel, name), []).append(symbol_id)
                 elif isinstance(node, ast.Call):
                     if isinstance(node.func, ast.Name):
                         file_calls.add(node.func.id)
@@ -299,20 +394,31 @@ class DeterministicSearchMixin:
                     file_calls.add(node.id)
             module_calls[rel] = file_calls
 
+        script_entrypoint_symbols: list[str] = []
+        for module_file, callable_names in script_module_callables.items():
+            for callable_name in callable_names:
+                symbols = top_level_functions.get((module_file, callable_name), [])
+                if len(symbols) == 1:
+                    script_entrypoint_symbols.append(symbols[0])
+                else:
+                    entrypoint_errors.append(f"{module_file}:{callable_name}")
+
         from .reachability_analysis import analyze_reachability
         ambiguous_names, reachable, ambiguous_symbols, unreachable = analyze_reachability(
-            defs, defs_by_name, module_calls, ep_candidates
+            defs, defs_by_name, module_calls, ep_candidates, script_entrypoint_symbols
         )
         warnings = []
         if ambiguous_names:
             warnings.append("Duplicate symbol names make reachability ambiguous; affected symbols were excluded from reachable and dead-code counts.")
         if parse_errors:
             warnings.append("Some Python files could not be parsed; reachability results may be incomplete.")
+        if entrypoint_errors:
+            warnings.append("Some declared console-script entrypoints could not be resolved; reachability results may be incomplete.")
         truncated = len(unreachable) > limit or len(ambiguous_symbols) > limit
 
         return {
             "success": True,
-            "complete": not ambiguous_names and not parse_errors,
+            "complete": not ambiguous_names and not parse_errors and not entrypoint_errors,
             "root": str(root_path),
             "entrypoints": ep_candidates,
             "total_symbols": len(defs),
@@ -583,6 +689,7 @@ class DeterministicSearchMixin:
         # 1. Validate edit structures, resolve target files, and capture dirty hunks.
         resolved_files: dict[str, Path] = {}
         dirty_hunks: dict[Path, list[tuple[int, int]] | None] = {}
+        inspected: set[Path] = set()
         for idx, edit in enumerate(edits):
             if not isinstance(edit, dict):
                 return {"success": False, "error": f"edit #{idx} is not an object"}
@@ -597,41 +704,58 @@ class DeterministicSearchMixin:
                 return {"success": False, "error": f"path '{p_str}' escapes project root"}
             if not p_candidate.is_file():
                 return {"success": False, "error": f"file not found: {p_str}"}
+            if p_candidate in inspected:
+                resolved_files[p_str] = p_candidate
+                continue
             rel_candidate = str(p_candidate.relative_to(p_root)).replace("\\", "/")
             try:
-                status = subprocess.run(
+                status = run_hidden(
                     ["git", "-C", str(p_root), "status", "--porcelain", "--", rel_candidate],
-                    capture_output=True, check=False, timeout=5, **hidden_run_kwargs(),
+                    capture_output=True, check=False, timeout=5, max_output_bytes=8_000,
+                    **hidden_run_kwargs(),
                 )
             except (OSError, subprocess.SubprocessError) as exc:
                 return {"success": False, "applied": False, "error": f"unable to inspect Git status for {p_str}: {exc}", "path": p_str}
+            if getattr(status, "stdout_truncated", False) or getattr(status, "stderr_truncated", False):
+                return {"success": False, "applied": False, "error": f"Git status output was incomplete for {p_str}", "path": p_str}
             if status.returncode == 0 and status.stdout.strip():
                 if status.stdout.lstrip().startswith(b"??"):
                     dirty_hunks[p_candidate] = [(1, 2**31 - 1)]
                 else:
                     try:
-                        diff = subprocess.run(
+                        diff = run_hidden(
                             ["git", "-C", str(p_root), "diff", "--no-ext-diff", "--unified=0", "HEAD", "--", rel_candidate],
-                            capture_output=True, check=False, timeout=5, **hidden_run_kwargs(),
+                            capture_output=True, check=False, timeout=5, max_output_bytes=1_000_000,
+                            **hidden_run_kwargs(),
                         )
                     except (OSError, subprocess.SubprocessError) as exc:
                         return {"success": False, "applied": False, "error": f"unable to inspect Git diff for {p_str}: {exc}", "path": p_str}
                     if diff.returncode != 0:
                         return {"success": False, "applied": False, "error": f"Git diff failed for {p_str}: {diff.stderr.decode('utf-8', errors='replace')[:300]}", "path": p_str}
+                    if getattr(diff, "stdout_truncated", False) or getattr(diff, "stderr_truncated", False):
+                        return {"success": False, "applied": False, "error": f"Git diff output was incomplete for {p_str}", "path": p_str}
                     dirty_hunks[p_candidate] = parse_dirty_hunks(diff.stdout)
             elif status.returncode != 0:
                 stderr = status.stderr.decode("utf-8", errors="replace")
                 if "not a git repository" not in stderr.lower():
                     return {"success": False, "applied": False, "error": f"Git status failed for {p_str}: {stderr[:300]}", "path": p_str}
             resolved_files[p_str] = p_candidate
+            inspected.add(p_candidate)
 
         # 2. Read and backup all target files in memory
-        backups: dict[Path, str] = {}
+        original_bytes: dict[Path, bytes] = {}
+        source_texts: dict[Path, str] = {}
         file_contents: dict[Path, str] = {}
         for rel_path, fpath in resolved_files.items():
-            if fpath not in backups:
-                content = fpath.read_text(encoding="utf-8", errors="replace")
-                backups[fpath] = content
+            if fpath not in file_contents:
+                try:
+                    raw = fpath.read_bytes()
+                    source = raw.decode("utf-8")
+                    content = source.replace("\r\n", "\n").replace("\r", "\n")
+                except (OSError, UnicodeError) as exc:
+                    return {"success": False, "applied": False, "error": f"Unable to read {rel_path}: {exc}"}
+                original_bytes[fpath] = raw
+                source_texts[fpath] = source
                 file_contents[fpath] = content
 
         # 3. Apply edits in-memory and verify uniqueness
@@ -644,7 +768,7 @@ class DeterministicSearchMixin:
 
             expected_sha = edit.get("expected_sha256") or edit.get("expected_sha")
             if expected_sha:
-                cur_sha = hashlib.sha256(current_text.encode("utf-8")).hexdigest()
+                cur_sha = hashlib.sha256(source_texts[fpath].encode("utf-8")).hexdigest()
                 if cur_sha.lower() != str(expected_sha).lower():
                     return {
                         "success": False,
@@ -683,7 +807,13 @@ class DeterministicSearchMixin:
                             "error": f"refusing replacement overlapping unowned dirty hunk: {p_str}",
                             "path": p_str,
                         }
-            file_contents[fpath] = current_text.replace(old_str, new_str, 1)
+            start = current_text.index(old_str)
+            source = source_texts[fpath]
+            raw_start = _source_offset(source, start)
+            raw_end = _source_offset(source, start + len(old_str))
+            replacement = new_str.replace("\r\n", "\n").replace("\r", "\n")
+            source_texts[fpath] = source[:raw_start] + replacement.replace("\n", _source_newlines(source)) + source[raw_end:]
+            file_contents[fpath] = current_text[:start] + replacement + current_text[start + len(old_str):]
 
         # 4. Syntax preflight on modified Python files
         for fpath, new_text in file_contents.items():
@@ -708,20 +838,42 @@ class DeterministicSearchMixin:
                 "modified_files": [str(p.relative_to(p_root)).replace("\\", "/") for p in file_contents],
             }
 
-        # 5. Commit writes atomically
-        written_files: list[Path] = []
+        # Recheck the captured revision before each write. Rollback must never
+        # overwrite a later edit made by another process.
+        written_files: dict[Path, bytes] = {}
+        writing: Path | None = None
         try:
-            for fpath, new_text in file_contents.items():
-                fpath.write_text(new_text, encoding="utf-8")
-                written_files.append(fpath)
+            for fpath in file_contents:
+                if fpath.read_bytes() != original_bytes[fpath]:
+                    raise ValueError(f"File changed during replacement: {fpath.relative_to(p_root)}")
+                encoded = source_texts[fpath].encode("utf-8")
+                writing = fpath
+                fpath.write_bytes(encoded)
+                written_files[fpath] = encoded
+                writing = None
         except Exception as exc:
-            for written in written_files:
-                written.write_text(backups[written], encoding="utf-8")
-            return {"success": False, "applied": False, "error": f"Failed during disk write, rolled back: {exc}"}
+            unresolved = []
+            if writing is not None:
+                try:
+                    if writing.read_bytes() != original_bytes[writing]:
+                        unresolved.append(str(writing.relative_to(p_root)))
+                except OSError:
+                    unresolved.append(str(writing.relative_to(p_root)))
+            for written, expected in written_files.items():
+                try:
+                    if written.read_bytes() != expected:
+                        unresolved.append(str(written.relative_to(p_root)))
+                        continue
+                    written.write_bytes(original_bytes[written])
+                except OSError:
+                    unresolved.append(str(written.relative_to(p_root)))
+            return {"success": False, "applied": None if unresolved else False, "conflict": isinstance(exc, ValueError),
+                    "rollback_unconfirmed": unresolved,
+                    "error": f"Replacement stopped during disk write: {exc}"}
 
         new_hashes = {
             str(p.relative_to(p_root)).replace("\\", "/"): hashlib.sha256(txt.encode("utf-8")).hexdigest()
-            for p, txt in file_contents.items()
+            for p, txt in source_texts.items()
         }
         return {
             "success": True,

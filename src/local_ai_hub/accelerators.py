@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
+import subprocess
+import sys
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -20,31 +23,25 @@ def openvino_runtime() -> dict[str, Any]:
     """
     if importlib.util.find_spec("openvino") is None:
         return {"installed": False, "available": False, "devices": [], "error": "openvino is not installed"}
+    # Native device enumeration can crash the interpreter before Python can
+    # handle an exception. Keep that failure outside the broker and MCP host.
+    failure = {"installed": True, "available": False, "devices": []}
+    if getattr(sys, "frozen", False) or not sys.executable:
+        return {**failure, "error": "OpenVINO probe requires a Python interpreter"}
     try:
-        import openvino as ov
-
-        core = ov.Core()
-        devices = [str(device) for device in core.available_devices]
-        names: dict[str, str] = {}
-        for device in devices:
-            try:
-                names[device] = str(core.get_property(device, "FULL_DEVICE_NAME"))
-            except Exception:
-                names[device] = device
-        return {
-            "installed": True,
-            "available": bool(devices),
-            "version": str(getattr(ov, "__version__", "")),
-            "devices": devices,
-            "device_names": names,
-        }
-    except Exception as exc:
-        return {
-            "installed": True,
-            "available": False,
-            "devices": [],
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+        result = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("_openvino_probe.py"))],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if result.returncode:
+            return {**failure, "error": f"OpenVINO probe exited with code {result.returncode}"}
+        snapshot = json.loads(result.stdout)
+        if isinstance(snapshot, dict) and isinstance(snapshot.get("devices"), list):
+            return snapshot
+        return {**failure, "error": "Invalid OpenVINO probe response"}
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {**failure, "error": f"OpenVINO probe failed: {type(exc).__name__}"}
 
 
 def openvino_device_candidates(config: dict[str, Any], requested: str = "auto") -> list[str]:
@@ -284,12 +281,16 @@ def _configured_candidates(
 
 def accelerator_status(config: dict[str, Any]) -> dict[str, Any]:
     runtime = openvino_runtime()
-    try:
-        from .hardware import detect_hardware
+    # Status is queried frequently. Reuse the hardware snapshot established
+    # during configuration instead of spawning hardware probes on every read.
+    hardware = config.get("_hardware") if isinstance(config, dict) else None
+    if not isinstance(hardware, dict) or not hardware:
+        try:
+            from .hardware import detect_hardware
 
-        hardware = detect_hardware("auto")
-    except Exception:
-        hardware = {}
+            hardware = detect_hardware("auto")
+        except Exception:
+            hardware = {}
     gpus = hardware.get("gpus", []) if isinstance(hardware, dict) else []
     models_raw = config.get("models") if isinstance(config, dict) else None
     models = models_raw if isinstance(models_raw, dict) else {}

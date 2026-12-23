@@ -17,7 +17,14 @@ from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidati
 from .repository_scope import RepositoryScopeError, authorized_repository_root
 
 _FIELDS = {
+    "inspect_test_receipt": {"action", "root", "kind", "record_id", "task_id", "command_id"},
+    "chat_list": {"action", "root"},
+    "chat_get": {"action", "root", "chat_id", "offset"},
+    "save_chat_ask": {"action", "root", "chat_id", "expected_revision", "operation_id", "apply", "question", "follow_up"},
+    "save_chat_delete": {"action", "root", "chat_id", "expected_revision", "operation_id", "apply"},
     "bootstrap": {"action", "root", "project_id", "mode", "operation_id", "apply"},
+    "preview_portability": {"action", "root"},
+    "save_portability": {"action", "root", "expected_revision", "preview_digest", "operation_id", "apply"},
     "audit": {"action", "root"},
     "sync_status": {"action", "root"},
     "diff": {"action", "root", "base", "head"},
@@ -53,6 +60,8 @@ def manage_repository_knowledge(
     config: Mapping[str, Any], payload: Mapping[str, Any], *,
     authorize_operator_write: Callable[[], bool],
     task_store: Any | None = None,
+    preprocessor: Any | None = None,
+    command_broker: Any | None = None,
 ) -> dict[str, Any]:
     action = payload.get("action")
     if not isinstance(action, str) or action not in _FIELDS or set(payload) != _FIELDS[action]:
@@ -64,9 +73,59 @@ def manage_repository_knowledge(
         or re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", payload["operation_id"]) is None
     ):
         return _error(403, "Knowledge save requires explicit authorized operator apply")
+    if action in {"chat_list", "chat_get", "inspect_test_receipt"} and authorize_operator_write() is not True:
+        return _error(403, "Private conversations require the local desktop operator")
     try:
         root = authorized_repository_root(config, payload["root"])
         store = RepoKnowledgeStore(root)
+        if action == "inspect_test_receipt":
+            from .pytest_observation import resolve_pytest_observation
+
+            if (payload["kind"] not in {"business_rule", "requirement"} or command_broker is None
+                    or not isinstance(payload["task_id"], str) or not 1 <= len(payload["task_id"]) <= 100
+                    or not isinstance(payload["command_id"], str)
+                    or re.fullmatch(r"[0-9a-f]{32}", payload["command_id"]) is None):
+                return _error(400, "A business rule or requirement and command broker are required")
+            item = store.get(payload["kind"], payload["record_id"], verify_sources=False)
+            targets = item["record"]["payload"].get("verification_targets")
+            if not targets:
+                return {"success": True, "record_id": payload["record_id"], "kind": payload["kind"],
+                        "task_id": payload["task_id"], "command_id": payload["command_id"],
+                        "receipt": {"status": "no_targets", "targets": []}}
+            receipt = resolve_pytest_observation(command_broker, root, payload["task_id"],
+                                                 payload["command_id"], targets)
+            return {"success": True, "record_id": payload["record_id"], "kind": payload["kind"],
+                    "task_id": payload["task_id"], "command_id": payload["command_id"], "receipt": receipt}
+        if action in {"chat_list", "chat_get", "save_chat_ask", "save_chat_delete"}:
+            from pathlib import Path
+            from .knowledge_private_chat import PrivateChatConflict, PrivateKnowledgeChat, chat_page
+
+            chat = PrivateKnowledgeChat(Path(config["server"]["state_dir"]), root)
+            if action == "chat_list":
+                return {"success": True, "chats": chat.list()}
+            if action == "chat_get":
+                current = chat_page(chat.get(payload["chat_id"]), payload["offset"])
+                return {"success": True, "chat": current}
+            try:
+                generated_search = getattr(preprocessor, "search_project_business_logic", None)
+                result = chat.change(config, "ask" if action == "save_chat_ask" else "delete",
+                                     payload["chat_id"], payload["expected_revision"], payload["operation_id"],
+                                     payload.get("question", ""), payload.get("follow_up", False),
+                                     generated_search=generated_search if callable(generated_search) else None)
+            except PrivateChatConflict:
+                return _error(409, "Private conversation changed or is unavailable; reload before continuing")
+            return {"success": True, **result,
+                    "chat": chat_page(chat.get(payload["chat_id"])) if action == "save_chat_ask" else None}
+        if action in {"preview_portability", "save_portability"}:
+            from .repo_knowledge_portability import preview_portability, save_portability
+            if action == "preview_portability":
+                return preview_portability(store)
+            if not _revision(payload["expected_revision"]):
+                return _error(400, "Invalid project attributes revision")
+            return save_portability(
+                store, expected=payload["expected_revision"], preview_digest=payload["preview_digest"],
+                operation_id=payload["operation_id"], authorize_write=authorize_operator_write,
+            )
         if action == "bootstrap":
             try:
                 existing, revision = store.manifest()
@@ -156,9 +215,16 @@ def manage_repository_knowledge(
             repository_revision = repository_snapshot_id(root)
             if store.manifest()[1] != manifest_revision:
                 return _error(409, "Project changed during quality audit; refresh before reviewing")
-            return {"success": True, **quality_report(
+            report = quality_report(
                 catalog, project_tasks=tasks, repository_revision=repository_revision,
-            )}
+            )
+            if (
+                list_project_tasks(root) != tasks
+                or repository_snapshot_id(root) != repository_revision
+                or store.manifest()[1] != manifest_revision
+            ):
+                return _error(409, "Project changed during quality audit; refresh before reviewing")
+            return {"success": True, **report}
         if action == "impact":
             return {"success": True, **knowledge_impact(store.catalog(), payload["changed_paths"])}
         if action == "preview_remediation":

@@ -16,16 +16,21 @@ def test_context_guidance_reuses_fresh_evidence_before_adaptive_retrieval() -> N
     assert "context first for quality" not in generate_mcp_tool_schemas({})["local_ai_repo"]["description"]
 
 
-def test_generated_policy_registers_only_unindexed_repositories() -> None:
+def test_generated_policy_limits_registration_to_unindexed_roots() -> None:
     features = FeatureSet({"features": {"repo": True, "preprocessing": True}})
-    recipe = "\n".join(features.recipe_lines()).lower()
-    policy = generate_global_policy({}).lower()
+    recipe = "\n".join(features.recipe_lines())
+    policy = generate_global_policy({})
 
-    assert "unindexed root" in recipe
-    assert "unindexed root" in policy
-    assert "preprocess" in recipe and "preprocess" in policy
-    assert "never force-refresh or poll preprocessing" in recipe
-    assert 'call `local_ai_repo(action="context")` first' not in policy
+    assert "Register an unindexed root with one idempotent preprocess call" in recipe
+    assert "Register an unindexed root with one idempotent preprocess call" in policy
+    assert "Inspect project config only when its settings affect the task" in policy
+    assert "CALL `local_ai_repo(action=\"context\")` FIRST" not in policy
+    assert "Never force-refresh or poll preprocessing" in recipe
+    disabled = FeatureSet({"features": {"preprocessing": False}})
+    assert "preprocess" not in "\n".join(disabled.recipe_lines())
+    assert "`.local-ai.toml`" in policy
+    assert "only when its settings affect the task" in policy
+    assert "call the hub first" not in policy
 
 
 def test_mcp_repository_descriptions_have_no_mandatory_context_gate() -> None:
@@ -55,4 +60,5 @@ def test_orchestration_skill_reuses_fresh_evidence_before_context() -> None:
     assert "with the tools exposed by the connected Hub" in orchestrator_agent
     assert "Reuse fresh sufficient repository evidence" in orchestrator
     assert "bounded indexed/source lookup directly" in orchestrator
-    assert "inspect project config and register with one idempotent preprocess call" in orchestrator
+    assert "Register a root with one idempotent" in orchestrator
+    assert "only when it is unindexed" in orchestrator

@@ -9,9 +9,8 @@ from local_ai_hub.command_broker import CommandBroker, CommandInvocation
 
 def _broker(monkeypatch, classification=None):
     broker = object.__new__(CommandBroker)
-    broker.config = {"commands": {"allow_unknown": True, "allow_mutating": True}}
+    broker.config = {"commands": {"allow_unknown": True, "allow_mutating": True, "policy_blocking": False}}
     broker.enabled = True
-    broker.policy_blocking = False  # Legacy setting must never bypass a denial.
     broker.timeout = 10
     broker._lock = threading.Lock()
     broker.blocked = 0

@@ -1,7 +1,7 @@
-import json
 from types import SimpleNamespace
 
 from local_ai_hub.code_index_candidate_parse import parse_index_candidate
+from local_ai_hub.code_index_parse_blobs import decode_parse_blob
 
 
 class FakeCodeIndex:
@@ -29,7 +29,7 @@ def test_parse_index_candidate_serializes_fresh_parse_output():
         [{"name": "call"}], [{"src": "run", "dst": "call"}],
     )
     assert result[6][:3] == ("digest", "analyzer-v1", "python")
-    payload = json.loads(result[6][3])
+    payload = decode_parse_blob(result[6][3])
     assert payload == {
         "symbols": [{"name": "run"}], "refs": [{"name": "call"}],
         "edges": [{"src": "run", "dst": "call"}],

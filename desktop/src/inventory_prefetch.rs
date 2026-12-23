@@ -5,7 +5,8 @@ use super::*;
 pub(super) const FRESH_FOR: Duration = Duration::from_secs(30);
 const CHECK_CHANGES_EVERY: Duration = Duration::from_secs(2);
 const MAX_PREFETCH_BYTES: usize = 2 * 1024 * 1024;
-const PREFETCH_VIEWS: &[&str] = &["Run history", "Projects", "Search workspaces", "Tasks"];
+pub(super) const FIRST_TASK_PAGE: i64 = 25;
+const PREFETCH_VIEWS: &[&str] = &["Run history", "Projects", "Tasks", "Search workspaces"];
 const INVENTORY_FILES: [&str; 3] = ["preprocess.sqlite3", "rag.sqlite3", "agent_state.sqlite"];
 
 type FileStamp = Option<(std::time::SystemTime, u64, Option<(u64, u64)>)>;
@@ -258,9 +259,8 @@ impl Desktop {
             "Updates" => request("update_status", json!({})),
             "Tasks" | "Run history" if !initial => self.task_inventory_request(),
             "Tasks" | "Run history" => {
-                let limit = if view == "Run history" { 25 } else { 100 };
                 let mut args = json!({
-                    "root":self.repo, "offset":0, "limit":limit,
+                    "root":self.repo, "offset":0, "limit":FIRST_TASK_PAGE,
                     "status":"", "query":"", "include_counts":false
                 });
                 if view == "Run history" {
@@ -280,6 +280,7 @@ impl Desktop {
                         } else {
                             self.workspace_page_offset
                         },
+                        &self.filter,
                     );
                 }
                 data
@@ -841,6 +842,64 @@ mod tests {
         assert_eq!(PREFETCH_VIEWS[1], "Projects");
     }
 
+    #[test]
+    #[ignore = "requires a running Hub and LOCAL_AI_DESKTOP_MEASURE_ROOT"]
+    fn measure_live_first_tasks_page() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut app = Desktop::new();
+        app.repo = std::env::var("LOCAL_AI_DESKTOP_MEASURE_ROOT").expect("explicit test project");
+        app.service = Some(true);
+        app.auto_probe = false;
+        app.inventory_prefetch.enable();
+        app.inventory_prefetch.watch_initialized = true;
+        (app.page, app.view) = view_destination("Projects").unwrap();
+        let request = app.inventory_request("Tasks", true);
+        let started = Instant::now();
+        loop {
+            app.receive_inventory_prefetch();
+            if app.inventory_prefetch.ready.iter().any(|(key, ..)| key == &request) {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "Tasks not prepared");
+            app.prefetch_inventory_when_idle(&ctx);
+            thread::sleep(Duration::from_millis(8));
+        }
+        let prepared = started.elapsed();
+        let before = app.next_request_id;
+        let shown = Instant::now();
+        let (page, view) = view_destination("Tasks").unwrap();
+        assert!(app.navigate(page, view));
+        app.read_after_navigation(&ctx);
+        let _ = crate::run_ui_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200., 760.))),
+            ..Default::default()
+        }, |ui| app.render_ui(ui));
+        let display = shown.elapsed();
+        assert_eq!(app.snapshot_view, "Tasks");
+        let rows = app.snapshot.as_ref().unwrap()["tasks"].as_array().unwrap().len();
+        assert!(rows <= FIRST_TASK_PAGE as usize);
+        assert_eq!(before, app.next_request_id, "Opening Tasks dispatched a second request");
+        eprintln!("Tasks prepared in {prepared:?}, first frame {display:?}, {rows} rows, no new request");
+    }
+
+    #[test]
+    fn first_task_navigation_consumes_the_exact_prefetched_page() {
+        let mut app = Desktop::ready_for_test();
+        app.repo = "/repo".into();
+        let request = app.inventory_request("Tasks", true);
+        assert_eq!(request.payload["args"]["limit"], 25);
+        let page = json!({"success":true,"tasks":[{"task_id":"task-a"}],"has_more":true});
+        app.inventory_prefetch.cache(request, page.clone(), Instant::now());
+        (app.page, app.view) = view_destination("Tasks").unwrap();
+        app.read_after_navigation(&egui::Context::default());
+        assert_eq!(app.snapshot.as_ref(), Some(&page));
+        assert!(app.operations.is_empty());
+        assert!(app.inventory_prefetch.ready.is_empty());
+        app.task_query = "different".into();
+        assert_ne!(app.inventory_request("Tasks", true).payload, app.task_inventory_request());
+    }
+
     struct LiveFailureDiagnostics<'a> {
         reason: &'a str,
         status: &'a str,
@@ -1082,6 +1141,7 @@ mod tests {
     fn warm_navigation_displays_the_inventory_without_a_new_adapter() {
         let ctx = egui::Context::default();
         let mut app = Desktop::new();
+        app.installation_open = false;
         let key = app.inventory_request("Projects", true);
         let data = json!({"projects": [{"root": "/one"}]});
         app.inventory_prefetch
@@ -1101,6 +1161,7 @@ mod tests {
     fn returning_to_warming_overview_reads_once_without_replacing_the_snapshot() {
         let ctx = egui::Context::default();
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.auto_probe = false;
         app.repo = "/selected/project".into();
         let (page, view) = view_destination("Overview").unwrap();
@@ -1131,6 +1192,7 @@ mod tests {
     fn navigation_joins_the_running_prefetch_and_ignores_a_previous_scope() {
         let ctx = egui::Context::default();
         let mut app = Desktop::new();
+        app.installation_open = false;
         let sender = pending_projects(&mut app);
         projects(&mut app, &ctx);
         assert!(app.current_read_is_pending());
@@ -1231,6 +1293,7 @@ mod tests {
     #[test]
     fn first_watch_observation_fences_inventory_read_before_the_baseline() {
         let mut app = Desktop::new();
+        app.installation_open = false;
         let (page, view) = view_destination("Run history").unwrap();
         assert!(app.navigate(page, view));
         app.snapshot_view = "Run history".into();

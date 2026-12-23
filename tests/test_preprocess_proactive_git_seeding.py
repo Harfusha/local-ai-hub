@@ -8,7 +8,12 @@ from local_ai_hub.repo_tools import RepositoryTools
 
 
 @pytest.mark.parametrize("fail_single_file", [False, True])
-def test_proactive_git_seeding_splits_timeouts_and_keeps_progress(tmp_path: Path, fail_single_file: bool):
+@pytest.mark.parametrize(
+    "evidence_state", ["empty", "missing", "timeout", "invalid-result", "usage-write-failure"],
+)
+def test_proactive_git_seeding_splits_timeouts_and_keeps_progress(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, fail_single_file: bool, evidence_state: str,
+):
     root = tmp_path / "repo"
     root.mkdir()
     (root / "main.py").write_text("import helper\n", encoding="utf-8")
@@ -22,16 +27,30 @@ def test_proactive_git_seeding_splits_timeouts_and_keeps_progress(tmp_path: Path
     evidence_mock = MagicMock()
     # Evidence store returns empty list (no agent interaction yet)
     evidence_mock.recent_paths.return_value = []
-    services.evidence_store = evidence_mock
+    if evidence_state == "missing":
+        services.evidence_store = object()
+    else:
+        services.evidence_store = evidence_mock
+        if evidence_state == "timeout":
+            evidence_mock.recent_paths.side_effect = TimeoutError
+        elif evidence_state == "invalid-result":
+            evidence_mock.recent_paths.return_value = None
 
     code_index = MagicMock()
-    code_index.files_needing_reindex.side_effect = lambda root, refs: refs
+    if evidence_state == "usage-write-failure":
+        code_index.record_usage.side_effect = OSError("temporary evidence store failure")
     calls = []
+    indexed = set()
+
+    code_index.files_needing_reindex.side_effect = lambda _root, refs: [
+        (path, digest) for path, digest in refs if path not in indexed
+    ]
 
     def update_files_batch(_root, items):
         calls.append([path for path, _digest in items])
-        if len(items) > 1 or (fail_single_file and len(calls) == 3):
+        if len(items) > 1 or (fail_single_file and len(calls) == 2):
             raise TimeoutError
+        indexed.update(path for path, _digest in items)
         return {"files_processed": 1}
 
     code_index.update_files_batch.side_effect = update_files_batch
@@ -75,6 +94,8 @@ def test_proactive_git_seeding_splits_timeouts_and_keeps_progress(tmp_path: Path
     indexed_paths = [path for batch in calls for path in batch if len(batch) == 1]
     assert "main.py" in indexed_paths or "helper.py" in indexed_paths
     if fail_single_file:
+        assert calls[1][0] != calls[2][0]
+        assert f"Code-index file timed out; deferring {calls[1][0]}" in caplog.text
         assert transitions[-1]["phase"] == "code_index"
         assert transitions[-1]["status"] == "waiting"
         assert transitions[-1]["last_error"] == "code_index_batch_failed:TimeoutError"

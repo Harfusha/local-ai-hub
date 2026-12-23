@@ -1,9 +1,12 @@
 """Unit tests for Windows Kernel IOCP File Watcher."""
 
+import ctypes
+import struct
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from local_ai_hub.iocp_file_watcher import FileChangeEvent, IOCPFileWatcher
@@ -58,3 +61,80 @@ def test_iocp_watcher_graceful_stop_without_start() -> None:
         watcher.stop()
         events = watcher.poll_events()
         assert events == []
+
+
+@pytest.mark.parametrize(
+    ("first_result", "first_count", "invalidation_action"),
+    [(1, 0, "rescan_required"), (0, 0, "watcher_error")],
+)
+def test_iocp_watcher_lost_completion_invalidates_root_rearms_and_delivers_later_event(
+    monkeypatch, tmp_path, first_result, first_count, invalidation_action,
+):
+    callback_events = []
+    watcher = IOCPFileWatcher(directory=tmp_path, callback=callback_events.append)
+    watcher._dir_handle = 11
+    watcher._iocp_handle = 12
+    arms = []
+    name = "later.txt".encode("utf-16le")
+    notification = struct.pack("<III", 0, 1, len(name)) + name
+
+    class FakeKernel32:
+        calls = 0
+
+        def ReadDirectoryChangesW(self, *args):
+            arms.append(args)
+            return 1
+
+        def GetLastError(self):
+            return 0
+
+        def GetQueuedCompletionStatus(self, _port, byte_count, _key, overlapped, _timeout):
+            self.calls += 1
+            if self.calls == 1:
+                result, count, pending = first_result, first_count, 1
+            elif self.calls == 2:
+                result, count, pending = 1, len(notification), 1
+            else:
+                watcher._stop_event.set()
+                result, count, pending = 0, 0, 0
+
+            ctypes.cast(byte_count, ctypes.POINTER(ctypes.c_ulong))[0] = count
+            ctypes.cast(overlapped, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.c_void_p(pending)
+            if self.calls == 2:
+                # The worker reads from its active buffer after this completion.
+                args = arms[-1]
+                ctypes.memmove(args[1], notification, len(notification))
+            return result
+
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=FakeKernel32()), raising=False)
+
+    watcher._worker_loop()
+
+    events = watcher.poll_events()
+    assert len(arms) == 3
+    expected_actions = [invalidation_action]
+    if invalidation_action == "watcher_error":
+        expected_actions.append("watcher_rearmed")
+    expected_actions.append("created")
+    assert [event.action for event in events] == expected_actions
+    assert events[0].path == str(tmp_path.resolve())
+    assert events[-1].path.endswith("later.txt")
+    assert callback_events == events
+
+
+def test_iocp_watcher_unexpected_worker_exit_publishes_fail_closed_event(monkeypatch, tmp_path):
+    callback_events = []
+    watcher = IOCPFileWatcher(directory=tmp_path, callback=callback_events.append)
+
+    class BrokenKernel32:
+        def ReadDirectoryChangesW(self, *_args):
+            raise OSError("synthetic completion port failure")
+
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(kernel32=BrokenKernel32()), raising=False)
+
+    watcher._worker_loop()
+
+    events = watcher.poll_events()
+    assert [event.action for event in events] == ["watcher_error"]
+    assert events[0].path == str(tmp_path.resolve())
+    assert callback_events == events

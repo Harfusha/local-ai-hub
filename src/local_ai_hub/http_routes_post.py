@@ -3,13 +3,394 @@ from __future__ import annotations
 from typing import Any
 from uuid import uuid4
 
+from .delivery import transient_request
 from .http_server_proxy import services_module
+from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
+
+
+# These POST routes read state without mutating user data. They do not need
+# a journal claim; authorization still runs before dispatch.
+_READ_ONLY_POST_WITHOUT_JOURNAL = frozenset({
+    "/api/git/status", "/api/git/diff", "/api/git/history_search",
+    "/api/repo/state", "/api/repo/find_files", "/api/repo/file_info",
+    "/api/repo/profile", "/api/repo/map", "/api/repo/code-index",
+    "/api/repo/diagnose", "/api/repo/briefing", "/api/repo/deterministic", "/api/repo/impact",
+    "/api/repo/git_status", "/api/repo/callers", "/api/code/callees", "/api/repo/call_graph",
+    "/api/code/symbol", "/api/code/find_symbol", "/api/code/find_implementations",
+    "/api/code/find_referencing_symbols", "/api/code/symbols_overview", "/api/code/diagnostics",
+    "/api/code/ast_outline", "/api/code/implementations", "/api/code/declaration",
+    "/api/repo/structural_search", "/api/repo/context_budget",
+    "/api/repo/investigate", "/api/repo/knowledge/query", "/api/search", "/api/rag/search",
+    "/api/artifact/get", "/api/artifact/list", "/api/evidence/get", "/api/evidence/verify",
+    "/api/refactor_impact", "/api/resolve_imports",
+    "/api/repo/topology", "/api/repo/affected_tests", "/api/test_matrix",
+    "/api/security_audit", "/api/db/query",
+    "/api/bundle/export",
+})
+
+
+def _post_needs_recovery_claim(path: str, payload: Any) -> bool:
+    if path in _READ_ONLY_POST_WITHOUT_JOURNAL:
+        return False
+    if isinstance(payload, services_module.Mapping):
+        action = str(payload.get("action", "")).strip().lower()
+        if path == "/api/work-orders" and action in {"status", "wait", "get", "inventory"}:
+            return False
+        if path == "/api/async-jobs" and action in {"status", "wait", "result", "inventory"}:
+            return False
+        if path == "/api/agent-state/incidents" and action == "find":
+            return False
+        if path == "/api/agent-state/tasks" and action in {"get", "list"}:
+            return False
+        if path == "/api/agent-state/memory" and action in {"get", "find", "relation_find", "find_relations", "relation_traverse", "traverse_graph"}:
+            return False
+    return True
+
+
+def attach_project_business_logic_draft(
+    root: str, query: str, result: dict[str, Any], preprocessor: Any, *, limit: int = 4,
+) -> dict[str, Any]:
+    """Attach only a current, source-verified project draft to broad queries."""
+    if (
+        result.get("success") is not True
+        or result.get("query_mode") != "business_logic_overview"
+        or preprocessor is None
+    ):
+        return result
+    try:
+        from .business_logic_commands import business_logic_command
+
+        command = business_logic_command(query)
+        if command and command[0] in {"sql_graph", "python_graph", "javascript_graph", "csharp_graph", "rust_graph", "go_graph"}:
+            kind = command[0].removesuffix("_graph")
+            query_prefix = f"business logic {kind} " + ("graph" if kind == "sql" else "calls")
+            offset, expected = command[1]
+            if kind == "sql":
+                graph = preprocessor.project_business_logic_sql_graph(root)
+            elif kind == "python":
+                graph = preprocessor.project_business_logic_python_graph(root)
+            elif kind == "javascript":
+                graph = preprocessor.project_business_logic_javascript_graph(root)
+            elif kind == "csharp":
+                graph = preprocessor.project_business_logic_csharp_graph(root)
+            elif kind == "rust":
+                graph = preprocessor.project_business_logic_rust_graph(root)
+            else:
+                graph = preprocessor.project_business_logic_go_graph(root)
+            status, revision = graph.get("status"), graph.get("revision")
+            if status != "available":
+                result["business_logic_draft"] = {"status": status, "generation_method": f"{kind}_graph_unavailable"}
+                return result
+            if expected and expected != revision:
+                result["business_logic_draft"] = {"status": "catalog_changed", "restart_query": query_prefix}
+                return result
+            relationships = graph["relationships"]
+            if offset and offset >= len(relationships):
+                result["business_logic_draft"] = {"status": "catalog_changed", "restart_query": query_prefix}
+                return result
+            draft = {"status": "source_candidates", "generation_method": "source_candidates",
+                     "epistemic_class": "source_observation", "freshness": "matching_sources",
+                     f"{kind}_graph": {"scanned_files": graph["scanned_files"],
+                                       **({"unparsed_files": graph["unparsed_files"]}
+                                          if "unparsed_files" in graph else {})},
+                     "relationships": relationships, "evidence": graph["evidence"],
+                     "summary": "", "summary_evidence_ids": [], "rules": [], "processes": [], "entities": []}
+            page = _limit_business_logic_draft(draft, limit, offset=offset)
+            count = len(page["relationships"])
+            page["claim_page"] = {"offset": offset, "count": count, "total": len(relationships), "revision": revision}
+            if offset:
+                page["previous_query"] = f"{query_prefix} page {max(0, offset - max(1, count))} {revision}"
+            if count and offset + count < len(relationships):
+                page["next_query"] = f"{query_prefix} page {offset + count} {revision}"
+            result["business_logic_draft"] = page
+            return result
+        if command and command[0] == "search":
+            result["business_logic_search"] = preprocessor.search_project_business_logic(root, command[1], limit)
+            return result
+        if command and command[0] == "search_page":
+            offset, revision, terms = command[1]
+            result["business_logic_search"] = preprocessor.search_project_business_logic(
+                root, terms, limit, offset=offset, expected_revision=revision,
+            )
+            return result
+        if command and command[0] in {"page", "scenario_links", "source_claims"}:
+            claim_offset, expected_draft = 0, None
+            if command[0] == "source_claims":
+                page_number, claim_offset, expected_revision, expected_draft = command[1]
+                batch, offset = 0, 0
+            elif command[0] == "scenario_links":
+                page_number, batch, offset, expected_revision = command[1]
+            else:
+                page_number, expected_revision = command[1]
+                batch, offset = 0, 0
+            context = preprocessor.project_business_logic_source_page(root, page_number, expected_revision)
+            if not isinstance(context, dict):
+                return result
+            result["business_logic_source_page"] = {
+                key: context.get(key) for key in (
+                    "status", "page", "total_files", "path", "next_page", "catalog_revision", "restart_query",
+                )
+            }
+            page_draft = context.get("business_logic")
+            if isinstance(page_draft, dict) and page_draft.get("epistemic_class") == "llm_draft":
+                from .preprocess_cards import _refresh_project_business_logic_freshness
+
+                fresh_page_draft = _refresh_project_business_logic_freshness(root, page_draft)
+                if fresh_page_draft is not None:
+                    draft_revision = _business_logic_draft_revision(fresh_page_draft)
+                    if expected_draft is not None and expected_draft != draft_revision:
+                        result["business_logic_source_page"]["status"] = "draft_changed"
+                        result["business_logic_source_page"]["restart_query"] = (
+                            f"business logic source page {page_number} {context['catalog_revision']}"
+                        )
+                        return result
+                    projection = _limit_business_logic_draft(
+                        fresh_page_draft, limit, offset=claim_offset, revision=draft_revision,
+                    )
+                    catalog = context.get("catalog_revision")
+                    if not isinstance(catalog, str) or not catalog:
+                        result["business_logic_source_page"]["status"] = "catalog_unavailable"
+                        return result
+                    projection["claim_page"].update(source_page=page_number, catalog_revision=catalog)
+                    for direction in ("next_query", "previous_query"):
+                        navigation = projection.get(direction)
+                        if navigation:
+                            position = int(navigation.split()[4])
+                            projection[direction] = (
+                                f"business logic source claims {page_number} {position} {catalog} {draft_revision}"
+                            )
+                    result["business_logic_source_page"]["business_logic"] = projection
+            if command[0] != "source_claims" and str(context.get("path", "")).lower().endswith(".feature"):
+                links = preprocessor.project_business_scenario_links(root, context, batch, offset, expected_revision)
+                position = links.pop("next_position", None)
+                if position is not None:
+                    links["next_query"] = (
+                        f"business logic scenario links {page_number} {position[0]} {position[1]} "
+                        f"{context['catalog_revision']}"
+                    )
+                result["business_logic_source_page"]["scenario_links"] = links
+            return result
+        else:
+            context = preprocessor.project_business_logic_draft(root)
+        if not isinstance(context, dict):
+            return result
+        if isinstance(context.get("status"), str):
+            result["business_logic_status"] = context["status"]
+        if context.get("success") is not True:
+            return result
+        draft = context.get("business_logic")
+        if not isinstance(draft, dict) or draft.get("epistemic_class") != "llm_draft":
+            return result
+        from .preprocess_cards import _refresh_project_business_logic_freshness
+
+        fresh_draft = _refresh_project_business_logic_freshness(root, draft)
+    except (OSError, TypeError, ValueError):
+        # The declaration query remains available if optional preprocessing
+        # context or its filesystem freshness check cannot be read.
+        return result
+    if fresh_draft is not None:
+        revision = _business_logic_draft_revision(fresh_draft)
+        if command and command[0] == "draft_page":
+            offset, expected_revision = command[1]
+            if expected_revision != revision:
+                result["business_logic_draft"] = {
+                    "status": "catalog_changed",
+                    "restart_query": "business logic",
+                    "claim_page": {"offset": offset, "revision": expected_revision},
+                }
+                return result
+            claim_total = sum(
+                len(fresh_draft.get(group, [])) if isinstance(fresh_draft.get(group), list) else 0
+                for group in _business_logic_page_groups(fresh_draft)
+            )
+            if offset >= claim_total:
+                result["business_logic_draft"] = {
+                    "status": "catalog_changed", "restart_query": "business logic",
+                    "claim_page": {"offset": offset, "total": claim_total, "revision": revision},
+                }
+                return result
+            result["business_logic_draft"] = _limit_business_logic_draft(
+                fresh_draft, limit, offset=offset, revision=revision,
+            )
+        else:
+            result["business_logic_draft"] = _limit_business_logic_draft(
+                fresh_draft, limit, revision=revision,
+            )
+    return result
+
+
+def _business_logic_draft_revision(draft: dict[str, Any]) -> str:
+    import hashlib
+    import json
+
+    payload = json.dumps(draft, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _business_logic_page_groups(draft: dict[str, Any]) -> tuple[str, ...]:
+    groups = ("rules", "processes", "entities", "relationships")
+    # Test observations are intentionally never promoted to rules. When there
+    # is no synthesis, the fresh evidence itself is the navigable result.
+    if (not draft.get("summary") and not any(draft.get(key) for key in groups)
+            and isinstance(draft.get("evidence"), list) and draft["evidence"]):
+        return (*groups, "evidence")
+    return groups
+
+
+def _limit_business_logic_draft(
+    draft: dict[str, Any], limit: int, *, offset: int = 0, revision: str | None = None,
+) -> dict[str, Any]:
+    """Keep an overview small while preserving every retained claim's citations."""
+    import copy
+    import json
+
+    max_claims = max(1, min(limit if type(limit) is int else 4, 8))
+    offset = max(0, offset if type(offset) is int else 0)
+    groups = _business_logic_page_groups(draft)
+    original_counts = {
+        group: len(draft.get(group, [])) if isinstance(draft.get(group), list) else 0
+        for group in groups
+    }
+    remaining = max_claims
+    skipped = offset
+    selected_by_group: dict[str, list[Any]] = {}
+    for group in groups:
+        items = draft.get(group, [])
+        if not isinstance(items, list):
+            selected_by_group[group] = []
+            continue
+        start = min(skipped, len(items))
+        skipped -= start
+        selected = items[start:start + remaining]
+        selected_by_group[group] = selected
+        remaining -= len(selected)
+
+    total_claims = sum(original_counts.values())
+
+    def add_navigation(page: dict[str, Any], count: int) -> None:
+        skipped_claim = count == 0 and offset < total_claims
+        if skipped_claim:
+            page["projection_status"] = "claim_too_large"
+        if revision is None:
+            return
+        page["claim_page"] = {
+            "offset": offset, "count": count, "total": total_claims, "revision": revision,
+        }
+        if "evidence" in groups:
+            page["claim_page"]["kind"] = "observations"
+        if offset > 0:
+            page["previous_query"] = f"business logic draft page {max(0, offset - max_claims)} {revision}"
+        next_offset = offset + count
+        if skipped_claim:
+            # Only the first claim is known not to fit on its own.
+            page["claim_page"]["skipped"] = 1
+            next_offset += 1
+        if next_offset < total_claims:
+            page["next_query"] = f"business logic draft page {next_offset} {revision}"
+
+    excluded = {*groups, "evidence", "claim_page", "next_query", "previous_query",
+                "projection_status", "omitted_counts", "summary_omitted"}
+    metadata = copy.deepcopy({key: value for key, value in draft.items() if key not in excluded})
+
+    def build_projection(include_summary: bool) -> dict[str, Any]:
+        bounded = metadata.copy()
+        used_evidence_ids: set[str] = set()
+        for group, selected in selected_by_group.items():
+            bounded[group] = copy.deepcopy(selected)
+            for item in selected:
+                if isinstance(item, dict) and isinstance(item.get("evidence_ids"), list):
+                    used_evidence_ids.update(value for value in item["evidence_ids"] if isinstance(value, str))
+        summary_ids = draft.get("summary_evidence_ids", []) if include_summary and offset == 0 else []
+        if isinstance(summary_ids, list):
+            used_evidence_ids.update(value for value in summary_ids if isinstance(value, str))
+        if not include_summary or offset > 0:
+            bounded["summary"] = ""
+            bounded["summary_evidence_ids"] = []
+            if offset == 0 and draft.get("summary"):
+                bounded["summary_omitted"] = True
+                bounded["response_truncated"] = True
+        evidence = draft.get("evidence", [])
+        if "evidence" not in groups:
+            bounded["evidence"] = [
+                item for item in evidence
+                if isinstance(item, dict) and item.get("id") in used_evidence_ids
+            ] if isinstance(evidence, list) else []
+        omitted = {group: count - len(bounded[group]) for group, count in original_counts.items()
+                   if count > len(bounded[group])}
+        claim_count = sum(len(items) for items in selected_by_group.values())
+        add_navigation(bounded, claim_count)
+        if omitted:
+            bounded["response_truncated"] = True
+            bounded["omitted_counts"] = omitted
+        return bounded
+
+    def fits(page: dict[str, Any]) -> bool:
+        return len(json.dumps(page, ensure_ascii=False, separators=(",", ":"))) <= 12_000
+
+    reduced_metadata = False
+    while True:
+        bounded = build_projection(True)
+        if fits(bounded):
+            break
+        # Try the same claims without the optional overview before dropping
+        # anything from the page. Recompute the citation set in either case.
+        if offset == 0 and (draft.get("summary") or draft.get("summary_evidence_ids")):
+            bounded = build_projection(False)
+            if fits(bounded):
+                break
+        # A large diagnostics block must not turn a readable claim into a gap.
+        if not reduced_metadata and sum(map(len, selected_by_group.values())) <= 1:
+            reduced_metadata = True
+            metadata = {
+                key: metadata[key] for key in (
+                    "epistemic_class", "status", "freshness", "summary", "summary_evidence_ids",
+                    "generation_method", "synthesis_pending",
+                ) if key in metadata
+            }
+            if isinstance(draft.get("synthesis_error"), str):
+                metadata["synthesis_error"] = "synthesis_failed"
+            for key in ("coverage", "source_scan", "page_scan"):
+                if isinstance(draft.get(key), dict):
+                    metadata[key] = {
+                        field: value for field, value in draft[key].items()
+                        if isinstance(value, (int, float, bool))
+                        or (field == "status" and isinstance(value, str) and len(value) <= 128)
+                        or (field == "last_failure_code" and value in {
+                            "not_authorized", "not_shared", "uninitialized", "changed",
+                            "source_unavailable", "source_changed", "source_read_error", "writer_unavailable",
+                            "analysis_limited", "unexpected_publication_outcome",
+                        })
+                    }
+            metadata.update(metadata_omitted=True, response_truncated=True)
+            continue
+        last_group = next((group for group in reversed(groups) if selected_by_group[group]), None)
+        if last_group is not None:
+            selected_by_group[last_group].pop()
+        else:
+            # Keep a small navigable status object if one claim and its sources
+            # cannot fit the response envelope intact.
+            bounded = {
+                key: copy.deepcopy(draft[key]) for key in ("epistemic_class", "status", "freshness")
+                if key in draft and isinstance(draft[key], (str, int, float, bool, type(None)))
+                and len(str(draft[key])) <= 256
+            }
+            bounded.update({
+                group: [] for group in groups
+            })
+            bounded.update({
+                "summary": "", "summary_evidence_ids": [], "evidence": [],
+                "response_truncated": True,
+                "omitted_counts": original_counts,
+            })
+            add_navigation(bounded, 0)
+            break
+    return bounded
 
 
 class HTTPPostRoutesMixin:
     def _handle_post_opencode_gateway(self, payload: Any) -> None:
         """Run OpenAI chat requests only through Hub policy and scheduler."""
-        from .opencode_gateway import openai_sse, to_openai_completion, to_ollama_chat
+        from .opencode_gateway import normalize_opencode_model_id, openai_sse, to_openai_completion, to_ollama_chat
 
         app = services_module.APP
         repository_root = None
@@ -25,7 +406,7 @@ class HTTPPostRoutesMixin:
             value.strip() for key, value in configured.items()
             if key in role_keys and isinstance(value, str) and value.strip()
         } if isinstance(configured, dict) else set()
-        auto_model_route = isinstance(payload, dict) and payload.get("model") == "auto"
+        auto_model_route = isinstance(payload, dict) and normalize_opencode_model_id(payload.get("model")) == "auto"
         auto_model = next((
             configured[role].strip() for role in (
                 "opencode", "general", "heavy_code", "reasoning", "fast_code",
@@ -47,6 +428,18 @@ class HTTPPostRoutesMixin:
             return
         try:
             installed_models = set(str(value) for value in app.runtime.installed_models())
+            if auto_model_route and request["model"] not in installed_models:
+                # Auto may use another configured local role when its preferred
+                # baseline is absent. Explicit model requests never fall back.
+                available_baseline = next((
+                    configured[role].strip() for role in (
+                        "opencode", "general", "heavy_code", "reasoning", "fast_code",
+                    )
+                    if isinstance(configured.get(role), str)
+                    and configured[role].strip() in installed_models
+                ), None)
+                if available_baseline is not None:
+                    request["model"] = available_baseline
             if request["model"] not in installed_models:
                 self._send(400, {"success": False, "error": "model is not installed locally", "terminal": True, "retryable": False})
                 return
@@ -82,12 +475,14 @@ class HTTPPostRoutesMixin:
                     "terminal": True,
                     "retryable": bool(result.get("retryable", False)),
                 }
+                if result.get("operation_not_started") is True:
+                    response["operation_not_started"] = True
                 admission = result.get("admission")
                 if isinstance(admission, dict):
                     safe_fields = {"state", "reason", "retryable", "vram_available_bytes",
                                    "vram_incremental_required_bytes", "queue_wait_ms"}
                     response["admission"] = {key: admission[key] for key in safe_fields if key in admission}
-                self._send(503, response)
+                self._send(400 if result.get("error_code") == "context_budget_exceeded" else 503, response)
                 return
             completion = to_openai_completion(result, request_id=f"chatcmpl-{uuid4().hex}")
         except (TypeError, ValueError) as exc:
@@ -282,6 +677,7 @@ class HTTPPostRoutesMixin:
             return
         root_scoped_repo_paths = {
             "/api/git/status", "/api/git/diff", "/api/git/history_search",
+            "/api/delegate/repo",
             "/api/repo/state", "/api/repo/hotspots",
             "/api/repo/generate_tests_for_diff",
             "/api/generate_tests_for_diff", "/api/repo/affected_tests",
@@ -299,6 +695,14 @@ class HTTPPostRoutesMixin:
             "/api/rag/index", "/api/rag/search", "/api/rag/docset/index",
             "/api/rag/ingest_document", "/api/rag/ingest_diagram",
         }
+        if (path == "/api/review/diff" and (
+            payload.get("root") or payload.get("path") or not (
+                isinstance(payload.get("diff"), str) and payload["diff"].strip()
+            )
+        ) and not self._bind_repository_root_payload(payload)):
+            return
+        if path == "/api/route" and payload.get("path") and not self._bind_repository_root_payload(payload):
+            return
         if (
             path in root_scoped_repo_paths
             or path.startswith("/api/coord/plan_")
@@ -327,57 +731,18 @@ class HTTPPostRoutesMixin:
             return
         if path.startswith("/api/memory/") and not self._bind_workspace_memory_payload(path, payload):
             return
-        if path == "/api/telemetry/tool-accounting":
-            self._telemetry_finished = True
-            if getattr(services_module.APP, "recovery", None) is not None and not self._claim_recovery(path, payload):
-                return
-            accepted = rejected = 0
-            rejection_reasons: dict[str, int] = {}
-            for event in payload.get("events", []):
-                try:
-                    scoped_event = dict(event) if isinstance(event, dict) else event
-                    recorded = services_module.APP.telemetry.record_tool_accounting(scoped_event)
-                    if recorded is False:
-                        rejected += 1
-                        tool = event.get("tool") if isinstance(event, dict) else None
-                        reason = "self_accounting" if isinstance(tool, str) and tool[:160] == "local_ai_telemetry" else (
-                            "telemetry_disabled" if getattr(services_module.APP.telemetry, "enabled", True) is False else "queue_full"
-                        )
-                        rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
-                        continue
-                    accepted += 1
-                    if (services_module.APP is not None and getattr(services_module.APP, "endpoint_stats", None) is not None
-                            and isinstance(scoped_event.get("event_id"), str)
-                            and 0 < len(scoped_event["event_id"]) <= 128
-                            and type(scoped_event.get("success")) is bool):
-                        try:
-                            tool_name = str(scoped_event.get("tool", ""))
-                            op_name = str(scoped_event.get("operation", scoped_event.get("action", "")))
-                            mcp_name = f"{tool_name}:{op_name}" if op_name and op_name not in ("default", tool_name) else tool_name
-                            services_module.APP.endpoint_stats.record_call(
-                                item_type="mcp", item_name=mcp_name,
-                                duration_ms=float(scoped_event.get("duration_ms", 0.0) or 0.0),
-                                success=bool(scoped_event.get("success", True)),
-                                root=str(scoped_event.get("root", "") or ""),
-                                event_id=scoped_event["event_id"],
-                            )
-                        except Exception:
-                            pass
-                except Exception as exc:
-                    rejected += 1
-                    reason = "invalid_event" if isinstance(exc, (TypeError, ValueError)) else "record_failed"
-                    rejection_reasons[reason] = rejection_reasons.get(reason, 0) + 1
-            self._send(200, {
-                "success": True, "accepted": accepted, "rejected": rejected,
-                "rejection_reasons": rejection_reasons,
-            })
+        # Telemetry is best effort by default. Honor an explicitly supplied
+        # idempotency key when the caller requests replay protection.
+        if (path == "/api/telemetry/tool-accounting" and self.headers.get("X-LocalAI-Request-ID")
+                and not self._claim_recovery(path, payload)):
             return
         if self._handle_telemetry_post(path, payload):
             return
-        # Bundle exports are read-only binary responses. The recovery journal
-        # stores JSON results, so claiming this route would turn an exact
-        # request replay into JSON metadata instead of the ZIP body.
-        if path != "/api/bundle/export" and not self._claim_recovery(path, payload):
+        transient = transient_request(path, payload) and (
+            not self.headers.get("X-LocalAI-Request-ID")
+            or self.headers.get("X-LocalAI-Transient-Request") == "1"
+        )
+        if not transient and _post_needs_recovery_claim(path, payload) and not self._claim_recovery(path, payload):
             return
         self._request_evaluation = payload.get("evaluation")
         trace_store = getattr(services_module.APP, "debug_traces", None)
@@ -455,9 +820,6 @@ class HTTPPostRoutesMixin:
                     failure = services_module.capture_failure(str(payload["capture_error"]))
                     self._send(int(failure["status_code"]), failure); return
                 self._send(200, services_module.capture_to_artifacts(payload, artifacts=services_module.APP.artifacts, config=services_module.APP.config)); return
-            delivery = self._async_delivery(path, payload)
-            if delivery is not None:
-                self._send(*delivery); return
             if path == "/api/delegate":
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 if bool(payload.get("conversation", False)):
@@ -470,7 +832,8 @@ class HTTPPostRoutesMixin:
             if path == "/api/conversations/continue":
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 result = services_module._invoke_cancellable_request(services_module._ACTIVE_CONVERSATIONS, services_module.APP.services.continue_conversation, payload, connection=connection)
-                self._send(200, result); return
+                status = result.get("status_code", 200) if isinstance(result, dict) else 200
+                self._send(status if type(status) is int and 400 <= status <= 599 else 200, result); return
             if 'post_benchmark_run_1' in post_route_ids:
                 if not getattr(services_module.APP, "benchmark_runner", None):
                     self._send(503, {"success": False, "error": "benchmark runner unavailable"}); return
@@ -540,10 +903,15 @@ class HTTPPostRoutesMixin:
                 root = str(payload.get("root", "."))
                 diff = payload.get("diff")
                 p = payload.get("path")
-                if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.services.generate_tests_for_diff(root, diff=diff, path=p))
-                else:
-                    self._send(200, {"success": False, "error": "deterministic engine disabled"})
+                connection = (getattr(self, "connection", None)
+                              if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None)
+                result = services_module._invoke_cancellable_request(
+                    services_module._ACTIVE_DELEGATES,
+                    lambda _payload, cancel_event: services_module.APP.services.generate_tests_for_diff(
+                        root, diff=diff, path=p, cancel_event=cancel_event),
+                    payload, connection=connection,
+                )
+                self._send(200, result)
                 return
             if 'post_cross_repo_contract_1' in post_route_ids:
                 b_root = str(payload.get("backend_root", "."))
@@ -559,7 +927,7 @@ class HTTPPostRoutesMixin:
                 if paths is not None and not isinstance(paths, list):
                     raise ValueError("paths must be a JSON array or null")
                 if services_module.APP.deterministic is not None:
-                    self._send(200, services_module.APP.services.affected_tests(root, changed_paths=paths))
+                    self._send(200, services_module.APP.services.affected_tests(root, changed_paths=paths, base=payload.get("base", "HEAD")))
                 else:
                     self._send(200, {"success": False, "error": "deterministic engine disabled"})
                 return
@@ -841,12 +1209,25 @@ class HTTPPostRoutesMixin:
                 result = manage_repository_knowledge(
                     services_module.APP.config, payload, authorize_operator_write=knowledge_operator_write,
                     task_store=getattr(services_module.APP, "agent_tasks", None),
+                    preprocessor=getattr(services_module.APP, "preprocessor", None),
+                    command_broker=getattr(services_module.APP.services, "commands", None),
                 )
                 self._send(int(result.pop("status_code", 200)), result)
                 return
             if 'post_repo_knowledge_query_1' in post_route_ids:
                 from .repo_knowledge import query_repository_knowledge
-                result = query_repository_knowledge(services_module.APP.config, payload)
+                result = query_repository_knowledge(services_module.APP.config, payload,
+                    code_index=getattr(services_module.APP, "code_index", None))
+                if result.get("success") is True and result.get("query_mode") == "business_logic_overview":
+                    preprocessor = getattr(services_module.APP, "preprocessor", None)
+                    if preprocessor is not None:
+                        from .repository_scope import authorized_repository_root
+
+                        root = authorized_repository_root(services_module.APP.config, payload.get("root"))
+                        result = attach_project_business_logic_draft(
+                            root, str(payload.get("query") or ""), result, preprocessor,
+                            limit=int(payload.get("limit", 4)),
+                        )
                 self._send(int(result.pop("status_code", 200)), result)
                 return
             if 'post_search_1' in post_route_ids:
@@ -921,7 +1302,17 @@ class HTTPPostRoutesMixin:
                 texts = payload.get("texts", [])
                 if isinstance(texts, str):
                     texts = [texts]
-                self._send(200, services_module.APP.services.embed([str(x) for x in texts], query=bool(payload.get("query", False)))); return
+                budget_options = {"execution_budget": payload["execution_budget"]} if "execution_budget" in payload else {}
+                def embed_request(_payload, *, cancel_event=None):
+                    return services_module.APP.services.embed(
+                        [str(x) for x in texts], query=bool(payload.get("query", False)),
+                        **({"cancel_event": cancel_event} if cancel_event is not None else {}), **budget_options,
+                    )
+                connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
+                result = services_module._invoke_cancellable_request(
+                    services_module._ACTIVE_DELEGATES, embed_request, payload, connection=connection,
+                ) if connection is not None else embed_request(payload)
+                self._send(200, result); return
             if 'post_rerank_1' in post_route_ids:
                 docs = payload.get("documents", [])
                 if not isinstance(docs, list):
@@ -934,9 +1325,17 @@ class HTTPPostRoutesMixin:
                     self._send(413, {"success": False, "error_code": "reranker_candidate_limit_exceeded",
                                      "error": "document count exceeds the configured reranker limit",
                                      "candidate_limit": candidate_limit, "results": []}); return
-                self._send(200, services_module.APP.reranker.rerank(
-                    str(payload.get("query", "")), [str(x) for x in docs], payload.get("top_k"),
-                )); return
+                budget_options = {"execution_budget": payload["execution_budget"]} if "execution_budget" in payload else {}
+                def rerank_request(_payload, *, cancel_event=None):
+                    return services_module.APP.reranker.rerank(
+                        str(payload.get("query", "")), [str(x) for x in docs], payload.get("top_k"),
+                        **({"cancel_event": cancel_event} if cancel_event is not None else {}), **budget_options,
+                    )
+                connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
+                result = services_module._invoke_cancellable_request(
+                    services_module._ACTIVE_DELEGATES, rerank_request, payload, connection=connection,
+                ) if connection is not None else rerank_request(payload)
+                self._send(200, result); return
             if 'post_rag_index_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 result = services_module.APP.rag.index(
@@ -963,7 +1362,6 @@ class HTTPPostRoutesMixin:
                 )
                 query = str(payload.get("query", ""))
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
-                from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
                 search_timeout = services_module.repository_search_timeout(services_module.APP.config)
                 semantic_deadline, deadline = rag_search_deadlines(services_module.time.perf_counter(), search_timeout)
                 options = {"workspace": workspace, "top_k": int(payload.get("top_k", 8)),
@@ -1071,12 +1469,22 @@ class HTTPPostRoutesMixin:
                     name, root=root, document_languages=payload.get("document_languages"),
                 )); return
             if 'post_rag_docset_search_1' in post_route_ids:
-                name = str(payload.get("name", ""))
+                name = str(payload.get("name", "")).strip().lower().replace(" ", "_")
+                if not name:
+                    self._send(200, {"success": False, "error": "docset name is required"}); return
                 query = str(payload.get("query", ""))
                 top_k = int(payload.get("top_k", 8))
-                self._send(200, services_module.APP.rag.docset_search(
-                    name, query=query, top_k=top_k, language=payload.get("language"),
-                )); return
+                deadline = services_module.time.perf_counter() + services_module.repository_search_timeout(services_module.APP.config)
+                connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
+                def docset_request(_payload, *, cancel_event=None):
+                    return services_module.APP.rag.search(
+                        query, workspace=f"docset:{name}", top_k=top_k,
+                        language=payload.get("language"), deadline=deadline, cancel_event=cancel_event,
+                    )
+                result = services_module._invoke_cancellable_request(
+                    services_module._ACTIVE_DELEGATES, docset_request, payload, connection=connection,
+                ) if connection is not None else docset_request(payload)
+                self._send(200, result); return
             if 'post_task_transcribe_1' in post_route_ids:
                 from .process_utils import ProcessCleanupUnverifiedError
                 token, cancel_event = services_module._ACTIVE_TRANSCRIPTIONS.begin()
@@ -1301,7 +1709,7 @@ class HTTPPostRoutesMixin:
             if 'post_api_spec_1' in post_route_ids:
                 self._send(200, services_module.APP.services.extract_api_spec(str(payload.get("root", ".")), framework=payload.get("framework"))); return
             if 'post_dependency_slice_1' in post_route_ids:
-                self._send_service_result(services_module.APP.services.slice_dependency_graph(str(payload.get("root", ".")), str(payload.get("symbol", "")), path=payload.get("path"), depth=int(payload.get("depth", 2)))); return
+                self._send_service_result(services_module.APP.services.slice_dependency_graph(str(payload.get("root", ".")), str(payload.get("symbol", "")), path=payload.get("path"), depth=2 if payload.get("depth") is None else payload["depth"])); return
             if 'post_migration_drift_1' in post_route_ids:
                 self._send(200, services_module.APP.services.migration_drift(str(payload.get("root", ".")), db_path=payload.get("db_path"))); return
             if 'post_package_audit_1' in post_route_ids:
@@ -1337,7 +1745,12 @@ class HTTPPostRoutesMixin:
                 result = services_module.APP.services.proxy_request(
                     path, payload, source=f"proxy:{path}", repository_root=repository_root,
                 )
-                self._send(200 if "error" not in result else 500, result); return
+                identity_status = {
+                    "model_identity_invalid": 400,
+                    "model_identity_changed": 409,
+                    "model_identity_unknown": 503,
+                }.get(result.get("error_code")) if isinstance(result, dict) else None
+                self._send(identity_status if identity_status is not None else (200 if "error" not in result else 500), result); return
 
             self._send(404, {"error": "not found"})
         except services_module.QueueFullError as exc:
@@ -1393,7 +1806,10 @@ class HTTPPostRoutesMixin:
                 return
             logger = getattr(services_module.APP, "logger", None)
             if logger is not None:
-                services_module._log_http_failure(logger, "POST", path, exc)
+                services_module._log_http_failure(
+                    logger, "POST", path, exc,
+                    request_id=str(getattr(self, "_trace_request_id", "")),
+                )
             try:
                 self._send(500, {
                     "success": False,

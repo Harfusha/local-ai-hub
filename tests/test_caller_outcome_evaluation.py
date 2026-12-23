@@ -55,6 +55,54 @@ def comparison(report):
     return report["groups"][0]["comparisons_to_agent_only"][0]
 
 
+def test_local_receipts_bind_hashes_and_all_record_fields(tmp_path):
+    from local_ai_hub.caller_outcome_evaluation import RECEIPT_SCHEMA
+
+    data = bundle()
+    for index, row in enumerate(data["records"]):
+        receipt = {"schema": RECEIPT_SCHEMA, "record": {key: value for key, value in row.items() if key != "raw_evidence"}}
+        raw = json.dumps(receipt, sort_keys=True).encode()
+        path = tmp_path / f"run-{index}.json"
+        path.write_bytes(raw)
+        row["raw_evidence"] = {"ref": path.name, "sha256": hashlib.sha256(raw).hexdigest()}
+    report = evaluate_caller_outcomes(data, evidence_root=tmp_path)
+    assert report["local_receipt_verification"]["receipt_count"] == 2
+    assert report["local_receipt_verification"]["origin_authenticated"] is False
+    data["records"][1]["outcome"]["wall_time_ms"] = 42
+    with pytest.raises(ValueError, match="record mismatch"):
+        evaluate_caller_outcomes(data, evidence_root=tmp_path)
+    data["records"][1]["raw_evidence"]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="hash mismatch"):
+        evaluate_caller_outcomes(data, evidence_root=tmp_path)
+    data["records"][1]["raw_evidence"]["ref"] = "../outside.json"
+    with pytest.raises(ValueError, match="relative path"):
+        evaluate_caller_outcomes(data, evidence_root=tmp_path)
+
+
+def test_local_receipt_cli_checks_exact_json_types_and_never_promotes(tmp_path, capsys):
+    from local_ai_hub.caller_outcome_evaluation import RECEIPT_SCHEMA
+
+    data = bundle()
+    for index, row in enumerate(data["records"]):
+        receipt = {"schema": RECEIPT_SCHEMA, "record": {key: value for key, value in row.items() if key != "raw_evidence"}}
+        raw = json.dumps(receipt).encode()
+        (tmp_path / f"run-{index}.json").write_bytes(raw)
+        row["raw_evidence"] = {"ref": f"run-{index}.json", "sha256": hashlib.sha256(raw).hexdigest()}
+    records = tmp_path / "records.json"
+    records.write_text(json.dumps(data), encoding="utf-8")
+    assert main(["--records", str(records), "--evidence-root", str(tmp_path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["automatic_promotion"] is False
+    path = tmp_path / "run-0.json"
+    receipt = json.loads(path.read_bytes())
+    receipt["record"]["outcome"]["final_correctness"] = 1
+    raw = json.dumps(receipt).encode()
+    path.write_bytes(raw)
+    data["records"][0]["raw_evidence"]["sha256"] = hashlib.sha256(raw).hexdigest()
+    with pytest.raises(ValueError, match="record mismatch"):
+        evaluate_caller_outcomes(data, evidence_root=tmp_path)
+
+
 def test_measured_paired_deltas_preserve_quality_and_provider_fields():
     data = bundle()
     hub = data["records"][1]

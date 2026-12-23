@@ -48,7 +48,13 @@ def test_project_inventory_is_local_and_works_with_diagnostics_disabled(monkeypa
 
 def test_live_status_handler_preserves_query_defaults_and_200_snapshot(monkeypatch) -> None:
     snapshots = []
-    result = {"success": True, "status": "degraded", "dependencies": {"db": "timeout"}}
+    result = {
+        "success": True,
+        "status": "degraded",
+        "dependencies": {"db": "timeout"},
+        "observability": {"active_requests": [{"request_id": "request-exact-42", "request_id_exact": True}]},
+        "scheduler": {"pending_jobs": [{"wait_ms": 320, "wait_reason": "model-capacity"}]},
+    }
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(
         config={"telemetry": {"mode": "full"}},
         realtime_status=lambda **kwargs: snapshots.append(kwargs) or result,

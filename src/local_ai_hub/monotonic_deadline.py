@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from collections.abc import Iterator
 import math
+import threading
 import time
 
 
@@ -15,6 +16,7 @@ class MonotonicDeadline:
     """Tracks a single monotonic wall-clock deadline across downstream call trees."""
 
     def __init__(self, timeout_seconds: float | None = None, *, deadline: float | None = None) -> None:
+        self._lock = threading.Lock()
         if deadline is not None:
             if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
                     or not math.isfinite(deadline)):
@@ -41,6 +43,11 @@ class MonotonicDeadline:
     @property
     def deadline(self) -> float:
         return self._deadline
+
+    def shorten_to(self, other: MonotonicDeadline) -> None:
+        """Shorten this shared deadline so active downstream scopes see the change."""
+        with self._lock:
+            self._deadline = min(self._deadline, other.deadline)
 
     @property
     def remaining_seconds(self) -> float:

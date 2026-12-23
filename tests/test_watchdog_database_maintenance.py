@@ -29,6 +29,7 @@ def test_database_optimization_waits_for_idle_and_skips_integrity_scan(tmp_path,
     app.async_jobs = SimpleNamespace(tick=lambda: None)
     app.debug_traces = SimpleNamespace(cleanup=lambda: None)
     app.scheduler = SimpleNamespace(ensure_dispatcher=lambda: None,
+                                    pending_count=lambda: int(clock[0] == 65), inflight_count=lambda: 0,
                                     status=lambda: {"queued": int(clock[0] == 65)})
     app.runtime = SimpleNamespace(is_online=lambda: True)
     app.preprocessor = SimpleNamespace(apply_battery_power_policy=lambda _: None,

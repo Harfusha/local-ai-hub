@@ -76,7 +76,7 @@ class RepoToolsInventoryMixin:
         self.use_git_grep = bool(search.get("use_git_grep_fallback", True))
         self._rg = shutil.which("rg") if self.use_ripgrep else None
         self._git_files_lock = threading.RLock()
-        self._git_files_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
+        self._git_files_cache: dict[str, tuple[float, tuple[str, ...], str | None]] = {}
         self._git_blob_cache: dict[str, tuple[float, dict[str, str]]] = {}
         self._git_snapshot_cache: dict[str, tuple[float, GitSnapshot]] = {}
         self._git_snapshot_slow_until: dict[str, float] = {}
@@ -128,10 +128,205 @@ class RepoToolsInventoryMixin:
             raise ValueError(f"root directory does not exist: {path}")
         return path
 
+    def _git_head_revision(self, root: Path, *, deadline: float | None = None) -> str | None:
+        """Read the bounded current commit identity used to validate cached paths."""
+        remaining = min(
+            0.5,
+            self.git_files_timeout,
+            self.git_files_timeout if deadline is None else max(0.0, deadline - time.monotonic()),
+        )
+        if remaining <= 0:
+            return None
+
+        process = None
+        timer = None
+        timed_out = threading.Event()
+        try:
+            process = popen_managed(
+                ["git", "--no-optional-locks", "-C", str(root), "rev-parse", "--verify", "HEAD"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                **hidden_run_kwargs(text=False),
+            )
+
+            def kill_on_timeout() -> None:
+                if process is not None and process.poll() is None:
+                    timed_out.set()
+                    try:
+                        terminate_tree(process.pid, grace_seconds=0.1, process_handle=process)
+                    except (OSError, ValueError):
+                        pass
+
+            timer = threading.Timer(remaining, kill_on_timeout)
+            timer.daemon = True
+            timer.start()
+            if process.stdout is None:
+                return None
+            output = process.stdout.read(128)
+            if len(output) >= 128 or timed_out.is_set():
+                return None
+            try:
+                return_code = process.wait(timeout=max(0.001, remaining))
+            except (TypeError, subprocess.TimeoutExpired):
+                return None
+            if timed_out.is_set() or return_code != 0:
+                return None
+            revision = output.strip().decode("ascii")
+            if len(revision) not in {40, 64} or any(
+                character not in "0123456789abcdefABCDEF" for character in revision
+            ):
+                return None
+            return revision.lower()
+        except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+            return None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            if process is not None and process.poll() is None:
+                try:
+                    terminate_tree(process.pid, grace_seconds=0.1, process_handle=process)
+                    process.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired, TypeError):
+                    pass
+            if process is not None and process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
+
+    def _git_status_changes(
+        self,
+        root: Path,
+        *,
+        deadline: float | None = None,
+    ) -> list[tuple[str, str]] | None:
+        """Return bounded changed paths from Git without enumerating the full inventory."""
+        remaining = min(
+            1.0,
+            self.git_files_timeout,
+            self.git_files_timeout if deadline is None else max(0.0, deadline - time.monotonic()),
+        )
+        if remaining <= 0:
+            return None
+
+        process = None
+        timer = None
+        timed_out = threading.Event()
+        try:
+            process = popen_managed(
+                [
+                    "git", "--no-optional-locks", "-C", str(root), "status", "--porcelain=v1", "-z",
+                    "--untracked-files=all", "--no-renames",
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                **hidden_run_kwargs(text=False),
+            )
+
+            def kill_on_timeout() -> None:
+                if process is not None and process.poll() is None:
+                    timed_out.set()
+                    try:
+                        terminate_tree(process.pid, grace_seconds=0.1, process_handle=process)
+                    except (OSError, ValueError):
+                        pass
+
+            timer = threading.Timer(remaining, kill_on_timeout)
+            timer.daemon = True
+            timer.start()
+            if process.stdout is None:
+                return None
+
+            changes: list[tuple[str, str]] = []
+            pending = bytearray()
+            scanned_bytes = 0
+            status_deadline = time.monotonic() + remaining
+            while True:
+                chunk = process.stdout.read(64 * 1024)
+                if not chunk:
+                    break
+                scanned_bytes += len(chunk)
+                if scanned_bytes > MAX_EXACT_GIT_PATH_BYTES:
+                    return None
+                pending.extend(chunk)
+                while True:
+                    separator = pending.find(0)
+                    if separator < 0:
+                        if len(pending) > 64 * 1024:
+                            return None
+                        break
+                    record = bytes(pending[:separator])
+                    del pending[:separator + 1]
+                    if not record:
+                        continue
+                    if len(record) < 4 or record[2:3] != b" ":
+                        return None
+                    status = record[:2].decode("ascii", errors="strict")
+                    relative = record[3:].decode("utf-8", errors="surrogateescape").replace("\\", "/")
+                    windows_path = PureWindowsPath(relative)
+                    if (
+                        not relative
+                        or relative.startswith("/")
+                        or Path(relative).is_absolute()
+                        or windows_path.drive
+                        or ".." in relative.split("/")
+                    ):
+                        return None
+                    changes.append((status, relative))
+                    if len(changes) > MAX_EXACT_GIT_PATHS:
+                        return None
+            if pending or timed_out.is_set():
+                return None
+            try:
+                return_code = process.wait(timeout=max(0.001, status_deadline - time.monotonic()))
+            except (TypeError, subprocess.TimeoutExpired):
+                return None
+            if timed_out.is_set() or return_code != 0:
+                return None
+            return changes
+        except (OSError, UnicodeDecodeError, subprocess.TimeoutExpired):
+            return None
+        finally:
+            if timer is not None:
+                timer.cancel()
+            if process is not None and process.poll() is None:
+                try:
+                    terminate_tree(process.pid, grace_seconds=0.1, process_handle=process)
+                    process.wait(timeout=1)
+                except (OSError, subprocess.TimeoutExpired, TypeError):
+                    pass
+            if process is not None and process.stdout is not None:
+                try:
+                    process.stdout.close()
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _apply_git_status_changes(
+        cached_paths: tuple[str, ...],
+        changes: list[tuple[str, str]],
+    ) -> tuple[str, ...] | None:
+        """Apply path additions and removals; ignore content-only modifications."""
+        paths = set(cached_paths)
+        for status, relative in changes:
+            if any(part.lower() == ".gitignore" for part in relative.split("/")):
+                return None
+            if "D" in status:
+                paths.discard(relative)
+            elif status == "??" or "A" in status:
+                paths.add(relative)
+        if len(paths) > MAX_EXACT_GIT_PATHS:
+            return None
+        return tuple(sorted(paths))
+
     def _git_files(self, root: Path, *, max_files: int | None = None, force: bool = False,
                    pathspecs: tuple[str, ...] = (),
                    inventory_status: dict[str, Any] | None = None,
-                   deadline: float | None = None) -> GitFileInventory | None:
+                   deadline: float | None = None,
+                   inventory_max_file_bytes: int | None = None,
+                   refresh_changes: bool = False) -> GitFileInventory | None:
         """Stream a bounded tracked + untracked Git inventory.
 
         At most ``max_files`` paths are retained (the default hard bound is
@@ -155,13 +350,17 @@ class RepoToolsInventoryMixin:
         root_resolved = root.resolve(strict=False)
         with self._git_files_lock:
             cached = self._git_files_cache.get(key)
-            if not pathspecs and not force and cached and (self.git_files_cache_ttl <= 0 or now - cached[0] <= self.git_files_cache_ttl):
+            cache_valid = bool(
+                not pathspecs and not force and cached
+                and (self.git_files_cache_ttl <= 0 or now - cached[0] <= self.git_files_cache_ttl)
+            )
+            if cache_valid and not refresh_changes:
                 self._git_stats["file_list_hits"] += 1
                 return GitFileInventory(
                     [(root_resolved / rel) for rel in cached[1][:limit]],
                     complete=len(cached[1]) <= limit,
                 )
-            if now < self._git_files_slow_until.get(key, 0.0):
+            if not cache_valid and now < self._git_files_slow_until.get(key, 0.0):
                 return None
             flight = self._git_files_flights.setdefault(key, threading.Lock())
 
@@ -178,18 +377,49 @@ class RepoToolsInventoryMixin:
         timed_out = threading.Event()
         try:
             now = time.monotonic()
+            cached_paths = None
             with self._git_files_lock:
                 cached = self._git_files_cache.get(key)
-                if not pathspecs and not force and cached and (self.git_files_cache_ttl <= 0 or now - cached[0] <= self.git_files_cache_ttl):
+                cache_valid = bool(
+                    not pathspecs and not force and cached
+                    and (self.git_files_cache_ttl <= 0 or now - cached[0] <= self.git_files_cache_ttl)
+                )
+                if cache_valid and not refresh_changes:
                     self._git_stats["file_list_hits"] += 1
                     self._git_stats["file_list_coalesced"] += 1
                     return GitFileInventory(
                         [(root_resolved / rel) for rel in cached[1][:limit]],
                         complete=len(cached[1]) <= limit,
                     )
-                if now < self._git_files_slow_until.get(key, 0.0):
+                if not cache_valid and now < self._git_files_slow_until.get(key, 0.0):
                     return None
-                self._git_stats["file_list_misses"] += 1
+                if cache_valid and refresh_changes:
+                    cached_paths = cached[1]
+                else:
+                    self._git_stats["file_list_misses"] += 1
+
+            if cached_paths is not None:
+                changes = self._git_status_changes(root, deadline=deadline)
+                current_head = self._git_head_revision(root, deadline=deadline)
+                updated_paths = None
+                if cached[2] is not None and current_head == cached[2] and changes is not None:
+                    updated_paths = self._apply_git_status_changes(cached_paths, changes)
+                if updated_paths is not None:
+                    with self._git_files_lock:
+                        # A delta cannot certify new clean commits. Only a full inventory renews TTL.
+                        if self._git_files_cache.get(key) is cached:
+                            self._git_files_cache[key] = (cached[0], updated_paths, cached[2])
+                        self._git_stats["file_list_hits"] += 1
+                    return GitFileInventory(
+                        [(root_resolved / rel) for rel in updated_paths[:limit]],
+                        complete=len(updated_paths) <= limit,
+                    )
+
+            cache_result = (
+                inventory_status is None and not pathspecs
+                and (max_files is None or max_files >= self.max_files)
+            )
+            head_before = self._git_head_revision(root, deadline=deadline) if cache_result else None
             command = ["git", "-C", str(root), "ls-files", "-co", "--exclude-standard", "-z"]
             if pathspecs:
                 command.extend(["--", *(f":(literal){path}" for path in pathspecs)])
@@ -262,7 +492,8 @@ class RepoToolsInventoryMixin:
                             _record_security_inventory_issue(inventory_status, root, "inventory_error", root / rel)
                         return True
                     try:
-                        if (root / rel).stat().st_size > self.max_file_bytes:
+                        file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
+                        if (root / rel).stat().st_size > file_byte_limit:
                             _record_security_inventory_issue(inventory_status, root, "oversized_file", root / rel)
                             return True
                     except FileNotFoundError:
@@ -313,14 +544,24 @@ class RepoToolsInventoryMixin:
             inventory = GitFileInventory(
                 [(root_resolved / rel) for rel in rels], complete=complete,
             )
+            head_after = self._git_head_revision(root, deadline=deadline) if cache_result else None
             with self._git_files_lock:
-                if inventory_status is None and not pathspecs and (max_files is None or max_files >= self.max_files) and complete:
-                    self._git_files_cache[key] = (time.monotonic(), tuple(rels))
+                if cache_result and complete:
+                    certified_head = head_after if head_before is not None and head_before == head_after else None
+                    self._git_files_cache[key] = (time.monotonic(), tuple(rels), certified_head)
                     if len(self._git_files_cache) > 64:
                         for cache_key in list(self._git_files_cache.keys())[:-32]:
                             self._git_files_cache.pop(cache_key, None)
                 self._git_files_slow_until.pop(key, None)
             return inventory
+        except ValueError:
+            # The timeout terminator can close stdout while the reader is blocked.
+            if not timed_out.is_set():
+                raise
+            with self._git_files_lock:
+                self._git_stats["file_list_timeouts"] += 1
+                self._git_files_slow_until[key] = time.monotonic() + self.git_files_slow_cooldown
+            return None
         except (OSError, subprocess.TimeoutExpired) as exc:
             with self._git_files_lock:
                 if isinstance(exc, subprocess.TimeoutExpired):
@@ -352,12 +593,19 @@ class RepoToolsInventoryMixin:
         ):
             yield path
 
-    def security_inventory(self, root: str, *, deadline: float | None = None) -> tuple[list[Path], dict[str, Any]]:
+    def security_inventory(
+        self, root: str, *, deadline: float | None = None, max_file_bytes: int | None = None,
+    ) -> tuple[list[Path], dict[str, Any]]:
         """Return a bounded audit inventory together with explicit coverage."""
-        status: dict[str, Any] = {"complete": True, "reasons": [], "examples": {}, "examples_truncated": False, "excluded_link_paths": 0}
+        status: dict[str, Any] = {
+            "complete": True, "reasons": [], "examples": {}, "examples_truncated": False,
+            "excluded_link_paths": 0, "ignored_files": 0, "out_of_scope_files": 0,
+            "ignored_directories": 0,
+        }
         bound = max(0, self.max_files)
         entries = list(self._iter_files_with_stat(
             root, max_files=bound + 1, inventory_status=status, inventory_deadline=deadline,
+            inventory_max_file_bytes=max_file_bytes,
         ))
         if len(entries) > bound:
             _record_security_inventory_issue(status, self._root(root), "file_limit", entries[bound][0])
@@ -451,7 +699,7 @@ class RepoToolsInventoryMixin:
     def _iter_files_with_stat(
         self, root: str, max_depth: int = 25, *, project_settings: Any | None = None,
         max_files: int | None = None, inventory_status: dict[str, Any] | None = None,
-        inventory_deadline: float | None = None,
+        inventory_deadline: float | None = None, inventory_max_file_bytes: int | None = None,
     ) -> Iterable[tuple[Path, os.stat_result]]:
         def incomplete(reason: str, path: Path | None = None) -> None:
             _record_security_inventory_issue(inventory_status, base, reason, path)
@@ -491,7 +739,10 @@ class RepoToolsInventoryMixin:
                 yield path, stat
             return
         git_files = (
-            self._git_files(base, max_files=limit, force=True, inventory_status=inventory_status, deadline=inventory_deadline)
+            self._git_files(
+                base, max_files=limit, force=True, inventory_status=inventory_status,
+                deadline=inventory_deadline, inventory_max_file_bytes=inventory_max_file_bytes,
+            )
             if inventory_status is not None
             else self._git_files(base, max_files=limit) if max_files is not None else self._git_files(base)
         )
@@ -531,11 +782,14 @@ class RepoToolsInventoryMixin:
                 except ValueError:
                     incomplete("unavailable_path")
                     relative_dir = Path()
+                original_dirnames = list(dirnames)
                 dirnames[:] = sorted((
                     d for d in dirnames
                     if d.lower() not in self.ignore_dirs
                     and not is_root_archive_path(relative_dir / d)
                 ), key=lambda name: (name.casefold(), name))
+                if inventory_status is not None:
+                    inventory_status["ignored_directories"] += len(original_dirnames) - len(dirnames)
                 try:
                     rel_parts = Path(dirpath).relative_to(base).parts
                     if len(rel_parts) >= max_depth:
@@ -571,12 +825,17 @@ class RepoToolsInventoryMixin:
                     if not safe(p):
                         continue
                     if p.suffix.lower() in self.ignore_extensions:
+                        if inventory_status is not None:
+                            inventory_status["ignored_files"] += 1
                         continue
                     if self.extensions and p.suffix.lower() not in self.extensions and p.name.lower() not in self.special_filenames:
+                        if inventory_status is not None:
+                            inventory_status["out_of_scope_files"] += 1
                         continue
                     if max_files is not None:
                         try:
-                            if p.stat().st_size > self.max_file_bytes:
+                            file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
+                            if p.stat().st_size > file_byte_limit:
                                 incomplete("oversized_file", p)
                                 continue
                         except OSError:
@@ -602,12 +861,19 @@ class RepoToolsInventoryMixin:
             # `git ls-files -co --exclude-standard` can return ignored paths from
             # other worktrees; configured exclusions apply to every inventory path.
             if self._is_ignored_relative_path(relative):
+                if inventory_status is not None:
+                    if (is_root_archive_path(relative) or any(part.lower() in self.ignore_dirs for part in relative.parts[:-1])
+                            or relative.suffix.lower() in self.ignore_extensions):
+                        inventory_status["ignored_files"] += 1
+                    else:
+                        inventory_status["out_of_scope_files"] += 1
                 continue
             if not safe(path):
                 continue
             try:
                 stat = path.stat()
-                if stat.st_size > self.max_file_bytes:
+                file_byte_limit = self.max_file_bytes if inventory_max_file_bytes is None else inventory_max_file_bytes
+                if stat.st_size > file_byte_limit:
                     incomplete("oversized_file", path)
                     continue
             except OSError:

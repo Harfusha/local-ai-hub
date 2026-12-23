@@ -8,6 +8,14 @@ description: >
 
 # Ponytail Gain
 
+## Quick start
+
+- Trigger: User asks for measured Ponytail savings or impact.
+- Skip: User asks for code changes or shortcut counts.
+- Example: `Report Ponytail savings from this benchmark: <report path>.`
+- Expected: Only metrics supported by that report and its baseline.
+- On failure: State that no verified measurement is available; invent no percentage.
+
 One-shot report: do NOT change mode, write flag files, or persist anything.
 The Hub companion-skill bundle contains no Ponytail benchmark dataset or local
 `benchmarks/results/2026-10-07-agentic.md`. The earlier fixed scoreboard referred

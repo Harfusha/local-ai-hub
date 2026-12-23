@@ -267,6 +267,8 @@ class CommandVerificationMixin:
                 "duration_ms": max(0.0, float(duration_ms or 0)),
                 "cached": cached,
             }
+            if evidence_type == "test" and isinstance(result.get("test_observations"), dict):
+                proof["test_observations"] = result["test_observations"]
             if criterion_inputs is not None:
                 proof["criterion_input_sha256"] = criterion_inputs
             if project_bound:

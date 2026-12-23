@@ -11,6 +11,7 @@ import tempfile
 import time
 import uuid
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -363,7 +364,12 @@ def preview_legacy_canonical_task_batch(
             contract, checkpoint = json.loads(contract_raw), json.loads(checkpoint_raw)
             if not isinstance(contract, dict) or not isinstance(checkpoint, dict):
                 raise ValueError("Invalid task payload")
-            task = {"task_id": task_id, "status": status, "contract": contract, "checkpoint": checkpoint}
+            task = {
+                "task_id": task_id,
+                "status": "needs_revalidation",
+                "contract": contract,
+                "checkpoint": checkpoint,
+            }
             record = build_project_task_record(store, task)
             validate_knowledge_file(_path_for("task", record["id"]), _encode(record))
             entry["task_id"] = record["id"]
@@ -646,6 +652,197 @@ def preview_legacy_incident_batch(
     }
 
 
+def _reserve_project_migration_batch(marker: Path, pending: dict[str, Any], *, temp_dir: Path | None = None) -> None:
+    """Reserve a durable local recovery description without replacing another writer."""
+    data = json.dumps(pending, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    if len(data) > 8 * 1024 * 1024:
+        raise RepoPlanValidationError("Project migration recovery batch exceeds size limit")
+    fd, name = tempfile.mkstemp(prefix="project-migration-pending-", suffix=".tmp", dir=temp_dir or marker.parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(name, marker)
+        except FileExistsError as exc:
+            raise RepoPlanConflictError("Another project migration batch is pending") from exc
+    finally:
+        os.unlink(name)
+
+
+def _migration_batch_ledger(state: Path, project_id: str) -> Path:
+    directory = state / f"project_state_migration_batches_v1_{project_id}"
+    if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+        raise RepoPlanValidationError("Project migration batch ledger is not a regular directory")
+    return directory
+
+
+def _record_migration_batch(state: Path, pending: dict[str, Any]) -> None:
+    directory = _migration_batch_ledger(state, pending["project_id"])
+    directory.mkdir(exist_ok=True)
+    entry = {
+        "schema_version": 1, "project_id": pending["project_id"],
+        "root": pending["root"], "operation_id": pending["operation_id"],
+        "source_snapshot": pending["source_snapshot"],
+        "records": [[item["record"]["kind"], item["record"]["id"]] for item in pending["records"]],
+    }
+    path = directory / (pending["operation_id"] + ".json")
+    if path.is_symlink() or getattr(path, "is_junction", lambda: False)():
+        raise RepoPlanConflictError("Project migration batch ledger changed")
+    if path.exists():
+        try:
+            with path.open("rb") as handle:
+                raw = handle.read(65537)
+            if len(raw) > 65536 or json.loads(raw) != entry:
+                raise ValueError("invalid entry")
+        except (OSError, ValueError, TypeError) as exc:
+            raise RepoPlanConflictError("Project migration batch ledger changed") from exc
+        return
+    # A crash may leave the temporary file behind. Keep it outside the ledger inventory.
+    _reserve_project_migration_batch(path, entry, temp_dir=state)
+
+
+def _published_migration_records(state: Path, root: Path, project_id: str) -> set[tuple[str, str]]:
+    directory = _migration_batch_ledger(state, project_id)
+    if not directory.exists():
+        return set()
+    published: set[tuple[str, str]] = set()
+    for index, path in enumerate(islice(directory.iterdir(), _MAX_DATABASE_ROWS + 1)):
+        if index >= _MAX_DATABASE_ROWS:
+            raise RepoPlanValidationError("Project migration batch ledger exceeds inventory limit")
+        if (path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+                or not path.is_file() or not re.fullmatch(r"[0-9a-f]{64}\.json", path.name)):
+            raise RepoPlanValidationError("Project migration batch ledger contains an invalid entry")
+        try:
+            with path.open("rb") as handle:
+                raw = handle.read(65537)
+            if len(raw) > 65536:
+                raise ValueError("oversized")
+            entry = json.loads(raw)
+            records = entry["records"]
+            if (set(entry) != {"schema_version", "project_id", "root", "operation_id", "source_snapshot", "records"}
+                    or entry["schema_version"] != 1 or entry["project_id"] != project_id
+                    or entry["root"] != str(root) or entry["operation_id"] != path.stem
+                    or not isinstance(entry["source_snapshot"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", entry["source_snapshot"])
+                    or not isinstance(records, list) or not 1 <= len(records) <= _MAX_BATCH):
+                raise ValueError("invalid identity")
+            for kind, record_id in records:
+                if kind not in {"task", "memory", "incident"}:
+                    raise ValueError("invalid kind")
+                _path_for(kind, record_id)
+                published.add((kind, record_id))
+            if len(published) > _MAX_DATABASE_ROWS:
+                raise ValueError("inventory limit")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise RepoPlanValidationError("Project migration batch ledger is invalid") from exc
+    return published
+
+
+def _migration_review_required(records: set[tuple[str, str]]) -> RepoPlanConflictError:
+    """Identify affected records without exposing their stored content."""
+    sample = sorted(records)[:_MAX_BATCH]
+    identities = ", ".join(f"{kind}={json.dumps(record_id, ensure_ascii=True)}" for kind, record_id in sample)
+    return RepoPlanConflictError(
+        f"Previously published migration records no longer match the source inventory; "
+        f"review required ({len(records)} affected: {identities})"
+    )
+
+
+def _resume_project_migration_batch(
+    marker: Path, store: RepoKnowledgeStore, root: Path, project_id: str,
+    source_snapshot: str, repository_roots: tuple[str, ...],
+) -> None:
+    """Resume only the journaled batch bound to this unchanged migration source."""
+    from local_ai_hub.repo_knowledge_batch import apply_knowledge_batch, withdraw_migration_knowledge_batch
+
+    if marker.is_symlink() or getattr(marker, "is_junction", lambda: False)():
+        raise RepoPlanValidationError("Project migration recovery marker is not a regular file")
+    if not marker.exists():
+        return
+    try:
+        with marker.open("rb") as handle:
+            raw = handle.read(8 * 1024 * 1024 + 1)
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError("oversized")
+        pending = json.loads(raw)
+        if not isinstance(pending, dict) or set(pending) != {
+            "schema_version", "project_id", "root", "source_snapshot", "kind", "root_batch_id",
+            "cursor", "operation_id", "records", "preview_digest",
+        }:
+            raise ValueError("invalid fields")
+        root_batch_ids = {
+            hashlib.sha256("\0".join(repository_roots[i:i + _MAX_ROOTS_PER_BATCH]).encode("utf-8")).hexdigest()
+            for i in range(0, len(repository_roots), _MAX_ROOTS_PER_BATCH)
+        }
+        if (pending["schema_version"] != 1 or pending["project_id"] != project_id
+                or pending["root"] != str(root)
+                or not isinstance(pending["source_snapshot"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", pending["source_snapshot"])
+                or pending["kind"] not in {"task", "memory", "incident"}
+                or not isinstance(pending["root_batch_id"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", pending["root_batch_id"])
+                or (pending["source_snapshot"] == source_snapshot and pending["root_batch_id"] not in root_batch_ids)
+                or not isinstance(pending["cursor"], str) or len(pending["cursor"]) > 512
+                or not isinstance(pending["preview_digest"], str)):
+            raise ValueError("identity changed")
+        operation = hashlib.sha256(
+            f"project-state-v1\0{project_id}\0{pending['kind']}\0{pending['source_snapshot']}\0"
+            f"{pending['root_batch_id']}\0{pending['cursor']}".encode("utf-8")
+        ).hexdigest()
+        if pending["operation_id"] != operation:
+            raise ValueError("operation changed")
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise RepoPlanValidationError("Project migration recovery identity or source snapshot changed") from exc
+
+    if pending["source_snapshot"] != source_snapshot:
+        withdraw_migration_knowledge_batch(
+            store, pending["records"], preview_digest=pending["preview_digest"], operation_id=operation,
+            authorize_write=lambda: True,
+        )
+        marker.unlink()
+        return
+
+    try:
+        result = apply_knowledge_batch(
+            store, pending["records"], preview_digest=pending["preview_digest"], operation_id=operation,
+            recover=True, authorize_write=lambda: True,
+        )
+    except FileNotFoundError:
+        # A crash before journal reservation leaves no operation to recover.
+        # The normal preview below must derive the batch again from SQLite.
+        store.read_epoch()
+        marker.unlink()
+        return
+    if not result.get("success"):
+        if result.get("recovery"):
+            raise RepoPlanValidationError("Project migration batch recovery did not complete")
+        # The request may already be complete while its reader fence is pending.
+        try:
+            store.read_epoch()
+        except RepoPlanConflictError:
+            result = apply_knowledge_batch(
+                store, pending["records"], preview_digest=pending["preview_digest"], operation_id=operation,
+                authorize_write=lambda: True,
+            )
+            if result.get("success") is not True:
+                raise RepoPlanValidationError("Project migration batch acknowledgement failed")
+    published = []
+    for item in pending["records"]:
+        record = item["record"]
+        try:
+            existing = store.get(record["kind"], record["id"], verify_sources=False)["record"]
+        except FileNotFoundError:
+            existing = None
+        published.append(existing == record)
+    if all(published):
+        _record_migration_batch(marker.parent, pending)
+    elif any(published):
+        raise RepoPlanConflictError("Project migration batch publication is incomplete")
+    marker.unlink()
+
+
 def migrate_project_state_on_update(
     state_dir: Path | str, repo_root: Path | str, *, allow_partial: bool = False,
 ) -> dict[str, Any]:
@@ -738,6 +935,11 @@ def migrate_project_state_on_update(
     if _identity(db) != source_identity or _database_snapshot(db) != source_snapshot:
         raise RepoPlanValidationError("Legacy project state snapshot changed during migration inventory")
 
+    pending_marker = state / f"project_state_migration_pending_v1_{project_id}.json"
+    _resume_project_migration_batch(pending_marker, store, root, project_id, source_snapshot, repository_roots)
+    previously_published = _published_migration_records(state, root, project_id)
+    verified_published: set[tuple[str, str]] = set()
+
     counts = {"task": 0, "memory": 0, "incident": 0}
     blocked_records: list[dict[str, str]] = []
     blocked_count = 0
@@ -759,6 +961,9 @@ def migrate_project_state_on_update(
                        if kind == "incident" and legacy_repository_keys else {}),
                 )
                 states = batch["states"]
+                record_field = {"task": "task_id", "memory": "record_id", "incident": "incident_id"}[kind]
+                verified_published.update((kind, item[record_field]) for item in states
+                                          if item["state"] == "already_published" and record_field in item)
                 blocked = [item for item in states if item["state"] not in {"review_required", "already_published", "blocked_live_attempt"}]
                 if blocked:
                     identity_field = {
@@ -785,18 +990,29 @@ def migrate_project_state_on_update(
                             })
                 records = batch["batch"]["records"]
                 if records:
+                    removed = {(item["record"]["kind"], item["record"]["id"]) for item in records} & previously_published
+                    if removed:
+                        raise _migration_review_required(removed)
                     preview = batch.get("preview")
                     if not isinstance(preview, dict) or not isinstance(preview.get("preview_digest"), str):
                         raise RepoPlanValidationError(f"Project {kind} migration preview is unavailable")
                     operation = hashlib.sha256(
                         f"project-state-v1\0{project_id}\0{kind}\0{source_snapshot}\0{root_batch_id}\0{cursor}".encode("utf-8")
                     ).hexdigest()
+                    pending = {"schema_version": 1, "project_id": project_id, "root": str(root),
+                               "source_snapshot": source_snapshot, "kind": kind, "root_batch_id": root_batch_id,
+                               "cursor": cursor, "operation_id": operation, "records": records,
+                               "preview_digest": preview["preview_digest"]}
+                    _reserve_project_migration_batch(pending_marker, pending)
                     result = apply_knowledge_batch(
                         store, records, preview_digest=preview["preview_digest"], operation_id=operation,
                         authorize_write=lambda: True,
                     )
                     if result.get("success") is not True:
                         raise RepoPlanValidationError(f"Project {kind} migration publication failed")
+                    _record_migration_batch(state, pending)
+                    pending_marker.unlink()
+                    verified_published.update((item["record"]["kind"], item["record"]["id"]) for item in records)
                     counts[kind] += len(records)
                 if batch["page_complete"]:
                     break
@@ -807,6 +1023,8 @@ def migrate_project_state_on_update(
 
     if _identity(db) != source_identity or _database_snapshot(db) != source_snapshot:
         raise RepoPlanValidationError("Legacy project state snapshot changed before migration cutover")
+    if missing := previously_published - verified_published:
+        raise _migration_review_required(missing)
     if blocked_count:
         return {
             "status": "partial", "project_id": project_id, "records": counts,

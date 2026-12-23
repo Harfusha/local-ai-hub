@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 import json
 import logging
+import math
 from pathlib import Path
 import sqlite3
 import stat
@@ -14,6 +15,22 @@ from .process_utils import canonical_root
 
 logger = logging.getLogger(__name__)
 _STATUS_CACHE_TTL_SECONDS = 3.0
+
+
+def _safe_error_class(value: Any) -> str | None:
+    if (not isinstance(value, str) or not value.isascii() or not value.isidentifier()
+            or not 1 <= len(value) <= 64):
+        return None
+    return value
+
+
+def _error_age_seconds(value: Any, now: float) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    timestamp = float(value)
+    if not math.isfinite(timestamp) or timestamp > now:
+        return None
+    return round(max(0.0, now - timestamp), 1)
 
 __all__ = [
     "_project_git_identity",
@@ -77,6 +94,21 @@ def project_directory_available(root: str) -> bool | None:
         return None
 
 
+def _metadata_only_worktree_alias(root: str) -> bool | None:
+    """Detect abandoned Codex worktree folders containing only Serena metadata."""
+    path = Path(root)
+    parts = tuple(part.casefold() for part in path.parts)
+    if not any(parts[i:i + 2] == (".codex", "worktrees") for i in range(len(parts) - 2)):
+        return False
+    try:
+        entries = path.iterdir()
+        first = next(entries, None)
+        return (first is not None and first.name.casefold() == ".serena"
+                and first.is_dir() and next(entries, None) is None)
+    except (OSError, ValueError):
+        return None
+
+
 def root_batches(values: list[str], batch_size: int = 400) -> Iterator[list[str]]:
     """Yield successive slices of values up to batch_size."""
     for offset in range(0, len(values), batch_size):
@@ -114,12 +146,16 @@ def fetch_file_and_external_counts(
     dict[str, dict[str, dict[str, Any]]],
     dict[str, int],
     dict[str, int],
+    dict[str, int],
+    dict[str, int],
 ]:
     """Batch-fetch file counts, external index states, and pending stub card counts."""
     file_counts: dict[str, tuple[int, int, int, int]] = {}
     external_by_root: dict[str, dict[str, dict[str, Any]]] = {value: {} for value in roots}
     pending_stub_counts: dict[str, int] = {}
     failed_enrichment_counts: dict[str, int] = {}
+    unknown_enrichment_counts: dict[str, int] = {}
+    terminal_enrichment_counts: dict[str, int] = {}
 
     for batch in root_batches(roots):
         placeholders = ",".join("?" for _ in batch)
@@ -144,34 +180,49 @@ def fetch_file_and_external_counts(
                       AND f.size<=? AND NOT EXISTS (
                           SELECT 1 FROM file_card_enrichment e
                           WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
-                            AND e.status='failed' AND e.attempts>=3
+                            AND e.status IN ('outcome_unknown','terminal_failure')
                       ) GROUP BY f.root""",
                 (*batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes, enrichment_model, enrichment_pipeline),
             ).fetchall()
             pending_stub_counts.update({str(item[0]): int(item[1]) for item in stub_rows})
-            failed_rows = con.execute(
-                f"""SELECT f.root, COUNT(DISTINCT f.content_hash) FROM file_refs f
+            outcome_rows = con.execute(
+                f"""SELECT f.root,
+                    COUNT(DISTINCT CASE WHEN e.status IN ('failed','terminal_failure') THEN f.content_hash END),
+                    SUM(CASE WHEN e.status='outcome_unknown' THEN 1 ELSE 0 END),
+                    SUM(CASE WHEN e.status='terminal_failure' THEN 1 ELSE 0 END)
+                    FROM file_refs f
                     JOIN content_cards c ON c.card_key=f.card_key
                     JOIN file_card_enrichment e ON e.content_hash=f.content_hash
-                      AND e.model=? AND e.pipeline_version=? AND e.status='failed'
+                      AND e.model=? AND e.pipeline_version=?
+                      AND e.status IN ('failed','outcome_unknown','terminal_failure')
                     WHERE f.root IN ({placeholders})
                       AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
                       AND f.size<=? GROUP BY f.root""",
                 (enrichment_model, enrichment_pipeline, *batch, *ENRICHABLE_DETERMINISTIC_MODELS, file_card_max_bytes),
             ).fetchall()
-            failed_enrichment_counts.update({str(item[0]): int(item[1]) for item in failed_rows})
+            for item in outcome_rows:
+                root = str(item[0])
+                failed_enrichment_counts[root] = int(item[1] or 0)
+                unknown_enrichment_counts[root] = int(item[2] or 0)
+                terminal_enrichment_counts[root] = int(item[3] or 0)
         external_rows = con.execute(
             f"SELECT root,backend,status,error,updated_at FROM external_index_state WHERE root IN ({placeholders})",
             batch,
         ).fetchall()
         for external_row in external_rows:
+            external_error = str(external_row[3] or "")
+            updated_at = float(external_row[4] or 0)
+            has_external_error = bool(external_error)
             external_by_root[str(external_row[0])][str(external_row[1])] = {
                 "status": str(external_row[2]),
-                "error": str(external_row[3] or ""),
-                "updated_at": float(external_row[4] or 0),
+                # The stored exception detail can contain local paths or
+                # provider data. Expose only whether it exists and its age.
+                "error_class": None,
+                "error_age_seconds": _error_age_seconds(updated_at, time.time()) if has_external_error else None,
+                "updated_at": updated_at,
             }
 
-    return file_counts, external_by_root, pending_stub_counts, failed_enrichment_counts
+    return file_counts, external_by_root, pending_stub_counts, failed_enrichment_counts, unknown_enrichment_counts, terminal_enrichment_counts
 
 
 def fetch_derived_index_counts(
@@ -340,10 +391,9 @@ def format_status_details(
     background_gpu: Any,
     bg_allowed: bool,
     project_limit: int,
-) -> tuple[bool, str, str, str, str, float, bool]:
+) -> tuple[bool, str, str, float, bool]:
     """Derive waiting state, waiting reason, and active detail string for a project row."""
     last_err = str(row["last_error"] or "")
-    last_err_short = last_err.strip().partition("\n")[0].rstrip("\r")[:90]
     retry_after_val = float(row["retry_after"] or 0)
     is_paused_row = bool(row["paused"])
     is_project_waiting = status_str == "waiting" and not is_paused_row
@@ -361,11 +411,14 @@ def format_status_details(
 
     waiting_reason = ""
     if status_str == "error":
-        waiting_reason = f"Error: {last_err_short}" if last_err_short else "Project encountered an error"
+        waiting_reason = "Project encountered an error"
     elif is_paused_row:
         waiting_reason = "Project is paused"
     elif is_project_waiting:
-        waiting_reason = last_err_short or f"Waiting for preprocessing slot (max {project_limit})"
+        waiting_reason = (
+            "Waiting for preprocessing retry" if last_err
+            else f"Waiting for preprocessing slot (max {project_limit})"
+        )
     elif retry_after_val > time.time():
         waiting_reason = f"Cooldown ({int(retry_after_val - time.time())}s remaining)"
     elif status_str == "complete":
@@ -420,12 +473,7 @@ def format_status_details(
     elif phase_str in {"serena", "serena_optional"}:
         ext = external_indexes.get("serena", {})
         s_st = ext.get("status", "running")
-        reason = (
-            f": {ext.get('error')}"
-            if s_st in {"unavailable", "degraded"} and ext.get("error")
-            else ""
-        )
-        active_detail = f"Serena LSP project indexing ({s_st}{reason})"
+        active_detail = f"Serena LSP project indexing ({s_st})"
     elif phase_str == "lexical":
         active_detail = f"FTS5 full-text indexing: {source_count}/{total_files} files ({phase_pct}%)"
     elif phase_str == "rag":
@@ -447,8 +495,6 @@ def format_status_details(
         is_waiting_row,
         waiting_reason,
         active_detail,
-        last_err,
-        last_err_short,
         retry_after_val,
         is_paused_row,
     )
@@ -475,13 +521,15 @@ def format_global_diagnostic(
         return f"Errors detected in project(s): {', '.join(err_names)}."
     if all(p["status"] == "complete" for p in projects):
         return f"All {len(projects)} registered project(s) are 100% indexed and up to date."
+    if all(p["status"] in {"complete", "stale"} for p in projects):
+        return "Some registered worktree folders contain only metadata and need their checkouts restored."
     if not bg_allowed:
         return "Background processing is waiting for scheduler capacity."
     if any(project.get("status") == "queued" for project in projects):
         return "Background preprocessing is queued for worker execution."
     if any(project.get("waiting") for project in projects):
         if len(projects) == 1 and projects[0]["status"] == "waiting":
-            reason = projects[0].get("last_error_short")
+            reason = projects[0].get("waiting_reason")
             if reason:
                 return reason
         return "Background preprocessing is waiting for worker or model resources."
@@ -553,6 +601,8 @@ def derive_preprocess_status(
             external_by_root,
             pending_stub_counts,
             failed_enrichment_counts,
+            unknown_enrichment_counts,
+            terminal_enrichment_counts,
         ) = fetch_file_and_external_counts(
             con=con,
             roots=roots,
@@ -602,7 +652,9 @@ def derive_preprocess_status(
             total_files = int(counts[0] or 0)
             file_cards = min(total_files, int(counts[1] or 0))
             pending_stub_cards = pending_stub_counts.get(str(row["root"]), 0)
-            effective_file_cards = max(0, file_cards - pending_stub_cards)
+            unknown_cards = unknown_enrichment_counts.get(str(row["root"]), 0)
+            terminal_cards = terminal_enrichment_counts.get(str(row["root"]), 0)
+            effective_file_cards = max(0, file_cards - pending_stub_cards - unknown_cards - terminal_cards)
             hashed_files = min(total_files, int(counts[2] or 0))
             rag_files = min(total_files, int(counts[3] or 0))
 
@@ -767,8 +819,6 @@ def derive_preprocess_status(
                 is_waiting_row,
                 waiting_reason,
                 active_detail,
-                last_err,
-                last_err_short,
                 retry_after_val,
                 is_paused_row,
             ) = format_status_details(
@@ -792,27 +842,88 @@ def derive_preprocess_status(
                 project_limit=project_limit,
             )
 
+            if unknown_cards:
+                notice = f"{unknown_cards} card enrichment outcomes unknown"
+                if status_str == "complete":
+                    if not pending_stub_cards:
+                        active_detail = "Index complete · Real-time file sync"
+                        waiting_reason = "Index complete"
+                    waiting_reason = f"{waiting_reason}; {notice}"
+                active_detail += f" · {notice}"
+
+            if terminal_cards:
+                notice = f"{terminal_cards} card enrichments failed without automatic retry"
+                waiting_reason = f"{waiting_reason}; {notice}"
+                active_detail += f" · {notice}"
+
             project_stats = json.loads(row["stats_json"] or "{}")
             if isinstance(project_stats, dict):
                 changed_paths = project_stats.pop("changed_paths", None)
                 if isinstance(changed_paths, list):
                     project_stats["changed_paths_count"] = len(changed_paths)
+                stored_error_class = project_stats.pop("last_error_class", None)
+                stored_error_at = project_stats.pop("last_error_at", None)
+                project_stats.pop("last_error", None)
+                project_stats.pop("last_error_short", None)
             else:
                 project_stats = {}
+                stored_error_class = None
+                stored_error_at = None
+
+            has_error = bool(row["last_error"]) and status_str in {"error", "waiting"}
+            error_class = _safe_error_class(stored_error_class) if has_error else None
+            error_age_seconds = _error_age_seconds(stored_error_at, time.time()) if has_error else None
 
             root_available = project_directory_available(row["root"])
+            metadata_only = (
+                _metadata_only_worktree_alias(str(row["root"]))
+                if root_available is True and not is_worktree else False
+            )
             if root_available is False:
-                status_str = "missing"
+                status_str, phase_str = "missing", "inventory"
+                phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
                 waiting_reason = active_detail = "Project folder is unavailable"
-                is_waiting_row = False
+                is_paused_row = is_waiting_row = False
                 speed_str, eta_str = "idle", "—"
+            elif root_available is None:
+                status_str, phase_str = "unavailable", "inventory"
+                phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
+                waiting_reason = active_detail = "Project folder could not be inspected"
+                is_paused_row = is_waiting_row = False
+                speed_str, eta_str = "idle", "—"
+            elif metadata_only is None:
+                status_str, phase_str = "unavailable", "inventory"
+                phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
+                waiting_reason = active_detail = "Worktree folder could not be inspected"
+                is_paused_row = is_waiting_row = False
+                speed_str, eta_str = "idle", "—"
+            elif metadata_only:
+                status_str, phase_str = "stale", "inventory"
+                phase_index, phase_pct, overall_progress = 1, 0.0, 0.0
+                waiting_reason = active_detail = "Worktree folder contains only metadata; checkout is unavailable"
+                is_paused_row = is_waiting_row = False
+                speed_str, eta_str = "idle", "—"
+
+            if metadata_only:
+                content_state = "metadata_only_alias"
+            elif root_available is not True or metadata_only is None:
+                content_state = "unavailable"
+            elif status_str == "complete" and total_files == 0:
+                content_state = "empty"
+            elif (status_str == "complete" and total_files > 0
+                  and hashed_files == total_files and file_cards == total_files):
+                content_state = "indexed"
+            else:
+                content_state = "pending"
 
             projects.append({
                 "root": row["root"], "project": Path(row["root"]).name, "workspace": row["workspace"],
                 "root_available": root_available,
+                "content_state": content_state, "content_ready": content_state == "indexed",
                 "git_common_dir": git_common_dir, "is_worktree": is_worktree,
                 "status": status_str, "phase": phase_str,
-                "paused": is_paused_row, "waiting": is_waiting_row, "last_error": last_err, "last_error_short": last_err_short,
+                "paused": is_paused_row, "waiting": is_waiting_row,
+                "error_class": error_class, "error_age_seconds": error_age_seconds,
                 "retry_after": retry_after_val, "waiting_reason": waiting_reason,
                 "active_detail": active_detail,
                 "phase_index": phase_index, "total_phases": total_phases,
@@ -830,6 +941,8 @@ def derive_preprocess_status(
                 "pending_stub_cards": pending_stub_cards,
                 "pending_file_card_enrichment": pending_stub_cards,
                 "failed_file_card_enrichment": failed_enrichment_counts.get(str(row["root"]), 0),
+                "unknown_file_card_enrichment": unknown_cards,
+                "terminal_file_card_enrichment": terminal_cards,
                 "code_index_files": ci_count,
                 "code_index_coverage": {
                     "complete": False, "scope": "demand_indexed_files",
@@ -850,17 +963,27 @@ def derive_preprocess_status(
         projects=projects,
         bg_allowed=bg_allowed,
     )
+    status_counts: dict[str, int] = {}
+    for project in projects:
+        status = project["status"]
+        status_counts[status] = status_counts.get(status, 0) + 1
+    stale_count = status_counts.get("stale", 0)
+    if stale_count and "metadata" not in global_diagnostic:
+        global_diagnostic += f" {stale_count} registered worktree folder(s) contain only metadata."
 
     reuse_rate_fn = getattr(preprocessor, "ingestion_reuse_rate", None)
     reuse_rate = reuse_rate_fn() if callable(reuse_rate_fn) else 0.0
 
     res = {
         "success": True, "enabled": enabled, "paused": is_paused or mode_paused,
-        "phases": list(phases), "projects": projects,
+        "phases": list(phases), "projects": projects, "status_counts": status_counts,
         "scheduler_background_allowed": scheduler_background_allowed,
         "cpu_background_allowed": bool(enabled and not is_paused and bg_allowed),
         "global_diagnostic": global_diagnostic,
+        "content_ready_projects": sum(bool(project["content_ready"]) for project in projects),
+        "empty_projects": sum(project["content_state"] == "empty" for project in projects),
+        "metadata_only_aliases": sum(project["content_state"] == "metadata_only_alias" for project in projects),
         "ingestion_reuse_rate": reuse_rate,
     }
-    status_cache[key] = {"time": now_mono, "data": dict(res), "mode_paused": mode_paused}
+    status_cache[key] = {"time": time.monotonic(), "data": dict(res), "mode_paused": mode_paused}
     return res

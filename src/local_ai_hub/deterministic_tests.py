@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import keyword
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from .deterministic_test_paths import (
     run_test_matrix_workers,
     select_test_matrix_targets,
 )
-from .process_utils import canonical_root
+from .process_utils import canonical_root, hidden_run_kwargs, run_hidden
 from .reparse_points import _is_symlink_or_reparse_point
 from .repo_topology import repo_topology as _repo_topology
 from .test_framework_selection import detect_test_framework
@@ -115,7 +116,7 @@ class DeterministicTestMixin:
     def _detect_test_framework(resolved_root: Path) -> tuple[str, str, bool, list[str]]:
         return detect_test_framework(resolved_root)
 
-    def test_matrix(self, root: str) -> dict[str, Any]:
+    def test_matrix(self, root: str, changed_paths: list[str] | None = None) -> dict[str, Any]:
         """Discover test frameworks, test files, and test mappings in the repository."""
         resolved_root = Path(self._root(root))
         root_str = str(resolved_root)
@@ -133,15 +134,64 @@ class DeterministicTestMixin:
         deadline = time.monotonic() + 5.0
         target_paths: list[tuple[str, Path, os.stat_result]] = []
         enumerated = 0
+        explicit_paths = changed_paths is not None
+        if explicit_paths:
+            if not isinstance(changed_paths, list) or any(
+                not isinstance(item, str) or not item.strip() or "\x00" in item
+                for item in changed_paths
+            ):
+                return {
+                    "success": False,
+                    "error": "changed_paths must be an array of non-empty repository-relative paths",
+                    "error_code": "invalid_test_matrix_paths",
+                    "terminal": True,
+                    "retryable": False,
+                }
+            unique_paths = list(dict.fromkeys(changed_paths))
+            if len(unique_paths) > max_targets:
+                return {
+                    "success": False,
+                    "error": f"changed_paths may contain at most {max_targets} paths",
+                    "error_code": "test_matrix_path_limit",
+                    "terminal": True,
+                    "retryable": False,
+                }
+            for rel in unique_paths:
+                normalized = rel.replace("\\", "/")
+                parts = normalized.split("/")
+                if (
+                    normalized.startswith("/")
+                    or (len(normalized) >= 2 and normalized[1] == ":")
+                    or any(part in {"", ".", ".."} for part in parts)
+                    or len(parts) > max_depth
+                ):
+                    return {
+                        "success": False,
+                        "error": "changed_paths must be repository-relative paths without traversal segments",
+                        "error_code": "invalid_test_matrix_path",
+                        "terminal": True,
+                        "retryable": False,
+                    }
         inventory_status: dict[str, Any] = {
             "complete": True, "reasons": [], "examples": {},
             "examples_truncated": False, "excluded_link_paths": 0,
         }
         try:
-            for candidate, snapshot_stat in self.repo_tools._iter_files_with_stat(
-                root_str, max_depth=max_depth, max_files=max_files,
-                inventory_status=inventory_status, inventory_deadline=deadline,
-            ):
+            if explicit_paths:
+                candidates = []
+                for rel in unique_paths:
+                    candidate = resolved_root / Path(rel.replace("\\", "/"))
+                    try:
+                        candidates.append((candidate, candidate.lstat()))
+                    except OSError:
+                        incomplete = True
+                        warnings.append("test_file_unavailable_or_outside_root")
+            else:
+                candidates = self.repo_tools._iter_files_with_stat(
+                    root_str, max_depth=max_depth, max_files=max_files,
+                    inventory_status=inventory_status, inventory_deadline=deadline,
+                )
+            for candidate, snapshot_stat in candidates:
                 if time.monotonic() >= deadline:
                     incomplete = True
                     warnings.append("test_file_enumeration_deadline_exceeded")
@@ -150,6 +200,9 @@ class DeterministicTestMixin:
                 try:
                     rel = candidate.relative_to(resolved_root).as_posix()
                     if not is_test_matrix_source(rel):
+                        if explicit_paths:
+                            incomplete = True
+                            warnings.append("explicit_path_not_supported_test_file")
                         continue
                     lst = candidate.lstat()
                     if stat.S_ISLNK(lst.st_mode) or (getattr(lst, "st_file_attributes", 0) & 0x400):
@@ -232,7 +285,12 @@ class DeterministicTestMixin:
 
             # Keep arguments structured. Display strings include only simple
             # shell tokens; paths needing quoting remain available as argv.
-            run_argv, run_file_cmd = build_test_file_command(f, rel, framework)
+            file_framework = framework
+            if suffix in {".js", ".mjs", ".cjs"} and re.search(
+                r"(?:\bfrom\s+|\brequire\s*\(\s*)['\"]node:test['\"]", txt,
+            ):
+                file_framework = "node"
+            run_argv, run_file_cmd = build_test_file_command(f, rel, file_framework)
             return build_test_file_result(
                 rel, digest, cases, cases_scan_complete, suffix,
                 run_argv, run_file_cmd,
@@ -253,6 +311,10 @@ class DeterministicTestMixin:
             warnings,
             max_depth=max_depth,
             max_files=max_files,
+            scope=(
+                "explicit caller-selected current paths"
+                if explicit_paths else "current supported test files emitted by repo_tools iterator"
+            ),
         )
 
     def affected_tests(self, root: str, changed_paths: list[str] | None = None, base: str = "HEAD") -> dict[str, Any]:
@@ -262,11 +324,18 @@ class DeterministicTestMixin:
             changed_paths = []
             import subprocess
             try:
-                from .process_utils import hidden_run_kwargs
-                p = subprocess.run(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."], cwd=str(resolved_root), capture_output=True, timeout=5, **hidden_run_kwargs())
+                p = run_hidden(
+                    ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", "."],
+                    cwd=str(resolved_root), capture_output=True, timeout=5,
+                    max_output_bytes=1_000_000, **hidden_run_kwargs(),
+                )
                 if p.returncode != 0:
                     return {"success": False, "error": "Unable to determine changed paths from git status",
                             "error_code": "git_status_failed", "exit_code": p.returncode,
+                            "terminal": True, "retryable": False}
+                if getattr(p, "stdout_truncated", False) or getattr(p, "stderr_truncated", False):
+                    return {"success": False, "error": "Git changed-path inventory exceeded its output limit; pass explicit changed_paths",
+                            "error_code": "git_status_incomplete", "truncated": True,
                             "terminal": True, "retryable": False}
                 if not isinstance(p.stdout, bytes):
                     return {"success": False, "error": "Git status returned malformed path records",
@@ -278,8 +347,13 @@ class DeterministicTestMixin:
                             "error_code": "git_status_malformed", "terminal": True, "retryable": False}
                 changed_paths.extend(parsed_paths)
                 if changed_paths:
-                    prefix_result = subprocess.run(["git", "rev-parse", "--show-prefix"], cwd=str(resolved_root), capture_output=True, timeout=5, **hidden_run_kwargs())
+                    prefix_result = run_hidden(
+                        ["git", "rev-parse", "--show-prefix"], cwd=str(resolved_root),
+                        capture_output=True, timeout=5, max_output_bytes=8_000, **hidden_run_kwargs(),
+                    )
                     if (prefix_result.returncode != 0 or not isinstance(prefix_result.stdout, bytes)
+                            or getattr(prefix_result, "stdout_truncated", False)
+                            or getattr(prefix_result, "stderr_truncated", False)
                             or not prefix_result.stdout.endswith(b"\n")):
                         return {"success": False, "error": "Unable to determine repository path prefix",
                                 "error_code": "git_prefix_failed", "terminal": True, "retryable": False}
@@ -514,7 +588,15 @@ class DeterministicTestMixin:
                     m.name for m in found_node.body
                     if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and not m.name.startswith("__")
                 ]
+                async_methods = {m.name for m in found_node.body if isinstance(m, ast.AsyncFunctionDef)}
+                module_name = norm_target.rsplit(".", 1)[0].replace("/", ".")
+                if module_name.endswith(".__init__"):
+                    module_name = module_name[:-len(".__init__")]
+                if module_name.startswith("src.") and not (resolved_root / "src" / "__init__.py").exists():
+                    module_name = module_name[4:]
                 mock_lines = [
+                    "from unittest.mock import MagicMock",
+                    "",
                     f"class Mock{symbol}:",
                     f'    """Mock implementation of {symbol}."""',
                     "    def __init__(self, **kwargs):",
@@ -522,15 +604,20 @@ class DeterministicTestMixin:
                     "            setattr(self, k, v)",
                 ]
                 for m in methods:
-                    mock_lines.append(f"    def {m}(self, *args, **kwargs):")
+                    prefix = "async def" if m in async_methods else "def"
+                    mock_lines.append(f"    {prefix} {m}(self, *args, **kwargs):")
                     mock_lines.append(f"        return MagicMock(name='{symbol}.{m}')")
                 if not methods:
                     mock_lines.append("    pass")
 
                 fixture_lines = [
+                    "import pytest",
+                    "import unittest.mock",
+                    f"from {module_name} import {symbol}",
+                    "",
                     "@pytest.fixture",
                     f"def mock_{symbol.lower()}():",
-                    f"    return Mock{symbol}()",
+                    f"    return unittest.mock.create_autospec({symbol}, instance=True)",
                     "",
                     "@pytest.fixture",
                     f"def autospec_{symbol.lower()}():",
@@ -550,7 +637,12 @@ class DeterministicTestMixin:
                 module_name = norm_target.rsplit(".", 1)[0].replace("/", ".")
                 if module_name.endswith(".__init__"):
                     module_name = module_name[:-len(".__init__")]
+                if module_name.startswith("src.") and not (resolved_root / "src" / "__init__.py").exists():
+                    module_name = module_name[4:]
                 fixture_lines = [
+                    "import pytest",
+                    "import unittest.mock",
+                    "",
                     "@pytest.fixture",
                     f"def mock_{symbol}():",
                     f"    with unittest.mock.patch('{module_name}.{symbol}') as m:",
@@ -562,7 +654,7 @@ class DeterministicTestMixin:
                     "symbol": symbol,
                     "kind": "function",
                     "language": "python",
-                    "mock_code": f"mock_{symbol} = unittest.mock.MagicMock(name='{symbol}')",
+                    "mock_code": f"import unittest.mock\nmock_{symbol} = unittest.mock.MagicMock(name='{symbol}')",
                     "fixture_code": "\n".join(fixture_lines),
                 }
             else:
@@ -578,12 +670,37 @@ class DeterministicTestMixin:
                     "symbol": symbol,
                     "kind": "generic",
                     "language": "python",
-                    "mock_code": mock_code,
-                    "fixture_code": fixture_code,
+                    "mock_code": "import unittest.mock\n" + mock_code,
+                    "fixture_code": "import pytest\nimport unittest.mock\n" + fixture_code,
                 }
         elif ext in {".ts", ".tsx", ".js", ".jsx"}:
-            mock_code = f"export const mock{symbol} = {{\n  // stub methods for {symbol}\n}};"
-            fixture_code = f"jest.mock('./{target_path.stem}', () => ({{\n  {symbol}: jest.fn().mockImplementation(() => mock{symbol}),\n}}));"
+            if not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]*", symbol):
+                return {"success": False, "error": "Mock symbols must be valid identifiers"}
+            typed = ext in {".ts", ".tsx"}
+            imports = f"import type {{ {symbol} }} from {json.dumps('./' + target_path.stem, separators=(',', ':'))};\n" if typed else ""
+            function_symbol = bool(re.search(r"\b(?:async\s+)?function\s+" + re.escape(symbol) + r"\s*[(<]", content))
+            if function_symbol:
+                result_type = f": jest.MockedFunction<typeof {symbol}>" if typed else ""
+                cast = f" as jest.MockedFunction<typeof {symbol}>" if typed else ""
+                factory = imports + f"export function createMock{symbol}(){result_type} {{\n  return jest.fn(){cast};\n}}\n"
+            else:
+                result_type = f": jest.Mocked<{symbol}>" if typed else ""
+                override_type = f": Partial<jest.Mocked<{symbol}>>" if typed else ""
+                value_type = f" as jest.Mocked<{symbol}>" if typed else ""
+                factory = (
+                    imports + f"export function createMock{symbol}(overrides{override_type} = {{}}){result_type} {{\n"
+                    f"  const values = {{ ...overrides }}{value_type};\n"
+                    "  return new Proxy(values, {\n"
+                    "    get(target, key, receiver) {\n"
+                    "      if (typeof key !== 'string' || key === 'then') return Reflect.get(target, key, receiver);\n"
+                    "      if (!Reflect.has(target, key)) Reflect.set(target, key, jest.fn());\n"
+                    "      return Reflect.get(target, key, receiver);\n"
+                    "    },\n"
+                    "  });\n"
+                    "}\n"
+                )
+            mock_code = factory + f"export const mock{symbol} = createMock{symbol}();"
+            fixture_code = factory
             return {
                 "success": True,
                 "file": norm_target,

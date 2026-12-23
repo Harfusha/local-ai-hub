@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from .process_utils import clean_git_env, hidden_run_kwargs
+from .process_utils import clean_git_env, hidden_run_kwargs, run_hidden
 
 
 _VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
@@ -23,10 +23,12 @@ _REPORT = "auto-update-desktop.json"
 
 
 def _check_release(command: list[str]) -> dict:
-    result = subprocess.run(
+    result = run_hidden(
         [*command, "--json", "--desktop"], check=False, capture_output=True, text=True,
-        encoding="utf-8", timeout=70, **hidden_run_kwargs(),
+        encoding="utf-8", timeout=70, max_output_bytes=1_000_000, **hidden_run_kwargs(),
     )
+    if getattr(result, "stdout_truncated", False) or getattr(result, "stderr_truncated", False):
+        raise ValueError("Release check result exceeded the output limit.")
     payload = json.loads(result.stdout)
     if result.returncode or not isinstance(payload, dict) or payload.get("success") is not True:
         raise ValueError(payload.get("error", "Release check failed.") if isinstance(payload, dict) else "Invalid release check result.")
@@ -34,11 +36,13 @@ def _check_release(command: list[str]) -> dict:
 
 
 def _check_checkout(root: Path) -> dict:
-    response = subprocess.run(
+    response = run_hidden(
         ["git", "--no-optional-locks", "-C", str(root), "status", "--porcelain=v2", "--branch", "-uno"],
         check=False, capture_output=True, text=True, encoding="utf-8", timeout=10,
-        env=clean_git_env(), **hidden_run_kwargs(),
+        env=clean_git_env(), max_output_bytes=1_000_000, **hidden_run_kwargs(),
     )
+    if getattr(response, "stdout_truncated", False):
+        raise ValueError("The Git checkout status exceeded the output limit.")
     if response.returncode:
         raise ValueError("The Git checkout status could not be read.")
     status = {"status": "checkout", "upstream": "", "ahead": None, "behind": None}
@@ -77,9 +81,10 @@ Start-ScheduledTask -TaskName $name
         argv = ["launchctl", "submit", "-l", f"{job}-{time.time_ns()}", "--", *command]
     else:
         argv = ["systemd-run", "--user", "--collect", f"--unit={job}", "--", *command]
-    result = subprocess.run(
+    result = run_hidden(
         argv, cwd=root, env=env, check=False, capture_output=True,
-        encoding="utf-8", errors="replace", text=True, timeout=20, **hidden_run_kwargs(),
+        encoding="utf-8", errors="replace", text=True, timeout=20, max_output_bytes=64_000,
+        **hidden_run_kwargs(),
     )
     if result.returncode:
         raise RuntimeError((result.stderr or result.stdout).strip()[-1000:] or "The user service manager rejected the update.")

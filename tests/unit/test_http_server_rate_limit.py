@@ -1,5 +1,6 @@
 from collections import deque
 from contextlib import contextmanager
+import threading
 from types import SimpleNamespace
 
 from local_ai_hub import http_server
@@ -37,3 +38,18 @@ def test_rate_limit_records_admissions_in_lock_order(monkeypatch):
     assert check(limiter)
     limiter._rate_lock = lock()
     assert not check(limiter)
+
+
+def test_zero_configured_rate_limit_disables_request_throttle():
+    limiter = SimpleNamespace(
+        _rate_lock=threading.Lock(),
+        _rate_limit_requests=600,
+        _rate_limit_window=60.0,
+        _rate_window=deque(),
+    )
+
+    http_server.LocalAIHTTPServer.configure_rate_limit(limiter, 0, 60.0)
+
+    assert limiter._rate_limit_requests == 0
+    assert all(http_server.LocalAIHTTPServer.check_rate_limit(limiter) for _ in range(5))
+    assert list(limiter._rate_window) == []

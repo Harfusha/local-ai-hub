@@ -268,7 +268,7 @@ def test_recovered_context_provenance_survives_service_boundary_without_caching(
     service.semantic_cache.set.assert_not_called()
 
 
-def test_length_truncation_never_falls_back_or_populates_caches(tmp_path):
+def test_length_truncation_fails_without_fallback_when_no_alternate_exists(tmp_path):
     service, runtime = _service(tmp_path, {"done": True, "response": "partial", "done_reason": "length"})
     cache = MagicMock()
     cache.get.return_value = None
@@ -286,6 +286,91 @@ def test_length_truncation_never_falls_back_or_populates_caches(tmp_path):
     service.semantic_cache.set.assert_not_called()
     service.stale_generation_cache.get.assert_not_called()
     service.stale_generation_cache.set.assert_not_called()
+
+
+def test_completed_reasoning_truncation_uses_eligible_fallback(tmp_path, monkeypatch):
+    from local_ai_hub import service_generation
+
+    service, runtime = _service(tmp_path, {"done": True, "response": "unused"})
+    responses = [
+        {"done": True, "response": "partial", "done_reason": "length"},
+        {"done": True, "response": "complete answer", "done_reason": "stop"},
+    ]
+
+    def request(_endpoint, payload, **_kwargs):
+        runtime.calls.append(payload["model"])
+        return responses.pop(0)
+
+    runtime.request = request
+    result = service._generate(
+        "requested", "prompt", "system", 4096, 0.0, source="delegate:reasoning", priority=5,
+        use_cache=False,
+    )
+
+    assert result["success"] is True
+    assert result["text"] == "complete answer"
+    assert result["model"] == "alternate"
+    assert runtime.calls == ["requested", "alternate"]
+
+
+def test_reasoning_truncation_with_unknown_outcome_does_not_fall_back(tmp_path, monkeypatch):
+    from local_ai_hub import service_generation
+
+    service, runtime = _service(
+        tmp_path,
+        {"done": True, "response": "partial", "done_reason": "length", "outcome_unknown": True},
+    )
+    result = service._generate(
+        "requested", "prompt", "system", 4096, 0.0, source="delegate:reasoning", priority=5,
+        use_cache=False,
+    )
+
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert runtime.calls == ["requested"]
+
+
+def test_reasoning_truncation_stays_failure_after_fallback_exhaustion(tmp_path, monkeypatch):
+    from local_ai_hub import service_generation
+
+    service, runtime = _service(tmp_path, {"done": True, "response": "unused"})
+    responses = [
+        {"done": True, "response": "first partial", "done_reason": "length"},
+        {"done": True, "response": "second partial", "done_reason": "length"},
+    ]
+
+    def request(_endpoint, payload, **_kwargs):
+        runtime.calls.append(payload["model"])
+        return responses.pop(0)
+
+    runtime.request = request
+    result = service._generate(
+        "requested", "prompt", "system", 4096, 0.0, source="delegate:reasoning", priority=5,
+        use_cache=False,
+    )
+
+    assert result["success"] is False
+    assert result["output_truncated"] is True
+    assert result["status_code"] == 422
+    assert _api_result_http_response(result)[0] == 422
+    assert runtime.calls == ["requested", "alternate"]
+
+
+def test_reasoning_truncation_preserves_explicit_model_override(tmp_path, monkeypatch):
+    from local_ai_hub import service_generation
+
+    service, runtime = _service(
+        tmp_path, {"done": True, "response": "partial", "done_reason": "length"}
+    )
+    result = service._generate(
+        "requested", "prompt", "system", 4096, 0.0, source="delegate:reasoning", priority=5,
+        use_cache=False, route={"model": "requested", "task_type": "reasoning", "model_override": True},
+    )
+
+    assert result["success"] is False
+    assert result["output_truncated"] is True
+    assert result["status_code"] == 422
+    assert runtime.calls == ["requested"]
 
 
 def test_complete_code_rejects_length_truncated_completion(tmp_path):
@@ -378,7 +463,8 @@ def test_cancel_and_timeout_do_not_substitute_stale_response(tmp_path, state):
     service.stale_generation_cache.get.assert_not_called()
 
 
-def test_completion_contract_separates_legacy_exact_semantic_and_stale_cache_keys(tmp_path, monkeypatch):
+@pytest.mark.parametrize("old_contract", ["completion", "origin"])
+def test_completion_contract_separates_legacy_exact_semantic_and_stale_cache_keys(tmp_path, monkeypatch, old_contract):
     service, runtime = _service(tmp_path, {"done": True, "response": "fresh"})
     original_hash = services_module.stable_hash
     legacy = {}
@@ -388,7 +474,11 @@ def test_completion_contract_separates_legacy_exact_semantic_and_stale_cache_key
     def hash_with_legacy_entry(value):
         if isinstance(value, dict) and isinstance(value.get("execution"), dict) and "stream_completion_contract" in value["execution"]:
             scopes.append(dict(value["execution"]))
-            previous = {**value, "execution": {**value["execution"], "stream_completion_contract": 2}}
+            previous = {**value, "execution": dict(value["execution"])}
+            if old_contract == "completion":
+                previous["execution"]["stream_completion_contract"] = 2
+            else:
+                previous["execution"].pop("generation_origin_contract")
             old_key = original_hash(previous)
             obsolete = {"success": True, "text": "UNSAFE LEGACY", "model": "requested"}
             legacy[old_key] = obsolete

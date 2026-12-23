@@ -16,20 +16,44 @@ def analyze_call_graph_diff(root: str | Path, diff: str | None, detect_breaking_
     root_path = Path(root).resolve()
     if diff is None:
         try:
-            from .process_utils import hidden_run_kwargs
-            cp = subprocess.run(
+            from .process_utils import hidden_run_kwargs, run_hidden
+            cp = run_hidden(
                 ["git", "diff", "HEAD"],
                 cwd=str(root_path),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                capture_output=True,
                 text=True,
                 check=False,
                 timeout=15,
+                max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
             )
+            if getattr(cp, "stdout_truncated", False) or getattr(cp, "stderr_truncated", False):
+                return {
+                    "success": False, "analysis_complete": False,
+                    "error": "Git diff output exceeded its capture limit",
+                    "error_code": "git_diff_incomplete", "truncated": True,
+                    "terminal": True, "retryable": False,
+                }
+            if cp.returncode != 0:
+                return {
+                    "success": False, "analysis_complete": False,
+                    "error": str(cp.stderr or "Git diff failed")[:512],
+                    "error_code": "git_diff_failed", "terminal": True, "retryable": False,
+                }
             diff = cp.stdout or ""
-        except Exception:
-            diff = ""
+        except subprocess.TimeoutExpired:
+            return {
+                "success": False, "analysis_complete": False,
+                "error": "Git diff timed out during call graph analysis",
+                "error_code": "git_diff_timeout", "timed_out": True,
+                "terminal": False, "retryable": True,
+            }
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            return {
+                "success": False, "analysis_complete": False,
+                "error": f"Git diff unavailable: {type(exc).__name__}",
+                "error_code": "git_diff_unavailable", "terminal": True, "retryable": False,
+            }
 
     file_diff_lines: dict[str, dict[str, list[str]]] = defaultdict(lambda: {"added": [], "deleted": []})
     current = orig_file = ""
@@ -125,6 +149,7 @@ def analyze_call_graph_diff(root: str | Path, diff: str | None, detect_breaking_
     impacted_files = sorted(list({c["file"] for c in breaking_callers}))
     return {
         "success": True,
+        "analysis_complete": True,
         "modified_symbols": breaking_changes,
         "breaking_callers": breaking_callers,
         "impacted_files": impacted_files,

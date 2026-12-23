@@ -8,6 +8,7 @@ import pytest
 
 from local_ai_hub import ollama_models
 from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.ollama_models import ollama_model_identity
 
 
 def _runtime(tmp_path: Path) -> OllamaRuntime:
@@ -109,6 +110,32 @@ def test_strict_inventory_marks_malformed_ollama_rows_incomplete(tmp_path: Path)
     assert inventory["complete"] is False
     assert inventory["backends"]["ollama"]["endpoints"]["http://127.0.0.1:11434"] == "unknown"
     assert inventory["errors"]
+
+
+def test_loaded_details_only_marks_explicit_valid_placement(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    runtime.request = lambda *_args, **_kwargs: {"models": [
+        {"name": "cpu", "size": 100, "size_vram": 0},
+        {"name": "gpu", "size": 100, "size_vram": 80},
+        {"name": "missing", "size": 100},
+        {"name": "invalid", "size": 100, "size_vram": 120},
+    ]}
+    rows = runtime.loaded_model_details(force_refresh=True)
+    assert [row["placement_observed"] for row in rows] == [True, True, False, False]
+
+
+def test_ollama_identity_preserves_registry_port_and_explicit_tags() -> None:
+    assert ollama_model_identity("registry:5000/team/model") == "registry:5000/team/model:latest"
+    assert ollama_model_identity(" Model:Latest ") == ollama_model_identity("model")
+    assert ollama_model_identity("model:q4") != ollama_model_identity("model")
+
+
+def test_failed_fresh_details_do_not_reuse_cached_placement(tmp_path: Path) -> None:
+    runtime = _runtime(tmp_path)
+    runtime.request = lambda *_args, **_kwargs: {"models": [{"name": "gpu", "size": 100, "size_vram": 80}]}
+    assert runtime.loaded_model_details(force_refresh=True)[0]["placement_observed"] is True
+    runtime.request = lambda *_args, **_kwargs: {"error": "offline"}
+    assert runtime.loaded_model_details(force_refresh=True) == []
 
 
 def test_gaming_unload_routes_duplicate_llama_ids_to_each_endpoint(tmp_path: Path) -> None:

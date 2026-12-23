@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 from contextlib import closing
+import codecs
 import json
 from pathlib import Path
 import re
+import tomllib
 import shutil
 import time
 from typing import Any
@@ -18,6 +20,58 @@ from .json_utils import dumps as json_dumps
 from .process_utils import clean_git_env, run_hidden
 from .reparse_points import _is_symlink_or_reparse_point
 from .sqlite_support import write_transaction
+
+
+def _git_diff_path(name: str) -> str:
+    """Decode Git's quoted octal UTF-8 bytes without interpreting plain paths."""
+    if name.startswith('"') and name.endswith('"'):
+        try:
+            return codecs.escape_decode(name[1:-1].encode("utf-8"))[0].decode("utf-8", errors="replace")
+        except ValueError:
+            return name
+    return name
+
+
+def _diff_destination(header: str) -> str:
+    # Git leaves spaces unquoted. Prefer matching halves for unchanged names,
+    # including a literal " b/" component inside a path.
+    pair = header.removeprefix("diff --git ")
+    middle = len(pair) // 2
+    if pair[middle:middle + 1] == " ":
+        left, right = pair[:middle], pair[middle + 1:]
+        if _git_diff_path(left).removeprefix("a/") == _git_diff_path(right).removeprefix("b/"):
+            return _git_diff_path(right).removeprefix("b/")
+    match = re.search(r' ("?b/.*)$', pair)
+    return _git_diff_path(match.group(1)).removeprefix("b/") if match else ""
+
+
+def _python_package_source_root(root: Path) -> str | None:
+    pyproject = root / "pyproject.toml"
+    try:
+        if (
+            _is_symlink_or_reparse_point(pyproject)
+            or pyproject.stat().st_size > 256 * 1024
+            or not pyproject.resolve(strict=True).is_relative_to(root)
+        ):
+            return None
+        document = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        package_dirs = document.get("tool", {}).get("setuptools", {}).get("package-dir", {})
+        configured = package_dirs.get("") if isinstance(package_dirs, dict) else None
+        if not isinstance(configured, str) or not configured:
+            return None
+        source_root = Path(configured.replace("\\", "/"))
+        if source_root.is_absolute() or ".." in source_root.parts:
+            return None
+        resolved_source_root = (root / source_root).resolve(strict=True)
+        if (
+            not resolved_source_root.is_relative_to(root)
+            or _is_symlink_or_reparse_point(root / source_root)
+            or not resolved_source_root.is_dir()
+        ):
+            return None
+        return source_root.as_posix()
+    except (OSError, ValueError):
+        return None
 
 
 class DeterministicSecurityMixin:
@@ -351,6 +405,7 @@ class DeterministicSecurityMixin:
             try:
                 _api, context = self.code_index._project_config_context(resolved)
                 settings = context.settings if context is not None else None
+                python_module_root = _python_package_source_root(Path(resolved))
                 for clean_sym in dict.fromkeys(symbol.strip() for symbol in unknown_symbols if symbol.strip()):
                     # Snapshot rows while holding the index lock, never source I/O or parsing.
                     with self.code_index._lock, closing(self.code_index._connect()) as con:
@@ -398,7 +453,10 @@ class DeterministicSecurityMixin:
                         if not valid:
                             rejected.append({"symbol": clean_sym, "path": path, "reason": reason})
                             continue
-                        statement = import_for(name, container, path, lang, snapshot[1])
+                        statement = import_for(
+                            name, container, path, lang, snapshot[1],
+                            module_root=python_module_root if lang == "python" else None,
+                        )
                         if not statement:
                             rejected.append({"symbol": clean_sym, "path": path, "reason": "import_syntax_unavailable"})
                             continue
@@ -433,23 +491,31 @@ class DeterministicSecurityMixin:
 
     def git_status(self, root: str) -> dict[str, Any]:
         """Return git branch, modified files and repository status without shell popups."""
-        import subprocess
         import shutil
-        from .process_utils import hidden_run_kwargs
+        from .process_utils import hidden_run_kwargs, run_hidden
         resolved = self._root(root)
         git_exe = shutil.which("git") or "git"
         try:
-            res = subprocess.run(
+            res = run_hidden(
                 [git_exe, "-C", resolved, "status", "--porcelain=v1", "-b"],
                 capture_output=True, text=True, timeout=3.0, check=False,
                 encoding="utf-8", errors="replace",
+                max_output_bytes=1_000_000,
                 **hidden_run_kwargs(),
             )
             if res.returncode != 0:
+                error = str(res.stderr or "").strip()
+                if "not a git repository" not in error.lower():
+                    return {
+                        "success": False, "is_git": None, "root": resolved,
+                        "error": error or "Git status failed", "error_code": "git_status_failed",
+                        "terminal": True, "retryable": False,
+                    }
                 return {
                     "success": True,
                     "is_git": False,
                     "root": resolved,
+                    "status_complete": True,
                     "branch": "none",
                     "modified_count": 0,
                     "modified": [],
@@ -459,6 +525,13 @@ class DeterministicSecurityMixin:
                     "untracked": [],
                     "conflict_count": 0,
                     "conflicts": [],
+                }
+            if getattr(res, "stdout_truncated", False) or getattr(res, "stderr_truncated", False):
+                return {
+                    "success": False, "is_git": True, "root": resolved,
+                    "status_complete": False, "error": "Git status output exceeded its capture limit",
+                    "error_code": "git_status_incomplete", "truncated": True,
+                    "terminal": True, "retryable": False,
                 }
             
             lines = res.stdout.splitlines()
@@ -492,6 +565,7 @@ class DeterministicSecurityMixin:
                 "success": True,
                 "is_git": True,
                 "root": resolved,
+                "status_complete": True,
                 "branch": branch,
                 "modified_count": len(modified),
                 "modified": modified,
@@ -531,11 +605,12 @@ class DeterministicSecurityMixin:
                 if line.startswith("diff --git "):
                     if cur_file:
                         files_changed.append(cur_file)
-                    parts = line.split(" ")
-                    file_b = parts[-1].removeprefix("b/") if len(parts) >= 4 else ""
+                    file_b = _diff_destination(line)
                     cur_file = {"file": file_b, "additions": 0, "deletions": 0, "hunks": []}
                 elif cur_file is not None:
-                    if line.startswith("@@"):
+                    if not cur_file["hunks"] and line.startswith(("rename to ", "copy to ")):
+                        cur_file["file"] = _git_diff_path(line.split(" ", 2)[2])
+                    elif line.startswith("@@"):
                         cur_file["hunks"].append(line)
                     elif line.startswith("+") and not line.startswith("+++"):
                         cur_file["additions"] += 1

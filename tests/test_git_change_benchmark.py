@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import hashlib
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,51 @@ import subprocess
 
 import pytest
 
-from tools.benchmark_git_change_evaluation import evaluate
+from tools.benchmark_git_change_evaluation import _group_pair_counts, evaluate
+
+
+def test_evaluation_reader_bounds_all_input_files(tmp_path):
+    from tools.benchmark_git_change_evaluation import _MAX_BYTES, _read_json_file
+
+    path = tmp_path / "corpus.json"
+    path.write_bytes(b" " * (_MAX_BYTES + 1))
+    with pytest.raises(ValueError, match="Corpus file exceeds byte budget"):
+        _read_json_file(path, "Corpus")
+    path.write_text('{"ok": true}', encoding="utf-8")
+    assert _read_json_file(path, "Corpus") == {"ok": True}
+
+
+@pytest.mark.parametrize("groups", [[[["unhashable"]]], [None], ["not-a-group"]])
+def test_evaluation_rejects_malformed_expected_groups(paired_results, groups):
+    invalid = deepcopy(paired_results)
+    invalid["cases"][0]["expected_commit_groups"] = groups
+    with pytest.raises(ValueError, match="Expected commit groups"):
+        evaluate(invalid)
+
+
+def test_group_pair_counts_matches_explicit_pairs():
+    def pairs(groups):
+        return {tuple(sorted(pair)) for group in groups for pair in combinations(group, 2)}
+
+    partitions = [
+        [["a", "b", "c", "d"]],
+        [["a", "b"], ["c", "d"]],
+        [["a", "c"], ["b", "d"]],
+        [["a"], ["b", "c"], ["d"]],
+    ]
+    for predicted in partitions:
+        for expected in partitions:
+            actual_pairs, expected_pairs = pairs(predicted), pairs(expected)
+            assert _group_pair_counts(predicted, expected) == (
+                len(actual_pairs & expected_pairs),
+                len(actual_pairs - expected_pairs),
+                len(expected_pairs - actual_pairs),
+            )
+
+
+def test_group_pair_counts_handles_large_groups():
+    groups = [[f"{group}/{path}" for path in range(256)] for group in range(64)]
+    assert _group_pair_counts(groups, groups) == (64 * 256 * 255 // 2, 0, 0)
 
 
 def _evaluation_corpus(results):
@@ -20,6 +65,8 @@ def _evaluation_corpus(results):
         {"task": task, "changed_paths": paths}, sort_keys=True, separators=(",", ":"),
     ).encode()).hexdigest()
     results["cases"][0]["task_digest"] = task_digest
+    for arm in ("raw", "compact"):
+        case[arm]["identity"]["task_digest"] = task_digest
     return {
         "schema": 1,
         "repository": "owner/repo",
@@ -85,8 +132,8 @@ def paired_results():
         "commit_groups": [["src/a.py"], ["tests/a_test.py"], ["docs/readme.md"]],
         "commit_message_scores": [3, 4, 5], "result_correct": False,
     }
-    return {
-        "schema": 2,
+    result = {
+        "schema": 3,
         "cases": [{
             "case_id": "case-1",
             "task_digest": "a" * 64,
@@ -99,6 +146,13 @@ def paired_results():
             "compact": compact,
         }],
     }
+    case = result["cases"][0]
+    identity = {key: case[key] for key in (
+        "case_id", "task_digest", "revision", "provider_model", "provider_settings_digest"
+    )}
+    for arm in ("raw", "compact"):
+        case[arm]["identity"] = dict(identity)
+    return result
 
 
 def test_paired_evaluation_reports_provider_tokens_and_adjudicated_quality(paired_results):
@@ -165,7 +219,7 @@ def test_evaluation_rejects_legacy_schema_one(paired_results):
     invalid = deepcopy(paired_results)
     invalid["schema"] = 1
 
-    with pytest.raises(ValueError, match="schema 2"):
+    with pytest.raises(ValueError, match="schema 3"):
         evaluate(invalid)
 
 
@@ -339,6 +393,8 @@ def test_corpus_evaluation_rejects_result_drift(paired_results):
 
     wrong_revision = deepcopy(paired_results)
     wrong_revision["cases"][0]["revision"] = "d" * 40
+    for arm in ("raw", "compact"):
+        wrong_revision["cases"][0][arm]["identity"]["revision"] = "d" * 40
     with pytest.raises(ValueError, match="does not match pinned corpus"):
         evaluate_with_corpus(corpus, wrong_revision)
 

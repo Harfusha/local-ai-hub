@@ -39,6 +39,18 @@ def test_feature_opt_ins_fail_closed_for_malformed_values() -> None:
     assert features.local_diagnostic_dispatch is False
 
 
+def test_requested_search_and_batch_are_available_without_extra_flags() -> None:
+    features = FeatureSet({})
+    assert features.enriched_search and features.batch_replacement
+    assert "batch_replace" in features.supported_repo_actions()
+    services = object.__new__(LocalAIServices)
+    services.config = {}
+    services.deterministic = MagicMock()
+    services.deterministic.batch_replace.return_value = {"success": True}
+    assert services.batch_replace("C:/repo", [], dry_run=True)["success"] is True
+    services.deterministic.batch_replace.assert_called_once_with("C:/repo", [], dry_run=True, owned_paths=[])
+
+
 def test_disabled_batch_replacement_does_not_call_engine() -> None:
     services = object.__new__(LocalAIServices)
     services.config = {"features": {"batch_replacement": False}}
@@ -56,7 +68,9 @@ def test_disabled_batch_replacement_does_not_call_engine() -> None:
 
 
 def test_disabled_mcp_rollout_features_reject_writes_and_skip_enrichment(monkeypatch) -> None:
-    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"features": {"repo": True}}))
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet({"features": {
+        "repo": True, "batch_replacement": False, "enriched_search": False,
+    }}))
     post = MagicMock(side_effect=lambda endpoint, *args, **_kwargs: (
         {"success": True, "results": [], "total_matches": 0, "has_more": False, "offset": 0, "limit": 24}
         if endpoint == "/api/search" else {"success": True}

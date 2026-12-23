@@ -197,6 +197,7 @@ pub struct Draft {
     original: Map<String, Value>,
     edited: Map<String, Value>,
     provenance: Vec<(String, String, String, String)>,
+    saved_telemetry: Option<String>,
     revision: String,
 }
 
@@ -270,6 +271,7 @@ impl Draft {
             }
         }
         let active = original.clone();
+        let mut saved_telemetry = None;
         let allowed_sources = [
             "defaults",
             "runtime overrides",
@@ -312,6 +314,9 @@ impl Draft {
                     .get("saved_override")
                     .filter(|value| display(value).is_some())
                 {
+                    if key == "telemetry.mode" {
+                        saved_telemetry = display(value);
+                    }
                     if let Some(original) = original.get_mut(key) {
                         *original = value.clone();
                     }
@@ -328,6 +333,7 @@ impl Draft {
             edited: original.clone(),
             original,
             provenance,
+            saved_telemetry,
             revision,
         }
     }
@@ -341,6 +347,10 @@ impl Draft {
             .iter()
             .find(|row| row.0 == "telemetry.mode")
             .map(|row| row.2.as_str())
+    }
+
+    pub fn pending_telemetry_mode(&self) -> Option<&str> {
+        self.saved_telemetry.as_deref().filter(|mode| Some(*mode) != self.effective_telemetry_mode())
     }
 
     pub(super) fn invalidate(&mut self) {

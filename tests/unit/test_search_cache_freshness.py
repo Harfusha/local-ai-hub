@@ -154,8 +154,7 @@ def test_enriched_search_has_distinct_cache_key_for_same_context_size(tmp_path):
     root.mkdir()
     (root / "source.py").write_text("def needle():\n    return 42\n", encoding="utf-8")
     service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {"server": {"state_dir": str(tmp_path / "state")},
-                      "features": {"enriched_search": True}}
+    service.config = {"server": {"state_dir": str(tmp_path / "state")}}
     service.repo_state = RepoStateTracker(service.config)
     service.repo_tools = RepositoryTools({"rag": {"extensions": [".py"]}})
     service.repo_flight = SingleFlightCache(MemoryLRUCache())

@@ -1,81 +1,17 @@
 from __future__ import annotations
 
-from .app import (
-    AffinityScheduler as AffinityScheduler,
-    AgentConsistencyGuard as AgentConsistencyGuard,
-    AgentProjector as AgentProjector,
-    AgentStateStore as AgentStateStore,
-    Any as Any,
-    ArtifactStore as ArtifactStore,
-    AsyncJobManager as AsyncJobManager,
-    BlackboardStore as BlackboardStore,
-    CodeIndex as CodeIndex,
-    CommandBroker as CommandBroker,
-    ContextCompiler as ContextCompiler,
-    DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
-    DesktopUpdates as DesktopUpdates,
-    ReleaseUpdates as ReleaseUpdates,
-    DebugTraceStore as DebugTraceStore,
-    DeterministicEngine as DeterministicEngine,
-    EmbeddingModel as EmbeddingModel,
-    EndpointStatsStore as EndpointStatsStore,
-    EvidenceStore as EvidenceStore,
-    ExternalCodeIntelligence as ExternalCodeIntelligence,
-    HardwareBenchmarkRunner as HardwareBenchmarkRunner,
-    IdleGPUWorker as IdleGPUWorker,
-    IncidentStore as IncidentStore,
-    LayaCandidateStore as LayaCandidateStore,
-    LayaSessionLifecycle as LayaSessionLifecycle,
-    LearningStore as LearningStore,
-    LocalAIServices as LocalAIServices,
-    LocalAgentPipeline as LocalAgentPipeline,
-    LosslessTokenRouter as LosslessTokenRouter,
-    Mapping as Mapping,
-    MemoryStore as MemoryStore,
-    OllamaRuntime as OllamaRuntime,
-    Path as Path,
-    PolicyEngine as PolicyEngine,
-    ProjectPreprocessor as ProjectPreprocessor,
-    RAGStore as RAGStore,
-    RecoveryJournal as RecoveryJournal,
-    RepoStateTracker as RepoStateTracker,
-    RepositoryTools as RepositoryTools,
-    Reranker as Reranker,
-    RoutingEngine as RoutingEngine,
-    RuntimeTuner as RuntimeTuner,
-    ScopeLeaseStore as ScopeLeaseStore,
-    SemaphoreStore as SemaphoreStore,
-    SpeculativeLintQueue as SpeculativeLintQueue,
-    SwarmCoordinator as SwarmCoordinator,
-    TaskStore as TaskStore,
-    TelemetryStore as TelemetryStore,
-    TieredOllamaRuntime as TieredOllamaRuntime,
-    ToolAwareLocalAgent as ToolAwareLocalAgent,
-    UsageLearner as UsageLearner,
-    VRAMBalancer as VRAMBalancer,
-    VerificationStore as VerificationStore,
-    WorkOrchestrator as WorkOrchestrator,
-    WorkspaceMemoryStore as WorkspaceMemoryStore,
-    _PREWARM_RETRYABLE_GPU_STATES as _PREWARM_RETRYABLE_GPU_STATES,
-    _STATUS_MAX_INFLIGHT_DEPENDENCIES as _STATUS_MAX_INFLIGHT_DEPENDENCIES,
-    __version__ as __version__,
-    _new_status_dependency_executor as _new_status_dependency_executor,
-    _prewarm_admission_state as _prewarm_admission_state,
-    _prewarm_route_is_eligible as _prewarm_route_is_eligible,
-    _prewarm_scheduler_model_available as _prewarm_scheduler_model_available,
-    _record_startup_prewarm_failure as _record_startup_prewarm_failure,
-    _wait_for_prewarm_backend as _wait_for_prewarm_backend,
-    configure_logging as configure_logging,
-    ensure_state_version as ensure_state_version,
-    load_config as load_config,
-    require_canonical_agent_state_database as require_canonical_agent_state_database,
-    shutdown_logging as shutdown_logging,
-    threading as threading,
-    time as time,
-)
+
 
 
 LocalAIApp = None
+
+
+def _record_optional_telemetry(telemetry: Any, method: str, *args: Any, **kwargs: Any) -> None:
+    """Optional diagnostics must not change runtime control flow."""
+    try:
+        getattr(telemetry, method)(*args, **kwargs)
+    except Exception:
+        pass
 
 
 def _create_laya_lifecycle(laya_cfg: Any, close_session: Any) -> LayaSessionLifecycle:
@@ -90,7 +26,7 @@ def _create_laya_lifecycle(laya_cfg: Any, close_session: Any) -> LayaSessionLife
 
 class AppRuntimeMixin:
     def __init__(self, config_path: str | None = None):
-        self.config = load_config(config_path)
+        self.config = load_config(config_path, include_capability_evidence=False)
         self.desktop_updates = DesktopUpdates(self.config.get("_config_path"))
         self.release_updates = ReleaseUpdates(self.config.get("_config_path"))
         state_dir = Path(self.config["server"]["state_dir"])
@@ -151,34 +87,14 @@ class AppRuntimeMixin:
             max_json_bytes=int(bundles.get("max_json_bytes", 4_000_000)),
         )
         obs = self.config.get("observability", {})
-        telemetry_cfg = self.config.get("telemetry", {})
-        raw_telemetry_mode = telemetry_cfg.get("mode")
-        telemetry_mode = str(raw_telemetry_mode or "").lower()
-        if obs.get("enabled") is False:
-            telemetry_enabled = False
-            endpoint_stats_enabled = False
-            telemetry_mode = "off"
-        elif obs.get("enabled") is True and raw_telemetry_mode in (None, "off", ""):
-            telemetry_enabled = True
-            endpoint_stats_enabled = True
-            telemetry_mode = "full"
-        elif telemetry_mode == "off":
-            telemetry_enabled = False
-            endpoint_stats_enabled = False
-        elif telemetry_mode == "minimal":
-            telemetry_enabled = True
-            endpoint_stats_enabled = False
-        elif telemetry_mode == "full":
-            telemetry_enabled = True
-            endpoint_stats_enabled = True
-        else:
-            telemetry_enabled = bool(obs.get("enabled", True))
-            endpoint_stats_enabled = bool(obs.get("enabled", True))
+        from .telemetry_modes import telemetry_mode_settings
+        telemetry_mode, telemetry_enabled, endpoint_stats_enabled = telemetry_mode_settings(self.config)
 
         self.telemetry = TelemetryStore(
             state_dir,
             enabled=telemetry_enabled,
             mode=telemetry_mode,
+            allow_unavailable=True,
             max_events=int(obs.get("max_events", 100000)),
             retention_days=int(obs.get("raw_retention_days", 30)),
             rollup_retention_days=int(obs.get("rollup_retention_days", 365)),
@@ -193,6 +109,8 @@ class AppRuntimeMixin:
             queue_size=int(obs.get("queue_size", 10000)),
             live_buffer_size=int(self.config.get("monitoring", {}).get("live_event_buffer", 2500)),
         )
+        self.embeddings.telemetry = self.telemetry
+        self.reranker.telemetry = self.telemetry
         self.background_gpu.telemetry = self.telemetry
         self.endpoint_stats = EndpointStatsStore(state_dir, enabled=endpoint_stats_enabled)
         self.debug_traces = DebugTraceStore(self.config)
@@ -237,7 +155,7 @@ class AppRuntimeMixin:
         self.laya_lifecycle = _create_laya_lifecycle(laya_cfg, self._close_laya_runtime_session)
         self._laya_runtime_adapter_lock = threading.Lock()
         self._laya_runtime_adapter = None
-        self.scheduler.add_idle_maintenance_callback(self.laya_lifecycle.poll_idle_unload)
+        self.scheduler.add_idle_maintenance_callback(self._poll_laya_idle_unload)
         from .automation_service import create_automation_broker
         self.automation = create_automation_broker(self.config, self.artifacts)
         self.agent_memory = MemoryStore(self.agent_state)
@@ -296,7 +214,6 @@ class AppRuntimeMixin:
             self.config, self.scheduler, self.artifacts, self._execute_async_task,
             debug_traces=self.debug_traces,
             task_store=self.agent_tasks,
-            verification_store=self.agent_verification,
             telemetry=self.telemetry,
             execution_pool=self.execution_pool,
         )
@@ -338,6 +255,8 @@ class AppRuntimeMixin:
         self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces)
         self.services.set_preprocessor(self.preprocessor)
         self.code_index.set_reindex_callback(self.preprocessor.notify_path_changed)
+        self.code_index.set_eviction_callback(self.preprocessor.note_code_index_evictions)
+        self.code_index.set_evicted_root_request_callback(self.preprocessor.request_code_index_rebuild)
         try:
             self._recover_pending_bundle_imports()
         except BaseException:
@@ -365,7 +284,7 @@ class AppRuntimeMixin:
         self.recovery = RecoveryJournal(state_dir, stale_seconds=int(self.config.get("resilience", {}).get("journal_stale_seconds", 900)))
         self._start_resilience_watchdog()
         prewarm = self.config.get("prewarm", {})
-        if bool(prewarm.get("enabled", True)):
+        if bool(prewarm.get("enabled", False)):
             def warm() -> None:
                 if self._shutdown.wait(max(0.0, float(prewarm.get("delay_seconds", 1.5)))):
                     return
@@ -374,15 +293,15 @@ class AppRuntimeMixin:
                 backend_wait = max(0.0, float(prewarm.get("backend_wait_seconds", 30.0)))
                 if model and not _wait_for_prewarm_backend(self.runtime, self._shutdown, backend_wait):
                     self.logger.warning("prewarm skipped: local model backend unavailable")
-                    self.telemetry.record_system("prewarm_skipped_backend_unavailable", model=str(model))
+                    _record_optional_telemetry(self.telemetry, "record_system", "prewarm_skipped_backend_unavailable", model=str(model))
                     return
                 if model and not _prewarm_route_is_eligible(self.runtime, str(model)):
                     self.logger.warning("prewarm skipped: model route unavailable on this host: %s", model)
-                    self.telemetry.record_system("prewarm_skipped_route_unavailable", model=str(model))
+                    _record_optional_telemetry(self.telemetry, "record_system", "prewarm_skipped_route_unavailable", model=str(model))
                     return
                 if model and not _prewarm_scheduler_model_available(self.scheduler, str(model)):
                     self.logger.info("prewarm skipped: configured model is not installed: %s", model)
-                    self.telemetry.record_system("prewarm_skipped_model_unavailable", model=str(model))
+                    _record_optional_telemetry(self.telemetry, "record_system", "prewarm_skipped_model_unavailable", model=str(model))
                     return
                 # Prewarm is opportunistic but persistent: if startup is busy, retry
                 # during later idle windows instead of silently giving up forever.
@@ -393,21 +312,21 @@ class AppRuntimeMixin:
                     attempts += 1
                     if attempts > max_attempts:
                         self.logger.warning("prewarm giving up after %d attempts for model %s", attempts - 1, model)
-                        self.telemetry.record_system("prewarm_abandoned", model=str(model), attempts=attempts - 1)
+                        _record_optional_telemetry(self.telemetry, "record_system", "prewarm_abandoned", model=str(model), attempts=attempts - 1)
                         return
                     try:
                         if self.scheduler.prewarm(str(model)):
-                            self.telemetry.record_system("prewarm_ready", model=str(model), attempts=attempts)
+                            _record_optional_telemetry(self.telemetry, "record_system", "prewarm_ready", model=str(model), attempts=attempts)
                             break
                     except Exception as exc:
-                        self.telemetry.record_error("prewarm", "startup_model", exc, recovered=False)
+                        _record_optional_telemetry(self.telemetry, "record_error", "prewarm", "startup_model", exc, recovered=False)
                         _record_startup_prewarm_failure(self.debug_traces, str(model), exc)
                         self.logger.warning("prewarm attempt failed: %s", type(exc).__name__)
                     admission_state = _prewarm_admission_state(self.scheduler)
-                    if admission_state not in _PREWARM_RETRYABLE_GPU_STATES:
+                    if not _prewarm_should_retry(self.scheduler, admission_state):
                         if admission_state == "capacity_sharing":
                             self.logger.info("prewarm skipped: GPU capacity is shared")
-                            self.telemetry.record_system(
+                            _record_optional_telemetry(self.telemetry, "record_system",
                                 "prewarm_skipped_shared_capacity", model=str(model),
                                 gpu_admission_state="available",
                             )
@@ -415,7 +334,7 @@ class AppRuntimeMixin:
                             self.logger.warning(
                                 "prewarm stopped: gpu_admission_state=%s", admission_state,
                             )
-                            self.telemetry.record_system(
+                            _record_optional_telemetry(self.telemetry, "record_system",
                                 "prewarm_stopped_gpu_admission_unavailable",
                                 model=str(model), gpu_admission_state=admission_state,
                             )
@@ -427,26 +346,50 @@ class AppRuntimeMixin:
                         if reranker is not None and reranker.is_enabled():
                             if reranker.prewarm():
                                 self.logger.info("reranker prewarm ready: %s on %s", reranker.active_model_name(), reranker.active_device)
-                                self.telemetry.record_system("reranker_prewarm_ready", model=reranker.active_model_name())
+                                _record_optional_telemetry(self.telemetry, "record_system", "reranker_prewarm_ready", model=reranker.active_model_name())
                     except Exception as exc:
                         self.logger.warning("reranker prewarm failed: %s", type(exc).__name__)
             self._prewarm_thread = threading.Thread(target=warm, name="local-ai-prewarm", daemon=True)
             self._prewarm_thread.start()
         self.async_jobs.recover()
-        try:
-            from .hardware import detect_hardware
-            threading.Thread(target=detect_hardware, name="local-ai-hardware-warmup", daemon=True).start()
-            def _status_ticker() -> None:
-                # Avoid making periodic refreshes compete with MCP, desktop, or operator callers
-                # when a status collection runs longer than its cache TTL.
-                while not self._shutdown.wait(30.0):
-                    try:
-                        self.realtime_status(light=True)
-                    except Exception:
-                        pass
-            threading.Thread(target=_status_ticker, name="local-ai-status-ticker", daemon=True).start()
-        except Exception:
-            pass
+        # Optional desktop installation checkout. Use the same scoped reader
+        # as a live request, including the projection gate and Git validation.
+        if (self.config.get("workspace_cache", {}).get("warm_installation_tasks") is True
+                and self.agent_state.enabled and self.config.get("_config_path")):
+            root = Path(self.config["_config_path"]).resolve().parent
+            if (root / ".local-ai-hub" / "agent-os" / "tasks").is_dir():
+                wake = self._task_projection_wake = threading.Event()
+                wake.set()
+                self.agent_tasks._projection_warmup = (str(root), wake)
+
+                def warm_tasks() -> None:
+                    # The event coalesces bursts. Clear it before reading so
+                    # a publication during the read schedules another pass.
+                    while wake.wait():
+                        wake.clear()
+                        if self._shutdown.is_set():
+                            return
+                        try:
+                            self.agent_tasks.list_tasks(
+                                repo_root=str(root), limit=1, include_stale=True, include_counts=False,
+                            )
+                        except Exception as exc:
+                            self.logger.warning("Task projection warmup failed: %s", type(exc).__name__)
+
+                self._task_warmup_thread = threading.Thread(
+                    target=warm_tasks, name="local-ai-task-warmup", daemon=True,
+                )
+                self._task_warmup_thread.start()
+        # Status snapshots are computed on demand and coalesced by realtime_status.
+        # An idle server does not need to probe its dependencies every 30 seconds.
+
+    def _poll_laya_idle_unload(self) -> str:
+        adapter = self._laya_runtime_adapter
+        # A retained adapter does not imply a resident session. Avoid process
+        # enumeration and GPU telemetry while there is nothing to unload.
+        resident = adapter is not None and self.laya_lifecycle.status["available"]
+        force = bool(resident and adapter.gpu_session_should_yield())
+        return self.laya_lifecycle.poll_idle_unload(force=force)
 
     def _reap_expired_task_scopes(self) -> list[str]:
         """Reap bounded authorized repository scopes without a global bypass."""
@@ -490,6 +433,14 @@ class AppRuntimeMixin:
         last_recovery_sweep: float | None = None
         last_db_maintenance = time.monotonic()
         maintenance_interval = max(60.0, float(cfg.get("maintenance_interval_seconds", 1800.0)))
+
+        def run_step(name: str, action: Any) -> None:
+            # Independent maintenance must continue if an optional subsystem fails.
+            try:
+                action()
+            except Exception as exc:
+                self.logger.debug("watchdog: %s failed: %s", name, type(exc).__name__)
+
         while not self._shutdown.wait(interval):
             try:
                 now = time.monotonic()
@@ -504,20 +455,25 @@ class AppRuntimeMixin:
                             self.recovery.mark_abandoned()
                     except Exception as exc:
                         self.logger.debug("watchdog: recovery sweep failed: %s", type(exc).__name__)
-                self.async_jobs.tick()
-                self.debug_traces.cleanup()
-                self.scheduler.ensure_dispatcher()
+                run_step("async jobs", lambda: self.async_jobs.tick())
+                run_step("debug trace cleanup", lambda: self.debug_traces.cleanup())
+                run_step("scheduler dispatch", lambda: self.scheduler.ensure_dispatcher())
                 from .gpu_monitor import get_system_power_status
-                self.preprocessor.apply_battery_power_policy(get_system_power_status())
-                self.preprocessor.ensure_running()
+                if getattr(self.preprocessor, "enabled", True):
+                    run_step("battery policy", lambda: self.preprocessor.apply_battery_power_policy(get_system_power_status()))
+                run_step("preprocessor startup", lambda: self.preprocessor.ensure_running())
                 if getattr(self, "agent_state", None) is not None and getattr(self.agent_state, "enabled", False):
                     try:
                         self._reap_expired_task_scopes()
                     except Exception as exc:
                         self.logger.debug("watchdog: reap_expired_heartbeats failed: %s", type(exc).__name__)
-                sched = self.scheduler.status()
-                if (sched.get("queued", 0) or sched.get("inflight", 0)) and not self.runtime.is_online():
-                    self.runtime.ensure_running()
+                queued = self.scheduler.pending_count()
+                inflight = self.scheduler.inflight_count()
+                if queued or inflight:
+                    def ensure_runtime() -> None:
+                        if not self.runtime.is_online():
+                            self.runtime.ensure_running()
+                    run_step("runtime startup", ensure_runtime)
                 now = time.monotonic()
                 if now - last_maintenance >= maintenance_interval:
                     if getattr(self, "agent_state", None) is not None and getattr(self.agent_state, "enabled", False):
@@ -526,8 +482,7 @@ class AppRuntimeMixin:
                             mode = load_operational_mode(self.config.get("server", {}).get("state_dir", "state"))
                             if (
                                 mode.mode == "active" and not mode.degraded
-                                and not int(sched.get("queued", 0) or 0)
-                                and not int(sched.get("inflight", 0) or 0)
+                                and not queued and not inflight
                             ):
                                 self.agent_state.tasks.cleanup_idle_worktrees()
                             self.agent_state.cleanup(retention_days=30)
@@ -540,7 +495,7 @@ class AppRuntimeMixin:
                 # belong to explicit maintenance. Routine optimization must
                 # not compete with queued or running inference.
                 if (now - last_db_maintenance >= maintenance_interval
-                        and not sched.get("queued", 0) and not sched.get("inflight", 0)):
+                        and not queued and not inflight):
                     last_db_maintenance = now
                     try:
                         from .sqlite_support import optimize_db
@@ -555,10 +510,13 @@ class AppRuntimeMixin:
                                             freelist_maintenance=False, timeout_seconds=0.1)
                     except Exception as exc:
                         self.logger.debug("watchdog: database optimization failed: %s", type(exc).__name__)
-                if now - last_snapshot >= snapshot_interval:
+                if now - last_snapshot >= snapshot_interval and getattr(self.telemetry, "enabled", True):
+                    # Full status reads external resource state. It is needed
+                    # only for an enabled, due telemetry snapshot.
+                    sched = self.scheduler.status()
                     stats = sched.get("stats", {}) if isinstance(sched, dict) else {}
                     prep = self.preprocessor.stats()
-                    self.telemetry.record_snapshot("runtime", {
+                    _record_optional_telemetry(self.telemetry, "record_snapshot", "runtime", {
                         "queued": int(sched.get("queued", 0)), "inflight": int(sched.get("inflight", 0)),
                         "background_queued": int(sched.get("background_queued", 0)),
                         "model_switches": int(stats.get("model_switches", 0)), "queue_rejections": int(stats.get("queue_rejections", 0)),
@@ -569,7 +527,7 @@ class AppRuntimeMixin:
                     })
                     last_snapshot = now
             except Exception as exc:
-                self.telemetry.record_error("watchdog", "health_loop", exc, retryable=True, recovered=True)
+                _record_optional_telemetry(self.telemetry, "record_error", "watchdog", "health_loop", exc, retryable=True, recovered=True)
                 self.logger.warning("watchdog iteration failed: %s", type(exc).__name__)
 
     def _bind_service_inference_admission(self) -> None:
@@ -593,8 +551,8 @@ class AppRuntimeMixin:
         phases = (
             "lint_daemons", "context_warmup", "status_dependencies", "helper_threads",
             "recovery", "preprocessor", "external_tools", "work_orchestrator",
-            "async_jobs", "execution_pool", "scheduler", "embeddings", "reranker",
-            "background_gpu", "telemetry",
+            "async_jobs", "execution_pool", "background_gpu", "scheduler", "embeddings", "reranker",
+            "telemetry",
             "deterministic", "code_index", "logging",
         )
 
@@ -622,9 +580,20 @@ class AppRuntimeMixin:
                 result = callback() if callable(callback) else None
             elif name == "status_dependencies":
                 executor = getattr(self, "_status_dependency_executor", None)
-                result = executor.shutdown(wait=True, cancel_futures=True) if executor is not None else None
+                if executor is None:
+                    result = None
+                else:
+                    close_executor = getattr(executor, "close", None)
+                    result = (
+                        close_executor(timeout=remaining)
+                        if callable(close_executor)
+                        else executor.shutdown(wait=True, cancel_futures=True)
+                    )
             elif name == "helper_threads":
-                for worker_name in ("_prewarm_thread", "_watchdog_thread"):
+                wake = getattr(self, "_task_projection_wake", None)
+                if wake is not None:
+                    wake.set()
+                for worker_name in ("_prewarm_thread", "_watchdog_thread", "_task_warmup_thread"):
                     worker = getattr(self, worker_name, None)
                     if worker is None or worker is threading.current_thread():
                         continue
@@ -914,11 +883,11 @@ class AppRuntimeMixin:
             return with_task_context_receipt(self.services.delegate(async_payload))
         if action == "reason":
             reason_payload = {key: value for key, value in async_payload.items() if key != "task"}
-            reason_payload.update({"problem": async_payload.get("task", ""), "context": async_payload.get("context", ""), "max_tokens": async_payload.get("max_tokens", 1200), "priority": 1})
+            reason_payload.update({"problem": async_payload.get("task", ""), "context": async_payload.get("context", ""), "priority": 1})
             return with_task_context_receipt(self.services.reason(reason_payload))
         if action == "review":
             review_payload = {key: value for key, value in async_payload.items() if key not in {"task", "context"}}
-            review_payload.update({"code": async_payload.get("context", ""), "instructions": async_payload.get("task", "Report actionable defects only."), "complexity": async_payload.get("complexity", "auto"), "max_tokens": async_payload.get("max_tokens", 1300), "priority": 1})
+            review_payload.update({"code": async_payload.get("context", ""), "instructions": async_payload.get("task", "Report actionable defects only."), "complexity": async_payload.get("complexity", "auto"), "priority": 1})
             return with_task_context_receipt(self.services.review(review_payload))
         if action == "review_diff":
             review_payload = dict(async_payload)
@@ -926,11 +895,13 @@ class AppRuntimeMixin:
             return with_task_context_receipt(self.services.review_diff(review_payload))
         if action == "second_opinion":
             opinion_payload = dict(async_payload)
-            opinion_payload.update({"question": async_payload.get("task", ""), "candidate": async_payload.get("candidate", ""), "context": async_payload.get("context", ""), "max_tokens": async_payload.get("max_tokens", 1100), "priority": 1})
+            opinion_payload.update({"question": async_payload.get("task", ""), "candidate": async_payload.get("candidate", ""), "context": async_payload.get("context", ""), "priority": 1})
             return with_task_context_receipt(self.services.second_opinion(opinion_payload))
         if action == "compress":
             compress_payload = dict(async_payload)
-            compress_payload.update({"text": async_payload.get("context", ""), "instruction": async_payload.get("task", "Compress while preserving facts."), "target_tokens": async_payload.get("max_tokens", 650), "priority": 1})
+            compress_payload.update({"text": async_payload.get("context", ""), "target_tokens": async_payload.get("max_tokens", 650), "priority": 1})
+            if async_payload.get("task"):
+                compress_payload["instruction"] = async_payload["task"]
             return with_task_context_receipt(self.services.compress(compress_payload))
         if action == "route":
             route_payload = dict(async_payload)
@@ -965,27 +936,16 @@ class AppRuntimeMixin:
     def capabilities(self) -> dict[str, Any]:
         from .features import FeatureSet
         from .execution_admission import capability_snapshot
-        from .model_capability_matrix import ASSIST_KINDS, load_execution_manifest
-        manifest = load_execution_manifest(self.config)
-        fs = FeatureSet.from_config({**self.config, "_execution_manifest": manifest})
-        reranking = fs.capability_status().get("reranking", {})
-        reranker = getattr(getattr(self, "rag", None), "reranker", None)
-        is_enabled = getattr(reranker, "is_enabled", None)
-        reranker_enabled = callable(is_enabled) and is_enabled()
-        reranking_available = bool(reranking.get("available")) and reranker_enabled
-        is_loaded = getattr(reranker, "is_loaded", None)
-        reranking.update(
-            available=reranking_available,
-            operational_state="available" if reranking_available else "feature_disabled",
-            reason=None if reranking_available else reranking.get("reason") or "reranker_disabled",
-            provider_readiness=("loaded" if callable(is_loaded) and is_loaded() else "not_checked")
-            if reranker_enabled else "disabled",
-        )
+        from .model_capability_matrix import ASSIST_KINDS
+        from .app_status import _status_capability_projections
+        manifest, assist, _ = _status_capability_projections(self, light=False)
+        fs = FeatureSet.from_config({**self.config, "_assist_manifest": assist}, execution_manifest=manifest)
+        from .features import evaluation_routes, project_runtime_capabilities
+        capabilities = project_runtime_capabilities(fs.capability_status(), getattr(self, "reranker", None))
+        reranking = capabilities.get("reranking", {})
         assist_capabilities = fs.assist_manifest.get("capabilities", {})
         reranker_cell = assist_capabilities.get("reranking", {}) if isinstance(assist_capabilities, dict) else {}
-        reranker_routes = reranker_cell.get("routes", []) if isinstance(reranker_cell, dict) else []
         embedding_cell = assist_capabilities.get("embedding_retrieval", {}) if isinstance(assist_capabilities, dict) else {}
-        embedding_routes = embedding_cell.get("routes", []) if isinstance(embedding_cell, dict) else []
         return {
             "success": True,
             "version": __version__,
@@ -998,35 +958,34 @@ class AppRuntimeMixin:
                             "model", "model_digest", "receipt_id", "purpose", "evaluation_id",
                             "host_fingerprint", "backend", "device", "runtime_fingerprint",
                             "max_candidates", "max_length",
-                        )} for route in reranker_routes
-                                      if isinstance(route, dict)],
+                        )} for route in evaluation_routes(reranker_cell)],
                     },
                     "embedding_retrieval": {
-                        "state": embedding_cell.get("state", "grey") if isinstance(embedding_cell, dict) else "grey",
-                        "reason": embedding_cell.get("reason", "embedding_retrieval_evidence_unavailable") if isinstance(embedding_cell, dict) else "embedding_retrieval_evidence_unavailable",
+                        **capabilities["embedding_retrieval"],
                         "routes": [{key: route.get(key) for key in (
                             "model", "model_digest", "receipt_id", "purpose", "language",
                             "host_fingerprint", "backend", "device", "runtime_fingerprint",
-                        )} for route in embedding_routes if isinstance(route, dict)],
+                        )} for route in evaluation_routes(embedding_cell)],
                     },
                 },
                 "tasks": {
                     kind: {
                         "state": cell["state"], "reason": cell["reason"],
-                        "routes": [{key: route[key] for key in ("model", "purpose", "language", "limits")}
-                                   for route in cell["routes"]],
+                        "routes": [{key: route.get(key) for key in ("model", "purpose", "language", "limits")}
+                                   for route in evaluation_routes(cell)],
                     }
                     for kind, cell in manifest["tasks"].items() if kind in ASSIST_KINDS
                 },
             },
             "mcp_surface": "compact",
             "execution_capabilities": capability_snapshot(self.config, manifest),
-            "capabilities": fs.capability_status(),
+            "capabilities": capabilities,
             "capability_generation": fs.capability_generation,
             "features": {
                 "status": fs.status,
                 "repo": fs.repo,
-                "tasks": fs.tasks,
+                "tasks": fs.task_tool_available,
+                "text_model_tasks": fs.tasks,
                 "rag": fs.rag,
                 "commands": fs.commands,
                 "coord": fs.coord,
@@ -1056,15 +1015,15 @@ class AppRuntimeMixin:
                 "deterministic symbol/reference/call/import index before semantic retrieval",
                 "content-addressed exact evidence IDs with lazy source disclosure",
                 "idle-only durable preprocessing: snapshots, RAG, FTS, code index, semantic cards and learned task capsules",
-                "request-specific tool loops with qualified, bounded model calls",
+                "request-specific tool loops with bounded model calls",
                 "Local AI deterministic tool bootstrap before local-model reasoning, with explicit project registration",
-                "CPU-only code embeddings/reranking run outside the GPU queue and stay usable during foreground inference",
+                "code embedding and reranking with configured device and resource admission",
                 "hardware-aware model concurrency/context defaults with explicit user overrides",
                 "preemptive background-runtime leasing: foreground requests synchronously evict disposable background runners",
                 "managed Serena symbol intelligence behind the compact hub surface",
-                "evidence-driven fast-tier completion gate and direct smart-tier path when a scout would be redundant",
+                "direct model routing when a preliminary scout would be redundant",
                 "lossless exact-line token routing for oversized source/log/reference context",
-                "qualified pure inference shared across independent subscribers before projection",
+                "identical pure inference shared across independent subscribers when safe",
                 "L1 RAM plus self-healing persistent SQLite caches",
                 "conservative semantic generation reuse and concurrent semantic-scope coalescing",
                 "repo-state cached search/profile/map/context/diff/impact/RAG results",
@@ -1091,3 +1050,77 @@ class AppRuntimeMixin:
             "hardware": dict(self.config.get("_hardware", {})),
         }
 
+# Import shared app globals after defining the mixin so either module can be imported first.
+from .app import (
+    AffinityScheduler as AffinityScheduler,
+    AgentConsistencyGuard as AgentConsistencyGuard,
+    AgentProjector as AgentProjector,
+    AgentStateStore as AgentStateStore,
+    Any as Any,
+    ArtifactStore as ArtifactStore,
+    AsyncJobManager as AsyncJobManager,
+    BlackboardStore as BlackboardStore,
+    CodeIndex as CodeIndex,
+    CommandBroker as CommandBroker,
+    ContextCompiler as ContextCompiler,
+    DEFAULT_IDLE_UNLOAD_SECONDS as DEFAULT_IDLE_UNLOAD_SECONDS,
+    DesktopUpdates as DesktopUpdates,
+    ReleaseUpdates as ReleaseUpdates,
+    DebugTraceStore as DebugTraceStore,
+    DeterministicEngine as DeterministicEngine,
+    EmbeddingModel as EmbeddingModel,
+    EndpointStatsStore as EndpointStatsStore,
+    EvidenceStore as EvidenceStore,
+    ExternalCodeIntelligence as ExternalCodeIntelligence,
+    HardwareBenchmarkRunner as HardwareBenchmarkRunner,
+    IdleGPUWorker as IdleGPUWorker,
+    IncidentStore as IncidentStore,
+    LayaCandidateStore as LayaCandidateStore,
+    LayaSessionLifecycle as LayaSessionLifecycle,
+    LearningStore as LearningStore,
+    LocalAIServices as LocalAIServices,
+    LocalAgentPipeline as LocalAgentPipeline,
+    LosslessTokenRouter as LosslessTokenRouter,
+    Mapping as Mapping,
+    MemoryStore as MemoryStore,
+    OllamaRuntime as OllamaRuntime,
+    Path as Path,
+    PolicyEngine as PolicyEngine,
+    ProjectPreprocessor as ProjectPreprocessor,
+    RAGStore as RAGStore,
+    RecoveryJournal as RecoveryJournal,
+    RepoStateTracker as RepoStateTracker,
+    RepositoryTools as RepositoryTools,
+    Reranker as Reranker,
+    RoutingEngine as RoutingEngine,
+    RuntimeTuner as RuntimeTuner,
+    ScopeLeaseStore as ScopeLeaseStore,
+    SemaphoreStore as SemaphoreStore,
+    SpeculativeLintQueue as SpeculativeLintQueue,
+    SwarmCoordinator as SwarmCoordinator,
+    TaskStore as TaskStore,
+    TelemetryStore as TelemetryStore,
+    TieredOllamaRuntime as TieredOllamaRuntime,
+    ToolAwareLocalAgent as ToolAwareLocalAgent,
+    UsageLearner as UsageLearner,
+    VRAMBalancer as VRAMBalancer,
+    VerificationStore as VerificationStore,
+    WorkOrchestrator as WorkOrchestrator,
+    WorkspaceMemoryStore as WorkspaceMemoryStore,
+    _STATUS_MAX_INFLIGHT_DEPENDENCIES as _STATUS_MAX_INFLIGHT_DEPENDENCIES,
+    __version__ as __version__,
+    _new_status_dependency_executor as _new_status_dependency_executor,
+    _prewarm_admission_state as _prewarm_admission_state,
+    _prewarm_route_is_eligible as _prewarm_route_is_eligible,
+    _prewarm_should_retry as _prewarm_should_retry,
+    _prewarm_scheduler_model_available as _prewarm_scheduler_model_available,
+    _record_startup_prewarm_failure as _record_startup_prewarm_failure,
+    _wait_for_prewarm_backend as _wait_for_prewarm_backend,
+    configure_logging as configure_logging,
+    ensure_state_version as ensure_state_version,
+    load_config as load_config,
+    require_canonical_agent_state_database as require_canonical_agent_state_database,
+    shutdown_logging as shutdown_logging,
+    threading as threading,
+    time as time,
+)

@@ -128,6 +128,162 @@ def _config(tmp_path: Path) -> dict:
     }
 
 
+class AttemptTelemetryRuntime(FakeRuntime):
+    _supports_http_attempt_telemetry = True
+
+    def __init__(self, loaded: list[dict] | None = None):
+        super().__init__(loaded)
+        self.attempt_callbacks: list[object] = []
+        self.request_attempt_callbacks: list[object] = []
+
+    def request(self, endpoint, payload=None, timeout=None, *, on_request_attempt=None, **kwargs):
+        if endpoint == "/api/ps":
+            return super().request(endpoint, payload, timeout)
+        self.request_attempt_callbacks.append(on_request_attempt)
+        if callable(on_request_attempt):
+            on_request_attempt(time.time(), True, "")
+        return {"done": True}
+
+    def request_interruptible(
+        self, endpoint, payload, should_stop, *, timeout=None, deadline=None,
+        on_request_attempt=None,
+    ):
+        self.request_attempt_callbacks.append(on_request_attempt)
+        if callable(on_request_attempt):
+            on_request_attempt(time.time(), True, "")
+        return {"done": True}
+
+    def request_stream(
+        self,
+        endpoint: str,
+        payload: dict | None,
+        on_chunk,
+        timeout: float | None = None,
+        *,
+        on_thinking=None,
+        should_stop=None,
+        deadline=None,
+        on_request_attempt=None,
+    ) -> dict:
+        self.attempt_callbacks.append(on_request_attempt)
+        if callable(on_request_attempt):
+            on_request_attempt(time.time(), False, "http_503")
+        return {"done": True}
+
+
+def test_default_tiered_runtime_advertises_builtin_attempt_telemetry(tmp_path: Path):
+    from local_ai_hub.ollama import OllamaRuntime
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    runtime = TieredOllamaRuntime(_config(tmp_path))
+
+    assert isinstance(runtime.fast, OllamaRuntime)
+    assert isinstance(runtime.smart, OllamaRuntime)
+    assert runtime._supports_http_attempt_telemetry is True
+
+
+def test_request_stream_forwards_attempt_telemetry_to_selected_smart_tier(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = AttemptTelemetryRuntime()
+    smart = AttemptTelemetryRuntime()
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    events: list[tuple[float, bool, str]] = []
+    callback = lambda started_at, success, error_type: events.append((started_at, success, error_type))
+
+    result = runtime.request_stream(
+        "/api/generate", {"model": "qwen3.5:9b"}, lambda _chunk: None,
+        on_request_attempt=callback,
+    )
+
+    assert runtime._supports_http_attempt_telemetry is True
+    assert result["done"] is True
+    assert smart.attempt_callbacks == [callback]
+    assert fast.attempt_callbacks == []
+    assert events and events[0][1:] == (False, "http_503")
+
+
+def test_request_stream_forwards_attempt_telemetry_to_fast_default_tier(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = AttemptTelemetryRuntime()
+    smart = AttemptTelemetryRuntime()
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    callback = lambda *_args: None
+
+    result = runtime.request_stream(
+        "/api/generate", None, lambda _chunk: None,
+        on_request_attempt=callback,
+    )
+
+    assert result["done"] is True
+    assert fast.attempt_callbacks == [callback]
+    assert smart.attempt_callbacks == []
+
+
+def test_request_and_interruptible_forward_attempt_telemetry_to_selected_tier(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = AttemptTelemetryRuntime()
+    smart = AttemptTelemetryRuntime()
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    events: list[tuple[float, bool, str]] = []
+    callback = lambda started_at, success, error_type: events.append((started_at, success, error_type))
+
+    standard = runtime.request("/api/chat", {"model": "qwen2.5-coder:7b"}, on_request_attempt=callback)
+    interruptible = runtime.request_interruptible(
+        "/api/chat", {"model": "qwen2.5-coder:7b"}, lambda: False,
+        on_request_attempt=callback,
+    )
+
+    assert standard == {"done": True}
+    assert interruptible == {"done": True}
+    assert fast.request_attempt_callbacks == [callback, callback]
+    assert smart.request_attempt_callbacks == []
+    assert len(events) == 2 and all(success for _, success, _ in events)
+
+
+def test_request_without_model_preserves_attempt_telemetry_on_fast_runtime(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    fast = AttemptTelemetryRuntime()
+    smart = AttemptTelemetryRuntime()
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+    events: list[tuple[float, bool, str]] = []
+    callback = lambda started_at, success, error_type: events.append((started_at, success, error_type))
+
+    result = runtime.request("/api/chat", {"messages": []}, on_request_attempt=callback)
+
+    assert result == {"done": True}
+    assert fast.request_attempt_callbacks == [callback]
+    assert smart.request_attempt_callbacks == []
+    assert len(events) == 1 and events[0][1] is True
+
+
+def test_request_stream_does_not_claim_or_forward_unsupported_attempt_telemetry(tmp_path: Path):
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+
+    class UnsupportedAttemptRuntime(AttemptTelemetryRuntime):
+        _supports_http_attempt_telemetry = False
+
+        def request_stream(self, *args, **kwargs):
+            self.received_stream_kwargs = kwargs
+            return {"done": True}
+
+    fast = UnsupportedAttemptRuntime()
+    smart = AttemptTelemetryRuntime()
+    runtime = TieredOllamaRuntime(_config(tmp_path), fast_runtime=fast, smart_runtime=smart)
+
+    result = runtime.request_stream(
+        "/api/generate", {"model": "qwen2.5-coder:7b"}, lambda _chunk: None,
+        on_request_attempt=lambda *_args: None,
+    )
+
+    assert runtime._supports_http_attempt_telemetry is False
+    assert result["done"] is True
+    assert "on_request_attempt" not in fast.received_stream_kwargs
+
+
 def test_loaded_model_details_forwards_force_refresh_to_each_tier(tmp_path: Path) -> None:
     from local_ai_hub.tiered_ollama import TieredOllamaRuntime
 

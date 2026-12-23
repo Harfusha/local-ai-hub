@@ -18,7 +18,7 @@ from .search_modes import (
     lexical_precision_query,
     prefers_lexical_precision,
     repository_search_timeout,
-    search_execution_stopped,
+    stop_search,
 )
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
 
@@ -181,8 +181,8 @@ def repo_search(
         if type(search_cache.get("coalesced")) is bool:
             search_cache_fields["coalesced"] = search_cache["coalesced"]
 
-    if search_execution_stopped(rag_meta):
-        # A normal HTTP response preserves lower-layer status without transport replay.
+    if stop_search(rag_meta):
+        # Preserve the original outcome without starting a second search.
         return {
             **{key: value for key, value in rag_meta.items() if key != "search_cache"},
             **search_cache_fields,
@@ -434,14 +434,20 @@ def _repo_rag_search(self, root: str, query: str, top_k: int) -> tuple[list[dict
         raw = rag.search(query, workspace=workspace, top_k=min(MAX_PAGE_SIZE, max(1, top_k)),
                          use_reranker=use_reranker, semantic_only=True, priority=1,
                          deadline=deadline)
-        if search_execution_stopped(raw):
+        if stop_search(raw):
             fields = (
                 "error", "error_code", "in_progress", "outcome_unknown", "cancelled",
                 "timed_out", "terminal", "retryable", "retry_after_seconds", "owner_age_seconds",
                 "operation_not_started", "request_not_sent", "cleanup_unconfirmed", "job_id",
                 "scheduler_state", "wait_reason", "index_revision", "search_cache",
+                "waiting", "state",
             )
-            return [], {"success": False, **{key: raw[key] for key in fields if key in raw}}
+            stopped = {"success": False, **{key: raw[key] for key in fields if key in raw}}
+            # /api/search uses this field as the HTTP response status.
+            status = raw.get("status_code")
+            if type(status) is int and 400 <= status <= 599:
+                stopped["status_code"] = status
+            return [], stopped
         if not isinstance(raw, dict) or raw.get("success") is not True:
             raise RuntimeError("rag_search_failed")
         project_context = rag.project_context(base)

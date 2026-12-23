@@ -98,6 +98,12 @@ def is_busy_error(exc: BaseException) -> bool:
     return "locked" in text or "busy" in text
 
 
+def is_corruption_error(exc: BaseException) -> bool:
+    """Only SQLite's corruption codes justify quarantining a database."""
+    code = getattr(exc, "sqlite_errorcode", None)
+    return isinstance(code, int) and (code & 0xFF) in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+
+
 def connect_sqlite(
     path: Path | str,
     *,
@@ -660,7 +666,7 @@ class BoundedWriteTransaction:
         self,
         con: sqlite3.Connection,
         *,
-        max_duration_seconds: float,
+        max_duration_seconds: float | None,
         rollback_label: str,
         on_rollback_failure: Callable[[Exception], None] | None,
     ) -> None:
@@ -694,7 +700,7 @@ class BoundedWriteTransaction:
         if not self.active:
             raise RuntimeError("write transaction is no longer active")
         elapsed_seconds = time.monotonic() - self.started
-        if elapsed_seconds > self.max_duration_seconds:
+        if self.max_duration_seconds is not None and elapsed_seconds > self.max_duration_seconds:
             self._rollback()
             raise TimeoutError(
                 "SQLite write transaction exceeded its duration budget "
@@ -715,21 +721,23 @@ class BoundedWriteTransaction:
 def begin_write_transaction(
     con: sqlite3.Connection,
     *,
-    max_duration_seconds: float = 5.0,
+    max_duration_seconds: float | None = 5.0,
     rollback_label: str = "SQLite",
     on_rollback_failure: Callable[[Exception], None] | None = None,
 ) -> BoundedWriteTransaction:
-    """Begin a bounded write transaction for code that must commit before returning."""
+    """Begin a write transaction. None skips the pre-commit elapsed-time check."""
     if bool(getattr(con, "in_transaction", False)):
         raise RuntimeError("begin_write_transaction requires an idle connection")
-    if isinstance(max_duration_seconds, bool):
-        raise ValueError("max_duration_seconds must be finite and positive")
-    try:
-        budget = float(max_duration_seconds)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("max_duration_seconds must be finite and positive") from exc
-    if not math.isfinite(budget) or budget <= 0:
-        raise ValueError("max_duration_seconds must be finite and positive")
+    budget = None
+    if max_duration_seconds is not None:
+        if isinstance(max_duration_seconds, bool):
+            raise ValueError("max_duration_seconds must be finite and positive")
+        try:
+            budget = float(max_duration_seconds)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("max_duration_seconds must be finite and positive") from exc
+        if not math.isfinite(budget) or budget <= 0:
+            raise ValueError("max_duration_seconds must be finite and positive")
 
     con.execute("BEGIN IMMEDIATE")
     return BoundedWriteTransaction(
@@ -740,15 +748,38 @@ def begin_write_transaction(
     )
 
 
+class SQLiteStatementTimeout(TimeoutError):
+    """A statement was interrupted by the local SQL deadline."""
+
+
+@contextmanager
+def sqlite_statement_deadline(
+    con: sqlite3.Connection, *, seconds: float,
+) -> Iterator[None]:
+    """Interrupt long SQLite statements; does not cancel a completed commit."""
+    if isinstance(seconds, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("statement deadline must be finite and positive")
+    deadline = time.monotonic() + seconds
+    con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+    try:
+        yield
+    except sqlite3.Error as exc:
+        if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT and time.monotonic() >= deadline:
+            raise SQLiteStatementTimeout("SQLite statement deadline exceeded") from exc
+        raise
+    finally:
+        con.set_progress_handler(None, 0)
+
+
 @contextmanager
 def write_transaction(
     con: sqlite3.Connection,
     *,
-    max_duration_seconds: float = 5.0,
+    max_duration_seconds: float | None = 5.0,
     rollback_label: str = "SQLite",
     on_rollback_failure: Callable[[Exception], None] | None = None,
 ) -> Iterator[sqlite3.Connection]:
-    """Run one bounded write transaction and roll back work that exceeds its budget."""
+    """Run one write transaction, optionally checking elapsed time before commit."""
     transaction = begin_write_transaction(
         con,
         max_duration_seconds=max_duration_seconds,
@@ -988,6 +1019,12 @@ def compact_sqlite_database(
     }
 
 
+def quick_check_io_error(status: str) -> bool:
+    """SQLite may report an I/O failure in quick_check's result text."""
+    match = re.search(r"\berror code\s*=\s*(\d+)\b", status, re.IGNORECASE)
+    return bool(match and (int(match.group(1)) & 255) == sqlite3.SQLITE_IOERR)
+
+
 def optimize_db(
     path: Path | str,
     *,
@@ -1004,6 +1041,7 @@ def optimize_db(
         return {"success": False, "error": "file_not_found", "path": str(p)}
 
     timeout = max(0.1, float(timeout_seconds))
+    deadline = time.monotonic() + timeout
     result: dict[str, Any] = {
         "success": True,
         "path": str(p),
@@ -1013,6 +1051,7 @@ def optimize_db(
     try:
         con = connect_sqlite(p, timeout_seconds=timeout)
         try:
+            con.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             con.execute(f"PRAGMA busy_timeout={int(timeout * 1000)}")
             if quick_check:
                 check_row = con.execute("PRAGMA quick_check(1)").fetchone()
@@ -1020,6 +1059,11 @@ def optimize_db(
                 result["quick_check"] = status
                 if status != "ok":
                     result["success"] = False
+                    if quick_check_io_error(status):
+                        result["quick_check_unavailable"] = True
+                        result["error"] = f"sqlite_io_error: {status}"
+                        _LOGGER.warning("SQLite quick_check unavailable for %s: %s", p.name, status)
+                        return result
                     result["error"] = f"sqlite_corrupt: {status}"
                     _LOGGER.error("SQLite corruption detected in %s: %s", p.name, status)
             if wal_checkpoint:
@@ -1046,6 +1090,8 @@ def optimize_db(
         result["freed_bytes"] = max(0, result["initial_size"] - result["final_size"])
         return result
     except Exception as exc:
+        if isinstance(exc, sqlite3.Error) and getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT:
+            return {"success": False, "timed_out": True, "error": "sqlite_maintenance_timeout", "path": str(p)}
         return {"success": False, "error": str(exc), "path": str(p)}
 
 

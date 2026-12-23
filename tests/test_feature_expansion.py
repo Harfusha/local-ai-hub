@@ -21,7 +21,7 @@ def test_commands_diagnostics_populated_early():
         broker.set_incident_store(mock_incident_store)
 
         # Run a python command that fails with traceback
-        res = broker.run("python -c \"raise ValueError('early diagnostic test')\"", tmp)
+        res = broker.run("python -c \"raise ValueError('early diagnostic test')\"", tmp, record_incident=True)
         assert res["success"] is False
         # Verify diagnostics are populated in res
         assert "diagnostics" in res

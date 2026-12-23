@@ -32,7 +32,7 @@ def test_get_reports_unsent_only_when_every_attempt_was_unsent(tmp_path, monkeyp
     monkeypatch.setattr(client, "_pooled_open", pooled_open)
     result = client.get("/health")
 
-    assert len(attempts) == 5
+    assert len(attempts) == 2
     assert result["status_code"] == 503
     assert bool(result.get("request_not_sent")) is (sent_attempt is None)
 
@@ -77,7 +77,7 @@ def test_warming_response_proves_get_was_sent_even_if_followups_fail(tmp_path, m
     monkeypatch.setattr(client, "_pooled_open", pooled_open)
     result = client.get("/health")
 
-    assert len(attempts) == 6
+    assert len(attempts) == 2
     assert result["status_code"] == 503
     assert "request_not_sent" not in result
 
@@ -203,3 +203,29 @@ def test_startup_probe_distinguishes_liveness_from_readiness(tmp_path, monkeypat
     assert client._online(timeout=1) is False
     assert requested_urls == [f"{client.base_url}/ready"]
     assert body.closed
+
+
+def test_ensure_server_stops_polling_terminal_readiness(tmp_path, monkeypatch):
+    import io
+    from urllib.error import HTTPError
+
+    client = _client(tmp_path)
+    client.startup_wait = 5
+    client.startup_poll = 0.01
+    requested_urls = []
+
+    def terminal_not_ready(request, timeout):
+        requested_urls.append(request.full_url)
+        raise HTTPError(
+            request.full_url, 503, "recovery journal unavailable", {},
+            io.BytesIO(json.dumps({
+                "ready": False,
+                "reason": "recovery_journal_unavailable",
+                "retryable": False,
+            }).encode("utf-8")),
+        )
+
+    monkeypatch.setattr(client_module, "urlopen", terminal_not_ready)
+
+    assert client.ensure_server(timeout=5) is False
+    assert requested_urls == [f"{client.base_url}/ready"]

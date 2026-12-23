@@ -43,11 +43,14 @@ execution.
 
 ## Task, context and verification
 
-New tasks require a nonempty `slo_profile.verified_execution` graph with an
-explicit evidence type for every acceptance criterion. Plan progress,
-checkpoints, semantic advice and completed subprocesses without accepted
-receipts do not establish task completion. The [verified execution guide](VERIFIED_EXECUTION.md)
-explains graph validation, inventory bounds, proof and resumption.
+Task creation requires a nonempty goal. Acceptance criteria and a
+`slo_profile.verified_execution` graph are optional for ordinary tracking. When
+formal receipt-backed completion is requested, the graph maps each criterion
+to an explicit evidence type and completion checks its receipts. Plan progress,
+checkpoints, semantic advice and completed subprocesses do not replace those
+receipts for graph-backed tasks. The [verified execution guide](VERIFIED_EXECUTION.md)
+explains that optional contract, graph validation, inventory bounds, proof and
+resumption.
 
 `POST /api/agent-state/context` compiles task/checkpoint, memory, incident,
 lease and repository evidence. Repository context is revision-bound; stale,

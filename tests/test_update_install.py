@@ -18,6 +18,7 @@ from tools import state_migrations, update_install
 
 def layout(root, version):
     from local_ai_hub.generated_assets import publish_generation
+    from local_ai_hub.install_identity import INSTALL_MANIFEST_NAME
 
     for name in ("src", "tools", "skills", "plugins"):
         directory = root / name
@@ -26,6 +27,27 @@ def layout(root, version):
         (directory / "version.txt").write_text(value, encoding="utf-8")
     (root / "pyproject.toml").write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
     publish_generation(root, {}, capability_generation=f"test-layout-{version}")
+    (root / INSTALL_MANIFEST_NAME).write_text(json.dumps({
+        "schema_version": 2,
+        "product": "local-ai-hub",
+        "install_id": f"test-install-{version}",
+        "install_root": str(root.resolve()),
+        "managed_paths": ["src", "tools", "skills", "plugins", "pyproject.toml"],
+        "external_ownership": [],
+    }), encoding="utf-8")
+
+
+def mark_state_owned(state, install):
+    from local_ai_hub.install_identity import STATE_OWNER_MANIFEST_NAME
+
+    install_manifest = json.loads((install / ".local-ai-hub-install-ownership.json").read_text(encoding="utf-8"))
+    (state / STATE_OWNER_MANIFEST_NAME).write_text(json.dumps({
+        "schema_version": 1,
+        "product": "local-ai-hub",
+        "state_dir": str(state.resolve()),
+        "install_id": install_manifest["install_id"],
+        "install_root": str(install.resolve()),
+    }), encoding="utf-8")
 
 
 def test_update_preflight_migrates_adjacent_legacy_defaults_on_a_private_copy(tmp_path):
@@ -77,6 +99,9 @@ def test_direct_update_rechecks_verified_payload_before_stopping_service(
     previous = generated_assets.publish_generation(
         install, {asset: b"managed generation"}, capability_generation="one",
     )
+    from tools.install_ownership import write_install_manifest
+
+    write_install_manifest(install, [asset])
     config = tmp_path / "config.toml"
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n", encoding="utf-8")
     recovery = tmp_path / "recovery"
@@ -106,17 +131,141 @@ def test_direct_update_rechecks_verified_payload_before_stopping_service(
     assert not recovery.exists()
 
 
+@pytest.mark.parametrize(
+    "stop_report",
+    [
+        {
+            "success": False,
+            "stopped": False,
+            "service_manager": {
+                "backend": "systemctl", "supported": False, "success": True,
+                "timed_out": False, "reason": "managed_user_unit_not_installed",
+            },
+            "supervisor_stopped": True,
+            "hub_stopped": True,
+            "managed_ollama_stopped": True,
+            "port_listener_pid": 4321,
+            "errors": ["hub_port_listener_remains"],
+        },
+        {
+            "success": False,
+            "stopped": False,
+            "service_manager": {
+                "backend": "systemctl", "supported": False, "success": True,
+                "timed_out": False, "reason": "managed_user_unit_not_installed",
+            },
+            "supervisor_stopped": False,
+            "hub_stopped": True,
+            "managed_ollama_stopped": True,
+            "port_listener_pid": None,
+            "errors": ["supervisor_stop_unverified"],
+        },
+    ],
+    ids=["residual-listener", "incomplete-stop"],
+)
+def test_update_refuses_state_migration_and_candidate_start_when_runtime_stop_is_unconfirmed(
+    tmp_path, monkeypatch, stop_report,
+):
+    from types import SimpleNamespace
+
+    from tools import update_transaction
+
+    install, source = tmp_path / "install", tmp_path / "release"
+    layout(install, "8.2.1")
+    layout(source, "8.2.2")
+    from tools.setup import write_install_manifest
+
+    write_install_manifest(install)
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "records.json").write_bytes(b'{"preserve":true}')
+    (state / "service.managed").touch()
+    write_state_version(state, version=CURRENT_STATE_VERSION)
+    config = install / "config.toml"
+    config.write_text(
+        f'[local_ai_hub]\nconfig_schema_version = 1\n[setup]\nbackup_existing_configs = false\n'
+        f'[server]\nstate_dir = "{state.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    python = install / ".venv" / "python.exe"
+    python.parent.mkdir()
+    python.write_bytes(b"fixture python")
+    service = install / "tools" / "service.py"
+    service.write_bytes(b"fixture service")
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    # This case is about refusing an unverified runtime stop. Keep migration
+    # preflight out of the way so its unrelated schema fixture cannot mask the
+    # stop-order contract under test.
+    monkeypatch.setattr(
+        update_install,
+        "inspect_state_migration_path",
+        lambda _state: {"status": "ready", "version": CURRENT_STATE_VERSION},
+    )
+    monkeypatch.setattr(update_install, "venv_python", lambda _venv: python)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
+
+    runner_calls = []
+
+    def fake_stop_runner(args, **kwargs):
+        runner_calls.append((args, kwargs))
+        return SimpleNamespace(
+            returncode=1, stdout=json.dumps(stop_report), stderr="",
+        )
+
+    monkeypatch.setattr(update_install, "run", fake_stop_runner)
+    monkeypatch.setattr(update_install, "stop_existing_runtime", update_transaction.stop_existing_runtime)
+    monkeypatch.setattr(
+        update_install, "run_state_migrations",
+        lambda *_args, **_kwargs: pytest.fail("state migration must wait for confirmed stop"),
+    )
+    monkeypatch.setattr(
+        agent_state_migration, "migrate_project_projection_ownership_on_update",
+        lambda *_args, **_kwargs: pytest.fail("project migration must wait for confirmed stop"),
+    )
+    monkeypatch.setattr(
+        update_install, "install_runtime",
+        lambda *_args, **_kwargs: pytest.fail("candidate runtime install must wait for confirmed stop"),
+    )
+    monkeypatch.setattr(
+        update_install, "start_service",
+        lambda *_args, **_kwargs: pytest.fail("candidate service must wait for confirmed stop"),
+    )
+
+    def snapshot(root):
+        return {
+            path.relative_to(root): path.read_bytes()
+            for path in root.rglob("*") if path.is_file()
+        }
+
+    original_state = snapshot(state)
+    original_install = snapshot(install)
+    result = update_install.install_candidate(
+        source, install, state, tmp_path / "candidate.whl", "8.2.2", "8.2.1",
+    )
+
+    assert result["success"] is False
+    assert "managed runtime stop was not confirmed" in result["message"]
+    assert runner_calls and runner_calls[0][0][-1] == "stop"
+    assert snapshot(state) == original_state
+    assert snapshot(install) == original_install
+
+
 @pytest.mark.parametrize("failure", [None, "projection", "restore"])
 def test_update_migrates_projection_ownership_and_restores_current_state_on_failure(tmp_path, monkeypatch, failure):
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "8.2.1")
     layout(source, "8.2.2")
-    (install / "config.toml").write_text('[local_ai_hub]\nconfig_schema_version = 1\n', encoding="utf-8")
+    (install / "config.toml").write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[setup]\nbackup_existing_configs = true\n',
+        encoding="utf-8",
+    )
     runtime = install / ".venv" / "runtime.txt"
     runtime.parent.mkdir()
     runtime.write_text("old", encoding="utf-8")
     state = install / "state"
+    state.mkdir()
     state_migrations.run_state_migrations(state)
+    mark_state_owned(state, install)
     (state / "service.managed").touch()
     operator = state / "operator.txt"
     operator.write_text("original", encoding="utf-8")
@@ -132,6 +281,8 @@ def test_update_migrates_projection_ownership_and_restores_current_state_on_fail
         contents = {}
         for path in state.rglob("*"):
             if not path.is_file():
+                continue
+            if path.name == "supervisor.lock.guard":
                 continue
             data = path.read_bytes()
             if data.startswith(b"SQLite format 3\x00"):
@@ -164,7 +315,10 @@ def test_update_migrates_projection_ownership_and_restores_current_state_on_fail
         def fail_restore(*_args):
             raise OSError("verified state restore unavailable")
 
-        monkeypatch.setattr(update_install, "restore_state_backup", fail_restore)
+        monkeypatch.setattr(
+            update_install, "restore_state_backup",
+            lambda *args, **kwargs: fail_restore(*args),
+        )
 
     result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.2", "8.2.1")
 
@@ -208,7 +362,7 @@ def test_update_commit_journal_migration_and_rollback(tmp_path, monkeypatch, fai
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "6.1.1")
     layout(source, "6.1.2")
-    (install / "config.toml").write_text("# config", encoding="utf-8")
+    (install / "config.toml").write_text("[setup]\nbackup_existing_configs = true\n", encoding="utf-8")
     (install / ".venv").mkdir()
     state = install / "state"
     state_migrations.run_state_migrations(state)
@@ -294,7 +448,10 @@ def test_update_applies_consecutive_steps_or_restores_install(tmp_path, monkeypa
             "include": ["src/local_ai_hub/ui_static/**/*.ts"],
         }), encoding="utf-8")
     config = install / "config.toml"
-    original_config = b"# preserve user configuration\r\n[local_ai_hub]\r\nconfig_schema_version = 1\r\n"
+    original_config = (
+        b"# preserve user configuration\r\n[local_ai_hub]\r\nconfig_schema_version = 1\r\n"
+        b"[setup]\r\nbackup_existing_configs = true\r\n"
+    )
     config.write_bytes(original_config)
     venv = install / ".venv"
     venv.mkdir()
@@ -426,6 +583,7 @@ def test_v8_activation_failure_only_confirms_rollback_when_vectors_are_restored(
     state = install / "state"
     state.mkdir()
     write_state_version(state, version=CURRENT_STATE_VERSION)
+    mark_state_owned(state, install)
     (state / "service.managed").touch()
     database = state / "rag.sqlite3"
     with closing(sqlite3.connect(database)) as connection:
@@ -474,14 +632,10 @@ def test_v8_activation_failure_only_confirms_rollback_when_vectors_are_restored(
 
     assert result["success"] is False
     assert "candidate readiness failed" in result["message"]
-    assert result.get("previous_install_restored", False) is backup_enabled
-    if backup_enabled:
-        assert row() == original
-        assert starts == [(candidate, False), (previous, True)]
-    else:
-        assert "previous vector state cannot be verified" in result["message"]
-        assert starts == [(candidate, False)]
-        assert (Path(result["recovery_directory"]) / ".venv").is_dir()
+    # Configuration backup preference does not disable state/vector recovery.
+    assert result.get("previous_install_restored", False) is True
+    assert row() == original
+    assert starts == [(candidate, False), (previous, True)]
 
 
 def test_same_schema_backup_does_not_change_live_state(tmp_path):
@@ -540,16 +694,21 @@ def test_update_rejects_state_inside_newly_managed_asset_directories(tmp_path, m
     assert (install / "src/version.txt").read_text() == "8.2.1"
 
 
-@pytest.mark.parametrize("failure_mode", ["unconfirmed_restore", "newer_original"])
+@pytest.mark.parametrize("failure_mode", ["activation_interrupt", "newer_original"])
 def test_update_state_recovery_uses_observed_restoration_instead_of_schema_marker(
     tmp_path, monkeypatch, failure_mode,
 ):
     install, source = tmp_path / "install", tmp_path / "source"
     layout(install, "8.2.1")
     layout(source, "8.2.2")
-    (install / "config.toml").write_text('[local_ai_hub]\nconfig_schema_version = 1\n', encoding="utf-8")
+    (install / "config.toml").write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[setup]\nbackup_existing_configs = true\n',
+        encoding="utf-8",
+    )
     state = install / "state"
+    state.mkdir()
     state_migrations.run_state_migrations(state)
+    mark_state_owned(state, install)
     (state / "service.managed").touch()
     (state / "operator.json").write_text("original", encoding="utf-8")
     venv = install / ".venv"
@@ -560,8 +719,6 @@ def test_update_state_recovery_uses_observed_restoration_instead_of_schema_marke
 
     def fail_state_rollback(source_path, target_path):
         source_path, target_path = Path(source_path), Path(target_path)
-        if source_path == state and target_path.name == "work":
-            raise OSError("candidate state could not be moved for restoration")
         replace(source_path, target_path)
         if source_path.name == "work" and source_path.parent.name.startswith(".state.migration-") and target_path == state:
             raise KeyboardInterrupt("cancelled after candidate state publication")
@@ -591,7 +748,7 @@ def test_update_state_recovery_uses_observed_restoration_instead_of_schema_marke
     monkeypatch.setattr(update_install, "run_state_migrations", migrate)
     monkeypatch.setattr(update_install, "stop_existing_runtime", stop)
     monkeypatch.setattr(update_install, "start_service", start)
-    if failure_mode == "unconfirmed_restore":
+    if failure_mode == "activation_interrupt":
         monkeypatch.setattr(state_migrations.os, "replace", fail_state_rollback)
 
     result = update_install.install_candidate(
@@ -604,19 +761,13 @@ def test_update_state_recovery_uses_observed_restoration_instead_of_schema_marke
     assert read_state_version(state) == CURRENT_STATE_VERSION
     backup, = state.parent.glob("state.backup-*")
     assert (backup / "operator.json").read_text() == "original"
-    if failure_mode == "unconfirmed_restore":
-        assert "rollback blocked" in result["message"]
-        assert "restoration was not confirmed" in result["message"]
-        assert "previous_install_restored" not in result
-        assert events == ["stop"]
-        assert (state / "operator.json").read_text() == "partial conversion"
-        assert (install / "src/version.txt").read_text() == "8.2.2"
-        assert (venv / "runtime.txt").read_text() == "new"
-        recovery = update_install.update_recovery_path(install)
-        assert result["recovery_directory"] == str(recovery)
-        assert (recovery / ".venv/runtime.txt").read_text() == "old"
-        swap, = state.parent.glob(".state.pre-migration-*")
-        assert (swap / "operator.json").read_text() == "original"
+    if failure_mode == "activation_interrupt":
+        assert "rollback completed" in result["message"]
+        assert result["previous_install_restored"] is True
+        assert events == ["stop", "restored"]
+        assert (state / "operator.json").read_text() == "original"
+        assert (install / "src/version.txt").read_text() == "8.2.1"
+        assert (venv / "runtime.txt").read_text() == "old"
     else:
         assert result["previous_install_restored"] is True
         assert events == ["stop", "restored"]
@@ -758,12 +909,17 @@ def test_v8_update_runs_state_migrations_and_rolls_back_in_reverse_order(tmp_pat
 
 @pytest.mark.parametrize("backup_enabled", [True, False])
 def test_update_uses_persisted_backup_preference_for_runtime_and_state(tmp_path, monkeypatch, backup_enabled):
+    from tools.install_ownership import write_install_manifest, write_state_owner_manifest
+
     install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
     install.mkdir()
     source.mkdir()
     (install / ".venv").mkdir()
     (install / "config.toml").write_text("[setup]\nbackup_existing_configs = " + str(backup_enabled).lower() + "\n", encoding="utf-8")
+    write_install_manifest(install, [])
     state.mkdir()
+    write_state_owner_manifest(state, install)
+    (state / "records.json").write_text('{"preserve":true}\n', encoding="utf-8")
     recovery = tmp_path / "recovery"
     events = []
     migration_options = []
@@ -814,8 +970,9 @@ def test_update_uses_persisted_backup_preference_for_runtime_and_state(tmp_path,
     )
 
     assert result["success"] is True
-    assert migration_options[0]["backup_current"] is backup_enabled
-    assert migration_options[0]["create_backup"] is backup_enabled
+    # State rollback is mandatory even when optional configuration backups are disabled.
+    assert migration_options[0]["backup_current"] is True
+    assert migration_options[0]["create_backup"] is True
     assert ("runtime", install) in events
     assert bool(runtime_copies) is backup_enabled
     assert (install / ".venv").is_dir()
@@ -855,9 +1012,50 @@ def test_update_rejects_state_inside_optional_payload_before_stopping(tmp_path, 
     assert record.read_bytes() == b'{"preserve":true}'
 
 
+def _test_runtime_fingerprint(root):
+    from local_ai_hub.runtime_source_identity import package_source_fingerprint
+    package = root / "src" / "local_ai_hub"
+    package.mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_bytes(b"")
+    return package_source_fingerprint(package)
+
+
+@pytest.mark.parametrize("change_source,wrong_report", [(False, True), (True, False)])
+def test_activation_rejects_same_version_different_source(tmp_path, monkeypatch, change_source, wrong_report):
+    from types import SimpleNamespace
+
+    fingerprint = _test_runtime_fingerprint(tmp_path)
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _: SimpleNamespace(install_id="expected"))
+    monkeypatch.setattr(update_install, "_wait_for_rebind", lambda *_a, **_kw: None)
+
+    def run(*_args, **_kwargs):
+        if change_source:
+            (tmp_path / "src" / "local_ai_hub" / "changed.py").write_text("VALUE = 1", encoding="utf-8")
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def get(self, *_args, **_kwargs):
+            return {"ready": True, "version": "8.2.1", "install_id": "expected",
+                    "runtime_source_sha256": "0" * 64 if wrong_report else fingerprint}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(update_install, "run", run)
+    monkeypatch.setattr(update_install, "HubClient", Client)
+    with pytest.raises(RuntimeError, match="readiness"):
+        update_install.start_service(tmp_path, tmp_path / "python", "8.2.1")
+
+
 @pytest.mark.parametrize("grace,expected_timeout", [(120, 160.0), (180, 220.0), (999, 340.0)])
 @pytest.mark.parametrize("ready", [True, False])
 def test_activation_allows_configured_cold_start_and_closes_client(tmp_path, monkeypatch, grace, expected_timeout, ready):
+    from types import SimpleNamespace
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _: SimpleNamespace(install_id="expected"))
+    fingerprint = _test_runtime_fingerprint(tmp_path)
     config = {"headless": {"startup_grace_seconds": grace}, "server": {"port": 29876}}
     original_config = f"[headless]\nstartup_grace_seconds = {grace}\n[server]\nport = 29876\n"
     config_path = tmp_path / "config.toml"
@@ -885,7 +1083,7 @@ def test_activation_allows_configured_cold_start_and_closes_client(tmp_path, mon
 
         def get(self, path, **kwargs):
             assert path == "/ready"
-            return {"ready": ready, "version": "8.2.1"}
+            return {"ready": ready, "version": "8.2.1", "install_id": "expected", "runtime_source_sha256": fingerprint}
 
         def close(self):
             closed.append(True)
@@ -981,6 +1179,9 @@ def test_recovery_journal_failure_does_not_leave_stale_update_marker(tmp_path, m
     install, source, state = tmp_path / "install", tmp_path / "source", tmp_path / "state"
     recovery = update_install.update_recovery_path(install)
     install.mkdir()
+    from tools.install_ownership import write_install_manifest
+
+    write_install_manifest(install, [])
     (install / "config.toml").write_text("# existing config\n", encoding="utf-8")
 
     def fail_report(*_args):
@@ -1007,13 +1208,16 @@ def test_update_migrates_both_configs_only_after_stop_and_restores_them_with_run
     layout(install, "8.2.1")
     layout(source, "8.2.2")
     state = install / "state"
+    state.mkdir()
     state_migrations.run_state_migrations(state)
+    mark_state_owned(state, install)
     (state / "service.managed").touch()
     venv = install / ".venv"
     venv.mkdir()
     (venv / "runtime.txt").write_text("old", encoding="utf-8")
     original = (
         f'[setup]\ninstall_dir = "{install.as_posix()}"\n'
+        'backup_existing_configs = true\n'
         f'[server]\nstate_dir = "{state.as_posix()}"\n'
         '[observability.debug_traces]\nenabled = true\n'
     ).encode()
@@ -1078,9 +1282,16 @@ def test_update_migrates_both_configs_only_after_stop_and_restores_them_with_run
                 alias.unlink()
 
     assert result["success"] is not fail_runtime
-    assert events == ["prepare", "stop", "install", "restore" if fail_runtime else "start"]
+    expected_events = ["prepare", "stop", "install"]
+    if not fail_runtime:
+        expected_events.append("start")
+    assert events == expected_events
     if fail_runtime:
-        assert result["previous_install_restored"] is True
+        assert result.get("restore_error") == (
+            "previous service remains disabled until state ownership and rollback are verified"
+        )
+    if fail_runtime:
+        assert "previous_install_restored" not in result
         assert config.read_bytes() == original
         assert runtime_config.read_bytes() == runtime_original
         assert (venv / "runtime.txt").read_text() == "old"
@@ -1095,6 +1306,9 @@ def test_update_migrates_both_configs_only_after_stop_and_restores_them_with_run
 @pytest.mark.parametrize("grace, expected_timeout", [(120, 160.0), (180, 220.0), (999, 340.0)])
 @pytest.mark.parametrize("restoring", [False, True])
 def test_service_start_allows_configured_cold_start(tmp_path, monkeypatch, grace, expected_timeout, restoring):
+    from types import SimpleNamespace
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _root: SimpleNamespace(install_id="expected"))
+    fingerprint = _test_runtime_fingerprint(tmp_path)
     (tmp_path / "config.toml").write_text(f"[headless]\nstartup_grace_seconds = {grace}\n", encoding="utf-8")
     calls = []
     monkeypatch.setattr(update_install, "run", lambda command, **kwargs: calls.append(kwargs))
@@ -1106,7 +1320,7 @@ def test_service_start_allows_configured_cold_start(tmp_path, monkeypatch, grace
             assert auto_start is False
 
         def get(self, route, **kwargs):
-            return {"ready": True, "version": "8.2.1"}
+            return {"ready": True, "version": "8.2.1", "install_id": "expected", "runtime_source_sha256": fingerprint}
 
         def close(self):
             pass
@@ -1121,6 +1335,9 @@ def test_service_start_allows_configured_cold_start(tmp_path, monkeypatch, grace
 def test_service_recovery_probes_migrated_copy_without_rewriting_original_config(
     tmp_path, monkeypatch, ready,
 ):
+    from types import SimpleNamespace
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _root: SimpleNamespace(install_id="expected"))
+    monkeypatch.setattr(update_install, "_restored_listener_owned", lambda *_args: True)
     install = tmp_path / "install"
     install.mkdir()
     original = '[observability.debug_traces]\nenabled = true\n'
@@ -1141,7 +1358,7 @@ def test_service_recovery_probes_migrated_copy_without_rewriting_original_config
 
         def get(self, route, **kwargs):
             assert route == "/ready"
-            return {"ready": ready, "version": "8.2.1"}
+            return {"ready": ready, "version": "8.2.1", "install_id": "expected"}
 
         def close(self):
             events.append("client closed")
@@ -1157,6 +1374,61 @@ def test_service_recovery_probes_migrated_copy_without_rewriting_original_config
 
     assert config.read_text() == original
     assert events == ["start original", "client closed"]
+
+
+@pytest.mark.parametrize("owner_matches,listener_matches,process_state,accepted", [
+    (True, True, "owned", True), (False, True, "owned", False),
+    (True, False, "owned", False), (True, True, "unknown", False),
+])
+def test_restored_listener_requires_state_and_process_ownership(
+    tmp_path, monkeypatch, owner_matches, listener_matches, process_state, accepted,
+):
+    from local_ai_hub import install_identity, process_utils
+
+    identity = object()
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _: identity)
+    monkeypatch.setattr(update_install, "read_state_owner_identity", lambda _: identity if owner_matches else None)
+    monkeypatch.setattr(install_identity, "_read_regular_json", lambda _: {"pid": 42})
+    monkeypatch.setattr(process_utils, "find_listening_pid", lambda _: 42 if listener_matches else 43)
+    monkeypatch.setattr(process_utils, "process_owner_state", lambda *_: process_state)
+    assert update_install._restored_listener_owned(
+        tmp_path, {"server": {"state_dir": str(tmp_path / "state"), "port": 11435}},
+    ) is accepted
+
+
+@pytest.mark.parametrize("restoring,proof,accepted", [
+    (True, True, True), (True, False, False), (False, True, False),
+])
+def test_missing_ready_identity_requires_rollback_listener_proof(
+    tmp_path, monkeypatch, restoring, proof, accepted,
+):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(update_install, "read_install_identity", lambda _: SimpleNamespace(install_id="expected"))
+    _test_runtime_fingerprint(tmp_path)
+    monkeypatch.setattr(update_install, "run", lambda *_a, **_kw: None)
+    monkeypatch.setattr(update_install, "_wait_for_rebind", lambda *_a, **_kw: None)
+    calls = []
+    monkeypatch.setattr(update_install, "_restored_listener_owned", lambda *_a: calls.append(True) or proof)
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def get(self, *_a, **_kw):
+            return {"ready": True, "version": "8.2.1"}
+
+        def close(self):
+            pass
+
+    (tmp_path / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(update_install, "HubClient", Client)
+    if accepted:
+        update_install.start_service(tmp_path, tmp_path / "python", "8.2.1", restoring=restoring)
+    else:
+        with pytest.raises(RuntimeError, match="readiness"):
+            update_install.start_service(tmp_path, tmp_path / "python", "8.2.1", restoring=restoring)
+    assert bool(calls) is restoring
 
 
 def test_dashboard_update_migration_selects_only_identified_legacy_manifests(tmp_path):
@@ -1194,3 +1466,56 @@ def test_dashboard_update_migration_preserves_unrelated_package_manifest(tmp_pat
     assert retired == ()
     assert digests == {}
     assert package.exists()
+
+
+@pytest.mark.parametrize("fail_activation", [False, True])
+def test_update_business_search_migration_and_rollback(tmp_path, monkeypatch, fail_activation):
+    from local_ai_hub.business_search_revision import business_search_revisions_valid
+    from local_ai_hub.preprocess_lexical import initialize_fts_rows
+
+    install, source = tmp_path / "install", tmp_path / "source"
+    layout(install, "8.2.1")
+    layout(source, "8.2.2")
+    (install / "config.toml").write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[setup]\nbackup_existing_configs = true\n', encoding="utf-8")
+    runtime = install / ".venv" / "runtime.txt"
+    runtime.parent.mkdir()
+    runtime.write_text("old", encoding="utf-8")
+    state = install / "state"
+    state.mkdir()
+    state_migrations.run_state_migrations(state, target_version=23)
+    mark_state_owned(state, install)
+    (state / "service.managed").touch()
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.executescript("""
+            CREATE TABLE projects(root TEXT PRIMARY KEY, phase TEXT, last_error TEXT);
+            CREATE TABLE project_business_logic_pages(root TEXT, path TEXT, input_digest TEXT,
+                draft_json TEXT, updated_at REAL, PRIMARY KEY(root,path,input_digest));
+            INSERT INTO project_business_logic_pages VALUES('repo','a.py','digest','preserved',1);
+        """)
+        initialize_fts_rows(con, allow_create=True)
+    starts = []
+    monkeypatch.setattr(update_install, "configured_state", lambda _root: state)
+    monkeypatch.setattr(update_install, "prepare_dependencies", lambda *_args: None)
+    monkeypatch.setattr(update_install, "install_runtime", lambda *_args: runtime.write_text("new", encoding="utf-8"))
+    monkeypatch.setattr(update_install, "stop_existing_runtime", lambda *_args, **_kwargs: (True, "stopped"))
+
+    def start(_root, _python, version, *, restoring=False):
+        starts.append((version, restoring))
+        if not restoring:
+            with closing(sqlite3.connect(database)) as con:
+                assert business_search_revisions_valid(con)
+                assert con.execute("SELECT draft_json FROM project_business_logic_pages").fetchone() == ("preserved",)
+            if fail_activation:
+                raise RuntimeError("candidate health failed")
+
+    monkeypatch.setattr(update_install, "start_service", start)
+    result = update_install.install_candidate(source, install, state, tmp_path / "wheel.whl", "8.2.2", "8.2.1")
+    assert result["success"] is not fail_activation, result["message"]
+    assert read_state_version(state) == (23 if fail_activation else 24)
+    with closing(sqlite3.connect(database)) as con:
+        assert business_search_revisions_valid(con) is not fail_activation
+        assert con.execute("SELECT draft_json FROM project_business_logic_pages").fetchone() == ("preserved",)
+    assert starts == ([('8.2.2', False), ('8.2.1', True)] if fail_activation else [('8.2.2', False)])
+    assert runtime.read_text() == ("old" if fail_activation else "new")

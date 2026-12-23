@@ -8,7 +8,9 @@ def test_whisper_and_job_lifecycle_without_text_backend():
     features = FeatureSet.from_config({"ollama": {"enabled": False}, "llama_cpp": {"mode": "off"}})
     assert not features.tasks
     assert operation_enabled(features, "local_ai_task")
-    assert set(operation_actions("local_ai_task", features)) == {"transcribe", "status", "wait", "result", "cancel"}
+    actions = set(operation_actions("local_ai_task", features))
+    assert {"transcribe", "status", "wait", "result", "cancel"} <= actions
+    assert not {"delegate", "review", "complete_code"} & actions
 
 
 def test_task_opt_out_still_hides_task_tools():
@@ -25,11 +27,11 @@ def test_whisper_mcp_dispatch_without_text_backend(monkeypatch, mcp_diagnostics_
     config = {"ollama": {"enabled": False}, "llama_cpp": {"mode": "off"}}
     features = FeatureSet.from_config(config)
     schema = generate_mcp_tool_schemas(config)["local_ai_task"]
-    assert set(schema["parameters"]["properties"]["action"]["enum"]) == {
-        "transcribe", "status", "wait", "result", "cancel",
-    }
+    assert set(schema["parameters"]["properties"]["action"]["enum"]) == set(
+        operation_actions("local_ai_task", features)
+    )
     monkeypatch.setattr(mcp_server, "FEATURES", features)
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     with patch.object(mcp_server.CLIENT, "post", return_value={"success": True}) as post:
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
             "action": "transcribe", "candidate": "fixture.wav",
@@ -47,7 +49,7 @@ def test_existing_job_can_be_cancelled_after_submissions_disabled(monkeypatch, m
         "ollama": {"enabled": False}, "llama_cpp": {"mode": "off"}, "async_jobs": {"enabled": False},
     })
     monkeypatch.setattr(mcp_server, "FEATURES", features)
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     with patch.object(mcp_server.CLIENT, "post", return_value={"success": True}) as post:
         result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
             "action": "cancel", "job_id": "job_fixture",

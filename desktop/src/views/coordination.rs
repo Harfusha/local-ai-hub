@@ -90,7 +90,10 @@ fn coordination_table_cell(
     width: f32,
     height: f32,
 ) -> egui::Response {
-    let response = ui.add_sized([width, height], egui::Label::new(value).wrap());
+    // Keep unbroken identifiers on one line. The grid otherwise justifies
+    // the prefix across the cell and wraps the suffix onto a second line.
+    let response = ui.add_sized([width, height], egui::Label::new(value).truncate())
+        .on_hover_text(accessible_value);
     response.widget_info(|| egui::WidgetInfo::labeled(
         egui::Role::Label,
         ui.is_enabled(),
@@ -350,7 +353,8 @@ impl Desktop {
         for (index, &row) in rows.iter().enumerate() {
             let safe = inspector::sanitized_record(row);
             let field = |key: &str| safe[key].as_str().filter(|s| !s.trim().is_empty()).unwrap_or("—");
-            ui.separator();
+            theme::card(ui).inner_margin(12).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.push_id((index, field("name")), |ui| {
                 if ui.add_enabled(self.can_navigate(), egui::Button::new(
                     egui::RichText::new(field("name")).strong()).wrap()).clicked() {
@@ -364,6 +368,12 @@ impl Desktop {
                     ui.small(format!("{} {}", translations::text(self.locale, "Waiting"),
                         count("queue_length")));
                 });
+                if let (Some(used), Some(capacity)) = (safe["active_count"].as_u64(), safe["capacity"].as_u64()) {
+                    if capacity > 0 {
+                        let tint = if used >= capacity { ui.visuals().warn_fg_color } else { theme::accent(ui) };
+                        theme::meter(ui, used as f32 / capacity as f32, None, ui.available_width(), tint);
+                    }
+                }
                 if let Some(holders) = safe["active_holders"].as_array() {
                     let names: Vec<_> = holders.iter().filter_map(|h| h["owner"].as_str())
                         .filter(|s| !s.trim().is_empty()).take(3).collect();
@@ -372,6 +382,7 @@ impl Desktop {
                             names.join(", "), if holders.len() > names.len() { " …" } else { "" }));
                     }
                 }
+            });
             });
         }
         selected
@@ -401,19 +412,21 @@ impl Desktop {
                 title.to_owned()
             };
             let lifecycle = lifecycle_label(row["lifecycle"].as_str().unwrap_or_default());
-            ui.separator();
+            let width = ui.available_width();
             ui.push_id(id, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let response = ui.add_enabled(
                         self.can_edit_context() && !id.is_empty(),
                         egui::Button::new(egui::RichText::new(title).strong())
+                            .min_size(egui::vec2(if width >= 600.0 { width - 255.0 } else { width }, 36.0))
                             .selected(!id.is_empty() && self.entity == id).wrap(),
                     ).on_hover_text(id);
                     self.restore_record_row_focus(ui, &response, "Plans", row);
                     if response.clicked() {
                         selected = Some(row.clone());
                     }
-                    ui.label(translations::text(self.locale, lifecycle));
+                    theme::badge(ui, translations::text(self.locale, lifecycle),
+                        theme::state_color(ui, row["lifecycle"].as_str().unwrap_or("")));
                     let count = row["task_count"].as_u64().map(|n| n.to_string())
                         .unwrap_or_else(|| "—".into());
                     ui.small(translations::text(self.locale, "Tasks in plan: {}").replace("{}", &count));
@@ -1128,7 +1141,7 @@ impl Desktop {
             ui.label(reported_plan_progress(plan, self.locale));
             return;
         }
-        theme::card(ui).inner_margin(10).show(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
             if show_title {
                 ui.strong(plan["title"].as_str().filter(|s| !s.trim().is_empty())
                     .unwrap_or(translations::text(self.locale, "Selected plan")));
@@ -1321,7 +1334,7 @@ impl Desktop {
 
     fn plan_editor_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if !self.plan_task.is_empty() {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
+            theme::card(ui).show(ui, |ui| {
             theme::section_heading(ui, translations::text(self.locale, "Link an execution task"), translations::text(self.locale, "Connect this plan task to its execution and evidence."));
             ui.small(translations::text(self.locale, "Select an execution task from the repository Tasks list. The server checks its persisted session and matching acceptance criteria before binding."));
             let ready = self.plan_draft.as_ref().is_some_and(|draft|
@@ -1625,7 +1638,7 @@ impl Desktop {
             ));
         }
         if !self.plan_task.is_empty() {
-            theme::card(ui).inner_margin(12).show(ui, |ui| {
+            theme::card(ui).show(ui, |ui| {
             theme::section_heading(ui, translations::text(self.locale, "Work status"), translations::text(self.locale, "Update where this task is in the plan."));
             ui.small(translations::text(self.locale, "Completion is verified through the linked execution task and its recorded evidence."));
             ui.horizontal_wrapped(|ui| {
@@ -1754,7 +1767,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn stale_plan_draft_can_use_a_matching_loaded_revision_after_detail_modal_closes() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/selected/repository".into();
         (app.page, app.view) = view_destination("Plans").unwrap();
@@ -1897,7 +1910,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn plan_review_is_visible_before_the_editor_scrolls() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = view_destination("Plan board").unwrap();
@@ -2020,7 +2033,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn explicit_plan_chooser_keeps_identity_through_readable_task_binding_confirmation() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         app.install.root = std::path::PathBuf::from("/nonexistent-plan-link-test-installation");
@@ -2089,7 +2102,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn changing_the_selected_plan_task_clears_the_previous_move_target() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.plan_status = "blocked".into();
         assert!(app.select_plan_target("plan_alpha", "task_alpha", "rev1"));
         assert!(app.plan_status.is_empty());
@@ -2105,7 +2118,7 @@ mod plan_navigation_tests {
     #[test]
     fn coordination_release_requires_complete_identity_then_confirmation() {
         for (view, action) in [("File leases", "Release lease"), ("Semaphores", "Release")] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "/repo".into();
             app.semaphore = "import-slot".into();
@@ -2130,7 +2143,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn coordination_inventory_starts_with_read_only_rows_and_unknown_counts() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         let ctx = egui::Context::default();
@@ -2245,7 +2258,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn selected_plan_overview_hides_stale_data_after_selection_changes() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         app.entity = "plan_beta".into();
@@ -2269,7 +2282,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn verified_plan_detail_shows_blockers_first_and_limits_initial_task_rows() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.entity = "plan_alpha".into();
         app.revision = "rev1".into();
@@ -2307,7 +2320,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn plan_maintenance_actions_are_separate_from_selected_plan_read_actions() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         app.entity = "plan_alpha".into();
@@ -2339,7 +2352,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn plan_list_keeps_creation_visible_without_unavailable_actions_or_invented_counts() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = view_destination("Plans").unwrap();
@@ -2382,7 +2395,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn plan_filter_reset_clears_both_searches_and_restarts_at_first_page() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = view_destination("Plans").unwrap();
@@ -2404,7 +2417,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn plans_list_follows_server_next_offset_without_losing_selection_or_draft() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = view_destination("Plans").unwrap();
@@ -2471,7 +2484,7 @@ mod plan_navigation_tests {
 
     #[test]
     fn plan_composer_can_close_and_reopen_without_losing_the_draft_or_submitting_it() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = view_destination("Plans").unwrap();

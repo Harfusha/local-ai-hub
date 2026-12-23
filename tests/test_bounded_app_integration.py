@@ -36,7 +36,7 @@ def _enable_registered_bounded_work(monkeypatch, mcp_server, app):
     monkeypatch.setattr(mcp_server, "FEATURES", features)
     # The integration app uses isolated config/state; prevent the MCP module's
     # live-host assist refresh from replacing this test-only feature snapshot.
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
 
     # FastMCP's registered action Literal and parameter schema are created once
     # from the feature snapshot at import. Rebuild them with the same canonical
@@ -61,7 +61,7 @@ def test_http_bounded_work_capability_gate_handles_non_string_action(action):
     ) is None
 
 
-def test_http_bounded_work_admission_rejects_revoked_current_qualification(monkeypatch, tmp_path):
+def test_http_bounded_work_admission_ignores_model_qualification(monkeypatch, tmp_path):
     from local_ai_hub import model_capability_matrix
     from local_ai_hub.http_server import _http_hardware_capability_error
 
@@ -81,46 +81,22 @@ def test_http_bounded_work_admission_rejects_revoked_current_qualification(monke
         "state": "red", "routes": [],
         "diagnostics": [{"reason": "qualification_revoked"}],
     }}}
-    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
-    assert rejected["error_code"] == "work_submission_not_qualified"
-    assert rejected["terminal"] is True and rejected["retryable"] is False
+    assert _http_hardware_capability_error("/api/work-orders", request, config) is None
 
 
-def test_http_bounded_work_reloads_revoked_disk_evidence_over_stale_app_config(tmp_path):
-    from capability_evidence_support import config as evidence_config, model, perf, receipt, sync_host_result_task_identity
+def test_http_bounded_work_does_not_read_model_qualification_evidence(tmp_path):
     from local_ai_hub.http_server import _http_hardware_capability_error
-    from local_ai_hub.model_capability_matrix import load_execution_manifest
 
     config = {
-        "server": {"state_dir": str(tmp_path)},
-        "_capability_host_id": "test-host",
-        "_hardware": evidence_config()["_hardware"] | {"profile": "high"},
-        "hardware": {"profile": "high"},
+        "hardware": {"profile": "low"},
         "features": {"bounded_local_work": True},
+        "_execution_manifest": {"tasks": {"bounded_local_work": {"state": "red", "routes": []}}},
     }
-    qualification = receipt() | {
-        "task_kind": "bounded_local_work", "purpose": "local_ai_work.submit", "modality": "text",
-    }
-    evidence_path = tmp_path / "model-capability-evidence.json"
-    evidence = {"schema_version": 2, "installed": [model()],
-                "qualifications": [qualification], "host_results": [perf()]}
-    sync_host_result_task_identity(evidence)
-    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-    config["_execution_manifest"] = load_execution_manifest(config)
-    config["_assist_manifest"] = config["_execution_manifest"]
     request = {"action": "submit", "mode": "bounded"}
-
     assert _http_hardware_capability_error("/api/work-orders", request, config) is None
-    evidence["qualifications"][0]["revoked"] = True
-    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-    rejected = _http_hardware_capability_error("/api/work-orders", request, config)
-
-    assert config["_execution_manifest"]["tasks"]["bounded_local_work"]["state"] == "green"
-    assert rejected["error_code"] == "work_submission_not_qualified"
-    assert rejected["terminal"] is True and rejected["retryable"] is False
 
 
-def test_http_bounded_work_continue_rechecks_current_qualification(monkeypatch, tmp_path):
+def test_http_bounded_work_continue_ignores_model_qualification(monkeypatch, tmp_path):
     from local_ai_hub import model_capability_matrix
     from local_ai_hub.http_server import _http_hardware_capability_error
 
@@ -134,11 +110,10 @@ def test_http_bounded_work_continue_rechecks_current_qualification(monkeypatch, 
         "hardware": {"profile": "high"},
         "features": {"bounded_local_work": True},
     }
-    rejected = _http_hardware_capability_error("/api/work-orders", {"action": "continue"}, config)
-    assert rejected["error_code"] == "work_continuation_not_qualified"
+    assert _http_hardware_capability_error("/api/work-orders", {"action": "continue"}, config) is None
 
 
-@pytest.mark.parametrize("scenario", ["allowed", "denied", "qualified_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
+@pytest.mark.parametrize("scenario", ["allowed", "denied", "read_only_tools", "unadvertised_tool", "handoff_storage_none", "handoff_storage_error", "handoff_keep"])
 def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, scenario):
     import asyncio
     from local_ai_hub import http_server, mcp_server
@@ -184,16 +159,16 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
     tool_calls = []
     model_requests = []
 
-    if scenario in {"qualified_tools", "unadvertised_tool"}:
+    if scenario in {"read_only_tools", "unadvertised_tool"}:
         from types import SimpleNamespace
         from local_ai_hub.tool_agent import ToolAwareLocalAgent
-        app.work_orchestrator._tool_qualification_config = {
+        app.work_orchestrator._tool_exploration_config = {
             "work_orchestrator": {"tool_exploration": {"enabled": True, "model": "local:model"}}
         }
 
         class Runtime:
             def model_digest(self, model):
-                pytest.fail("qualification must not be queried")
+                pytest.fail("model qualification must not be queried")
             def request(self, endpoint, payload=None, **kwargs):
                 assert endpoint == "/api/show"
                 return {"capabilities": ["completion", "tools"]}
@@ -215,8 +190,8 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             apply_payload=lambda model, payload, **kwargs: (payload, execution)))
         monkeypatch.setattr(app.services, "scheduler", SimpleNamespace(submit=lambda model, execute, **kwargs: execute()))
         agent = ToolAwareLocalAgent(app.config, app.services, app.preprocessor, SimpleNamespace(workspace_id=lambda value: "test"))
-        # The runtime is controlled here; installed generation admission is
-        # covered separately while bounded tool qualification remains active.
+        # Runtime availability and tool capabilities are supplied directly;
+        # no separate model qualification artifact gates this read-only loop.
         agent.config.pop("_execution_manifest", None)
         agent.config.pop("_capability_evidence_path", None)
         actual_execute_tool = agent._execute_tool
@@ -231,7 +206,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         calls.append(_args[0])
         if len(calls) == 1:
             steps = []
-            if scenario in {"qualified_tools", "unadvertised_tool"}:
+            if scenario in {"read_only_tools", "unadvertised_tool"}:
                 steps.append({"id": "inspect", "kind": "inspect", "task": "find old", "depends_on": []})
             steps.extend([
                 {"id": "edit", "kind": "edit", "task": "change", "depends_on": ["inspect"] if steps else []},
@@ -259,10 +234,18 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
         assert submitted["success"] is True, submitted
         handoff = call({"action": "wait", "root": str(root), "work_id": submitted["work_id"],
                         "timeout_seconds": 90, "response_profile": "standard"})
-        expected_status = "failed" if scenario in {"denied", "handoff_storage_none", "handoff_storage_error", "handoff_keep"} else "needs_agent"
+        expected_status = "failed" if scenario == "denied" else "needs_agent"
         assert handoff.get("status") == expected_status, handoff
         assert handoff["success"] is False
-        report = json.loads(app.artifacts.get(handoff["artifact_id"], max_chars=30000)["text"])
+        if scenario in {"handoff_storage_none", "handoff_storage_error", "handoff_keep"}:
+            assert handoff["artifact_id"] is None
+            assert "inline_report" in handoff["available_details"]
+            details = call({"action": "get", "root": str(root), "work_id": submitted["work_id"],
+                            "return_fields": ["inline_report"], "response_profile": "standard"})
+            assert isinstance(details.get("inline_report"), dict), details
+            report = details["inline_report"]
+        else:
+            report = json.loads(app.artifacts.get(handoff["artifact_id"], max_chars=30000)["text"])
         if scenario not in {"denied", "handoff_storage_none", "handoff_storage_error", "handoff_keep"}:
             assert handoff["requires_primary_review"] is True
             assert report["validation"][0]["command"] == subprocess.list2cmdline([sys.executable, "-m", "pytest", "-q", "test_sample.py"])
@@ -271,8 +254,8 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
             assert report["validation"] == []
         else:
             assert report["validation"][0]["exit_code"] == 0
-            assert "handoff" in handoff["error"]
-        if scenario == "qualified_tools":
+            assert handoff["requires_primary_review"] is True
+        if scenario == "read_only_tools":
             assert handoff["local_exploration_status"] == "completed", report["steps"][0]
             assert tool_calls == [("repo_search", str(root))]
             assert len(model_requests) == 2
@@ -286,7 +269,7 @@ def test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch
                             "response_profile": "minimal", "return_fields": ["summary"],
                             "max_output_tokens": 128, "max_response_tokens": 512})
             assert minimal["local_exploration_status"] == "unavailable", minimal
-        assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("old" if scenario in {"denied", "handoff_storage_none", "handoff_storage_error"} else "new")
+        assert (root / "a.txt").read_text(encoding="utf-8").strip() == ("old" if scenario == "denied" else "new")
     finally:
         client.close()
         server.shutdown()
@@ -502,8 +485,12 @@ def test_documented_i1_fixture_runs_approved_pytest_through_broker(tmp_path, mon
 
 
 def _run_browser_command(args, *, timeout):
+    import os
     from local_ai_hub.process_utils import hidden_run_kwargs, run_hidden
 
+    # Windows GUI browsers need the managed runner's output handles directly.
+    if os.name == "nt":
+        return run_hidden(args, capture_output=True, text=True, timeout=timeout, **hidden_run_kwargs())
     return run_hidden(
         [sys.executable, "-c", (
             "import os, signal, subprocess, sys; "

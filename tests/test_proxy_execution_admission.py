@@ -58,6 +58,53 @@ def test_proxy_model_load_does_not_spend_generation_budget_or_use_cache(tmp_path
     assert all(_pure_model_load("/api/generate", call["payload"]) for call in runtime.calls)
 
 
+@pytest.mark.parametrize("available", [False, True])
+def test_proxy_managed_cpu_admission_uses_prepared_payload(tmp_path, monkeypatch, available):
+    service, runtime, scheduler, request = proxy_service(tmp_path)
+    runtime.cpu_route_device_for_model = lambda _model: "none"
+    prepared = []
+
+    def prepare(_runtime, model, payload, **kwargs):
+        assert model == MODEL and payload["options"]["num_gpu"] == 0
+        assert kwargs["deadline"] is not None
+        if not available:
+            return None
+        payload["options"]["native_backend_settings_hash"] = "settings"
+        resource = {"route_kind": "managed_native_cpu", "payload": payload}
+        prepared.append(resource)
+        return resource
+
+    monkeypatch.setattr("local_ai_hub.backend_execution_identity.managed_cpu_execution_resource", prepare)
+    result = service.proxy_request("/api/generate", request, source="proxy:agent")
+    if available:
+        assert scheduler.calls[0]["execution_resource"] is prepared[0]
+        assert runtime.calls[0]["payload"]["options"]["native_backend_settings_hash"] == "settings"
+    else:
+        assert result["error_code"] == "cpu_resource_metadata_unavailable"
+        assert result["operation_not_started"] and result["retryable"]
+        assert not scheduler.calls and not runtime.calls
+
+
+@pytest.mark.parametrize("phase", ["identity", "sample"])
+def test_proxy_cancel_during_cpu_preparation_does_not_submit(tmp_path, monkeypatch, phase):
+    import threading
+
+    service, runtime, scheduler, request = proxy_service(tmp_path)
+    cancel = threading.Event()
+    runtime.cpu_route_device_for_model = lambda _model: "none"
+    def prepare(_runtime, _model, payload, **_kwargs):
+        if phase == "identity":
+            cancel.set()
+            return None
+        return {"payload": payload}
+
+    monkeypatch.setattr("local_ai_hub.backend_execution_identity.managed_cpu_execution_resource", prepare)
+    scheduler.prime_cpu_resource_status = lambda **_kwargs: cancel.set()
+    result = service.proxy_request("/api/generate", request, source="proxy:agent", cancel_event=cancel)
+    assert result["error_code"] == "cancelled" and result["operation_not_started"]
+    assert not scheduler.calls and not runtime.calls
+
+
 def proxy_service(tmp_path):
     service, runtime, scheduler = _service(tmp_path)
     service.semantic_cache.enabled = True
@@ -69,6 +116,34 @@ def proxy_service(tmp_path):
     payload, _ = service.model_policy.apply_payload(MODEL, request, role="proxy", input_tokens=30,
                                                    output_tokens=64, preserve_explicit_think=True)
     return service, runtime, scheduler, request
+
+
+def test_proxy_rechecks_expected_digest_before_semantic_cache_hit(tmp_path):
+    service, runtime, scheduler, request = proxy_service(tmp_path)
+    request = {**request, "expected_model_digest": "a" * 64}
+    current = {"digest": "a" * 64}
+    checks = []
+
+    def recheck(endpoint, payload):
+        checks.append((endpoint, payload["model"], current["digest"]))
+        if current["digest"] != payload["expected_model_digest"]:
+            return None, {
+                "success": False, "error_code": "model_identity_changed", "status_code": 409,
+                "request_not_sent": True, "operation_not_started": True,
+                "terminal": True, "retryable": False,
+            }
+        return payload, None
+
+    runtime._recheck_expected_model_digest = recheck
+    first = service.proxy_request("/api/generate", request, source="proxy:agent")
+    current["digest"] = "b" * 64
+    second = service.proxy_request("/api/generate", request, source="proxy:agent")
+
+    assert first.get("response") == "ERROR"
+    assert second["error_code"] == "model_identity_changed"
+    assert second["request_not_sent"] is True
+    assert len(runtime.calls) == len(scheduler.calls) == 1
+    assert len(checks) == 2
 
 
 def test_proxy_uses_configured_route_without_quality_receipt_or_shared_state(tmp_path):

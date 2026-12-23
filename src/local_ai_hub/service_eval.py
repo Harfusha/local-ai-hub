@@ -16,7 +16,8 @@ from .budget import estimate_tokens
 from . import process_utils
 from .state_paths import configured_state_dir
 from .repository_scope import reject_retired_tenancy_fields
-from .scheduler import SchedulerTimeoutError
+from .scheduler import SchedulerCancelledError, SchedulerTimeoutError
+from .service_cancellation import resolve_request_cancel_event
 from .execution_admission import explicit_evaluation_request, installed_policy
 from .monotonic_deadline import current_deadline
 
@@ -30,6 +31,10 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
         or getattr(services, "config", {}).get("models", {}).get("fast_code", "qwen2.5-coder:3b")
     )
     benchmark_kind = str(payload.get("benchmark_kind", "text") or "text").strip().lower()
+    if benchmark_kind != "text":
+        return {"success": False, "status_code": 400, "terminal": True, "retryable": False,
+                "error_code": "unsupported_benchmark_kind",
+                "error": "This suite evaluates text responses; use the vision task for image inputs."}
     raw_cases = payload.get("cases")
     if raw_cases is None:
         cases = [
@@ -147,41 +152,6 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             "reranker_device",
         }
     )
-    vision_only = bool(configured_roles) and all(role == "vision" for role in configured_roles)
-    if vision_only and benchmark_kind != "vision":
-        mismatch_cases = []
-        for case in cases:
-            case_id = str(case.get("id", "case"))
-            mismatch_cases.append({
-                "case_id": case_id,
-                "model": requested_model,
-                "status": "role_mismatch",
-                "passed": False,
-                "error": f"model is configured only for vision role: {', '.join(configured_roles)}",
-                "response_chars": 0,
-                "response_tokens_est": 0,
-                "response_sha256": hashlib.sha256(b"").hexdigest(),
-                "response_preview": "",
-                "response_preview_truncated": False,
-                "duration_ms": 0.0,
-            })
-        return {
-            "success": True,
-            "suite": suite_name,
-            "model": requested_model,
-            "model_roles": list(configured_roles),
-            "benchmark_kind": benchmark_kind,
-            "summary": {
-                "total": len(cases),
-                "passed": 0,
-                "failed": len(cases),
-                "pass_rate": 0.0,
-                "execution_failures": 0,
-                "benchmark_valid": False,
-                "role_mismatch": True,
-            },
-            "cases": mismatch_cases,
-        }
     results = []
     passed = 0
     execution_failures = 0
@@ -194,7 +164,10 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 model_digest = candidate_digest
         except Exception:
             model_digest = None
+    cancel_event = resolve_request_cancel_event()
     for case in cases:
+        if cancel_event is not None and cancel_event.is_set():
+            break
         c_id = str(case.get("id", "case"))
         c_in = str(case.get("input", ""))
         c_exp = str(case.get("expected", ""))
@@ -218,7 +191,8 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
                         context_budget_factor=battery_budget() if callable(battery_budget) else 1.0,
                         vram_free_mb=available_vram() if callable(available_vram) else None,
                     )
-                return services.runtime.request("/api/generate", request_payload)
+                return services.runtime.request("/api/generate", request_payload,
+                    **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}))
 
             scheduler = getattr(services, "scheduler", None)
             scheduler_submit = getattr(scheduler, "submit", None)
@@ -226,6 +200,7 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 response = scheduler_submit(
                     requested_model, source="eval_suite", execute=execute_case, priority=2,
                     **({"wait_timeout": current_deadline().remaining_seconds} if current_deadline() is not None else {}),
+                    **({"cancel_event": cancel_event} if cancel_event is not None else {}),
                 )
             else:
                 llama_config = getattr(services, "config", {}).get("llama_cpp", {})
@@ -242,6 +217,17 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             message = response.get("message")
             if not response_text and isinstance(message, dict):
                 response_text = str(message.get("content", "") or "")
+            incomplete = (
+                response.get("success") is False or response.get("done") is False
+                or response.get("stop_reason") == "length"
+                or any(response.get(key) for key in (
+                    "partial", "output_truncated", "timed_out", "cancelled",
+                    "outcome_unknown", "cleanup_unconfirmed", "in_progress",
+                    "operation_not_started", "request_not_sent",
+                ))
+            )
+            if incomplete and not error:
+                error = "Evaluation did not return a confirmed complete response"
             is_pass = bool(c_exp and not error and c_exp in response_text)
             if error:
                 execution_failures += 1
@@ -307,11 +293,13 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             for key in (
                 "error_code", "job_id", "scheduler_state", "timed_out", "outcome_unknown",
                 "wait_reason", "request_not_sent", "operation_not_started", "in_progress", "retryable", "terminal",
+                "cleanup_unconfirmed", "partial", "output_truncated", "cancelled",
             ):
                 value = response.get(key)
                 if key in {
                     "timed_out", "outcome_unknown", "request_not_sent", "operation_not_started",
-                    "in_progress", "retryable", "terminal",
+                    "in_progress", "retryable", "terminal", "cleanup_unconfirmed", "partial",
+                    "output_truncated", "cancelled",
                 } and type(value) is not bool:
                     continue
                 if key in {"error_code", "scheduler_state", "wait_reason"} and not isinstance(value, str):
@@ -340,6 +328,14 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
                 "response_preview_truncated": False,
                 "duration_ms": round((time.perf_counter() - started) * 1000, 2),
             }
+            if isinstance(exc, SchedulerCancelledError):
+                result["cancelled"] = True
+                result["job_id"] = exc.job_id
+                result["scheduler_state"] = exc.state
+                if exc.state == "pending":
+                    result.update(request_not_sent=True, operation_not_started=True)
+                else:
+                    result.update(outcome_unknown=True, retryable=False)
             if isinstance(exc, TimeoutError):
                 result["timed_out"] = True
                 if isinstance(exc, SchedulerTimeoutError):
@@ -356,15 +352,23 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
         results.append(result)
         if is_pass:
             passed += 1
+        if result.get("cancelled") or result.get("outcome_unknown") or result.get("cleanup_unconfirmed") or result.get("in_progress"):
+            # Do not start another case while the previous physical attempt may still be active.
+            break
 
     quality_passed = sum(
         1 for item in results
         if isinstance(item, dict) and bool((item.get("style_quality") or {}).get("quality_pass"))
     )
+    unknown = any(item.get("outcome_unknown") or item.get("cleanup_unconfirmed") or item.get("in_progress") for item in results)
+    cancelled = bool((cancel_event is not None and cancel_event.is_set()) or any(item.get("cancelled") for item in results))
     return {
-        "success": True,
+        "success": execution_failures == 0 and len(results) == len(cases) and not cancelled,
+        **({"cancelled": True} if cancelled else {}),
+        **({"outcome_unknown": True, "retryable": False} if unknown else {}),
         "suite": suite_name,
         "model": requested_model,
+        **({"model_digest": model_digest} if model_digest else {}),
         "model_roles": list(configured_roles),
         "benchmark_kind": benchmark_kind,
         "summary": {
@@ -373,7 +377,9 @@ def eval_suite(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
             "failed": len(cases) - passed,
             "pass_rate": round(passed / max(1, len(cases)), 2),
             "execution_failures": execution_failures,
-            "benchmark_valid": True,
+            "benchmark_valid": execution_failures == 0 and len(results) == len(cases) and not cancelled,
+            "attempted": len(results),
+            "not_run": len(cases) - len(results),
             "role_mismatch": False,
             "quality_passed": quality_passed,
             "quality_pass_rate": round(quality_passed / max(1, len(cases)), 2),
@@ -453,24 +459,33 @@ def eval_drift(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error_code": "invalid_eval_result", "terminal": True, "retryable": False}
     curr_rate = float(current_summary["pass_rate"])
 
+    model = current.get("model")
+    model = model if isinstance(model, str) and model.strip() else None
+    digest = current.get("model_digest")
+    digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else None
     prev_entry = history.get(suite_name)
     if prev_entry is not None:
         if not isinstance(prev_entry, dict) or not valid_summary(prev_entry.get("summary")):
             return {"success": False, "error_code": "invalid_eval_history", "terminal": True, "retryable": False}
-        prev_rate = float(prev_entry["summary"]["pass_rate"])
-        delta = round(curr_rate - prev_rate, 3)
-        if delta > 0.01:
-            status = "improved"
-        elif delta < -0.01:
-            status = "regressed"
+        if prev_entry.get("model") != model or (digest and prev_entry.get("model_digest") and prev_entry["model_digest"] != digest):
+            prev_rate, delta, status = curr_rate, 0.0, "baseline"
         else:
-            status = "stable"
+            prev_rate = float(prev_entry["summary"]["pass_rate"])
+            delta = round(curr_rate - prev_rate, 3)
+            if delta > 0.01:
+                status = "improved"
+            elif delta < -0.01:
+                status = "regressed"
+            else:
+                status = "stable"
     else:
         prev_rate = curr_rate
         delta = 0.0
         status = "baseline"
 
     history[suite_name] = {
+        **({"model": model} if model is not None else {}),
+        **({"model_digest": digest} if digest else {}),
         "timestamp": time.time(),
         "summary": current_summary,
         "cases": current.get("cases", []),
@@ -484,6 +499,8 @@ def eval_drift(services: Any, payload: dict[str, Any]) -> dict[str, Any]:
         "success": True,
         "suite": suite_name,
         "status": status,
+        **({"comparison_reason": "model_identity_changed"} if prev_entry is not None and prev_entry.get("model") != model else
+           {"comparison_reason": "model_revision_changed"} if prev_entry is not None and digest and prev_entry.get("model_digest") and prev_entry["model_digest"] != digest else {}),
         "current_pass_rate": curr_rate,
         "previous_pass_rate": prev_rate,
         "drift_delta": delta,

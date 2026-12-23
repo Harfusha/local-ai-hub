@@ -28,8 +28,18 @@ class WriteQueueTimeout(TimeoutError):
     """A queued write was cancelled before the worker began it."""
 
 
+class WriteQueueSaturated(WriteQueueTimeout):
+    """A write was rejected before enqueue because bounded admission is full."""
+
+    retry_after_seconds = 1.0
+
+
 class BatchRolledBackError(RuntimeError):
     """A failed batch rolled back SQLite work but may have callback side effects."""
+
+    def __init__(self, message: str, *, cause_sqlite_code: int | None = None) -> None:
+        super().__init__(message)
+        self.cause_sqlite_code = cause_sqlite_code
 
 
 def _set_write_failure(future: concurrent.futures.Future[Any], error: Exception) -> None:
@@ -56,16 +66,31 @@ class PreprocessWriteActor:
         db_path: Path | str,
         *,
         max_batch_size: int = 64,
+        queue_capacity: int = 256,
+        project_state_reserve: int | None = None,
         timeout_seconds: float = 30.0,
         connection_timeout_seconds: float | None = None,
     ) -> None:
+        if type(queue_capacity) is not int or queue_capacity < 1:
+            raise ValueError("write actor queue_capacity must be positive")
+        max_batch_size = max(1, max_batch_size)
+        if project_state_reserve is None:
+            project_state_reserve = min(max_batch_size, queue_capacity // 4)
+        if type(project_state_reserve) is not int or not 0 <= project_state_reserve <= queue_capacity:
+            raise ValueError("write actor project_state_reserve must be between zero and queue_capacity")
         self.db_path = Path(db_path)
-        self.max_batch_size = max(1, max_batch_size)
+        self.max_batch_size = max_batch_size
+        self.queue_capacity = queue_capacity
+        self.project_state_reserve = project_state_reserve
         self.timeout_seconds = timeout_seconds
         self.connection_timeout_seconds = (
             timeout_seconds if connection_timeout_seconds is None else connection_timeout_seconds
         )
-        self._queue: queue.PriorityQueue[tuple[int, int, Any]] = queue.PriorityQueue()
+        # Reserve one physical queue slot for the shutdown sentinel so stop()
+        # never waits for foreground admission to drain while holding _lock.
+        self._queue: queue.PriorityQueue[tuple[int, int, Any]] = queue.PriorityQueue(maxsize=queue_capacity + 1)
+        self._queue_slots = threading.BoundedSemaphore(queue_capacity)
+        self._background_slots = threading.BoundedSemaphore(queue_capacity - project_state_reserve)
         self._sequence = count()
         self._thread: threading.Thread | None = None
         self._worker_connection: sqlite3.Connection | None = None
@@ -122,7 +147,20 @@ class PreprocessWriteActor:
             if thread is not None and thread.is_alive():
                 if not self._running:
                     raise RuntimeError("write actor is stopping")
-                self._queue.put((priority, next(self._sequence), (operation, fut)))
+                background_slot = priority == 1
+                if background_slot and not self._background_slots.acquire(blocking=False):
+                    raise WriteQueueSaturated("background write admission capacity is full")
+                if not self._queue_slots.acquire(blocking=False):
+                    if background_slot:
+                        self._background_slots.release()
+                    raise WriteQueueSaturated("write actor admission capacity is full")
+                try:
+                    self._queue.put_nowait((priority, next(self._sequence), (operation, fut)))
+                except queue.Full:
+                    self._queue_slots.release()
+                    if background_slot:
+                        self._background_slots.release()
+                    raise WriteQueueSaturated("write actor admission capacity is full") from None
             else:
                 thread = None
         if thread is None:
@@ -188,6 +226,9 @@ class PreprocessWriteActor:
                 if item[2] is _SENTINEL:
                     self._queue.task_done()
                     break
+                self._queue_slots.release()
+                if item[0] == 1:
+                    self._background_slots.release()
 
                 batch = [item[2]]
                 while len(batch) < self.max_batch_size:
@@ -201,6 +242,9 @@ class PreprocessWriteActor:
                             self._queue.task_done()
                             self._queue.put(next_item)
                             break
+                        self._queue_slots.release()
+                        if next_item[0] == 1:
+                            self._background_slots.release()
                         batch.append(next_item[2])
                     except queue.Empty:
                         break
@@ -258,18 +302,22 @@ class PreprocessWriteActor:
         cause: BaseException,
     ) -> None:
         message = f"write batch was rolled back; callback side effects may remain: {cause}"
+        code = getattr(cause, "sqlite_errorcode", None) if isinstance(cause, sqlite3.Error) else None
         for _, fut in batch:
-            _set_write_failure(fut, BatchRolledBackError(message))
+            _set_write_failure(fut, BatchRolledBackError(message, cause_sqlite_code=code))
 
     def _fail_queued(self) -> None:
         while True:
             try:
-                _, _, item = self._queue.get_nowait()
+                priority, _, item = self._queue.get_nowait()
             except queue.Empty:
                 return
             try:
                 if item is not _SENTINEL:
                     _, fut = item
+                    self._queue_slots.release()
+                    if priority == 1:
+                        self._background_slots.release()
                     _set_write_failure(fut, RuntimeError("write actor worker stopped before processing the queued write"))
             finally:
                 self._queue.task_done()

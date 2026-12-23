@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -347,6 +348,22 @@ class DeterministicEditingMixin:
                 "table_count": len(tables),
                 "tables": tables,
             }
+        except sqlite3.DatabaseError as exc:
+            sqlite_error_code = getattr(exc, "sqlite_errorcode", None)
+            invalid_database_codes = {
+                getattr(sqlite3, "SQLITE_NOTADB", -1),
+                getattr(sqlite3, "SQLITE_CORRUPT", -1),
+            }
+            if sqlite_error_code in invalid_database_codes:
+                return {
+                    "success": False,
+                    "status_code": 400,
+                    "error_code": "invalid_sqlite_database",
+                    "error": "database file is not a valid SQLite database",
+                    "terminal": True,
+                    "retryable": False,
+                }
+            return {"success": False, "status_code": 500, "error": f"database inspection failed: {exc}"}
         except Exception as exc:
             return {"success": False, "status_code": 500, "error": f"database inspection failed: {exc}"}
 
@@ -664,37 +681,122 @@ class DeterministicEditingMixin:
         if not target_node or not target_file:
             return {"success": False, "error": f"symbol '{symbol}' not found"}
 
-        referenced_names: set[str] = set()
-        for sub in ast.walk(target_node):
-            if isinstance(sub, ast.Call):
-                if isinstance(sub.func, ast.Name):
-                    referenced_names.add(sub.func.id)
-                elif isinstance(sub.func, ast.Attribute):
-                    referenced_names.add(sub.func.attr)
+        if isinstance(depth, bool) or not isinstance(depth, int) or not 1 <= depth <= 5:
+            return {"success": False, "status_code": 400, "error": "depth must be between 1 and 5"}
+
+        def called_names(node: ast.AST) -> set[str]:
+            names: set[str] = set()
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Name):
+                        names.add(sub.func.id)
+                    elif isinstance(sub.func, ast.Attribute):
+                        names.add(sub.func.attr)
+            return names
 
         snippets: list[str] = []
         target_code = "\n".join(file_lines[target_node.lineno - 1: getattr(target_node, "end_lineno", target_node.lineno + 10)])
         snippets.append(f"# === Target Symbol: {symbol} ({target_file.name}:{target_node.lineno}) ===\n{target_code}")
 
-        found_deps: list[str] = []
-        for dep_name in sorted(referenced_names):
-            if dep_name == symbol or len(dep_name) <= 2:
+        definitions: dict[str, tuple[Path, ast.AST, list[str]]] = {}
+        for candidate in dict.fromkeys([target_file] + files_to_check[:10]):
+            try:
+                content = candidate.read_text(encoding="utf-8", errors="replace")
+                tree = ast.parse(content, filename=str(candidate))
+            except (OSError, SyntaxError):
                 continue
-            for p in [target_file] + files_to_check[:10]:
-                try:
-                    c = p.read_text(encoding="utf-8", errors="replace")
-                    t = ast.parse(c, filename=str(p))
-                    for n in ast.walk(t):
-                        if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == dep_name:
-                            lines = c.splitlines()
-                            dep_code = "\n".join(lines[n.lineno - 1: getattr(n, "end_lineno", n.lineno + 15)])
-                            snippets.append(f"# --- Dependency: {dep_name} ({p.name}:{n.lineno}) ---\n{dep_code}")
-                            found_deps.append(dep_name)
-                            break
-                except Exception:
+            lines = content.splitlines()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    definitions.setdefault(node.name, (candidate, node, lines))
+
+        # Follow explicit Python imports from the target and its dependencies.
+        # This also works when path restricts the target lookup to one file.
+        pending = [target_file]
+        parsed: set[Path] = set()
+        imported_cache: dict[Path, tuple[ast.Module, list[str]]] = {}
+        while pending and len(parsed) < 32:
+            candidate = pending.pop(0)
+            if candidate in parsed:
+                continue
+            parsed.add(candidate)
+            try:
+                content = candidate.read_text(encoding="utf-8", errors="replace")
+                tree = ast.parse(content, filename=str(candidate))
+            except (OSError, SyntaxError):
+                continue
+            lines = content.splitlines()
+            local_nodes = {
+                node.name: node for node in tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            }
+            for stmt in tree.body:
+                if not isinstance(stmt, ast.ImportFrom) or not stmt.module:
                     continue
-                if dep_name in found_deps:
+                parts = stmt.module.split(".")
+                if not all(part.isidentifier() for part in parts):
+                    continue
+                if stmt.level:
+                    base = candidate.parent
+                    for _ in range(stmt.level - 1):
+                        base = base.parent
+                    bases = [base]
+                else:
+                    bases = [p_root, candidate.parent]
+                imported_file = None
+                for base in bases:
+                    stem = base.joinpath(*parts)
+                    for option in (stem.with_suffix(".py"), stem / "__init__.py"):
+                        resolved = option.resolve(strict=False)
+                        if resolved.is_relative_to(p_root) and resolved.is_file():
+                            imported_file = resolved
+                            break
+                    if imported_file:
+                        break
+                if imported_file is None:
+                    continue
+                if imported_file not in imported_cache:
+                    if len(imported_cache) >= 32:
+                        continue
+                    try:
+                        imported_text = imported_file.read_text(encoding="utf-8", errors="replace")
+                        imported_tree = ast.parse(imported_text, filename=str(imported_file))
+                    except (OSError, SyntaxError):
+                        continue
+                    imported_cache[imported_file] = imported_tree, imported_text.splitlines()
+                imported_tree, imported_lines = imported_cache[imported_file]
+                imported_nodes = {
+                    node.name: node for node in imported_tree.body
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                }
+                for alias in stmt.names:
+                    node = imported_nodes.get(alias.name)
+                    if node is not None:
+                        definitions.setdefault(alias.asname or alias.name, (imported_file, node, imported_lines))
+                if imported_file not in parsed:
+                    pending.append(imported_file)
+            for name, node in local_nodes.items():
+                definitions.setdefault(name, (candidate, node, lines))
+
+        found_deps: list[str] = []
+        seen = {symbol}
+        frontier = called_names(target_node)
+        for _ in range(depth):
+            following: set[str] = set()
+            for name in sorted(frontier - seen):
+                seen.add(name)
+                if name not in definitions:
+                    continue
+                dep_path, node, lines = definitions[name]
+                dep_code = "\n".join(lines[node.lineno - 1: getattr(node, "end_lineno", node.lineno + 15)])
+                snippets.append(f"# --- Dependency: {name} ({dep_path.name}:{node.lineno}) ---\n{dep_code}")
+                found_deps.append(name)
+                following.update(called_names(node))
+                if len(found_deps) >= 100:
                     break
+            if len(found_deps) >= 100 or not following - seen:
+                break
+            frontier = following
 
         sliced_code = "\n\n".join(snippets)
         total_original_chars = sum(len(f.read_text(encoding="utf-8", errors="replace")) for f in [target_file])

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 import math
 from typing import Any, Sequence
 
-from .process_utils import hidden_run_kwargs
+from .process_utils import hidden_run_kwargs, run_hidden
 
 
 SUPPORTED_STAGES = frozenset({"preprocess", "index", "rag", "mcp", "http"})
@@ -40,6 +40,18 @@ def validate_stage(stage: str) -> str:
     if value not in SUPPORTED_STAGES:
         raise ValueError(f"unknown performance stage: {stage}")
     return value
+
+
+def _bounded_count(value: Any, *, name: str, default: int, minimum: int, maximum: int) -> int:
+    if value is None:
+        return default
+    parsed = _safe_float(value)
+    if parsed is None or not parsed.is_integer():
+        raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
+    result = int(parsed)
+    if not minimum <= result <= maximum:
+        raise ValueError(f"{name} must be an integer between {minimum} and {maximum}")
+    return result
 
 
 def percentile(samples: Sequence[float], percentage: float) -> float:
@@ -100,21 +112,24 @@ def run_probe(
     stage = validate_stage(stage)
     if not command:
         raise ValueError("a target command is required")
-    safe_iter = 3 if isinstance(iterations, bool) else max(1, min(int(_safe_float(iterations) or 3), 100))
-    safe_warmup = 1 if isinstance(warmup, bool) else max(0, min(int(_safe_float(warmup) or 1), 20))
-    safe_timeout = (
-        300.0
-        if isinstance(timeout_seconds, bool)
-        else max(0.1, min(float(_safe_float(timeout_seconds) or 300.0), 3600.0))
-    )
+    safe_iter = _bounded_count(iterations, name="iterations", default=3, minimum=1, maximum=100)
+    safe_warmup = _bounded_count(warmup, name="warmup", default=1, minimum=0, maximum=20)
+    if timeout_seconds is None:
+        safe_timeout = 300.0
+    else:
+        parsed_timeout = _safe_float(timeout_seconds)
+        if parsed_timeout is None or parsed_timeout <= 0:
+            raise ValueError("timeout_seconds must be a positive finite number")
+        safe_timeout = max(0.1, min(parsed_timeout, 3600.0))
 
     for _ in range(safe_warmup):
-        result = subprocess.run(
+        result = run_hidden(
             command,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             timeout=safe_timeout,
             check=False,
+            max_output_bytes=64_000,
             **hidden_run_kwargs(),
         )
         if result.returncode:
@@ -123,12 +138,13 @@ def run_probe(
     samples: list[float] = []
     for _ in range(safe_iter):
         started = time.perf_counter()
-        result = subprocess.run(
+        result = run_hidden(
             command,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             timeout=safe_timeout,
             check=False,
+            max_output_bytes=64_000,
             **hidden_run_kwargs(),
         )
         elapsed_ms = (time.perf_counter() - started) * 1000.0

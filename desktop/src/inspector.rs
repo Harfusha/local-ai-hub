@@ -101,6 +101,84 @@ pub(super) fn task_payload_missing(view: &str, record: &Value) -> bool {
             || !has_task_payload(&safe, TASK_OUTPUT_PATHS))
 }
 
+fn execution_profile_section(
+    locale: crate::settings::Locale,
+    record: &Value,
+) -> Option<DetailSection> {
+    let profile = TASK_OUTPUT_PATHS
+        .iter()
+        .filter_map(|path| record.pointer(path))
+        .find_map(|output| output.get("execution_profile"))?;
+    let adjustment = profile.get("context_adjustment")?;
+    if !adjustment.is_object() {
+        return None;
+    }
+    let t = |key| translations::text(locale, key);
+    let context = |key: &str| {
+        adjustment[key]
+            .as_u64()
+            .filter(|value| *value > 0)
+            .map(|value| format!("{value} {}", t("tokens")))
+            .unwrap_or_else(|| t("Not reported").into())
+    };
+    let mut items = vec![
+        format!("{}: {}", t("Planned context before resource limit"), context("pre_resource_num_ctx")),
+        format!("{}: {}", t("Effective generation context"), context("effective_num_ctx")),
+    ];
+    if let Some(changed) = adjustment["changed"].as_bool() {
+        items.push(format!(
+            "{}: {}",
+            t("Context changed by resource policy"),
+            t(if changed { "Yes" } else { "No" }),
+        ));
+    }
+    if let Some(reasons) = adjustment["reasons"].as_array() {
+        let reasons = reasons
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|reason| !reason.trim().is_empty())
+            .take(8)
+            .map(|reason| context_adjustment_reason(locale, reason))
+            .collect::<Vec<_>>();
+        if !reasons.is_empty() {
+            items.push(format!(
+                "{}: {}",
+                t("Context adjustment reasons"),
+                bounded_text(&reasons.join("; "), 500),
+            ));
+        }
+    }
+    items.push(format!(
+        "{}: {}",
+        t("Free VRAM reported when context was planned"),
+        adjustment["vram_free_mb"]
+            .as_u64()
+            .map(|value| format!("{value} MB"))
+            .unwrap_or_else(|| t("Not reported").into()),
+    ));
+    if let Some(factor) = adjustment["context_budget_factor"].as_f64().filter(|v| v.is_finite()) {
+        items.push(format!("{}: {factor:.2}", t("Context budget factor")));
+    }
+    Some(DetailSection {
+        title: "Execution context",
+        total: items.len(),
+        items,
+        is_list: false,
+    })
+}
+
+fn context_adjustment_reason(locale: crate::settings::Locale, reason: &str) -> &'static str {
+    let label = match reason {
+        "vram_headroom" => "Available VRAM limited the context.",
+        "vram_telemetry_unknown" => {
+            "VRAM telemetry was unavailable; conservative context was used."
+        }
+        "context_budget_factor" => "Configured context budget factor reduced the context.",
+        _ => "Other resource limit",
+    };
+    translations::text(locale, label)
+}
+
 #[derive(Debug, PartialEq)]
 struct DetailSection {
     title: &'static str,
@@ -412,7 +490,13 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
             )
         })
         .or_else(|| first(&safe, &["/kind", "/event_type"]).map(|kind| humanize(&kind)))
-        .unwrap_or_else(|| format!("{kind} details"));
+        .unwrap_or_else(|| match locale {
+            crate::settings::Locale::English => format!("{kind} details"),
+            crate::settings::Locale::Czech => crate::view_destination(view)
+                .map(|(page, index)| format!("{} · Podrobnosti",
+                    crate::localized_view_label(locale, crate::PAGES[page].1[index])))
+                .unwrap_or_else(|| "Podrobnosti záznamu".to_owned()),
+        });
     let title = if task_activity(view, &safe) && title == "local_ai_task" {
         translations::text(locale, "Local AI task").to_owned()
     } else {
@@ -546,7 +630,7 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
             ("p95_ms", "95th percentile (ms)"),
             ("p99_ms", "99th percentile (ms)"),
         ] {
-            facts.push((label, crate::records::endpoint_value(key, &safe[key])));
+            facts.push((label, crate::records::endpoint_row_value(key, &safe)));
         }
     }
     if view == "Requests" {
@@ -822,6 +906,9 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
                 is_list: false,
             });
         }
+        if let Some(section) = execution_profile_section(locale, &safe) {
+            sections.push(section);
+        }
     }
     for (section_title, paths) in [
         ("Goal", &["/goal", "/contract/goal"][..]),
@@ -963,11 +1050,15 @@ pub(super) fn render_record_header(
     detail.compact_active_age_ms = compact_active_request
         .then(|| record["age_ms"].as_u64())
         .flatten();
-    ui.scope(|ui| {
+    crate::theme::hero(ui).inner_margin(14).show(ui, |ui| {
         ui.set_max_width(ui.available_width().min(1040.0));
+        ui.set_min_width(ui.available_width());
         ui.add(egui::Label::new(crate::theme::title(&detail.title, 24.0)).wrap());
         ui.add_space(3.0);
         if view == "Requests" {
+            if let Some((_, request_id)) = detail.facts.iter().find(|(label, _)| *label == "Request ID") {
+                ui.add(egui::Label::new(egui::RichText::new(request_id).monospace()).wrap());
+            }
             let http_status = detail
                 .facts
                 .iter()
@@ -1169,31 +1260,28 @@ pub(super) fn render_record_body(
         render_section(ui, locale, section);
     }
     if !identifiers.is_empty() {
-        ui.add_space(14.0);
-        ui.separator();
-        egui::CollapsingHeader::new(translations::text(locale, "Record identifiers"))
-            .id_salt("record_identifiers")
-            .show(ui, |ui| {
-                render_facts(ui, locale, "record_identity", &identifiers)
-            });
-    }
-    ui.add_space(14.0);
-    egui::CollapsingHeader::new(translations::text(locale, "Technical details"))
-        .id_salt("record_technical")
-        .show(ui, |ui| {
-            ui.small(translations::text(
-                locale,
-                "Credential-shaped values are redacted. Review the content before sharing it.",
-            ));
-            let text = serde_json::to_string_pretty(&sanitized_record(record)).unwrap_or_default();
-            if crate::theme::quiet_button(ui, translations::text(locale, "Copy redacted record"))
-                .clicked()
-            {
-                ui.ctx().copy_text(text.clone());
-            }
-            let visible = bounded_text(&text, 64_000);
-            ui.add(egui::Label::new(egui::RichText::new(visible).monospace()).wrap());
+        ui.add_space(10.0);
+        let label = translations::text(locale, "Record identifiers");
+        crate::theme::disclosure(ui, "record_identifiers", label, label, false, false, |ui| {
+            render_facts(ui, locale, "record_identity", &identifiers)
         });
+    }
+    ui.add_space(8.0);
+    let label = translations::text(locale, "Technical details");
+    crate::theme::disclosure(ui, "record_technical", label, label, false, false, |ui| {
+                ui.small(translations::text(
+                    locale,
+                    "Credential-shaped values are redacted. Review the content before sharing it.",
+                ));
+                let text = serde_json::to_string_pretty(&sanitized_record(record)).unwrap_or_default();
+                if crate::theme::quiet_button(ui, translations::text(locale, "Copy redacted record"))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(text.clone());
+                }
+                let visible = bounded_text(&text, 64_000);
+                ui.add(egui::Label::new(egui::RichText::new(visible).monospace()).wrap());
+    });
 }
 
 fn render_facts(
@@ -1247,7 +1335,8 @@ fn render_facts(
             for row in compact.chunks(columns) {
                 ui.columns(columns.min(row.len()), |columns| {
                     for (ui, (label, value)) in columns.iter_mut().zip(row.iter().copied()) {
-                        ui.scope(|ui| {
+                        crate::theme::card(ui).inner_margin(10).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.label(
                                 egui::RichText::new(translations::display(locale, label))
@@ -1266,7 +1355,8 @@ fn render_facts(
             .copied()
             .filter(|(label, _)| matches!(*label, "Repository" | "Path"))
         {
-            ui.scope(|ui| {
+            crate::theme::card(ui).inner_margin(10).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.label(
                     egui::RichText::new(translations::display(locale, label))
@@ -1374,7 +1464,7 @@ fn render_section(ui: &mut egui::Ui, locale: crate::settings::Locale, section: &
         );
         ui.painter().rect_filled(accent, 2.0, color);
     } else {
-        body(ui);
+        crate::theme::card(ui).inner_margin(12).show(ui, body);
     }
 }
 
@@ -1570,7 +1660,8 @@ mod tests {
     fn endpoint_details_prioritize_interface_issues_then_call_and_latency_metrics() {
         let endpoint = json!({
             "type":"endpoint", "name":"demo", "calls":4, "fail_calls":1, "success_rate":75,
-            "p50_ms":0, "p95_ms":5500, "issues":["slow","failing"]
+            "p50_ms":0, "p95_ms":5500, "p99_ms":60000, "latency_lower_bounds":["p99_ms"],
+            "issues":["slow","failing"]
         });
         let detail = localized_projection(crate::settings::Locale::Czech, "Endpoint analytics", &endpoint);
         let fact = |key| detail.facts.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str());
@@ -1579,9 +1670,9 @@ mod tests {
         assert_eq!(fact("Calls"), Some("4"));
         assert_eq!(fact("Failed calls"), Some("1"));
         assert_eq!(fact("Success rate"), Some("75.0%"));
-        assert_eq!(fact("Median (ms)"), Some("0.0"));
-        assert_eq!(fact("95th percentile (ms)"), Some("5500.0"));
-        assert_eq!(fact("99th percentile (ms)"), Some("—"));
+        assert_eq!(fact("Median (ms)"), Some("≈0.0"));
+        assert_eq!(fact("95th percentile (ms)"), Some("≈5500.0"));
+        assert_eq!(fact("99th percentile (ms)"), Some("≥60000.0"));
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
@@ -2068,6 +2159,93 @@ mod tests {
             "Activity",
             &json!({"action":"local_ai_task","input":"prompt","output":"answer"})
         ));
+    }
+
+    #[test]
+    fn task_activity_exposes_reported_generation_context_adjustment_and_unknown_vram() {
+        for (locale, changed_label, changed_value, context_label, known_reason, unknown_reason) in [
+            (
+                crate::settings::Locale::English,
+                "Context changed by resource policy",
+                "Yes",
+                "Effective generation context",
+                "Available VRAM limited the context.",
+                "Other resource limit",
+            ),
+            (
+                crate::settings::Locale::Czech,
+                "Zásah zásad změnil kontext",
+                "Ano",
+                "Efektivní kontext generování",
+                "Volná VRAM omezila velikost kontextu.",
+                "Další omezení zdrojů",
+            ),
+        ] {
+            let detail = localized_projection(
+                locale,
+                "Home",
+                &json!({
+                    "action":"local_ai_task",
+                    "output":{"execution_profile":{
+                        "tier":"fast",
+                        "num_ctx":4096,
+                        "context_adjustment":{
+                            "pre_resource_num_ctx":8192,
+                            "effective_num_ctx":4096,
+                            "changed":true,
+                            "reasons":["vram_headroom","future_context_limit"],
+                            "vram_free_mb":null,
+                            "context_budget_factor":0.5
+                        }
+                    }}
+                }),
+            );
+            let section = detail
+                .sections
+                .iter()
+                .find(|section| section.title == "Execution context")
+                .expect("reported execution profile should be projected");
+            assert!(section.items.iter().any(|item| item.contains("8192")));
+            assert!(section.items.iter().any(|item| item.contains("4096")));
+            assert!(section.items.iter().any(|item| item.contains(known_reason)));
+            assert!(section.items.iter().any(|item| item.contains(unknown_reason)));
+            assert!(!section.items.iter().any(|item| item.contains("future_context_limit")));
+            assert!(section.items.iter().any(|item| item.contains("Not reported")));
+            assert!(section.items.iter().any(|item| {
+                item.contains(changed_label) && item.contains(changed_value)
+            }));
+            assert!(section.items.iter().any(|item| item.contains(context_label)));
+            for (code, expected) in [
+                (
+                    "vram_telemetry_unknown",
+                    if locale == crate::settings::Locale::Czech {
+                        "Telemetrie VRAM nebyla dostupná; použil se konzervativní kontext."
+                    } else {
+                        "VRAM telemetry was unavailable; conservative context was used."
+                    },
+                ),
+                (
+                    "context_budget_factor",
+                    if locale == crate::settings::Locale::Czech {
+                        "Nastavený koeficient rozpočtu snížil kontext."
+                    } else {
+                        "Configured context budget factor reduced the context."
+                    },
+                ),
+            ] {
+                assert_eq!(super::context_adjustment_reason(locale, code), expected);
+            }
+        }
+
+        let absent = localized_projection(
+            crate::settings::Locale::English,
+            "Home",
+            &json!({"action":"local_ai_task","output":{"execution_profile":{}}}),
+        );
+        assert!(!absent
+            .sections
+            .iter()
+            .any(|section| section.title == "Execution context"));
     }
 
     #[test]

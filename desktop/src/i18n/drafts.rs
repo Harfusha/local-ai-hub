@@ -29,9 +29,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Memory record changes", "Změny záznamu paměti"),
     ("New plan", "Nový plán"),
     ("Untitled plan item", "Nepojmenovaná položka plánu"),
-    ("New task", "Nová úloha"),
+    ("New task", "Nový úkol"),
     ("Knowledge record", "Záznam znalostí"),
-    ("New task in a plan", "Nová úloha v plánu"),
+    ("New task in a plan", "Nový úkol v plánu"),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {

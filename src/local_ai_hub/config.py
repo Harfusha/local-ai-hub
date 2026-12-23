@@ -282,6 +282,10 @@ def validate_config(data: dict[str, Any]) -> None:
             raise ConfigError("openvino.device_priority must be a non-empty list of device names")
 
     scheduler = data.get("scheduler", {})
+    _number(scheduler, "opencode_gpu_headroom_fraction", minimum=0, maximum=1)
+    _number(scheduler, "opencode_gpu_headroom_bytes", minimum=0, maximum=2**50)
+    if "opencode_gpu_headroom_bytes" in scheduler and type(scheduler["opencode_gpu_headroom_bytes"]) is not int:
+        raise ConfigError("scheduler.opencode_gpu_headroom_bytes must be an integer")
     _number(scheduler, "model_switch_failure_cooldown_seconds", minimum=1, maximum=3600)
     _number(scheduler, "idle_timeout_seconds", minimum=0, maximum=86400)
     _number(scheduler, "max_caller_wait_timeout_seconds", minimum=1, maximum=86400)
@@ -301,7 +305,7 @@ def validate_config(data: dict[str, Any]) -> None:
         raise ConfigError("laya.enabled must be boolean")
     if "mode" in laya:
         raise ConfigError("laya.mode is no longer supported; Laya decisions always run as active advisories")
-    _number(laya, "idle_unload_seconds", minimum=600, maximum=600, label="laya.idle_unload_seconds")
+    _number(laya, "idle_unload_seconds", minimum=0, maximum=86_400, label="laya.idle_unload_seconds")
     idle_unload_seconds = laya.get("idle_unload_seconds") if isinstance(laya, dict) else None
     if isinstance(idle_unload_seconds, (int, float)) and not isinstance(idle_unload_seconds, bool) and not math.isfinite(float(idle_unload_seconds)):
         raise ConfigError("laya.idle_unload_seconds must be finite")
@@ -342,11 +346,11 @@ def validate_config(data: dict[str, Any]) -> None:
         backend = llama_cpp.get("backend", "auto")
         if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
             raise ConfigError("llama_cpp.backend must be auto or cuda")
-        cache_types = {"q4_0", "q4_1", "iq4_nl"}
+        cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
         for cache_key in ("cache_type_k", "cache_type_v"):
             cache_type = llama_cpp.get(cache_key)
             if cache_type is not None and (not isinstance(cache_type, str) or cache_type not in cache_types):
-                raise ConfigError(f"llama_cpp.{cache_key} must use a supported 4-bit llama.cpp KV cache type")
+                raise ConfigError(f"llama_cpp.{cache_key} must use a supported llama.cpp KV cache type (f16 or 4-bit)")
         if "managed_model_sha256" in llama_cpp:
             digest = llama_cpp["managed_model_sha256"]
             if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
@@ -361,10 +365,9 @@ def validate_config(data: dict[str, Any]) -> None:
             raise ConfigError("llama_cpp.models must be a TOML table")
         if "managed_model_logical" in llama_cpp:
             logical = llama_cpp["managed_model_logical"]
-            if ("managed_model_sha256" not in llama_cpp or not isinstance(logical, str)
-                    or not logical or logical != logical.strip() or "vl" in logical.lower()
+            if (not isinstance(logical, str) or not logical or logical != logical.strip() or "vl" in logical.lower()
                     or not isinstance(models.get(logical), dict)):
-                raise ConfigError("llama_cpp.managed_model_logical must select one configured text model with a managed model digest")
+                raise ConfigError("llama_cpp.managed_model_logical must select one configured text model")
         if "managed_with_ollama" in llama_cpp:
             mixed = llama_cpp["managed_with_ollama"]
             if not isinstance(mixed, bool):
@@ -396,7 +399,10 @@ def validate_config(data: dict[str, Any]) -> None:
             if not str(entry.get("served_model", model)).strip():
                 raise ConfigError(f"llama_cpp.models.{model}.served_model must not be empty")
             _number(entry, "context_length", minimum=512, maximum=131072)
-            for filename_key, digest_key in (("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256")):
+            for filename_key, digest_key in (
+                ("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256"),
+                ("spec_draft_model_filename", "spec_draft_model_sha256"),
+            ):
                 filename = entry.get(filename_key)
                 digest = entry.get(digest_key)
                 if filename is None and digest is None:
@@ -404,11 +410,111 @@ def validate_config(data: dict[str, Any]) -> None:
                 if (not isinstance(filename, str) or not filename or Path(filename).name != filename
                         or not filename.lower().endswith(".gguf")):
                     raise ConfigError(f"llama_cpp.models.{model}.{filename_key} must be a .gguf filename inside the managed model directory")
-                if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
                     raise ConfigError(f"llama_cpp.models.{model}.{digest_key} must be a lowercase SHA-256 digest")
             gpu_layers = entry.get("gpu_layers")
             if gpu_layers is not None and (type(gpu_layers) is not int or not 0 <= gpu_layers <= 999):
                 raise ConfigError(f"llama_cpp.models.{model}.gpu_layers must be an integer between 0 and 999")
+            load_mode = entry.get("load_mode")
+            if load_mode is not None and (
+                not isinstance(load_mode, str)
+                or load_mode not in {"auto", "none", "mmap", "mlock", "mmap+mlock", "dio"}
+            ):
+                raise ConfigError(
+                    f"llama_cpp.models.{model}.load_mode must be auto, none, mmap, mlock, mmap+mlock, or dio"
+                )
+            lazy_mode = entry.get("lazy_mode")
+            if lazy_mode is not None and (
+                not isinstance(lazy_mode, str) or lazy_mode not in {"auto", "on", "off"}
+            ):
+                raise ConfigError(f"llama_cpp.models.{model}.lazy_mode must be auto, on, or off")
+            flash_attention = entry.get("flash_attention")
+            if flash_attention is not None and (not isinstance(flash_attention, str) or flash_attention not in {"auto", "on", "off"}):
+                raise ConfigError(f"llama_cpp.models.{model}.flash_attention must be auto, on, or off")
+            if flash_attention == "off" and entry.get("cache_type_v", llama_cpp.get("cache_type_v", "q4_0")) != "f16":
+                raise ConfigError(f"llama_cpp.models.{model}.flash_attention=off requires f16 cache_type_v")
+            spec_type = entry.get("spec_type")
+            if spec_type is not None and (not isinstance(spec_type, str) or spec_type not in {
+                "none", "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash",
+                "draft-dflash2", "draft-dspark",
+                "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache",
+            }):
+                raise ConfigError(f"llama_cpp.models.{model}.spec_type is not supported by the managed runner")
+            spec_draft_n_max = entry.get("spec_draft_n_max")
+            if spec_draft_n_max is not None and (
+                type(spec_draft_n_max) is not int or not 1 <= spec_draft_n_max <= 256
+            ):
+                raise ConfigError(f"llama_cpp.models.{model}.spec_draft_n_max must be an integer between 1 and 256")
+            if spec_draft_n_max is not None and spec_type not in {
+                "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash", "draft-dflash2", "draft-dspark",
+            }:
+                raise ConfigError(f"llama_cpp.models.{model}.spec_draft_n_max requires a draft spec_type")
+            draft_filename = entry.get("spec_draft_model_filename")
+            if draft_filename is not None and spec_type not in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"}:
+                raise ConfigError(f"llama_cpp.models.{model}.spec_draft_model_filename requires a draft model spec_type")
+            if spec_type in {"draft-simple", "draft-eagle3", "draft-dflash", "draft-dflash2", "draft-dspark"} and draft_filename is None:
+                raise ConfigError(f"llama_cpp.models.{model}.{spec_type} requires spec_draft_model_filename")
+            if "moe_cache_fit" in entry and type(entry["moe_cache_fit"]) is not bool:
+                raise ConfigError(f"llama_cpp.models.{model}.moe_cache_fit must be a boolean")
+            cpu_share = entry.get("moe_cache_cpu_share")
+            if cpu_share is not None and (
+                type(cpu_share) not in {int, float} or not 0 <= cpu_share <= 1
+            ):
+                raise ConfigError(f"llama_cpp.models.{model}.moe_cache_cpu_share must be between 0 and 1")
+            if (entry.get("moe_cache_fit") is True or cpu_share is not None) and (
+                mode != "on" or backend != "cuda"
+            ):
+                raise ConfigError(
+                    f"llama_cpp.models.{model} adaptive MoE cache options require the managed CUDA runner"
+                )
+            ram_cache_mib = entry.get("moe_ram_cache_mib")
+            if ram_cache_mib is not None and (
+                type(ram_cache_mib) is not int or not 0 <= ram_cache_mib <= 262_144
+            ):
+                raise ConfigError(
+                    f"llama_cpp.models.{model}.moe_ram_cache_mib must be an integer between 0 and 262144"
+                )
+            if ram_cache_mib is not None and ram_cache_mib > 0 and (
+                mode != "on" or backend != "cuda"
+            ):
+                raise ConfigError(
+                    f"llama_cpp.models.{model}.moe_ram_cache_mib requires the managed CUDA runner"
+                )
+            if ram_cache_mib is not None and ram_cache_mib > 0 and not (
+                entry.get("moe_cache_fit") is True
+                or type(entry.get("n_cpu_moe")) is int and entry["n_cpu_moe"] > 0
+            ):
+                raise ConfigError(
+                    f"llama_cpp.models.{model}.moe_ram_cache_mib requires MoE CPU experts"
+                )
+            no_repack = entry.get("no_repack")
+            if no_repack is not None and type(no_repack) is not bool:
+                raise ConfigError(f"llama_cpp.models.{model}.no_repack must be a boolean")
+            kv_cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
+            for key in ("cache_type_k", "cache_type_v"):
+                value = entry.get(key)
+                if value is not None and (not isinstance(value, str) or value not in kv_cache_types):
+                    raise ConfigError(
+                        f"llama_cpp.models.{model}.{key} must use a supported llama.cpp KV cache type (f16 or 4-bit)"
+                    )
+            for key in ("batch_size", "ubatch_size"):
+                value = entry.get(key)
+                if value is not None and (type(value) is not int or not 1 <= value <= 131_072):
+                    raise ConfigError(f"llama_cpp.models.{model}.{key} must be an integer between 1 and 131072")
+            batch_size, ubatch_size = entry.get("batch_size"), entry.get("ubatch_size")
+            if batch_size is not None and ubatch_size is not None and ubatch_size > batch_size:
+                raise ConfigError(f"llama_cpp.models.{model}.ubatch_size must not exceed batch_size")
+            for key, maximum in (("n_cpu_moe", 999), ("moe_cache_mib", 262_144)):
+                value = entry.get(key)
+                if value is not None and (type(value) is not int or not 0 <= value <= maximum):
+                    raise ConfigError(
+                        f"llama_cpp.models.{model}.{key} must be an integer between 0 and {maximum}"
+                    )
+                if key == "moe_cache_mib" and value is not None and mode == "on" and backend != "cuda":
+                    raise ConfigError(
+                        f"llama_cpp.models.{model}.moe_cache_mib requires the managed CUDA b13584 runner; "
+                        "the pinned CPU/SYCL b10964 runner does not support this option"
+                    )
 
     subagents = data.get("ollama_subagents", {})
     if isinstance(subagents, dict):
@@ -437,7 +543,8 @@ def validate_config(data: dict[str, Any]) -> None:
     _number(commands, "max_output_bytes", minimum=1024, maximum=400_000_000)
 
     mcp = data.get("mcp", {})
-    for key in ("quick_timeout_seconds", "context_timeout_seconds", "model_timeout_seconds", "long_timeout_seconds", "host_tool_timeout_seconds"):
+    for key in ("quick_timeout_seconds", "job_control_timeout_seconds", "state_control_timeout_seconds", "job_submit_timeout_seconds",
+                "context_timeout_seconds", "model_timeout_seconds", "long_timeout_seconds", "host_tool_timeout_seconds"):
         _number(mcp, key, minimum=1, maximum=86400)
 
     intel = data.get("code_intelligence", {})
@@ -481,18 +588,6 @@ def validate_config(data: dict[str, Any]) -> None:
         except (ValueError, OSError) as exc:
             raise ConfigError(f"security.allowed_roots invalid path: {exc}") from exc
 
-        knowledge_roots = security.get("knowledge_auto_publish_roots", [])
-        if (
-            not isinstance(knowledge_roots, list)
-            or len(knowledge_roots) > 32
-            or any(not isinstance(root, str) or not root.strip() or len(root.strip()) > 4096 or "\0" in root for root in knowledge_roots)
-        ):
-            raise ConfigError("security.knowledge_auto_publish_roots must be a list of at most 32 non-empty paths of at most 4096 characters")
-        try:
-            if any(not Path(root.strip()).expanduser().is_absolute() for root in knowledge_roots):
-                raise ConfigError("security.knowledge_auto_publish_roots entries must be absolute paths")
-        except (ValueError, OSError) as exc:
-            raise ConfigError(f"security.knowledge_auto_publish_roots invalid path: {exc}") from exc
         if security.get("allow_anonymous") is True:
             raise ConfigError("security.allow_anonymous was removed; Hub access is loopback-only and uses no API token")
         if "client_host" in server:
@@ -613,7 +708,7 @@ def save_runtime_overrides(
             tmp.unlink(missing_ok=True)
     return target
 
-def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: bool = True) -> dict[str, Any]:
+def _configuration_paths(path: str | os.PathLike[str] | None = None) -> tuple[Path, Path, Path, bool]:
     if path is None:
         path = os.environ.get("LOCAL_AI_CONFIG")
     if isinstance(path, str) and "\0" in path:
@@ -641,9 +736,19 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
     if defaults_path is None:
         raise ConfigError("Local AI Hub defaults.toml was not found; reinstall the package")
 
+    return config_path, defaults_path, runtime_override_path(config_path), path is not None
+
+
+def load_config(
+    path: str | os.PathLike[str] | None = None, *, probe_hardware: bool = True,
+    include_capability_evidence: bool = True,
+) -> dict[str, Any]:
+    config_path, defaults_path, runtime_path, explicit_path = _configuration_paths(path)
     defaults = _read_toml(defaults_path, required=True)
-    user = _read_toml(config_path, required=path is not None)
-    runtime_path = runtime_override_path(config_path)
+    shipped_models = defaults.get("models", {})
+    shipped_models = dict(shipped_models) if isinstance(shipped_models, dict) else {}
+    hardware_overlay: dict[str, Any] = {}
+    user = _read_toml(config_path, required=explicit_path)
     runtime = _read_toml(runtime_path)
 
     for source_path, source, exists in (
@@ -683,18 +788,52 @@ def load_config(path: str | os.PathLike[str] | None = None, *, probe_hardware: b
             provider = configured_model_provider(effective)
             detected["fp4_model_routes"] = static_fp4_routes(detected, provider)
             if bool(hardware_cfg.get("auto_tune", True)):
-                defaults = deep_merge(defaults, profile_overrides(str(detected.get("profile", "balanced")), detected))
+                hardware_overlay = profile_overrides(str(detected.get("profile", "balanced")), detected)
+                defaults = deep_merge(defaults, hardware_overlay)
     except Exception as exc:
         detected = {"profile": requested_profile, "detection_error": type(exc).__name__}
 
     data = _expand(deep_merge(deep_merge(defaults, user), runtime))
+    # Checkpoint manifests describe one selected snapshot. Merging their keys
+    # would retain hashes from a different source and prevents clearing them.
+    for override in (user, runtime):
+        laya = override.get("laya", {})
+        checkpoint = laya.get("runtime", {}) if isinstance(laya, dict) else {}
+        effective_laya = data.get("laya")
+        effective_runtime = effective_laya.get("runtime") if isinstance(effective_laya, dict) else None
+        if isinstance(checkpoint, dict) and isinstance(effective_runtime, dict):
+            for key in ("expected_sha256", "hf_sha256"):
+                if key in checkpoint:
+                    effective_runtime[key] = _expand(checkpoint[key])
+    # Default artifact pins describe the default model. Do not silently apply
+    # them to a different model selected by the operator.
+    default_models = shipped_models
+    effective_models = data.get("models", {})
+    if isinstance(default_models, dict) and isinstance(effective_models, dict):
+        for kind in ("embedding", "reranker"):
+            pin_keys = {f"{kind}_{suffix}" for suffix in ("revision", "sha256", "digest")}
+            selected = default_models.get(kind)
+            applicable_pins = pin_keys.intersection(default_models)
+            for source in (hardware_overlay, user, runtime):
+                layer = source.get("models", {})
+                if not isinstance(layer, dict):
+                    continue
+                next_model = layer.get(kind, selected)
+                if next_model != selected:
+                    applicable_pins.clear()
+                applicable_pins.update(pin_keys.intersection(layer))
+                selected = next_model
+            for key in pin_keys - applicable_pins:
+                effective_models.pop(key, None)
     validate_config(data)
     data["_hardware"] = detected
-    # One reviewed installation projection drives discovery and live admission.
-    # Merely naming a model or enabling a rollout flag never qualifies a task.
+    # Share the execution projection with capability discovery.
     from .model_capability_matrix import capability_evidence_path, load_capability_projections
     data["_capability_evidence_path"] = str(capability_evidence_path(data) or "")
-    data["_execution_manifest"], data["_assist_manifest"] = load_capability_projections(data)
+    # Transport clients defer historical evaluation evidence to explicit diagnostics.
+    data["_execution_manifest"], data["_assist_manifest"] = load_capability_projections(
+        data, evidence=None if include_capability_evidence else {},
+    )
     data["_assist_evidence_path"] = data["_capability_evidence_path"]
     data["_config_path"] = str(config_path.resolve(strict=False))
     data["_defaults_path"] = str(defaults_path.resolve())
@@ -709,9 +848,9 @@ def load_mcp_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any
     normal full config probe, so capture the physical host once at MCP startup
     while retaining the operator-selected profile and its feature gates.
     """
-    config = load_config(path, probe_hardware=False)
+    config = load_config(path, probe_hardware=False, include_capability_evidence=False)
     if config["_hardware"]["profile"] == "auto":
-        return load_config(path)
+        return load_config(path, include_capability_evidence=False)
     # Host identity is only needed for explicit evidence inspection. Ordinary
     # MCP startup must not probe hardware because old evaluations exist.
     config["_mcp_host_snapshot_attempted"] = False

@@ -11,8 +11,11 @@ from typing import Any
 
 from .cache import stable_hash
 from .json_utils import dumps as json_dumps
+from .rag_outcomes import unconfirmed_embedding_result
+from .rag_index import RAGWorkspaceBindingConflict
 from .rag_chunking import _fragment_hash, _serialize_embedding
 from .rag_constants import _INDEX_EMBED_BATCH_SIZE
+from .scheduler import QueueFullError
 from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
 
@@ -24,17 +27,42 @@ class _RAGDocumentProvenanceChanged(RuntimeError):
 
 
 class RAGWorkspaceMixin:
-    def list_workspaces(self, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    def list_workspaces(
+        self, limit: int, offset: int, query: str = "",
+    ) -> tuple[list[dict[str, Any]], int]:
+        query = query.strip().casefold()
+        if len(query) > 256 or any(ord(char) < 32 for char in query):
+            raise ValueError("workspace query is invalid")
         with closing(self._connect()) as con:
             con.execute("BEGIN")
-            total = con.execute("SELECT COUNT(DISTINCT workspace) FROM chunks").fetchone()[0]
-            rows = con.execute(
-                """SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks
-                   WHERE workspace IN (
-                       SELECT DISTINCT workspace FROM chunks ORDER BY workspace LIMIT ? OFFSET ?
-                   ) GROUP BY workspace ORDER BY workspace""",
-                (limit, offset),
-            ).fetchall()
+            if query:
+                # Workspace names are bounded metadata (one row per index), so
+                # casefold them in Python for Unicode safe matching before paging.
+                names = [str(row[0]) for row in con.execute(
+                    "SELECT DISTINCT workspace FROM chunks ORDER BY workspace"
+                ).fetchall()]
+                matching = [name for name in names if query in name.casefold()]
+                total = len(matching)
+                selected = matching[offset : offset + limit]
+                if selected:
+                    placeholders = ",".join("?" for _ in selected)
+                    rows = con.execute(
+                        f"""SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks
+                            WHERE workspace IN ({placeholders})
+                            GROUP BY workspace ORDER BY workspace""",
+                        selected,
+                    ).fetchall()
+                else:
+                    rows = []
+            else:
+                total = con.execute("SELECT COUNT(DISTINCT workspace) FROM chunks").fetchone()[0]
+                rows = con.execute(
+                    """SELECT workspace, COUNT(*), COUNT(DISTINCT path) FROM chunks
+                       WHERE workspace IN (
+                           SELECT DISTINCT workspace FROM chunks ORDER BY workspace LIMIT ? OFFSET ?
+                       ) GROUP BY workspace ORDER BY workspace""",
+                    (limit, offset),
+                ).fetchall()
         return ([{"workspace": r[0], "chunks": r[1], "files": r[2]} for r in rows], total)
 
     def workspace_stats(
@@ -264,8 +292,40 @@ class RAGWorkspaceMixin:
             _root_path, clean_ws = self._prepare_ingest_workspace(
                 root=root, workspace=workspace
             )
+        except RAGWorkspaceBindingConflict as exc:
+            return {
+                "success": False, "workspace": workspace,
+                "error_code": "rag_workspace_binding_conflict",
+                "error": str(exc), "status_code": 409,
+                "terminal": True, "retryable": False,
+            }
+        except PermissionError:
+            return {
+                "success": False, "workspace": workspace,
+                "error_code": "permission_denied", "error": "RAG workspace access denied",
+                "status_code": 403, "terminal": True, "retryable": False,
+            }
+        except ValueError as exc:
+            return {
+                "success": False, "workspace": workspace,
+                "error_code": "invalid_rag_workspace", "error": str(exc),
+                "status_code": 400, "terminal": True, "retryable": False,
+            }
         except Exception as exc:
-            return {"success": False, "workspace": workspace, "error": str(exc)}
+            if is_busy_error(exc):
+                return {
+                    "success": False, "workspace": workspace,
+                    "error_code": "rag_workspace_busy", "error": "RAG workspace is busy",
+                    "status_code": 503, "terminal": False, "retryable": True,
+                    "retry_after_seconds": 5,
+                }
+            return {
+                "success": False, "workspace": workspace,
+                "error_code": "rag_workspace_prepare_failed",
+                "error": "RAG workspace preparation failed",
+                "failure_kind": type(exc).__name__[:64],
+                "status_code": 500, "terminal": True, "retryable": False,
+            }
         raw_text = str(content or "")
         rag_cfg = self.config.get("rag", {})
         max_bytes = max(0, int(rag_cfg.get("max_file_bytes", 2_000_000)))
@@ -338,10 +398,28 @@ class RAGWorkspaceMixin:
         lexical_only = embedding_route is None
         embedding_fallback = "embedding_route_unavailable" if lexical_only else None
         observed_embedding_space = ""
+        embedding_failure_kind: str | None = None
+        embedding_retryable: bool | None = None
+
+        def use_lexical_fallback(
+            reason: str, *, failure_kind: str, retryable: bool,
+        ) -> None:
+            nonlocal lexical_only, embedding_fallback, embedding_failure_kind
+            nonlocal embedding_retryable, observed_embedding_space
+            lexical_only = True
+            embedding_fallback = reason
+            embedding_failure_kind = failure_kind[:64]
+            embedding_retryable = retryable
+            observed_embedding_space = ""
+            for record in records:
+                record["embedding"] = None
+                record["embedding_space"] = ""
+
         if embedding_route is not None and self.services is None:
-            return {"success": False, "error_code": "embedding_backend_unavailable",
-                    "error": "configured document route has no embedding service", "request_not_sent": True,
-                    "terminal": True, "retryable": False}
+            use_lexical_fallback(
+                "embedding_backend_unavailable", failure_kind="EmbeddingServiceUnavailable",
+                retryable=False,
+            )
 
         if self.services is not None and not lexical_only:
             for offset in range(0, len(records), _INDEX_EMBED_BATCH_SIZE):
@@ -354,29 +432,57 @@ class RAGWorkspaceMixin:
                         _embedding_operation="document",
                         language=document_language,
                     )
+                except QueueFullError as exc:
+                    use_lexical_fallback(
+                        "embedding_admission_rejected", failure_kind="QueueFullError",
+                        retryable=bool(exc.retryable),
+                    )
+                    break
+                except TimeoutError:
+                    use_lexical_fallback(
+                        "document_embedding_timeout", failure_kind="TimeoutError", retryable=True,
+                    )
+                    break
                 except Exception as exc:
-                    return {"success": False, "error_code": "document_embedding_failed",
-                            "error": f"document embedding failed: {type(exc).__name__}",
-                            "request_not_sent": False, "terminal": False, "retryable": True}
+                    use_lexical_fallback(
+                        "document_embedding_failed", failure_kind=type(exc).__name__, retryable=True,
+                    )
+                    break
+                unconfirmed = unconfirmed_embedding_result(vec_res)
+                if unconfirmed is not None:
+                    vec_res = unconfirmed
                 if not isinstance(vec_res, dict) or not vec_res.get("success"):
-                    return vec_res if isinstance(vec_res, dict) else {
-                        "success": False, "error_code": "document_embedding_failed",
-                        "error": "document embedding returned no result", "terminal": False, "retryable": True,
-                    }
+                    error_code = vec_res.get("error_code") if isinstance(vec_res, dict) else None
+                    safe_error_code = (
+                        error_code[:64] if isinstance(error_code, str)
+                        and error_code.isascii() and error_code.replace("_", "").isalnum()
+                        else "document_embedding_failed"
+                    )
+                    use_lexical_fallback(
+                        safe_error_code,
+                        failure_kind="EmbeddingRequestFailed",
+                        retryable=bool(vec_res.get("retryable", True)) if isinstance(vec_res, dict) else True,
+                    )
+                    break
                 if not self._embedding_route_matches(embedding_route, vec_res):
-                    return {"success": False, "error_code": "embedding_route_identity_changed",
-                            "error": "document embedding runtime differs from its configured route",
-                            "request_not_sent": False, "terminal": True, "retryable": False}
+                    use_lexical_fallback(
+                        "embedding_route_identity_changed",
+                        failure_kind="EmbeddingIdentityMismatch", retryable=False,
+                    )
+                    break
                 vectors = vec_res.get("embeddings", [])
                 if len(vectors) != len(batch_records):
-                    return {"success": False, "error_code": "embedding_count_mismatch",
-                            "error": "document embedding count does not match the requested batch",
-                            "request_not_sent": False, "terminal": False, "retryable": True}
+                    use_lexical_fallback(
+                        "embedding_count_mismatch", failure_kind="EmbeddingCountMismatch", retryable=True,
+                    )
+                    break
                 embedding_space = self._embedding_space_id(vec_res)
                 if observed_embedding_space and observed_embedding_space != embedding_space:
-                    return {"success": False, "error_code": "embedding_identity_changed",
-                            "error": "document batches returned different embedding spaces",
-                            "terminal": True, "retryable": False}
+                    use_lexical_fallback(
+                        "embedding_identity_changed", failure_kind="EmbeddingIdentityChanged",
+                        retryable=False,
+                    )
+                    break
                 observed_embedding_space = embedding_space
                 for record, vector in zip(batch_records, vectors):
                     embedding = _serialize_embedding(vector)
@@ -384,12 +490,10 @@ class RAGWorkspaceMixin:
                         # Keep lexical document ingestion available when one
                         # auxiliary vector is unusable. Publish no partial
                         # vector batch as a mixed semantic index.
-                        lexical_only = True
-                        embedding_fallback = "invalid_embedding_vector"
-                        observed_embedding_space = ""
-                        for item in records:
-                            item["embedding"] = None
-                            item["embedding_space"] = ""
+                        use_lexical_fallback(
+                            "invalid_embedding_vector", failure_kind="InvalidEmbeddingVector",
+                            retryable=False,
+                        )
                         break
                     record["embedding"] = embedding
                     record["embedding_space"] = embedding_space
@@ -499,14 +603,20 @@ class RAGWorkspaceMixin:
                 base_delay_seconds=min(0.25, max(0.01, self._sqlite_busy_seconds / 10.0)),
             )
         except Exception as exc:
+            provenance_conflict = isinstance(exc, _RAGDocumentProvenanceChanged)
+            retryable = is_busy_error(exc) or isinstance(exc, TimeoutError)
             return {
                 "success": False,
                 "workspace": clean_ws,
                 "document_title": doc_title,
                 "error": "ingest_publish_failed",
-                "detail": str(exc),
-                "error_code": "language_provenance_changed_before_publish" if isinstance(exc, _RAGDocumentProvenanceChanged) else "ingest_publish_failed",
-                "retryable": isinstance(exc, _RAGDocumentProvenanceChanged) or is_busy_error(exc),
+                "error_code": "language_provenance_changed_before_publish" if provenance_conflict
+                else "rag_workspace_busy" if retryable else "ingest_publish_failed",
+                "status_code": 409 if provenance_conflict else 503 if retryable else 500,
+                "terminal": not retryable,
+                "retryable": retryable,
+                "failure_kind": type(exc).__name__[:64],
+                **({"retry_after_seconds": 5} if retryable else {}),
             }
 
         if preserved_existing_vectors:
@@ -532,6 +642,8 @@ class RAGWorkspaceMixin:
             "degraded": not embedded,
             "retrieval_mode": "lexical_only" if lexical_only else "semantic",
             "fallback": embedding_fallback if lexical_only else None,
+            "embedding_failure_kind": embedding_failure_kind,
+            "embedding_retryable": embedding_retryable,
             "language_reindex_required": bool(old_provenance) and provenance_changed and lexical_only,
         }
 

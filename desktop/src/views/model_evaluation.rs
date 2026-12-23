@@ -218,7 +218,7 @@ fn evaluation_card(
             ui.small(&rate.detail);
             if chart_current {
                 if let Some(value) = rate.value {
-                    ui.add(egui::ProgressBar::new(value).desired_height(8.0));
+                    theme::meter(ui, value, None, 280.0, theme::accent(ui));
                 }
             }
             ui.add_space(12.0);

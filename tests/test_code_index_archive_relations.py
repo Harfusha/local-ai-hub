@@ -5,7 +5,39 @@ import sqlite3
 import pytest
 
 from local_ai_hub.code_index import CodeIndex
+from code_index_relation_fixtures import RelationFixtureConnection
 from local_ai_hub.repo_tools import RepositoryTools
+from local_ai_hub.code_index_compact_graph import CompactCodeGraph
+from tools.migrate_compact_code_graph import build_candidate
+from tools.verify_compact_code_graph import verify
+
+
+def test_offline_candidate_preserves_relations_and_source(tmp_path: Path) -> None:
+    source, candidate = tmp_path / "source.sqlite3", tmp_path / "candidate.sqlite3"
+    with closing(sqlite3.connect(source)) as con:
+        con.executescript("""
+            CREATE TABLE files(root,path,content_hash,analyzer_version,language);
+            CREATE TABLE refs(root,path,name,line,kind);
+            CREATE TABLE edges(root,path,src,dst,src_name,dst_name,kind,line);
+            INSERT INTO files VALUES('repo','a.py','hash','v1','python');
+            INSERT INTO refs VALUES('repo','a.py','Target',2,'read');
+            INSERT INTO edges VALUES('repo','a.py','Caller','Target','Caller','Target','calls',2);
+        """)
+        con.commit()
+    original = source.read_bytes()
+    counts = build_candidate(source, candidate, index_cap=16 * 1024**2, graph_cap=8 * 1024**2)
+    assert (counts["files"], counts["refs"], counts["edges"]) == (1, 1, 1)
+    assert verify(source, per_root=0, max_bytes=8 * 1024**2, verify_sql=True)["files"] == 1
+    with closing(sqlite3.connect(candidate)) as con:
+        graph = CompactCodeGraph(con)
+        graph.register_functions()
+        assert graph.file_relations("repo", "a.py") == (
+            [("Target", 2, "read")], [("Caller", "Target", "Caller", "Target", "calls", 2)],
+        )
+        assert con.execute("SELECT name FROM refs").fetchall() == [("Target",)]
+    assert source.read_bytes() == original
+    with pytest.raises(ValueError, match="output must be a new path"):
+        build_candidate(source, candidate, index_cap=16 * 1024**2, graph_cap=8 * 1024**2)
 
 
 def test_archive_relation_rows_cannot_starve_live_retrieval_or_impact(tmp_path: Path) -> None:
@@ -25,6 +57,7 @@ def test_archive_relation_rows_cannot_starve_live_retrieval_or_impact(tmp_path: 
         for number in range(201)
     ]
     with index._lock, closing(index._connect()) as con:
+        con = RelationFixtureConnection(con)
         con.execute(
             "INSERT INTO symbols(root,path,name,kind,line,end_line,container,name_path,signature,access,docstring) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -118,14 +151,10 @@ def test_old_derived_index_is_rebuilt_without_in_place_migration(tmp_path: Path,
         connection.execute("INSERT INTO files(root,path) VALUES('old-root','old.py')")
         connection.commit()
     config = {"server": {"state_dir": str(state)}}
-    index = CodeIndex(config, repo_tools=RepositoryTools(config))
-    with closing(index._connect()) as connection:
-        assert {"src_name", "dst_name"} <= {row["name"] for row in connection.execute("PRAGMA table_info(edges)")}
-        assert {"mtime_ns", "size_bytes"} <= {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
-        assert connection.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
-    archives = list(state.glob("code-index.sqlite3.corrupt-*"))
-    assert len(archives) == 1
-    with closing(sqlite3.connect(archives[0])) as connection:
+    with pytest.raises(RuntimeError, match="offline .*migration"):
+        CodeIndex(config, repo_tools=RepositoryTools(config))
+    assert not list(state.glob("code-index.sqlite3.corrupt-*"))
+    with closing(sqlite3.connect(database)) as connection:
         assert connection.execute("SELECT path FROM files").fetchone()[0] == "old.py"
         if old_edges:
             assert "src_name" not in {row[1] for row in connection.execute("PRAGMA table_info(edges)")}

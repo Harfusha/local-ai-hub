@@ -179,6 +179,47 @@ class ModelPolicySamplingFloorTests(unittest.TestCase):
 
         self.assertEqual(payload["keep_alive"], "10m")
 
+    def test_adaptive_moe_fit_keeps_runner_hot_under_low_memory_samples(self):
+        policy = ModelExecutionPolicy({
+            "models": {"reasoning": "qwen3-next:80b"},
+            "llama_cpp": {
+                "mode": "on",
+                "backend": "cuda",
+                "models": {"qwen3-next:80b": {"moe_cache_fit": True}},
+            },
+        })
+
+        payload, _ = policy.apply_payload(
+            "qwen3-next:80b",
+            {"keep_alive": "10m", "options": {"num_predict": 8}},
+            role="reasoning",
+            host_memory_free_mb=2048,
+            vram_free_mb=1024,
+        )
+
+        self.assertEqual(payload["keep_alive"], "10m")
+
+    def test_cpu_fallback_does_not_inherit_gpu_moe_keep_alive_exemption(self):
+        policy = ModelExecutionPolicy({
+            "models": {"reasoning": "qwen3-next:80b"},
+            "llama_cpp": {
+                "mode": "on",
+                "backend": "cuda",
+                "models": {"qwen3-next:80b": {"moe_cache_fit": True}},
+            },
+        })
+
+        payload, _ = policy.apply_payload(
+            "qwen3-next:80b",
+            {"keep_alive": "10m", "options": {"num_predict": 8}},
+            role="reasoning",
+            resource_device="cpu",
+            host_memory_free_mb=2048,
+            vram_free_mb=1024,
+        )
+
+        self.assertEqual(payload["keep_alive"], "0s")
+
 
 if __name__ == "__main__":
     unittest.main()

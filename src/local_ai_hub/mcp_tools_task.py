@@ -1,11 +1,31 @@
 from __future__ import annotations
 
 from typing import Any, Literal, TypeAlias
+import hashlib
+import json
 
 from .budget import estimate_tokens
 from .operation_contracts import execution_budget_argument_error, operation_actions
 
 TaskAction: TypeAlias = Literal.__getitem__(operation_actions("local_ai_task", None))
+
+
+def _without_batch_thinking(batch_result: Any) -> Any:
+    if not isinstance(batch_result, dict) or not isinstance(batch_result.get("results"), list):
+        return batch_result
+    projected = dict(batch_result)
+    projected["results"] = [
+        {key: value for key, value in item.items() if key != "thinking"}
+        if isinstance(item, dict) else item
+        for item in batch_result["results"]
+    ]
+    return projected
+
+
+def _task_reservation_scope(task_id: str, action: str, inputs: dict[str, Any]) -> str:
+    """Coalesce only the same request, without retaining its prompt in scope keys."""
+    encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return f"{task_id}:{action}:{hashlib.sha256(encoded).hexdigest()}"
 
 
 def local_ai_task(
@@ -84,6 +104,9 @@ def local_ai_task(
     labels: list[str] | None = None,
     fields: dict[str, str] | None = None,
     execution_budget: dict[str, int | float] | None = None,
+    use_cascade: bool | None = None,
+    smart_review: bool | None = None,
+    verify_tests: bool | None = None,
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Run a bounded semantic task or an explicitly authorized UI automation session.
 
@@ -94,7 +117,10 @@ def local_ai_task(
 
     Code generation actions return proposals. Missing or failed quality scores
     do not hide them; speculative_draft never applies code and never claims tests
-    verified the proposed draft. Speculative lint remains an opt-in submit job
+    verified the proposed draft. speculative_draft accepts opt-in `use_cascade` and
+    `smart_review`; `verify_tests` applies the proposal only in a temporary
+    project copy and requires an explicit root and candidate. Speculative lint
+    remains an opt-in submit job
     because it executes a local command.
 
     Use deterministic/indexed tools for exact facts, symbols, diffs and tests;
@@ -135,6 +161,13 @@ def local_ai_task(
             payload = {**payload, "execution_budget": dict(execution_budget)}
         return services_module.CLIENT.post(path, payload, **kwargs)
 
+    draft_options = {"use_cascade": use_cascade, "smart_review": smart_review, "verify_tests": verify_tests}
+    if any(value is not None for value in draft_options.values()):
+        if action != "speculative_draft" or any(value is not None and type(value) is not bool for value in draft_options.values()):
+            return services_module.contract_error("draft options are booleans valid only for speculative_draft")
+    if verify_tests is True and (not root.strip() or not candidate.strip()):
+        return services_module.contract_error("verify_tests requires an explicit root and candidate file")
+
     retired_inputs = {
         "delegate": {"prompt", "problem"},
         "explore": {"prompt", "problem"},
@@ -142,6 +175,7 @@ def local_ai_task(
         "review": {"context", "candidate", "prompt"},
         "second_opinion": {"task", "prompt", "code"},
         "compress": {"context", "prompt", "candidate"},
+        "route": {"prompt", "text", "candidate", "model"},
         "hardware_benchmark": {"task"},
         "speculative_draft": {"prompt", "workspace"},
         "vision": {"task", "context"},
@@ -184,7 +218,7 @@ def local_ai_task(
         "speculative_draft": ("task", "candidate", "context", "root"),
         "vision": ("prompt", "candidate"),
         "eval_drift": ("task",),
-        "complete_code": ("prompt", "candidate"),
+        "complete_code": ("prompt", "candidate", "language"),
         "scaffold": ("prompt", "context", "language", "model"),
         "transcribe": ("candidate", "model", "language"),
         "eval_suite": ("task", "model"),
@@ -240,9 +274,10 @@ def local_ai_task(
         mode_snapshot = None
 
     deterministic_actions = {"status", "wait", "result", "cancel", "evaluation_report"}
+    job_control = action in {"status", "wait", "result", "cancel"}
     mode_rejection = services_module.operational_mode_gate_error(
         mode_snapshot,
-        action,
+        f"async_job_{action}" if job_control else action,
         requires_heavy_work=action not in deterministic_actions,
     )
     if mode_rejection is not None:
@@ -260,50 +295,79 @@ def local_ai_task(
         return {"success": False, "error": "Conversations support delegate, explore, reason and continue only", "terminal": True, "retryable": False}
     if conversation and delivery.strip().lower() != "sync":
         return {"success": False, "error": "Conversations require delivery=sync", "terminal": True, "retryable": False}
-    if action == "submit" and not getattr(services_module.FEATURES, "async_jobs", False):
+    # Existing jobs can still be cancelled after new submissions are disabled.
+    if action in {"submit", "retry"} and not getattr(services_module.FEATURES, "async_jobs", False):
         return {
             "success": False,
             "unsupported": True,
+            "terminal": True,
+            "retryable": False,
             "error": "Async job lifecycle is disabled (async_jobs.enabled=false)",
         }
+    if action == "retry":
+        if not job_id.strip() or not services_module.is_rooted_path(root):
+            return {"success": False, "error": "retry requires a job ID and absolute repository root", "terminal": True, "retryable": False}
+        return services_module._compact(
+            _post("/api/async-jobs", {"action": action, "job_id": job_id, "root": root},
+                  timeout=services_module._timeout("job_submit")),
+            "status", extra_fields=["job_id", "retried_from_job_id", "outcome_unknown"],
+        )
     if action in {"status", "wait", "result", "cancel"}:
         payload: dict[str, Any] = {"action": action, "job_id": job_id}
-        transport_timeout = services_module._timeout("quick")
+        transport_timeout = services_module._timeout("job_control")
         if action == "wait":
-            quick_timeout = max(0.0, float(services_module._timeout("quick")))
+            control_timeout = max(0.0, float(services_module._timeout("job_control")))
             client_timeout = max(
                 0.0,
-                float(getattr(services_module.CLIENT, "max_request_timeout", quick_timeout)),
+                float(getattr(services_module.CLIENT, "max_request_timeout", control_timeout)),
             )
             configured_wait = max(
                 0.0,
                 float(services_module.CFG.get("async_jobs", {}).get("wait_max_seconds", 90)),
             )
-            requested_wait = max(0.0, float(90 if timeout_seconds is None else timeout_seconds))
+            requested_wait = max(0.0, float(timeout_seconds))
             effective_wait = min(
                 requested_wait,
                 configured_wait,
-                max(0.0, client_timeout - quick_timeout),
+                max(0.0, client_timeout - control_timeout),
             )
             payload["timeout_seconds"] = effective_wait
-            transport_timeout = min(client_timeout, effective_wait + quick_timeout)
+            transport_timeout = min(client_timeout, effective_wait + control_timeout)
         return services_module._compact(
             _post(
                 "/api/async-jobs",
                 payload,
                 timeout=transport_timeout,
+                operational_action=f"async_job_{action}",
+                requires_heavy_work=False,
                 request_id=request_id or None,
             ),
             "status",
             extra_fields=[*(extra_fields or []), "progress_percent", "current_stage", "progress_available"],
         )
-    # Text generation accepts any positive output ceiling. Compression uses
-    # a target with a separate 128-token minimum.
+    # Explicit short limits are allowed down to the receiving operation's floor.
+    # Compression uses a target with its own 128-token minimum.
     if action in {"delegate", "explore", "reason", "review", "second_opinion", "compress"}:
         output_floor = 128 if action == "compress" else 1
         if type(max_tokens) is not int or max_tokens < 0 or 0 < max_tokens < output_floor:
             return {"success": False, "error": f"max_tokens must be at least {output_floor} when specified for {action}",
                     "operation_not_started": True, "terminal": True, "retryable": False}
+    if action == "browser":
+        capture = _post("/api/task/browser", {"url": url, "viewport": viewport}, timeout=services_module._timeout("quick"))
+        return services_module._compact(
+            capture,
+            "general",
+            extra_fields=["url", "title", "dom_snapshot", "dom_truncated", "dom_preview_truncated",
+                          "dom_artifact_id", "screenshot_artifact_id", "screenshot_mime_type", "screenshot_size_bytes",
+                          "network_requests_denied"],
+        )
+    if action == "evaluation_record":
+        return services_module._compact(_post("/api/evaluation", {
+            "action": "record", "task_id": evaluation_task_id, "cohort": evaluation_cohort,
+            "quality_pass": quality_pass, "test_pass": test_pass, "duration_ms": evaluation_duration_ms,
+        }), "status")
+    if action == "evaluation_report":
+        return services_module._compact(_post("/api/evaluation", {"action": "report", "days": evaluation_days}), "status")
     if action in {"candidate_create", "candidate_advance", "candidate_promote"}:
         if action == "candidate_create":
             learning_payload = {
@@ -324,12 +388,6 @@ def local_ai_task(
         # The signed snapshot must survive intact; the MCP wire boundary either
         # emits this complete result or acknowledges it without a partial snapshot.
         return result if isinstance(result, dict) and result.get("success") is True else services_module._compact(result, "status")
-    whisper_available = (
-        action == "transcribe" and services_module.FEATURES.transcription_task_enabled
-        and services_module.FEATURES.transcription_enabled
-    )
-    if not whisper_available and (not services_module.FEATURES.tasks or not services_module.FEATURES.has_any_model()):
-        return {"success": False, "unsupported": True, "error": "Local model execution is disabled (features.tasks=false or no Ollama runtime configured)"}
     if action == "assist":
         if delivery.strip().lower() != "sync" or conversation or profile or task_id or root or context:
             return {"success": False, "terminal": True, "retryable": False,
@@ -388,22 +446,31 @@ def local_ai_task(
         submit_payload: dict[str, Any] = {
             "action": action, "job_action": job_action, "job_id": job_id, "timeout_seconds": timeout_seconds,
             "task": task, "context": context, "candidate": candidate, "complexity": complexity,
+            **({"model": model} if model else {}),
             "max_tokens": max_tokens, "tasks": tasks or [], "profile": profile, "root": root, "workspace": workspace,
             "task_id": task_id, "phase": phase, "focus": list(focus or []),
             "preload_profile": preload_profile, "changed_paths": list(changed_paths or []),
             "repository_revision": repository_revision,
         }
+        if job_action == "speculative_lint":
+            # The lint worker consumes paths; MCP names this input changed_paths.
+            submit_payload["paths"] = list(changed_paths or [])
         if request_id:
             submit_payload["request_id"] = request_id
-        return services_module._compact(
-            _post(
-                "/api/async-jobs",
-                submit_payload,
-                timeout=services_module._timeout("quick"),
-                request_id=request_id or None,
-            ),
-            "status",
+        submitted = _post(
+            "/api/async-jobs", submit_payload,
+            timeout=services_module._timeout("job_submit"), request_id=request_id or None,
         )
+        projected = services_module._compact(submitted, "status", extra_fields=extra_fields)
+        if isinstance(submitted, dict) and isinstance(projected, dict):
+            for key in ("job_id", "task_id", "state", "coalesced", "idempotent_replay",
+                        "durability", "admission_state", "conflict", "outcome_unknown",
+                        "terminal", "retryable", "operation_not_started"):
+                item = submitted.get(key)
+                if isinstance(item, bool) or (isinstance(item, str) and len(item) <= 160
+                                              and not any(ord(c) < 32 or ord(c) == 127 for c in item)):
+                    projected[key] = item
+        return projected
     budgeted_actions = {"continue", "delegate", "explore", "reason", "review", "second_opinion", "compress"}
     if task_id.strip() and action in budgeted_actions and services_module.ROOT_FAMILY_BUDGET.default_limit:
         family_key = services_module.hashlib.sha1(services_module._client_root(root).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()[:16]
@@ -412,7 +479,18 @@ def local_ai_task(
             task, prompt, context, candidate, code, problem, question, text,
             changed_paths, repository_revision, format, json_schema,
         ))
-        budget_scope = f"{task_id}:{action}"
+        budget_scope = _task_reservation_scope(task_id, action, {
+            "task": task, "prompt": prompt, "context": context, "candidate": candidate,
+            "code": code, "problem": problem, "question": question, "text": text,
+            "model": model, "profile": profile, "root": root, "workspace": workspace,
+            "phase": phase, "focus": focus, "preload_profile": preload_profile,
+            "changed_paths": changed_paths, "repository_revision": repository_revision,
+            "max_tokens": max_tokens, "format": format, "json_schema": json_schema,
+            "conversation": conversation, "conversation_id": conversation_id,
+            "complexity": complexity, "execution_budget": execution_budget,
+            "delivery": delivery, "latency_budget_ms": latency_budget_ms,
+            "request_id": request_id, "tasks": tasks, "timeout_seconds": timeout_seconds,
+        })
         reservation_owner = f"{task_id}:{services_module.uuid.uuid4().hex}"
         admission = services_module.ROOT_FAMILY_BUDGET.reserve(
             family_key,
@@ -434,12 +512,12 @@ def local_ai_task(
         if admission.get("status") == "coalesced":
             return {
                 "success": False,
-                "conflict": True,
+                "coalesced": True,
                 "in_progress": True,
                 "operation_not_started": True,
                 "request_not_sent": True,
                 "terminal": False,
-                "retryable": True,
+                "retryable": False,
                 "error": "matching task action is already in progress",
                 "budget": {key: admission[key] for key in ("status", "family", "scope") if key in admission},
             }
@@ -454,7 +532,7 @@ def local_ai_task(
         if not conversation_id.strip():
             return {"success": False, "error": "conversation_id is required", "terminal": True, "retryable": False}
         return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/conversations/continue", {
-            "conversation_id": conversation_id, "task": task, "context": context,
+            "conversation_id": conversation_id, "task": task, "context": context, **({"model": model} if model else {}),
         }, timeout=services_module._timeout("model")), task=task, context=context, changed_paths=changed_paths), task_context_meta), "delegate")
     if profile:
         profile_task = problem if action == "reason" else question if action == "second_opinion" else task
@@ -463,7 +541,7 @@ def local_ai_task(
             "profile": profile, "task": profile_task, "context": context, "candidate": profile_candidate,
             "complexity": complexity, "max_tokens": max_tokens, "priority": 5,
             "root": root, "workspace": workspace or None,
-            "operation": action,
+            "operation": action, "model": model,
             "changed_paths": changed_paths or [],
             "evidence_ids": context_evidence_ids,
             "repository_revision": repository_revision,
@@ -472,7 +550,7 @@ def local_ai_task(
         return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post(endpoint, payload, timeout=services_module._timeout("model")), task=task, context=context, changed_paths=changed_paths), task_context_meta), "delegate")
     if action in {"delegate", "explore"}:
         payload = {
-            "task": task, "context": context, "complexity": complexity, "max_tokens": max_tokens or 4096,
+            "task": task, "context": context, "complexity": complexity, **({"max_tokens": max_tokens} if max_tokens else {}),
             "delivery": delivery, "latency_budget_ms": latency_budget_ms, "model": model,
             "operation": action, "changed_paths": changed_paths or [], "repository_revision": repository_revision,
             "root": root or None, "workspace": workspace or None,
@@ -482,11 +560,11 @@ def local_ai_task(
             payload["format"] = format or json_schema
         if conversation:
             payload["conversation"] = True
-        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/delegate", payload), task=task, context=context, changed_paths=changed_paths), task_context_meta), "explore" if action == "explore" else "delegate")
+        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/delegate", payload, timeout=services_module._timeout("model")), task=task, context=context, changed_paths=changed_paths), task_context_meta), "explore" if action == "explore" else "delegate")
     if action == "reason":
         problem_input = problem
         payload = {
-            "problem": problem_input, "context": context, "max_tokens": max_tokens or 4096,
+            "problem": problem_input, "context": context, **({"max_tokens": max_tokens} if max_tokens else {}),
             "delivery": delivery, "latency_budget_ms": latency_budget_ms, "model": model,
             "operation": "reason", "changed_paths": changed_paths or [], "repository_revision": repository_revision,
             "root": root or None, "workspace": workspace or None,
@@ -496,13 +574,13 @@ def local_ai_task(
             payload["format"] = format or json_schema
         if conversation:
             payload["conversation"] = True
-        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/reason", payload), task=problem_input, context=context, changed_paths=changed_paths), task_context_meta), "reason")
+        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/reason", payload, timeout=services_module._timeout("model")), task=problem_input, context=context, changed_paths=changed_paths), task_context_meta), "reason")
     if action == "review":
         code_input = code
         instructions_input = task or "Report actionable defects only."
         payload = {
             "code": code_input, "instructions": instructions_input,
-            "complexity": complexity, "max_tokens": max_tokens or 4096,
+            "complexity": complexity, **({"max_tokens": max_tokens} if max_tokens else {}),
             "delivery": delivery, "latency_budget_ms": latency_budget_ms, "model": model,
             "operation": "review", "changed_paths": changed_paths or [], "repository_revision": repository_revision,
             "root": root or None, "workspace": workspace or None,
@@ -510,23 +588,23 @@ def local_ai_task(
         }
         if format or json_schema:
             payload["format"] = format or json_schema
-        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/review", payload), task=task, context=code_input, changed_paths=changed_paths), task_context_meta), "review")
+        return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/review", payload, timeout=services_module._timeout("model")), task=task, context=code_input, changed_paths=changed_paths, review_source=code_input, allow_text_review=(format == "text" and json_schema is None), custom_review_format=isinstance(format or json_schema, dict)), task_context_meta), "review")
     if action == "second_opinion":
         question_input = question
         candidate_input = candidate
         return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/second-opinion", {
-            "question": question_input, "candidate": candidate_input, "context": context if candidate_input != context else "", "max_tokens": max_tokens or 4096,
+            "question": question_input, "candidate": candidate_input, "context": context if candidate_input != context else "", **({"max_tokens": max_tokens} if max_tokens else {}),
             "delivery": delivery, "latency_budget_ms": latency_budget_ms, "model": model, "complexity": complexity,
             "changed_paths": changed_paths or [], "repository_revision": repository_revision,
             "root": root or None, "workspace": workspace or None,
             "evidence_ids": context_evidence_ids,
-        }), task=question_input, context=context, changed_paths=changed_paths), task_context_meta), "second_opinion")
+        }, timeout=services_module._timeout("model")), task=question_input, context=context, changed_paths=changed_paths), task_context_meta), "second_opinion")
     if action == "compress":
         text_input = text
-        instructions_input = task or "Compress while preserving facts, identifiers, numbers, errors, decisions and uncertainty."
         return services_module._compact(services_module._attach_task_context_receipt(services_module._quality_check_semantic_result(_post("/api/compress", {
-            "text": text_input, "instruction": instructions_input,
+            "text": text_input, **({"instruction": task} if task else {}),
             "target_tokens": max_tokens or 650,
+            **({"model": model} if model else {}),
             "root": root or None, "evidence_ids": context_evidence_ids,
             "delivery": delivery, "latency_budget_ms": latency_budget_ms,
         }, timeout=services_module._timeout("model")), task=task, context=text_input, changed_paths=changed_paths), task_context_meta), "compress")
@@ -538,6 +616,7 @@ def local_ai_task(
         if budget_enabled:
             batch_payload["response_budget_tokens"] = requested
         batch_result = _post("/api/delegate/batch", batch_payload, timeout=services_module._timeout("long"))
+        batch_result = _without_batch_thinking(batch_result)
         projected = services_module._compact(batch_result, "delegate")
         budget = projected.get("response_budget") if isinstance(projected, dict) else None
         lost_items = (isinstance(batch_result, dict) and isinstance(projected, dict)
@@ -563,16 +642,10 @@ def local_ai_task(
         if context_tokens is not None:
             payload["context_tokens"] = context_tokens
         return services_module._compact(_post("/api/benchmark/run", payload, timeout=services_module._timeout("long")), "hardware_benchmark")
-    if action == "evaluation_record":
-        return services_module._compact(_post("/api/evaluation", {
-            "action": "record", "task_id": evaluation_task_id, "cohort": evaluation_cohort,
-            "quality_pass": quality_pass, "test_pass": test_pass, "duration_ms": evaluation_duration_ms,
-        }), "status")
-    if action == "evaluation_report":
-        return services_module._compact(_post("/api/evaluation", {"action": "report", "days": evaluation_days}), "status")
     if action == "speculative_draft":
         return services_module._compact(_post("/api/task/speculative_draft", {
-            "task": task, "file": candidate, "context": context, "root": root,
+            "task": task, "file": candidate, "context": context, "root": root, **({"model": model} if model else {}),
+            **{key: value for key, value in draft_options.items() if value is not None},
         }, timeout=services_module._timeout("model")), "delegate")
     if action == "vision":
         effective_image = image_artifact_id
@@ -609,15 +682,6 @@ def local_ai_task(
             if value is not None:
                 payload[name] = value
         return services_module._compact(_post("/api/task/vision", payload, timeout=services_module._timeout("model")), "delegate")
-    if action == "browser":
-        capture = _post("/api/task/browser", {"url": url, "viewport": viewport}, timeout=services_module._timeout("quick"))
-        return services_module._compact(
-            capture,
-            "general",
-            extra_fields=["url", "title", "dom_snapshot", "dom_truncated", "dom_preview_truncated",
-                          "dom_artifact_id", "screenshot_artifact_id", "screenshot_mime_type", "screenshot_size_bytes",
-                          "network_requests_denied"],
-        )
     if action == "transcribe":
         audio = candidate
         transcribe_payload = {
@@ -699,14 +763,17 @@ def local_ai_task(
     if action == "eval_drift":
         return services_module._compact(_post("/api/task/eval_drift", {
             "suite_name": task or "default",
+            **({"model": model} if model else {}),
         }, timeout=services_module._timeout("long")), "status")
     if action == "complete_code":
         return services_module._compact(_post("/api/complete", {
             "prefix": prompt, "suffix": candidate, "max_tokens": max_tokens or 80,
-        }, timeout=services_module._timeout("quick")), "status")
+            "language": language if language and language.casefold() != "auto" else "auto",
+            **({"model": model} if model else {}),
+        }, timeout=services_module._timeout("model")), "status")
     if action == "scaffold":
         return services_module._compact(_post("/api/task/scaffold", {
-            "spec": prompt, "context": context, "language": language if language and language.casefold() != "auto" else "python",
-            "max_tokens": max_tokens or 4096, "model": model,
+            "prompt": prompt, "context": context, "language": language if language and language.casefold() != "auto" else "python",
+            "max_tokens": max_tokens or 4096, **({"model": model} if model else {}),
         }, timeout=services_module._timeout("model")), "delegate")
     return services_module._invalid_action("local_ai_task", action, tuple(services_module.TaskAction.__args__), "Use Local AI Hub only for bounded local-model work; use Codex-owned orchestration for peer subagents.")

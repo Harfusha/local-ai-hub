@@ -41,8 +41,9 @@ class ReviewDiffRoutingTests(unittest.TestCase):
         self.assertEqual(overridden["original_model"], "qwen2.5-coder:1.5b")
         with self.assertRaisesRegex(ValueError, "configured model tier"):
             router.apply_model_override(route, "qwen2.5-coder:9b")
-        with self.assertRaisesRegex(ValueError, "quality floor"):
-            router.apply_model_override(route, "qwen2.5-coder:0.5b")
+        background_override = router.apply_model_override(route, "qwen2.5-coder:0.5b")
+        self.assertEqual(background_override["model"], "qwen2.5-coder:0.5b")
+        self.assertEqual(background_override["original_model"], route["model"])
 
     def test_delegate_applies_only_configured_foreground_model_overrides(self):
         config = {
@@ -55,6 +56,7 @@ class ReviewDiffRoutingTests(unittest.TestCase):
             }
         }
         services = object.__new__(LocalAIServices)
+        services.config = config
         services.router = ModelRouter(config)
         services._resident_optimize = lambda route, _task_type, _complexity: route
         generated_models = []
@@ -70,14 +72,19 @@ class ReviewDiffRoutingTests(unittest.TestCase):
         self.assertTrue(allowed["success"])
         self.assertEqual(generated_models, ["qwen2.5-coder:7b"])
 
-        for invalid_model in ("qwen2.5-coder:0.5b", "qwen2.5-coder:9b"):
-            rejected = LocalAIServices.delegate(
-                services, {"task": "Explain this function", "model": invalid_model}
-            )
-            self.assertFalse(rejected["success"])
-            self.assertTrue(rejected["terminal"])
-            self.assertFalse(rejected["retryable"])
-        self.assertEqual(generated_models, ["qwen2.5-coder:7b"])
+        background = LocalAIServices.delegate(
+            services, {"task": "Explain this function", "model": "qwen2.5-coder:0.5b"}
+        )
+        self.assertTrue(background["success"])
+        self.assertEqual(generated_models[-1], "qwen2.5-coder:0.5b")
+
+        rejected = LocalAIServices.delegate(
+            services, {"task": "Explain this function", "model": "qwen2.5-coder:9b"}
+        )
+        self.assertFalse(rejected["success"])
+        self.assertTrue(rejected["terminal"])
+        self.assertFalse(rejected["retryable"])
+        self.assertEqual(generated_models, ["qwen2.5-coder:7b", "qwen2.5-coder:0.5b"])
 
     def test_high_risk_metadata_escalates_to_heavy_model(self):
         complexity = review_diff_complexity(

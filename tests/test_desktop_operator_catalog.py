@@ -88,7 +88,7 @@ def test_catalog_exposes_integer_field_bounds() -> None:
     regular_limit = next(field for field in operations["Knowledge query"]["fields"] if field["name"] == "limit")
     handoff_limit = next(field for field in operations["Handoff preflight"]["fields"] if field["name"] == "limit")
 
-    assert (regular_limit["min"], regular_limit["max"]) == (1, 1000)
+    assert (regular_limit["min"], regular_limit["max"]) == (1, 8)
     assert (handoff_limit["min"], handoff_limit["max"]) == (1, 64)
 
 
@@ -96,13 +96,16 @@ def test_integer_operation_bounds_match_catalog(tmp_path) -> None:
     import pytest
 
     for name, values, valid in (
-        ("Knowledge query", ("1", "1000"), True),
-        ("Knowledge query", ("abc", "0", "1001"), False),
+        ("Knowledge query", ("1", "8"), True),
+        ("Knowledge query", ("abc", "0", "9"), False),
         ("Handoff preflight", ("1", "64"), True),
         ("Handoff preflight", ("abc", "0", "65"), False),
     ):
         for value in values:
-            request = {"name": name, "root": str(tmp_path), "fields": {"limit": value}}
+            fields = {"limit": value}
+            if name == "Knowledge query":
+                fields["query"] = "business logic"
+            request = {"name": name, "root": str(tmp_path), "fields": fields}
             if valid:
                 argv, _ = build_argv(request)
                 assert f"--limit={value}" in argv

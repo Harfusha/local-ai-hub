@@ -19,6 +19,55 @@ _API_PHP_CONNECT_ROUTE = re.compile('\\$(?:builder|routes)->connect\\s*\\(\\s*[\
 _API_PHP_RESOURCE_ROUTE = re.compile('\\$(?:builder|routes)->resources\\s*\\(\\s*[\'\\"]([^\'\\"]+)[\'\\"]', re.I)
 _API_HTML_FORM_ENDPOINT = re.compile('<form\\b(?=[^>]*\\baction=[\'\\"]([^\'\\"]+)[\'\\"])(?:[^>]*\\bmethod=[\'\\"]([A-Za-z]+)[\'\\"])?', re.I)
 
+_API_SPEC_FRAMEWORKS = ("cakephp", "express", "fastapi", "flask", "laravel", "nextjs", "openapi")
+
+
+def _api_spec_framework_name(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("framework must be a string")
+    if not value.strip():
+        return None
+    name = re.sub(r"[^a-z0-9]+", "", value.casefold())
+    aliases = {"next": "nextjs", "nextjs": "nextjs", "cake": "cakephp"}
+    name = aliases.get(name, name)
+    if name not in _API_SPEC_FRAMEWORKS:
+        raise ValueError(f"unsupported framework; choose one of: {', '.join(_API_SPEC_FRAMEWORKS)}")
+    return name
+
+
+def _api_spec_source_frameworks(path: Path, source: str) -> set[str]:
+    suffix = path.suffix.casefold()
+    frameworks: set[str] = set()
+    if suffix == ".py":
+        try:
+            tree = ast.parse(source)
+        except SyntaxError:
+            return frameworks
+        modules = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.extend(alias.name.casefold() for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules.append(node.module.casefold())
+        if any(module == "fastapi" or module.startswith("fastapi.") for module in modules):
+            frameworks.add("fastapi")
+        if any(module == "flask" or module.startswith("flask.") for module in modules):
+            frameworks.add("flask")
+    elif suffix in {".js", ".ts", ".mjs"}:
+        if re.search(r"(?:from|require\s*\()\s*['\"]express['\"]", source, re.I):
+            frameworks.add("express")
+        parts = {part.casefold() for part in path.parts}
+        if path.stem.casefold() == "route" and ("app" in parts or "pages" in parts):
+            frameworks.add("nextjs")
+    elif suffix in {".php", ".ctp"}:
+        if re.search(r"(?:Illuminate\\Support\\Facades\\Route|Route::)", source, re.I):
+            frameworks.add("laravel")
+        if re.search(r"Cake\\Routing\\Router|\$routes->(?:connect|resources)", source, re.I):
+            frameworks.add("cakephp")
+    return frameworks
+
 
 def extract_api_spec(
     root: str,
@@ -26,7 +75,16 @@ def extract_api_spec(
     *,
     repo_tools: Any = None,
 ) -> dict[str, Any]:
-    """Statically extract API routes and endpoints into OpenAPI 3.0 schema."""
+    """Extract routes into OpenAPI 3.0, optionally filtering by detected framework."""
+    try:
+        framework_name = _api_spec_framework_name(framework)
+    except ValueError as exc:
+        return {
+            "success": False,
+            "error_code": "unsupported_framework",
+            "error": str(exc),
+            "supported_frameworks": list(_API_SPEC_FRAMEWORKS),
+        }
     p_root = Path(root).expanduser().resolve(strict=False)
     skip_dirs = {
         str(name).casefold()
@@ -34,13 +92,19 @@ def extract_api_spec(
     }
     skip_dirs.update({".git", ".venv", "venv", "tool-envs", "node_modules", "__pycache__"})
     endpoints: list[dict[str, Any]] = []
+    frameworks_by_file: dict[str, set[str]] = {}
+
+    def relative_name(path: Path) -> str:
+        return str(path.relative_to(p_root) if path.is_relative_to(p_root) else path)
 
     # Check for static openapi.json / swagger.json in root
     for spec_name in ("openapi.json", "swagger.json", "openapi.yaml", "openapi.yml"):
         spec_file = p_root / spec_name
         if spec_file.is_file():
             try:
-                spec_data = json.loads(spec_file.read_text(encoding="utf-8"))
+                spec_text = spec_file.read_text(encoding="utf-8")
+                spec_data = json.loads(spec_text)
+                frameworks_by_file[spec_name] = {"openapi"}
                 paths_obj = spec_data.get("paths", {})
                 for p_str, methods_obj in paths_obj.items():
                     if isinstance(methods_obj, dict):
@@ -103,6 +167,7 @@ def extract_api_spec(
             tree = ast.parse(content, filename=str(p))
         except Exception:
             continue
+        frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, content)
 
         for declaration in tree.body:
             if isinstance(declaration, ast.Assign):
@@ -195,6 +260,7 @@ def extract_api_spec(
     for p in files_by_pattern["*.js"] + files_by_pattern["*.ts"] + files_by_pattern["*.mjs"]:
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
+            frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, text)
             scan_source = _mask_non_code(text, "typescript" if p.suffix.lower() == ".ts" else "javascript")
             for m in express_call_pat.finditer(scan_source):
                 route_match = re.match(r"\s*(['\"])([^'\"\r\n]+)\1", text[m.end():])
@@ -215,7 +281,16 @@ def extract_api_spec(
                 for m in next_route_pat.finditer(scan_source):
                     method = m.group(1).upper()
                     rel_p = p.relative_to(p_root) if p.is_relative_to(p_root) else p
-                    r_path = "/" + "/".join(part for part in rel_p.parts[:-1] if part not in {"app", "src", "api"})
+                    lower_parts = [part.casefold() for part in rel_p.parts]
+                    router_index = next(
+                        (index for index, part in enumerate(lower_parts[:-1]) if part in {"app", "pages"}),
+                        None,
+                    )
+                    if router_index is not None:
+                        route_parts = rel_p.parts[router_index + 1:-1]
+                    else:
+                        route_parts = tuple(part for part in rel_p.parts[:-1] if part not in {"app", "src"})
+                    r_path = "/" + "/".join(route_parts)
                     if not r_path or r_path == "/":
                         r_path = "/api"
                     endpoints.append({
@@ -239,6 +314,7 @@ def extract_api_spec(
     for p in files_by_pattern["*.php"] + files_by_pattern["*.ctp"]:
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
+            frameworks_by_file[relative_name(p)] = _api_spec_source_frameworks(p, text)
             php_scan_source = _mask_non_code(text, "php")
 
             def is_php_code_match(match: re.Match[str]) -> bool:
@@ -343,4 +419,9 @@ def extract_api_spec(
         except Exception:
             continue
 
+    if framework_name:
+        endpoints = [
+            endpoint for endpoint in endpoints
+            if framework_name in frameworks_by_file.get(str(endpoint.get("file") or ""), set())
+        ]
     return build_api_spec_document(p_root.name, endpoints)

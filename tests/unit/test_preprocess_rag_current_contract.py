@@ -3,6 +3,7 @@
 import hashlib
 import sqlite3
 import threading
+import time
 from collections import defaultdict
 from contextlib import closing
 from unittest.mock import Mock, create_autospec
@@ -30,7 +31,9 @@ def prep(tmp_path):
     worker.cfg = {"hot_queries": ["architecture"]}
     worker._sqlite_write_retries = 6
     worker.rag = create_autospec(RAGStore, instance=True, spec_set=True)
+    worker.rag.indexed_paths.return_value = set()
     worker.rag.indexed_lexical_paths.return_value = set()
+    worker.rag.indexed_chunk_paths.return_value = set()
     worker.services = create_autospec(LocalAIServices, instance=True, spec_set=True)
     worker.deterministic = None
     worker.code_index = None
@@ -59,7 +62,9 @@ def prep(tmp_path):
                 centrality_score REAL NOT NULL DEFAULT 0
             );
             CREATE TABLE file_refs_revision (root TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
-            CREATE TABLE source_index (root TEXT, path TEXT, content_hash TEXT, text TEXT);
+            CREATE TABLE source_index (root TEXT, path TEXT, content_hash TEXT, text TEXT, text_origin TEXT DEFAULT 'source', updated_at REAL);
+            CREATE TABLE content_lexical (content_hash TEXT PRIMARY KEY, text TEXT, updated_at REAL);
+            CREATE TABLE project_cards (root TEXT PRIMARY KEY, card_json TEXT);
             CREATE TABLE hot_query_state (
                 root TEXT, query TEXT, revision_hash TEXT, updated_at REAL
             );
@@ -78,7 +83,7 @@ def add_pending(prep, root, path):
             "VALUES(?,?,?,0,'',0,1,0)",
             (root, path, "current-hash"),
         )
-        con.execute("INSERT INTO source_index VALUES(?,?,?,?)", (root, path, "current-hash", "cached text"))
+        con.execute("INSERT INTO source_index(root,path,content_hash,text) VALUES(?,?,?,?)", (root, path, "current-hash", "cached text"))
         con.commit()
 
 
@@ -107,6 +112,8 @@ def add_completed_project(prep, root, workspace="repo-workspace"):
 def configure_watched_rag_reconciliation(prep):
     prep.cfg.update({"auto_recheck_seconds": 1800})
     prep._watcher_active = True
+    with closing(prep._connect()) as con:
+        prep._watched_roots = frozenset(str(row[0]) for row in con.execute("SELECT root FROM projects"))
     prep._project_limit = Mock(return_value=6)
     prep._scheduler_order = Mock(return_value=("root ASC", []))
     prep._rebalance_processing_slots = Mock()
@@ -137,7 +144,7 @@ def test_rag_idle_requeues_semantic_paths_missing_from_workspace(prep, tmp_path)
         )
         con.commit()
 
-    assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
+    assert not prep._audit_rag_sync_batch(root, "repo-workspace")
 
     prep.rag.indexed_paths.assert_called_once_with(
         workspace="repo-workspace", paths=["service.py"],
@@ -312,7 +319,7 @@ def test_indexing_passes_cached_content_and_cleans_missing_paths(prep, tmp_path,
             assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
 
 
-def test_rag_stops_on_terminal_embedding_failure(prep, tmp_path):
+def test_removed_embedding_qualification_signal_does_not_create_retry_loop(prep, tmp_path):
     root = str(tmp_path)
     content = "def example(): return 42\n"
     (tmp_path / "module.py").write_text(content, encoding="utf-8")
@@ -339,7 +346,7 @@ def test_rag_stops_on_terminal_embedding_failure(prep, tmp_path):
 
 @pytest.mark.parametrize("index_preserved", [True, False])
 @pytest.mark.parametrize("retryable", [True, False])
-def test_rag_retry_respects_explicit_retryability(prep, tmp_path, index_preserved, retryable):
+def test_rag_retry_follows_explicit_retryability_not_preserved_index(prep, tmp_path, index_preserved, retryable):
     root = str(tmp_path)
     text = "cached text"
     (tmp_path / "module.py").write_text(text, encoding="utf-8")
@@ -371,6 +378,52 @@ def test_rag_retry_respects_explicit_retryability(prep, tmp_path, index_preserve
         assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
         with closing(prep._connect()) as con:
             assert con.execute("SELECT rag_hash=content_hash FROM file_refs WHERE path='module.py'").fetchone()[0]
+
+
+def test_read_uncertain_paths_rebuild_lexical_cache_before_rag_retry(prep, tmp_path):
+    root = str(tmp_path)
+    text = "cached text"
+    (tmp_path / "module.py").write_text(text, encoding="utf-8")
+    add_pending(prep, root, "module.py")
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    with closing(prep._connect()) as con:
+        con.execute("UPDATE file_refs SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.execute("UPDATE source_index SET content_hash=? WHERE root=? AND path=?", (digest, root, "module.py"))
+        con.commit()
+    prep.ingest_cache = Mock()
+    prep.repo_tools = Mock()
+    prep.rag.index_paths_step.return_value = {
+        "success": True,
+        "processed_paths": [],
+        "read_uncertain_paths": ["module.py"],
+    }
+
+    assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
+
+    with closing(prep._connect()) as con:
+        assert tuple(con.execute(
+            "SELECT needs_hash,rag_hash FROM file_refs WHERE root=? AND path=?",
+            (root, "module.py"),
+        ).fetchone()) == (0, "")
+        assert con.execute(
+            "SELECT COUNT(*) FROM source_index WHERE root=? AND path=?",
+            (root, "module.py"),
+        ).fetchone()[0] == 0
+    prep.ingest_cache.invalidate.assert_called_once_with("module.py", root=root)
+    prep.repo_tools.invalidate_snapshot.assert_called_once()
+    prep._record_progress.assert_not_called()
+    prep._set_project.assert_called_once_with(root, phase="lexical")
+
+    prep.ingest_cache = None
+    prep.repo_tools._read_snapshot.return_value = (digest, [text])
+    prep._cpu_pool = Mock()
+    prep._cpu_pool.map.side_effect = lambda fn, items: list(map(fn, items))
+    assert prep._step_lexical({"root": root})
+    with closing(prep._connect()) as con:
+        assert con.execute(
+            "SELECT text FROM source_index WHERE root=? AND path=?",
+            (root, "module.py"),
+        ).fetchone()[0] == text
 
 
 def test_noncanonical_source_hash_is_invalidated_before_rag_publish(prep, tmp_path):
@@ -460,9 +513,17 @@ def test_hot_query_uses_current_search_revision_and_hybrid_contracts(prep, tmp_p
     assert prep._step_hot_query({"root": root, "workspace": "repo-workspace"})
     prep.rag.require_workspace_root.assert_called_once_with(workspace="repo-workspace", root=root)
     prep.rag.revision.assert_called_once_with(workspace="repo-workspace")
-    prep.rag.search.assert_called_once_with(
-        "architecture", workspace="repo-workspace", top_k=8, use_reranker=False, priority=0,
-    )
+    prep.rag.search.assert_called_once()
+    search_args, search_kwargs = prep.rag.search.call_args
+    assert search_args == ("architecture",)
+    assert search_kwargs.keys() == {
+        "workspace", "top_k", "use_reranker", "priority", "deadline",
+    }
+    assert search_kwargs["workspace"] == "repo-workspace"
+    assert search_kwargs["top_k"] == 8
+    assert search_kwargs["use_reranker"] is False
+    assert search_kwargs["priority"] == 0
+    assert 0 < search_kwargs["deadline"] - time.monotonic() <= 180.0
     prep.services._hybrid_context.assert_called_once_with(
         root, "architecture", workspace="repo-workspace", max_tokens=1800,
     )

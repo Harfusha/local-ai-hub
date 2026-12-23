@@ -39,7 +39,7 @@ def _call_task_with_qualified_action(monkeypatch, action: str, **payload):
         "_execution_manifest": execution_manifest_for_task_actions((action,)),
     })
     monkeypatch.setattr(local_ai_mcp, "FEATURES", features)
-    monkeypatch.setattr(local_ai_mcp, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(local_ai_mcp, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     return asyncio.run(local_ai_mcp.mcp.call_tool(
         "local_ai_task", {"action": action, **payload},
     ))[1]
@@ -60,12 +60,9 @@ def isolated_profile_catalog(monkeypatch):
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "vision", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_vision_qualified", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_code_generation_qualified", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_automation_qualified", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_qualified", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_enabled", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "code_generation_enabled", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "automation_enabled", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
     # Keep async accounting off: CLIENT.post spies in this module capture routing endpoints.
     monkeypatch.setattr(local_ai_mcp._ACCOUNTING_REPORTER, "record", lambda _event: None)
@@ -116,22 +113,22 @@ def test_repository_search_defaults_by_query_and_allows_explicit_hybrid(monkeypa
     assert [request["search_mode"] for request in requests] == ["hybrid", "lexical", "hybrid"]
 
 
-def test_low_profile_rejects_direct_local_work_submit(monkeypatch) -> None:
+def test_low_profile_can_submit_bounded_local_work_without_model_qualification(monkeypatch) -> None:
+    calls = []
     monkeypatch.setattr(local_ai_mcp.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_tier", False)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_qualified", False)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_enabled", True)
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "status": "queued"})
 
-    result = local_ai_mcp.local_ai_work(action="submit", root=str(ROOT))
+    result = local_ai_mcp.local_ai_work(action="submit", mode="bounded", root=str(ROOT), task="summarize the project")
 
-    assert result["success"] is False
-    assert result["unsupported"] is True
-    assert "high or max" in result["error"]
+    assert result["success"] is True
+    assert calls[0][0] == "/api/work-orders"
+    assert calls[0][1]["mode"] == "bounded"
 
 
 def test_local_work_submit_rejects_unbounded_execute_mode(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_qualified", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_enabled", True)
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: pytest.fail("must not dispatch"))
 
     result = local_ai_mcp.local_ai_work(action="submit", mode="execute", root=str(ROOT), task="change")
@@ -141,33 +138,41 @@ def test_local_work_submit_rejects_unbounded_execute_mode(monkeypatch) -> None:
     assert "mode='bounded'" in result["error"]
 
 
-def test_local_work_submit_requires_qualification_flag_at_high_profile(monkeypatch) -> None:
+def test_local_work_submit_does_not_require_model_qualification(monkeypatch) -> None:
+    calls = []
     monkeypatch.setattr(local_ai_mcp.FEATURES, "work_orchestrator", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_qualified", False)
-    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: pytest.fail("must not dispatch"))
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "bounded_work_enabled", True)
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "status": "queued"})
 
     result = local_ai_mcp.local_ai_work(action="submit", mode="bounded", root=str(ROOT), task="change")
 
-    assert result["success"] is False
-    assert result["error_code"] == "work_submission_not_qualified"
-    assert result["terminal"] is True and result["retryable"] is False
+    assert result["success"] is True
+    assert len(calls) == 1
 
 
-def test_direct_repository_model_action_rejects_disabled_release_flag(monkeypatch) -> None:
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", False)
-    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: pytest.fail("must not dispatch"))
+@pytest.mark.parametrize(
+    ("action", "endpoint"),
+    (
+        ("delegate", "/api/delegate/repo"),
+        ("solve", "/api/solve/repo"),
+        ("review_diff", "/api/review/diff"),
+    ),
+)
+def test_direct_repository_advisory_dispatches_without_semantic_feature_flag(monkeypatch, action, endpoint) -> None:
+    calls = []
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: calls.append((path, payload)) or {"success": True, "result": {"plan": []}})
 
-    result = local_ai_mcp.local_ai_repo(action="solve", task="analyze project", root=str(ROOT))
+    result = local_ai_mcp.local_ai_repo(action=action, task="analyze project", root=str(ROOT))
 
-    assert result["success"] is False
-    assert result["terminal"] is True
-    assert "Unknown local_ai_repo action 'solve'" in result["error"]
+    assert result["success"] is True
+    assert len(calls) == 1
+    assert calls[0][0] == endpoint
+    payload_field = "instructions" if action == "review_diff" else "task"
+    assert calls[0][1][payload_field] == "analyze project"
 
 
 def test_status_exposes_profile_capability_reasons_without_model_inference(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "low")
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "search_summaries_opt_in", True)
     monkeypatch.setattr(local_ai_mcp.CLIENT, "get", lambda path, **kwargs: {
         "hub_online": True, "version": "test", "ollama_online": True,
         "gpu_admission_state": "external_reservation",
@@ -183,9 +188,11 @@ def test_status_exposes_profile_capability_reasons_without_model_inference(monke
     result = local_ai_mcp.local_ai_status()
 
     assert result["hardware_profile"] == "low"
-    assert result["capabilities"]["search_summaries"]["available"] is False
-    assert result["capabilities"]["search_summaries"]["reason"] == "no_qualified_repository_search_summary_route"
-    assert result["capabilities"]["bounded_local_work"]["available"] is False
+    assert result["capabilities"]["search_summaries"]["available"] is True
+    assert "reason" not in result["capabilities"]["search_summaries"]
+    assert result["capabilities"]["bounded_local_work"]["available"] is True
+    assert result["capabilities"]["bounded_local_work"]["state"] == "grey"
+    assert result["capabilities"]["bounded_local_work"]["operational_state"] == "available"
     assert result["gpu_admission_state"] == "external_reservation"
     assert result["vram_telemetry"] == {
         "available": False,
@@ -267,28 +274,30 @@ def test_status_reports_endpoint_stats_unavailable_without_raw_error(monkeypatch
     assert "database path" not in repr(result)
 
 
-def test_search_skips_unavailable_ai_summary(monkeypatch) -> None:
+def test_explicit_search_summary_ignores_removed_global_gate(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "search_summaries", False)
     paths = []
 
     def post(path, payload, **kwargs):
         paths.append(path)
         if path == "/api/search":
-            return {"success": True, "results": [{"path": "src/a.py"}]}
-        assert path == "/api/telemetry/tool-accounting"
-        return {"success": True}
+            return {"success": True, "results": [{
+                "path": "src/a.py", "start_line": 1, "end_line": 1, "text": "match",
+            }]}
+        return _assist_summary("Finding supported.", spans=["match"])
 
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", post)
 
     result = local_ai_mcp.local_ai_repo(action="search", root=str(ROOT), query="needle", summarize_results=True)
 
     assert result["success"] is True, result
-    assert result["degraded"] is True
-    assert result["fallback_used"] is True
-    assert paths.count("/api/search") == 1
+    assert result["ai_summary"]["success"] is True
+    assert paths == ["/api/search", "/api/assist"]
 
 
 def test_search_ai_summary_preserves_deterministic_results_and_sources(monkeypatch) -> None:
+    original_timeout = local_ai_mcp._timeout
+    monkeypatch.setattr(local_ai_mcp, "_timeout", lambda kind: 75.0 if kind == "model" else original_timeout(kind))
     monkeypatch.setattr(local_ai_mcp.FEATURES, "search_summaries", True)
     calls = []
 
@@ -323,7 +332,8 @@ def test_search_ai_summary_preserves_deterministic_results_and_sources(monkeypat
     assert [call[0] for call in calls] == ["/api/search", "/api/assist"]
     assert len(calls[1][1]["text"]) <= 8192
     assert calls[1][1]["max_tokens"] == 180
-    assert calls[1][2]["timeout"] <= 15
+    assert calls[1][2]["timeout"] == 75.0
+    assert calls[0][2]["timeout"] <= 120
     assert result["ai_summary_coverage"]["source_results_omitted"] == 40
 
 
@@ -691,14 +701,18 @@ def test_search_ai_summary_does_not_return_truncated_text_as_usable(monkeypatch)
     assert result["ai_summary_citation_validation"] == {"status": "not_checked", "reason": "summary_truncated"}
 
 
-def test_low_profile_rejects_direct_semantic_reasoning(monkeypatch) -> None:
+def test_low_profile_allows_direct_semantic_reasoning_without_running_a_model(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "low")
+    calls = []
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda path, payload, **kwargs: (
+        calls.append((path, payload))
+        or {"success": True, "complete": True, "result": {"answer": "local advisory"}}
+    ))
 
     result = local_ai_mcp.local_ai_task(action="reason", problem="Analyze this")
 
-    assert result["success"] is False
-    assert result["status_code"] == 400
-    assert "Unknown local_ai_task action" in result["error"]
+    assert result["success"] is True
+    assert calls and calls[0][0] == "/api/reason"
 
 
 def test_coord_description_and_prompts_expose_plan_workflow() -> None:
@@ -726,7 +740,7 @@ def test_coord_description_and_prompts_expose_plan_workflow() -> None:
 
 def test_public_action_parameters_are_explicit_literals() -> None:
     expected = {
-        "local_ai_task": {"delegate", "explore", "reason", "continue", "review", "second_opinion", "compress", "route", "batch", "submit", "status", "wait", "result", "cancel", "vision", "transcribe", "complete_code", "scaffold", "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "candidate_create", "candidate_promote", "speculative_draft", "eval_suite", "prompt_eval", "eval_drift"},
+        "local_ai_task": {"delegate", "explore", "reason", "continue", "review", "second_opinion", "compress", "route", "batch", "submit", "status", "wait", "result", "cancel", "retry", "vision", "transcribe", "complete_code", "scaffold", "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "candidate_create", "candidate_promote", "speculative_draft", "eval_suite", "prompt_eval", "eval_drift"},
         "local_ai_rag": {"index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram"},
             "local_ai_coord": {"claim", "renew", "release", "leases", "client_status", "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release", "task_create", "task_get", "task_checkpoint", "task_rollback", "task_transition", "task_resume", "task_list", "task_budget_increase", "task_complete", "task_fail", "ask", "answer", "memory_record", "memory_get", "memory_find", "memory_delete", "memory_promote", "context_compile", "verify_receipt", "verify_completion", "verify_export", "negative_knowledge_record", "negative_knowledge_find", "incident_decision", "laya_decision", "blackboard_update", "blackboard_get", "blackboard_delete", "blackboard_merge", "swarm_dispatch", "swarm_step", "swarm_status", "swarm_list", "swarm_cancel", "worktree_lease", "worktree_release", "pubsub_publish", "pubsub_poll", "simulate_merge", "task_sync", "wait_for_event", "semaphore_acquire", "semaphore_release", "semaphore_status", "session_briefing"},
     }
@@ -799,7 +813,7 @@ from typing import Literal, get_args, get_origin, get_type_hints
 from local_ai_hub import mcp_server
 
 assert mcp_server.FEATURES.execution_manifest is not None
-assert not mcp_server.FEATURES.operation_qualified("local_ai_repo", "review_diff")
+assert mcp_server.FEATURES.operation_enabled("local_ai_repo", "review_diff")
 tools = mcp_server.mcp._tool_manager._tools
 action = get_type_hints(mcp_server.local_ai_repo)["action"]
 repo = tools["local_ai_repo"]
@@ -829,15 +843,14 @@ print(json.dumps({
     assert ("batch_replace" in schema["action"].get("enum", [])) is enabled
     assert ("batch_replace" in catalog["actions"]) is enabled
     review = catalog["repository_review"]
-    assert ("review_diff" in schema["action"].get("enum", [])) is review["available"]
-    if enabled:
-        assert review["state"] == "grey"
-        assert review["operational_state"] == "unqualified"
-        assert review["reason"] == "no_qualified_installed_route"
-        assert review["provider_readiness"] == "not_checked"
-    else:
-        assert review["available"] is False
-        assert review["reason"] == "requires_balanced_profile"
+    assert "review_diff" in schema["action"].get("enum", [])
+    assert review["available"] is True
+    assert review["operational_state"] == "available"
+    assert "qualified" not in review
+    assert review["reason"] is None
+    assert review["feature_gate"] is None
+    assert "quality_gate" not in review
+    assert review["provider_readiness"] == "not_checked"
     for field in ("edits", "dry_run", "owner", "lease_id"):
         assert (field in schema) is enabled
     for field in ("edits", "dry_run"):
@@ -938,13 +951,14 @@ def test_coord_rejects_operator_memo_actions_before_dispatch(monkeypatch, tmp_pa
     assert calls == []
 
 
-def test_empty_semantic_success_is_structured_retryable_failure():
+def test_empty_semantic_success_is_terminal_incomplete_failure():
     result = local_ai_mcp._quality_check_semantic_result(
         {"success": True, "model": "qwen2.5-coder:3b"}, task="review", context=""
     )
     assert result["success"] is False
     assert result["error_code"] == "empty_semantic_result"
-    assert result["retryable"] is True
+    assert result["terminal"] is True and result["retryable"] is False
+    assert result["incomplete"] is True
 
 
 def test_dynamic_descriptions_make_first_choice_routing_explicit() -> None:
@@ -963,7 +977,9 @@ def test_dynamic_descriptions_make_first_choice_routing_explicit() -> None:
     assert "independent second opinions" in descriptions["task"]
     assert "semantic generation" in descriptions["repo"]
     assert "exact facts, symbols, diff and tests" in descriptions["repo"]
-    assert "closed, low-risk work" in descriptions["work"]
+    assert "eligible qualified local_ai_task" not in descriptions["repo"]
+    assert "scoped implementation" in descriptions["work"]
+    assert "model benchmark and task qualification are not required" in descriptions["work"]
     assert "terminal=true and retryable=false" in descriptions["repo"]
 
 
@@ -984,6 +1000,9 @@ def test_mcp_descriptions_require_qualification_and_need_before_optional_semanti
     assert "required semantic second pass" not in normalized
     assert "output is advisory" in normalized
     assert "local_ai_task" in descriptions
+    assert "qualified scope" not in normalized
+    assert "current request scope" in normalized
+    assert "eligible qualified local_ai_task" not in (local_ai_mcp.local_ai_repo.__doc__ or "")
 
 
 def test_disabled_local_task_description_does_not_claim_mandatory_local_execution(monkeypatch) -> None:
@@ -1015,8 +1034,11 @@ def test_disabled_descriptions_omit_local_routing_without_models(monkeypatch, le
 def test_work_description_preserves_bounded_delegation_contract(monkeypatch, lean) -> None:
     monkeypatch.setattr(local_ai_mcp, "LEAN_SCHEMAS", lean)
     description = local_ai_mcp._desc_work().lower()
-    assert "explicit" in description and "high" in description
-    assert "task-specific" in description and "quality" in description
+    assert "bounded" in description
+    assert "repository root" in description
+    assert "model benchmark" in description and "not required" in description
+    assert "high or max" not in description
+    assert "task-specific quality gate" not in description
     assert "primary agent" in description and "review" in description
     assert "timed_out=true" in description and "in_progress=true" in description
     assert "not a terminal" in description
@@ -1065,7 +1087,7 @@ def test_mcp_claim_missing_identity_reports_unknown_outcome(tmp_path, monkeypatc
     assert result["outcome_unknown"] is True, result
 
 
-@pytest.mark.parametrize("limit", [64, 128, 160])
+@pytest.mark.parametrize("limit", [32, 63, 64, 128, 160])
 def test_mcp_preserves_explicit_local_output_limit(monkeypatch, limit):
     calls = []
     def post(path, payload, **kwargs):
@@ -1081,8 +1103,8 @@ def test_mcp_preserves_explicit_local_output_limit(monkeypatch, limit):
     assert calls[0][1]["max_tokens"] == limit
 
 
-@pytest.mark.parametrize("limit", [-1, 32, 63])
-def test_mcp_rejects_subminimum_local_output_limit_before_inference(monkeypatch, limit):
+@pytest.mark.parametrize("limit", [-1, -32, -63])
+def test_mcp_rejects_negative_local_output_limit_before_inference(monkeypatch, limit):
     calls = []
     monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *args, **kwargs: calls.append(args))
     monkeypatch.setattr(local_ai_mcp, "_record_adoption", lambda *_a, **_kw: None)
@@ -1231,6 +1253,67 @@ def test_async_task_submit_reuses_explicit_request_id(monkeypatch) -> None:
     ]
 
 
+@pytest.mark.parametrize("state", ["failed", "cancelled", "outcome_unknown"])
+def test_minimal_async_submit_retains_terminal_replay(monkeypatch, state):
+    import asyncio
+
+    calls = []
+
+    def post(path, payload, **kwargs):
+        if path == "/api/telemetry/tool-accounting":
+            return {"success": True}
+        calls.append((path, kwargs.get("request_id")))
+        return {
+            "success": False, "error": "job unavailable", "status_code": 409,
+            "job_id": "job-1", "state": state, "terminal": True, "retryable": False,
+            "idempotent_replay": True, "coalesced": False, "admission_state": "replayed",
+            "outcome_unknown": state == "outcome_unknown",
+        }
+
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", post)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "async_jobs", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
+    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_task", {
+        "action": "submit", "task": "fixture", "request_id": "job-replay",
+        "response_profile": "minimal", "max_response_tokens": 1100,
+    }))[1]
+    assert calls == [("/api/async-jobs", "job-replay")], result
+    assert result["success"] is False and result["status_code"] == 409
+    assert result["state"] == state and result["job_id"] == "job-1"
+    assert result["idempotent_replay"] is True and result["coalesced"] is False
+    assert result["admission_state"] == "replayed"
+    assert result["terminal"] is True and result["retryable"] is False
+    assert result["outcome_unknown"] is (state == "outcome_unknown")
+
+
+@pytest.mark.parametrize("outcome", [
+    {"status_code": 403, "terminal": True, "retryable": False, "error_code": "scope_denied"},
+    {"status_code": 409, "terminal": False, "retryable": True, "error_code": "index_changed_during_search"},
+    {"in_progress": True, "retryable": True, "job_id": 17},
+    {"outcome_unknown": True, "cleanup_unconfirmed": True, "retryable": False, "job_id": 18},
+])
+def test_minimal_search_preserves_stopped_rag_outcome(monkeypatch, tmp_path, outcome):
+    import asyncio
+
+    calls = []
+
+    def post(path, payload, **kwargs):
+        if path == "/api/telemetry/tool-accounting":
+            return {"success": True}
+        calls.append(path)
+        return {"success": False, "error": "search stopped", "results": [], **outcome}
+
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", post)
+    result = asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_repo", {
+        "action": "search", "root": str(tmp_path), "query": "deployment reference",
+        "search_mode": "hybrid", "response_profile": "minimal", "max_response_tokens": 1100,
+    }))[1]
+    assert calls == ["/api/search"], result
+    assert result["success"] is False
+    assert {key: result.get(key) for key in outcome} == outcome
+
+
 def test_status_disabled_repo_evidence_omits_status_bypass_metadata(monkeypatch) -> None:
     monkeypatch.setattr(local_ai_mcp.FEATURES, "status", False)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
@@ -1247,7 +1330,7 @@ def test_status_disabled_repo_evidence_omits_status_bypass_metadata(monkeypatch)
 
 @pytest.mark.parametrize("existing_routing", ["legacy", ["legacy", "value"]])
 def test_non_dict_routing_is_discarded_with_semantic_handoff(
-    monkeypatch, tmp_path: Path, existing_routing
+    monkeypatch, tmp_path: Path, existing_routing, mcp_diagnostics_enabled
 ) -> None:
     store = AdoptionMetricsStore(tmp_path)
     monkeypatch.setattr(local_ai_mcp, "ADOPTION_METRICS", store)
@@ -1268,7 +1351,7 @@ def test_non_dict_routing_is_discarded_with_semantic_handoff(
     assert store.report(days=1)["totals"]["recommended"] == 1
 
 
-def test_repo_evidence_recommendation_preserves_used_adoption(monkeypatch, tmp_path: Path) -> None:
+def test_repo_evidence_recommendation_preserves_used_adoption(monkeypatch, tmp_path: Path, mcp_diagnostics_enabled) -> None:
     store = AdoptionMetricsStore(tmp_path)
     monkeypatch.setattr(local_ai_mcp, "ADOPTION_METRICS", store)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
@@ -1282,7 +1365,7 @@ def test_repo_evidence_recommendation_preserves_used_adoption(monkeypatch, tmp_p
     assert totals["recommended"] == 1
 
 
-def test_prepopulated_handoff_is_not_counted_as_new_recommendation(monkeypatch, tmp_path: Path) -> None:
+def test_prepopulated_handoff_is_not_counted_as_new_recommendation(monkeypatch, tmp_path: Path, mcp_diagnostics_enabled) -> None:
     store = AdoptionMetricsStore(tmp_path)
     monkeypatch.setattr(local_ai_mcp, "ADOPTION_METRICS", store)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
@@ -1323,8 +1406,8 @@ def test_durable_routing_requires_checkpointed_contracts_and_closed_handoffs() -
     assert "task contracts" in descriptions["coord"]
     assert "checkpoints" in descriptions["coord"]
     assert "primary agent must review" in descriptions["work"]
-    assert "micro-edits" in descriptions["work"]
-    assert "live discussion" in descriptions["work"]
+    assert "exact allowed files are optional" in descriptions["work"]
+    assert "high/max profile" not in descriptions["work"]
 
 
 def test_local_task_description_matches_actions_and_semantic_boundary() -> None:
@@ -1546,6 +1629,95 @@ def test_local_ai_task_vision_forwards_frontend_review_context(monkeypatch) -> N
 
 
 @pytest.mark.parametrize(
+    ("http_result", "expected"),
+    [
+        (
+            {"success": True, "summary": "A red circle.",
+             "error": {"code": "optional_detail", "message": "No warning."}},
+            {"success": True, "summary": "A red circle."},
+        ),
+        (
+            {"success": False, "error": {"code": "vision_failed", "message": "Image decode failed."}},
+            {"success": False, "error": "Image decode failed.", "error_code": "vision_failed"},
+        ),
+    ],
+)
+def test_mcp_vision_normalizes_non_string_error(http_result, expected, monkeypatch) -> None:
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", lambda *_args, **_kwargs: http_result)
+    result = _call_vision_tool(monkeypatch)
+    for field, value in expected.items():
+        assert result.get(field) == value, result
+    if expected["success"] is True:
+        assert "error" not in result
+
+
+def _call_vision_tool(monkeypatch, **options):
+    import asyncio
+
+    original_features = local_ai_mcp.FEATURES
+
+    class VisionFeatures:
+        vision = True
+        tasks = True
+
+        def __getattr__(self, name):
+            return getattr(original_features, name)
+
+        @staticmethod
+        def has_any_model():
+            return True
+
+        @staticmethod
+        def operation_enabled(tool, action):
+            return action == "vision" or original_features.operation_enabled(tool, action)
+
+    monkeypatch.setattr(local_ai_mcp, "FEATURES", VisionFeatures())
+    return asyncio.run(local_ai_mcp.mcp.call_tool("local_ai_task", {
+        "action": "vision", "prompt": "Describe image", "candidate": "image.png",
+        "image_artifact_id": "image-test", **options,
+    }))[1]
+
+
+@pytest.mark.parametrize("running", [False, True])
+@pytest.mark.parametrize("options", [{}, {"response_profile": "minimal", "max_response_tokens": 1100}])
+def test_mcp_vision_preserves_scheduler_timeout_state(monkeypatch, running, options):
+    from io import BytesIO
+    from urllib.error import HTTPError
+    from local_ai_hub.http_server import _api_result_http_response
+
+    calls = []
+
+    def open_request(method, path, body, headers, timeout, **kwargs):
+        if path == "/api/telemetry/tool-accounting":
+            return b'{"success":true}'
+        calls.append((method, path))
+        failure = {
+            "success": False, "error": "deadline", "error_code": "scheduler_caller_timeout",
+            "timed_out": True, "terminal": not running, "retryable": False,
+            "in_progress": running, "outcome_unknown": running, "cleanup_unconfirmed": running,
+            "scheduler_job_id": 42, "scheduler_state": "running" if running else "pending",
+        }
+        if not running:
+            failure.update(operation_not_started=True, request_not_sent=True)
+        status, response = _api_result_http_response(failure)
+        raise HTTPError(path, status, "timeout", {}, BytesIO(json.dumps(response).encode()))
+
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "_terminal_preflight", lambda *_args: None)
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "_open", open_request)
+    result = _call_vision_tool(monkeypatch, **options)
+    assert calls == [("POST", "/api/task/vision")]
+    assert result["status_code"] == 504 and result["timed_out"] is True
+    assert result["scheduler_job_id"] == 42
+    assert result["scheduler_state"] == ("running" if running else "pending")
+    assert result["outcome_unknown"] is running
+    assert result["in_progress"] is running
+    assert result.get("operation_not_started", False) is not running
+    assert result.get("request_not_sent", False) is not running
+    assert result["retryable"] is False
+    assert result["terminal"] is not running
+
+
+@pytest.mark.parametrize(
     ("language", "expected_language"),
     [("cs", "cs"), (" AUTO ", None)],
 )
@@ -1709,8 +1881,9 @@ def test_async_job_controls_bypass_model_execution_gate(monkeypatch):
     class Client:
         max_request_timeout = 90
 
-        def post(self, path, payload, timeout, request_id=None):
-            captured.update(path=path, payload=payload, timeout=timeout)
+        def post(self, path, payload, timeout, request_id=None, operational_action=None, requires_heavy_work=True):
+            captured.update(path=path, payload=payload, timeout=timeout,
+                            operational_action=operational_action, requires_heavy_work=requires_heavy_work)
             return {"success": True, "job_id": payload["job_id"], "state": "completed"}
 
     monkeypatch.setattr(local_ai_mcp, "CLIENT", Client())
@@ -1724,9 +1897,11 @@ def test_async_job_controls_bypass_model_execution_gate(monkeypatch):
     assert result["success"] is True
     assert captured["path"] == "/api/async-jobs"
     assert captured["payload"] == {"action": "status", "job_id": "job-123"}
+    assert captured["operational_action"] == "async_job_status"
+    assert captured["requires_heavy_work"] is False
 
 
-@pytest.mark.parametrize("action", ["submit", "status", "wait", "result", "cancel"])
+@pytest.mark.parametrize("action", ["submit"])
 def test_async_job_actions_are_rejected_when_async_jobs_are_disabled(monkeypatch, action):
     from types import SimpleNamespace
 
@@ -1818,8 +1993,9 @@ def test_async_job_wait_transport_deadline_covers_capped_wait(monkeypatch):
     class Client:
         max_request_timeout = 90
 
-        def post(self, path, payload, timeout, request_id=None):
-            captured.update(path=path, payload=payload, timeout=timeout)
+        def post(self, path, payload, timeout, request_id=None, operational_action=None, requires_heavy_work=True):
+            captured.update(path=path, payload=payload, timeout=timeout,
+                            operational_action=operational_action, requires_heavy_work=requires_heavy_work)
             return {"success": True, "job_id": payload["job_id"], "state": "running"}
 
     monkeypatch.setattr(local_ai_mcp, "CLIENT", Client())
@@ -1835,6 +2011,8 @@ def test_async_job_wait_transport_deadline_covers_capped_wait(monkeypatch):
         "action": "wait", "job_id": "job-123", "timeout_seconds": 70,
     }
     assert captured["timeout"] == 90
+    assert captured["operational_action"] == "async_job_wait"
+    assert captured["requires_heavy_work"] is False
 
 
 def test_async_job_submit_forwards_body_request_id(monkeypatch):
@@ -1858,7 +2036,7 @@ def test_async_job_submit_forwards_body_request_id(monkeypatch):
         local_ai_mcp, "_load_task_context",
         lambda **_kwargs: (_ for _ in ()).throw(AssertionError("submit must defer task context to the budgeted worker")),
     )
-    monkeypatch.setattr(local_ai_mcp, "_compact", lambda value, _kind: value)
+    monkeypatch.setattr(local_ai_mcp, "_compact", lambda value, _kind, **_kwargs: value)
     result = local_ai_mcp.local_ai_task(
         action="submit", job_action="review", request_id="stable-submit-1", task="review this",
         task_id="task-42", root="C:/repo", phase="implementation", focus=["async budget"],
@@ -1987,3 +2165,26 @@ def test_gpu_lease_release_small_budget_is_rejected_before_mutation(monkeypatch,
     }))[1]
     assert result["success"] is False and result["operation_not_started"] is True, result
     assert calls == []
+
+
+@pytest.mark.parametrize(("arguments", "endpoint"), [
+    ({"action": "delegate", "task": "Explain the change"}, "/api/delegate"),
+    ({"action": "reason", "problem": "Explain the change"}, "/api/reason"),
+    ({"action": "review", "code": "def f(): pass"}, "/api/review"),
+    ({"action": "second_opinion", "question": "Is this correct?", "candidate": "yes"}, "/api/second-opinion"),
+])
+def test_semantic_task_transport_uses_configured_model_deadline(monkeypatch, arguments, endpoint):
+    original_timeout = local_ai_mcp._timeout
+    monkeypatch.setattr(local_ai_mcp, "_timeout",
+                        lambda kind: 75.0 if kind == "model" else original_timeout(kind))
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
+    monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
+    calls = []
+
+    def post(path, payload, **kwargs):
+        calls.append((path, kwargs))
+        return {"success": True, "text": "advisory answer"}
+
+    monkeypatch.setattr(local_ai_mcp.CLIENT, "post", post)
+    local_ai_mcp.local_ai_task(**arguments)
+    assert [(path, kw["timeout"]) for path, kw in calls if path == endpoint] == [(endpoint, 75.0)]

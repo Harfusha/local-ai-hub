@@ -13,62 +13,6 @@ SEARCH_MODES = ("lexical", "rag", "hybrid")
 RRF_K = 60
 
 
-def rag_search_deadlines(now: float, timeout: float) -> tuple[float, float]:
-    """Reserve part of the existing search deadline for lexical fallback."""
-    deadline = now + timeout
-    return deadline - min(5.0, timeout * 0.2), deadline
-
-
-def _rag_search_unsettled(result: Any) -> bool:
-    return isinstance(result, dict) and (
-        any(result.get(key) for key in ("in_progress", "waiting", "outcome_unknown", "cancelled", "cleanup_unconfirmed"))
-        or str(result.get("state") or "") in {"queued", "running"}
-    )
-
-
-def should_use_rag_lexical_fallback(result: Any) -> bool:
-    # A settled semantic failure can use the remaining lexical budget.
-    return (isinstance(result, dict)
-            and (result.get("success") is True or (
-                result.get("success") is False and result.get("degraded") is True))
-            and not _rag_search_unsettled(result)
-            and (not result.get("timed_out") or result.get("fallback") == "deadline_exceeded")
-            and result.get("fallback") in {
-                "embedding_backend", "embedding_route_unavailable",
-                "document_embedding_identity_mismatch", "deadline_exceeded",
-            })
-
-
-def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any],
-                                 deadline: float, cancel_event: Any = None) -> dict[str, Any]:
-    cancelled = {"success": False, "cancelled": True, "terminal": True, "retryable": False}
-    if cancel_event is not None and cancel_event.is_set():
-        return cancelled
-    search_options = dict(options)
-    if cancel_event is not None:
-        search_options["cancel_event"] = cancel_event
-    semantic = search(query, **search_options)
-    if cancel_event is not None and cancel_event.is_set():
-        return cancelled
-    if _rag_search_unsettled(semantic):
-        return semantic if semantic.get("success") is False else {**semantic, "success": False}
-    if not should_use_rag_lexical_fallback(semantic) or time.perf_counter() >= deadline:
-        return semantic
-    lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
-                       "use_reranker": False, "deadline": deadline}
-    lexical = search(query, **lexical_options)
-    if cancel_event is not None and cancel_event.is_set():
-        return cancelled
-    if _rag_search_unsettled(lexical):
-        return lexical if lexical.get("success") is False else {**lexical, "success": False}
-    if not isinstance(lexical, dict) or lexical.get("success") is not True or not lexical.get("results"):
-        return semantic
-    code = semantic["fallback"]
-    return {**lexical, **{key: semantic[key] for key in ("reindex_required", "embedding_retrieval_available")
-                         if key in semantic}, "degraded": True, "semantic_fallback": code,
-            "semantic_fallback_used": True, "semantic_fallback_reason": semantic.get("reason", code)}
-
-
 def canonical_search_mode(value: Any) -> str | None:
     """Return one canonical public mode, rejecting coercions and aliases."""
     if type(value) is not str or value not in SEARCH_MODES:
@@ -85,6 +29,100 @@ def search_execution_stopped(value: Any) -> bool:
 def repository_search_timeout(config: Mapping[str, Any]) -> float:
     resilience = config.get("resilience", {})
     return max(0.1, float(resilience.get("repository_search_timeout_seconds", 30.0)))
+
+
+def rag_search_deadlines(now: float, timeout: float) -> tuple[float, float]:
+    """Reserve part of the existing search deadline for lexical fallback."""
+    deadline = now + timeout
+    return deadline - min(5.0, timeout * 0.2), deadline
+
+
+def _rag_search_unsettled(result: Any) -> bool:
+    return isinstance(result, dict) and (
+        any(result.get(key) for key in ("in_progress", "waiting", "outcome_unknown", "cancelled", "cleanup_unconfirmed"))
+        or str(result.get("state") or "") in {"queued", "running"}
+    )
+
+
+def search_refused(result: Any) -> bool:
+    """A search-level refusal is distinct from an unavailable embedding provider."""
+    return isinstance(result, dict) and (
+        result.get("status_code") in (401, 403, 409)
+        or (result.get("success") is False
+            and (result.get("terminal") is True or result.get("retryable") is False))
+    )
+
+
+def stop_search(result: Any) -> bool:
+    return search_execution_stopped(result) or _rag_search_unsettled(result) or search_refused(result)
+
+
+def stopped_search_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep the original failure details, never publish unverified matches."""
+    if result.get("success") is False and not result.get("results") and not result.get("fully_indexed"):
+        return result
+    return {**result, "success": False, "results": [], "fully_indexed": False}
+
+
+def should_use_rag_lexical_fallback(result: Any) -> bool:
+    if not isinstance(result, dict) or _rag_search_unsettled(result):
+        return False
+    # A route hint does not override refusal of the whole search. An
+    # embedding_retryable flag only describes the embedding provider.
+    if search_refused(result):
+        return False
+    if result.get("success") is not True:
+        if result.get("success") is not False or result.get("degraded") is not True:
+            return False
+    fallback = result.get("fallback")
+    if result.get("timed_out") and fallback != "deadline_exceeded":
+        return False
+    return isinstance(fallback, str) and fallback in {
+        "embedding_backend", "embedding_route_unavailable",
+        "document_embedding_identity_mismatch", "embedding_identity_unavailable",
+        "embedding_space_mismatch", "query_embedding_qualification_changed",
+        "document_embedding_qualification_changed", "deadline_exceeded",
+    }
+
+
+def run_rag_search_with_fallback(search: Any, query: str, options: dict[str, Any],
+                                 deadline: float, cancel_event: Any = None) -> dict[str, Any]:
+    cancelled = {"success": False, "cancelled": True, "terminal": True, "retryable": False}
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled
+    if time.perf_counter() >= deadline:
+        return {"success": False, "timed_out": True, "error_code": "deadline_exceeded",
+                "error": "search deadline exceeded before dispatch", "operation_not_started": True,
+                "results": []}
+    search_options = dict(options)
+    if cancel_event is not None:
+        search_options["cancel_event"] = cancel_event
+    semantic = search(query, **search_options)
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled
+    if not should_use_rag_lexical_fallback(semantic) or time.perf_counter() >= deadline:
+        return stopped_search_result(semantic) if stop_search(semantic) else semantic
+    lexical_options = {**search_options, "semantic_only": False, "lexical_only": True,
+                       "use_reranker": False, "deadline": deadline}
+    lexical = search(query, **lexical_options)
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled
+    if stop_search(lexical) or (isinstance(lexical, dict) and lexical.get("success") is False):
+        return stopped_search_result(lexical)
+    if (not isinstance(lexical, dict) or lexical.get("success") is not True
+            or not isinstance(lexical.get("results"), list)):
+        return {"success": False, "status_code": 502, "error_code": "invalid_lexical_response",
+                "error": "Lexical search did not return a result list", "results": [],
+                "terminal": True, "retryable": False}
+    if (not lexical["results"] and semantic.get("success") is True and not stop_search(semantic)
+            and isinstance(semantic.get("results"), list) and semantic["results"]):
+        return semantic
+    code = semantic["fallback"]
+    preserved = ("reindex_required", "embedding_retrieval_available",
+                 "embedding_error_code", "embedding_retryable", "embedding_failure_kind")
+    return {**lexical, **{key: semantic[key] for key in preserved
+                         if key in semantic}, "degraded": True, "fully_indexed": False, "semantic_fallback": code,
+            "semantic_fallback_used": True, "semantic_fallback_reason": semantic.get("reason", code)}
 
 
 def _is_version_or_number(token: str) -> bool:

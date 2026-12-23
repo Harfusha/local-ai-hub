@@ -8,9 +8,58 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub.deterministic import DeterministicEngine
+from local_ai_hub.deterministic_analysis import DeterministicAnalysisMixin
 from local_ai_hub.evidence import EvidenceStore
 from local_ai_hub.source_slice import MAX_SOURCE_BYTES
 from local_ai_hub.repo_tools import RepositoryTools
+
+
+def test_context_pack_batches_evidence_fetches_without_single_get():
+    class Evidence:
+        def __init__(self):
+            self.batch_calls = []
+
+        def get_many(self, evidence_ids, *, verify=True):
+            self.batch_calls.append((list(evidence_ids), verify))
+            return [
+                {
+                    "success": True,
+                    "stale": False,
+                    "evidence_id": evidence_id,
+                    "path": "module.py",
+                    "start_line": index,
+                    "end_line": index,
+                    "text": f"excerpt-{index}",
+                }
+                for index, evidence_id in enumerate(evidence_ids, start=1)
+            ]
+
+        def get(self, *_args, **_kwargs):
+            raise AssertionError("context_pack must use get_many when available")
+
+    class Engine(DeterministicAnalysisMixin):
+        def __init__(self):
+            self.evidence = Evidence()
+            self.code_index = None
+
+        def query(self, _root, _query, *, limit):
+            return {"evidence": [
+                {"evidence_id": "E1", "path": "module.py"},
+                {"evidence_id": "E2", "path": "module.py"},
+            ]}
+
+        def render_answer(self, _result, *, max_items):
+            return "facts"
+
+        def _root(self, root):
+            return root
+
+    engine = Engine()
+    result = engine.context_pack("repo", "same query")
+
+    assert engine.evidence.batch_calls == [(["E1", "E2"], True)]
+    assert "excerpt-1" in result["context"]
+    assert "excerpt-2" in result["context"]
 
 
 def test_get_many_shares_source_verification_and_preserves_order(tmp_path, monkeypatch):

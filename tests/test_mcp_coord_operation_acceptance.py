@@ -18,8 +18,6 @@ from local_ai_hub.project_config import resolve_project_context
 from local_ai_hub.state_paths import configured_state_dir
 from tests.agent_fixture_support import bootstrap_project, task_contract
 
-import subprocess
-import uuid
 
 
 def _repository_coordination_id(root: str) -> str:
@@ -39,7 +37,7 @@ class CoordBackend:
 
 
 @pytest.mark.parametrize("damage", ["missing_plan", "missing_revision", "partial_plan"])
-def test_plan_get_never_reports_success_for_partial_projection(monkeypatch, tmp_path, damage):
+def test_plan_get_returns_revision_bound_summary_when_projection_is_partial(monkeypatch, tmp_path, damage):
     backend = CoordBackend({
         "success": True,
         "plan": {
@@ -71,15 +69,16 @@ def test_plan_get_never_reports_success_for_partial_projection(monkeypatch, tmp_
 
     monkeypatch.setattr(mcp_server, "compact_result", damaged_projection)
     result = mcp_server.local_ai_coord(
-        action="plan_get", root=str(tmp_path), plan_id="plan_x", max_response_tokens=256,
+        action="plan_get", root=str(tmp_path), plan_id="plan_x", max_response_tokens=1024,
     )
     assert damage_applied
-    assert result["success"] is False
-    assert "incomplete" in result["error"].lower()
-    if damage != "missing_revision":
-        assert result["plan_id"] == "plan_x"
-        assert result["file_revision"] == "f" * 64
-        assert result["rel_path"] == ".local-ai-hub/plans/plan_x.plan.json"
+    assert result["success"] is True, result
+    assert result["partial"] is True
+    assert result["complete"] is False
+    assert result["plan_summary"]["task_count"] == 100
+    assert result["plan_id"] == "plan_x"
+    assert result["file_revision"] == "f" * 64
+    assert result["rel_path"] == ".local-ai-hub/plans/plan_x.plan.json"
 
 
 @pytest.mark.parametrize("budget", [128, 256, 1000, 3000])
@@ -110,7 +109,7 @@ def test_plan_get_wire_complete_result_preserves_plan_and_revision(monkeypatch, 
 
 
 @pytest.mark.parametrize("budget", [1000, 3000])
-def test_large_plan_budget_error_preserves_recovery_identity(monkeypatch, tmp_path, budget):
+def test_large_plan_partial_summary_preserves_recovery_identity(monkeypatch, tmp_path, budget):
     plan = {"id": "plan_x", "description": "abcdefghij" * 10000, "tasks": {}}
     revision = "f" * 64
     rel_path = ".local-ai-hub/plans/plan_x.plan.json"
@@ -125,7 +124,10 @@ def test_large_plan_budget_error_preserves_recovery_identity(monkeypatch, tmp_pa
     }))
     content = raw[0][0] if isinstance(raw, tuple) else raw[0]
     response = json.loads(content.text)
-    assert response["success"] is False
+    assert response["success"] is True
+    assert response["partial"] is True
+    assert response["complete"] is False
+    assert response.get("plan_summary", {}).get("task_count") == 0, response
     assert response["plan_id"] == "plan_x"
     assert response["file_revision"] == revision
     assert response["rel_path"] == rel_path
@@ -169,7 +171,9 @@ def test_large_plan_recovery_detects_revision_change_between_source_slices(monke
     }))
     content = raw[0][0] if isinstance(raw, tuple) else raw[0]
     response = json.loads(content.text)
-    assert response["success"] is False
+    assert response["success"] is True
+    assert response["partial"] is True
+    assert response["complete"] is False
     assert response["file_revision"] == created["file_revision"]
     first = mcp_server.local_ai_artifact(action="source", root=str(tmp_path), path=response["rel_path"], line_start=1, line_end=2)
     assert first["file_sha256"] == response["file_revision"]
@@ -263,7 +267,7 @@ def test_local_ai_coord_task_checkpoint_preserves_checkpoint_payload(monkeypatch
     root = str(tmp_path.resolve())
     checkpoint = {
         "phase": "verify", "next_action": "run focused suite", "affected_paths": [],
-        "evidence_ids": [], "blockers": [], "state_data": {}, "revision": "r17",
+        "evidence_ids": [], "blockers": [], "state_data": {"revision": "r17"},
     }
     backend = CoordBackend({"success": True, "summary": "checkpoint recorded for t-check-1"})
     monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
@@ -302,6 +306,21 @@ def test_local_ai_coord_task_checkpoint_requires_canonical_nested_payload(monkey
     assert empty["success"] is False
     assert empty["status_code"] == 400
     assert backend.calls == []
+
+
+@pytest.mark.parametrize("extra", ["state_data_omitted", "revision", "unknown"])
+def test_task_checkpoint_rejects_noncanonical_fields_before_transport(monkeypatch, tmp_path, extra):
+    backend = CoordBackend({"success": True})
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", backend)
+    result = mcp_server.local_ai_coord(
+        action="task_checkpoint", task_id="fixture", root=str(tmp_path.resolve()),
+        checkpoint={"phase": "tests", "next_action": "verify", "affected_paths": [],
+                    "evidence_ids": [], "blockers": [], "state_data": {}, extra: ["private-value"]},
+    )
+    assert backend.calls == []
+    assert result["status_code"] == 400
+    assert "private-value" not in str(result)
 
 
 def test_local_ai_coord_task_transition_forwards_target_state_and_reason(monkeypatch, tmp_path):
@@ -847,7 +866,7 @@ def test_local_ai_coord_negative_knowledge_find_forwards_query_and_limit(monkeyp
         "/api/agent-state/incidents",
         {"action": "find", "root": root,
          "query": "retry exhausted", "limit": 12},
-        {"timeout": mcp_server._timeout("quick")},
+        {"timeout": 15.0},
     )]
 
 
@@ -1379,9 +1398,8 @@ def test_task_create_explicit_empty_criteria_is_not_replaced(monkeypatch, tmp_pa
                            "task_id": "empty-criteria",
                            "contract": {"goal": "test", "acceptance_criteria": []}}
     )))
-    assert result["success"] is False
-    assert "acceptance criterion" in result["error"]
-    assert backend.calls == []
+    assert result["success"] is True
+    assert backend.calls[0]["contract"]["acceptance_criteria"] == []
 
 
 def test_local_ai_coord_verify_receipt_forwards_criterion_and_pass_state(monkeypatch, tmp_path):

@@ -18,8 +18,14 @@ from local_ai_hub.http_route_registry import TELEMETRY_SAFE_GET_ROUTE_LABELS
 @pytest.fixture(autouse=True)
 def isolated_agent_telemetry(monkeypatch, tmp_path):
     from local_ai_hub import agent_telemetry
+    from local_ai_hub import config
 
     monkeypatch.setattr(agent_telemetry, "_RECORDER", None)
+    config_path = tmp_path / "telemetry-test.toml"
+    config_path.write_text('[telemetry]\nmode="full"\n', encoding="utf-8")
+    monkeypatch.setattr(config, "_configuration_paths", lambda: (
+        config_path, tmp_path / "missing-defaults.toml", tmp_path / "missing-runtime.toml", True,
+    ))
     monkeypatch.setenv("LOCAL_AI_TELEMETRY_LOG", str(tmp_path / "agents.jsonl"))
     monkeypatch.setenv("LOCAL_AI_TELEMETRY_MODE", "minimal")
 
@@ -149,10 +155,10 @@ def test_agent_recording_state_is_distinct_from_retained_file_availability(monke
 
 
 def test_unknown_agent_mode_is_explicit_instead_of_inventing_recording_state(monkeypatch, tmp_path):
-    monkeypatch.setenv("LOCAL_AI_TELEMETRY_MODE", "unrecognized")
+    (tmp_path / "telemetry-test.toml").write_text('[telemetry]\nmode="unrecognized"\n', encoding="utf-8")
     row = next(row for row in logs.list_log_sources(tmp_path)["sources"] if row["id"] == "agent_telemetry")
-    assert row["recording_mode"] == "unknown"
-    assert row["file_recording_enabled"] is None
+    assert row["recording_mode"] == "off"
+    assert row["file_recording_enabled"] is False
 
 
 def test_agent_source_does_not_create_directories_or_infer_rotations(monkeypatch, tmp_path):

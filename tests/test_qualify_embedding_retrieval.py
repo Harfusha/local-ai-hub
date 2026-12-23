@@ -437,7 +437,7 @@ def test_dataset_requires_explicit_held_out_labels(tmp_path: Path):
     value["held_out"] = False
     path.write_text(json.dumps(value), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="operator attestation"):
+    with pytest.raises(ValueError, match="held_out flag"):
         qualification._read_dataset(path)
 
 
@@ -730,3 +730,194 @@ def test_file_ranking_collapses_chunks_and_excludes_no_match_from_ranking_metric
     assert metrics["recall_at_5"] == 1
     assert metrics["ndcg_at_10"] == pytest.approx(1 / math.log2(3))
     assert by_language == {"en": metrics}
+
+
+def test_prepare_calibration_preserves_role_and_verifies_source_anchors_and_absent_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    root = tmp_path / "calibration-source"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.invalid"], check=True)
+    source = root / "src" / "alpha.py"
+    source.parent.mkdir()
+    source.write_text("def knowledge_search():\n    return 'catalog'\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "src/alpha.py"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", "source"], check=True)
+    revision = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
+    blob_oid = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", f"{revision}:src/alpha.py"], check=True,
+        capture_output=True, text=True,
+    ).stdout.strip()
+    blob_bytes = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "blob", blob_oid], check=True,
+        capture_output=True,
+    ).stdout
+    blob_sha256 = hashlib.sha256(blob_bytes).hexdigest()
+
+    corpus = {
+        "schema": "relevance_corpus.v1",
+        "source_revision": revision,
+        "dataset_role": "calibration",
+        "calibration_purpose": "no_match_cutoff",
+        "metadata": {
+            "source_pool": ["src/alpha.py"],
+            "source_fingerprint": "git_blob_object_id_sha1",
+            "source_sha256_algorithm": "sha256_raw_blob_bytes",
+            "source_blob_object_ids": {"src/alpha.py": blob_oid},
+            "source_blob_sha256": {"src/alpha.py": blob_sha256},
+        },
+        "total_queries": 2,
+        "queries": [
+            {"id": "positive-cs", "category": "source_function", "language": "cs",
+             "query": "Jak hledá knowledge_search?", "expected_paths": ["src/alpha.py"],
+             "expected_symbols": ["knowledge_search"], "negative": False,
+             "evidence": [{"path": "src/alpha.py", "anchor": "def knowledge_search("}]},
+            {"id": "negative-en", "category": "no_match", "language": "en",
+             "query": "Find calib_nomatch_absent_001", "expected_paths": [],
+             "expected_symbols": [], "negative": True, "evidence": [],
+             "negative_exact_term": "calib_nomatch_absent_001"},
+        ],
+    }
+    labels = tmp_path / "calibration-labels.json"
+    label_bytes = json.dumps(corpus, sort_keys=True).encode("utf-8")
+    labels.write_bytes(label_bytes)
+
+    dataset = qualification._prepare_holdout(
+        root, revision, "calibration-author", label_fixture=labels, dataset_role="calibration",
+    )
+
+    assert dataset["dataset_role"] == "calibration"
+    assert dataset["held_out"] is False
+    assert dataset["provenance"]["source_revision"] == revision
+    assert dataset["provenance"]["calibration_purpose"] == "no_match_cutoff"
+    assert dataset["provenance"]["source_pool"] == ["src/alpha.py"]
+    assert dataset["provenance"]["label_fixture_sha256"] == hashlib.sha256(label_bytes).hexdigest()
+    assert dataset["cases"][1]["negative_exact_term"] == "calib_nomatch_absent_001"
+    qualification._validate_dataset(dataset)
+
+    dataset_path = tmp_path / "calibration-dataset.json"
+    qualification._write_report(dataset_path, dataset)
+    lexical = qualification.run_lexical_reference(dataset_path, source_root=root)
+    assert lexical["retrieval"]["metrics_computed"] is False
+    assert lexical["retrieval"]["threshold_selection"] is False
+    assert lexical["cases"][0]["ranked_file_paths"] == ["src/alpha.py"]
+    assert lexical["cases"][1]["ranked_file_paths"] == []
+
+    holdout = dict(dataset, dataset_role="holdout", held_out=True)
+    holdout_path = tmp_path / "holdout-dataset.json"
+    qualification._write_report(holdout_path, holdout)
+    with pytest.raises(ValueError, match="requires a calibration dataset"):
+        qualification.run_lexical_reference(holdout_path, source_root=root)
+
+    from local_ai_hub.repo_tools import RepositoryTools
+
+    monkeypatch.setattr(RepositoryTools, "search", lambda *_args, **_kwargs: {
+        "success": True, "results": [], "truncated": True, "has_more": False,
+    })
+    with pytest.raises(ValueError, match="ranking is incomplete"):
+        qualification.run_lexical_reference(dataset_path, source_root=root)
+
+    monkeypatch.setattr(RepositoryTools, "search", lambda *_args, **_kwargs: {
+        "success": True, "results": [], "truncated": False,
+    })
+    with pytest.raises(ValueError, match="ranking is incomplete"):
+        qualification.run_lexical_reference(dataset_path, source_root=root)
+
+    monkeypatch.setattr(RepositoryTools, "search", lambda *_args, **_kwargs: {
+        "success": True, "results": [{"path": "../outside.py"}],
+        "truncated": False, "has_more": False,
+    })
+    with pytest.raises(ValueError, match="outside the pinned candidate pool"):
+        qualification.run_lexical_reference(dataset_path, source_root=root)
+
+    monkeypatch.setattr(RepositoryTools, "search", lambda *_args, **_kwargs: {
+        "success": True, "results": [{"path": "src/alpha.py", "score": "invalid"}],
+        "truncated": False, "has_more": False,
+    })
+    with pytest.raises(ValueError, match="score is malformed"):
+        qualification.run_lexical_reference(dataset_path, source_root=root)
+
+    monkeypatch.setattr(RepositoryTools, "search", lambda *_args, **_kwargs: {
+        "success": True, "results": [
+            {"path": "src/alpha.py", "score": 1.0}, {"path": "src/alpha.py"},
+        ], "truncated": False, "has_more": False,
+    })
+    with pytest.raises(ValueError, match="mixes scored and unscored hits"):
+        qualification.run_lexical_reference(dataset_path, source_root=root)
+
+    pool_sha256 = qualification._source_pool_sha256(["src/alpha.py"], {"src/alpha.py": blob_sha256})
+    corpus["calibration_purpose"] = "semantic_no_match"
+    corpus["metadata"]["source_pool_sha256"] = pool_sha256
+    semantic_negative = corpus["queries"][1]
+    semantic_negative["query"] = "Which API provides absent semantic capability?"
+    semantic_negative.pop("negative_exact_term")
+    corpus["metadata"].pop("semantic_label_review", None)
+    reviewed_fixture_bytes = (
+        json.dumps(corpus, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    ).encode("utf-8")
+    reviewed_fixture_sha256 = hashlib.sha256(reviewed_fixture_bytes).hexdigest()
+    corpus["metadata"]["semantic_label_review"] = {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "independent-test-reviewer",
+        "reviewed_fixture_sha256": reviewed_fixture_sha256,
+        "reviewed_source_revision": revision,
+        "reviewed_pool_sha256": pool_sha256,
+        "reviewed_case_count": 1,
+        "scenario_count": 1,
+    }
+    semantic_negative["semantic_no_match_review"] = {
+        "review_status": "independently_reviewed",
+        "reviewer_id": "independent-test-reviewer",
+        "rationale": "Test-only synthetic label for a pool-bound reviewer record.",
+        "reviewed_source_revision": revision,
+        "reviewed_fixture_sha256": reviewed_fixture_sha256,
+        "reviewed_pool_sha256": pool_sha256,
+    }
+    labels.write_text(json.dumps(corpus), encoding="utf-8")
+    semantic_dataset = qualification._prepare_holdout(
+        root, revision, "calibration-author", label_fixture=labels, dataset_role="calibration",
+    )
+    assert semantic_dataset["held_out"] is False
+    assert semantic_dataset["provenance"]["calibration_purpose"] == "semantic_no_match"
+    assert semantic_dataset["provenance"]["source_pool_sha256"] == pool_sha256
+    assert semantic_dataset["cases"][1]["semantic_no_match_review"]["reviewer_id"] == "independent-test-reviewer"
+    corpus["metadata"]["semantic_label_review"]["reviewed_fixture_sha256"] = "0" * 64
+    semantic_negative["semantic_no_match_review"]["reviewed_fixture_sha256"] = "0" * 64
+    labels.write_text(json.dumps(corpus), encoding="utf-8")
+    with pytest.raises(ValueError, match="fixture digest mismatch"):
+        qualification._prepare_holdout(
+            root, revision, "calibration-author", label_fixture=labels, dataset_role="calibration",
+        )
+    corpus["metadata"]["semantic_label_review"]["reviewed_fixture_sha256"] = reviewed_fixture_sha256
+    semantic_negative["semantic_no_match_review"]["reviewed_fixture_sha256"] = reviewed_fixture_sha256
+    semantic_negative["semantic_no_match_review"]["reviewed_pool_sha256"] = "0" * 64
+    labels.write_text(json.dumps(corpus), encoding="utf-8")
+    with pytest.raises(ValueError, match="review pool fingerprint mismatch"):
+        qualification._prepare_holdout(
+            root, revision, "calibration-author", label_fixture=labels, dataset_role="calibration",
+        )
+    semantic_negative["semantic_no_match_review"]["reviewed_pool_sha256"] = pool_sha256
+
+    corpus["queries"][0]["evidence"][0]["anchor"] = "def absent_function("
+    reviewed_fixture_sha256 = qualification._semantic_review_input_sha256(corpus)
+    corpus["metadata"]["semantic_label_review"]["reviewed_fixture_sha256"] = reviewed_fixture_sha256
+    semantic_negative["semantic_no_match_review"]["reviewed_fixture_sha256"] = reviewed_fixture_sha256
+    labels.write_text(json.dumps(corpus), encoding="utf-8")
+    with pytest.raises(ValueError, match="calibration source anchor missing"):
+        qualification._prepare_holdout(root, revision, "calibration-author", label_fixture=labels,
+                                       dataset_role="calibration")
+
+    corpus["queries"][0]["evidence"][0]["anchor"] = "def knowledge_search("
+    corpus["calibration_purpose"] = "no_match_cutoff"
+    corpus["queries"][1].pop("semantic_no_match_review")
+    corpus["queries"][1]["negative_exact_term"] = "knowledge_search"
+    corpus["queries"][1]["query"] = "Find knowledge_search"
+    labels.write_text(json.dumps(corpus), encoding="utf-8")
+    with pytest.raises(ValueError, match="no-match term occurs in the pinned candidate pool"):
+        qualification._prepare_holdout(root, revision, "calibration-author", label_fixture=labels,
+                                       dataset_role="calibration")

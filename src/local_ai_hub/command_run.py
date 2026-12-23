@@ -37,9 +37,54 @@ from .command_rollback import (
 )
 from .command_singleflight import _CommandSingleflightEvent
 from .command_transactions import RollbackSnapshot
-from .process_utils import hidden_run_kwargs
+from .command_validation import is_source_editing_linter
+from .process_utils import hidden_run_kwargs, run_hidden
 from .state_paths import configured_state_dir
 from .work_fencing import WorkAttemptFence
+
+
+def _routine_local_source_edit(tokens: list[str], cwd: str) -> bool:
+    """Recognize simple in-checkout formatting and lint fixes."""
+    if not tokens or any(any(char in token for char in "&|;<>`$%\n\r^") for token in tokens):
+        return False
+    executable = Path(tokens[0]).name.lower()
+    args = tokens[1:]
+    if re.fullmatch(r"python(?:[0-9]+(?:\.[0-9]+)*)?(?:\.exe)?", executable):
+        if len(args) < 2 or args[0] != "-m" or args[1] not in {"black", "isort", "ruff"}:
+            return False
+        executable, args = args[1], args[2:]
+    executable = re.sub(r"-[0-9]+(?:\.[0-9]+)*$", "", executable.removesuffix(".exe"))
+    lint_edit = is_source_editing_linter(executable, args)
+    if executable not in {"black", "isort", "cargo"} and not lint_edit:
+        return False
+    if lint_edit and executable in {"ruff", "biome"}:
+        if not args or args[0] not in {"format", "check", "lint"}:
+            return False
+        args = args[1:]
+    cargo = executable == "cargo"
+    if cargo:
+        if not args or args[0] != "fmt" or not (Path(cwd) / "Cargo.toml").is_file():
+            return False
+        args = args[1:]
+    flags = {"--check", "--check-only", "--diff", "--quiet", "-q", "--verbose", "-v"}
+    if lint_edit:
+        flags.update({"--fix", "--fix-only", "--write", "-w", "-i"})
+    targets = [arg for arg in args if arg not in flags]
+    if (cargo and targets) or (not cargo and not lint_edit and not targets):
+        return False
+    try:
+        root = Path(cwd).resolve(strict=True)
+        for target in targets:
+            path = Path(target)
+            if (target.startswith("-") or any(char in target for char in "*?[]{}!")
+                    or path.is_absolute() or ".." in path.parts):
+                return False
+            if not (root / path).resolve().is_relative_to(root):
+                return False
+    except (OSError, ValueError):
+        return False
+    return True
+
 
 class CommandRunMixin:
     @_stable_rollback_status
@@ -53,6 +98,7 @@ class CommandRunMixin:
         task_id: str = "",
         criterion: str = "",
         record_verification: bool | None = None,
+        record_incident: bool | None = None,
         auto_fix: bool = False,
         fix_generator: Any | None = None,
         max_repair_attempts: int = 3,
@@ -80,6 +126,8 @@ class CommandRunMixin:
         # An explicit criterion or opt-in retains the tracked workflow.
         if record_verification is None:
             record_verification = bool(task_id and criterion)
+        if record_incident is None:
+            record_incident = bool(record_verification or auto_fix)
         if env is not None and _environment_overrides is None:
             _environment_overrides = env
         if request_cancel_event is not None and request_cancel_event.is_set():
@@ -203,6 +251,12 @@ class CommandRunMixin:
         phase_timings_ms: dict[str, float] = {}
         classification_started = time.perf_counter()
         classified_command = argv_override if argv_override is not None else original_command
+        from .pytest_observation import pytest_observation_enabled
+        observation_tokens = (list(classified_command) if isinstance(classified_command, list)
+                              else self._tokens(classified_command))
+        observe_pytest = sandbox == "local" and not _transaction_context and pytest_observation_enabled(observation_tokens)
+        if observe_pytest:
+            bypass_cache = True
         command_input_valid = self._well_formed_command_input(classified_command)
         classification = self.classify(classified_command)
         phase_timings_ms["command_classification_ms"] = round((time.perf_counter() - classification_started) * 1000, 3)
@@ -241,6 +295,8 @@ class CommandRunMixin:
             tool_identity = self._tool_identity(command, cwd, argv_override=argv_override)
         else:
             tool_identity = self._tool_identity(command, cwd)
+        if record_incident:
+            _cache_context += ":record-incident"
         suppressable = command_class not in {"mutating", "unknown"}
         attempt_key = (
             self._attempt_key(command, cwd, timeout=effective_timeout, tool_identity=tool_identity, project_config_digest=project_config_digest, project_env_fingerprint=project_env_fingerprint, argv_fingerprint=argv_fingerprint, cache_context=_cache_context)
@@ -299,7 +355,20 @@ class CommandRunMixin:
                         "terminal": True,
                         "retryable": False,
                     }
-        if (is_mutating or auto_fix or rollback_on_failure) and not _transaction_context:
+        # Simple local formatting needs no task, worktree or backup. Keep
+        # isolated transactions for unknown commands, other mutations and
+        # explicit work attempts.
+        format_tokens = (
+            argv_override if argv_override is not None else self._tokens(original_command)
+        ) if is_mutating else []
+        simple_command = not isinstance(original_command, str) or not any(
+            char in original_command for char in "&|;<>`$%\n\r^"
+        )
+        local_format = (is_mutating and not auto_fix and _work_attempt_fence is None
+                        and simple_command and isinstance(format_tokens, list)
+                        and _routine_local_source_edit(format_tokens, cwd))
+        private_mutation = (is_mutating and not local_format) or auto_fix
+        if (private_mutation or (rollback_on_failure and not local_format)) and not _transaction_context:
             worktree_error = self._require_task_worktree(task_id, cwd, original_command, require_git_identity=True)
             if worktree_error:
                 return {
@@ -309,15 +378,15 @@ class CommandRunMixin:
                     "terminal": True,
                     "retryable": False,
                 }
-        if (is_mutating or auto_fix) and not declared_paths and not _transaction_context:
+        if private_mutation and not declared_paths and not _transaction_context:
             return {"success": False, "error": "mutating command requires an explicit non-empty paths write set", "mutation_write_set_required": True, "terminal": True, "retryable": False}
         if rollback_on_failure and paths is not None and rollback_paths is not None:
             if {value.replace(chr(92), "/") for value in paths} != {value.replace(chr(92), "/") for value in rollback_paths}:
                 return {"success": False, "error": "paths and rollback_paths must describe the same write set", "mutation_write_set_invalid": True, "terminal": True, "retryable": False}
         if (is_mutating or rollback_on_failure) and _environment_overrides:
             return {"success": False, "error": "mutating transaction does not accept project environment overrides", "terminal": True, "retryable": False}
-        fence_required = is_mutating or auto_fix or (
-            rollback_on_failure and classification.get("class") == "unknown"
+        fence_required = private_mutation or (
+            bool(_transaction_context) and (is_mutating or auto_fix or rollback_on_failure)
         )
         if fence_required and _work_attempt_fence is None:
             return {
@@ -543,7 +612,7 @@ class CommandRunMixin:
                     self.coalesced_timeouts += 1
                     active = self._public_active(dict(self._active_commands.get(key, {})))
                 return {
-                    "success": False, "in_progress": True, "retryable": True,
+                    "success": False, "in_progress": True, "retryable": False,
                     "error": "identical command is still running in another agent; do not start a duplicate",
                     "classification": classification, "repo_state": state, "active": active,
                 }
@@ -616,14 +685,14 @@ class CommandRunMixin:
         scope_paths = declared_paths
         # Paths can also identify ordinary read-only commands. Only take a
         # rollback snapshot when requested or needed to validate a mutation.
-        if scope_paths is not None and (rollback_on_failure or is_mutating or auto_fix):
+        if scope_paths is not None and (rollback_on_failure or private_mutation):
             scope_snapshot, scope_error = _snapshot_rollback_scope(cwd, scope_paths)
             if scope_error:
                 scope_error_code = "rollback_scope_required" if scope_error == "rollback paths are required" else "rollback_scope_invalid"
                 release_unstarted_scope()
                 return {"success": False, "error": scope_error, scope_error_code: True, "operation_not_started": True,
                         "terminal": True, "retryable": False}
-            if rollback_on_failure and (_transaction_context or not is_mutating):
+            if rollback_on_failure and (_transaction_context or not is_mutating or local_format):
                 rollback_state = scope_snapshot
             elif scope_snapshot is not None:
                 _close_rollback_root(scope_snapshot.root_guard)
@@ -642,9 +711,17 @@ class CommandRunMixin:
         cancel_event = request_cancel_event if request_cancel_event is not None else threading.Event()
         execution_id = uuid.uuid4().hex
         execution_key = key if singleflight else f"mutation:{execution_id}"
+        if isinstance(command, CommandInvocation):
+            command_tokens = list(command.argv)
+        else:
+            command_tokens = self._tokens(command)
+        raw_command_name = str(command_tokens[0]).strip("\"'") if command_tokens else ""
+        command_name = re.split(r"[\\/]", raw_command_name.rstrip("\\/"))[-1]
+        command_name = re.sub(r"[^A-Za-z0-9._+-]", "_", command_name)[:80] or "unknown"
         with self._lock:
             self._active_commands[execution_key] = {
-                "command": self._safe_label(command), "cwd": Path(cwd).name or str(Path(cwd)),
+                "command": self._safe_label(command), "cwd": str(Path(cwd)),
+                "name": command_name,
                 "class": str(classification.get("class", "")),
                 "started_at": started_wall,
                 "timeout_seconds": effective_timeout, "execution_id": execution_id,
@@ -652,25 +729,31 @@ class CommandRunMixin:
             self._cancel_events[execution_key] = cancel_event
             self._active_cancel_keys[execution_key] = self._cancel_key(command, cwd)
         git_snapshot = None
+        git_snapshot_error = None
         if snapshot:
             try:
-                cp_rev = subprocess.run(
+                cp_rev = run_hidden(
                     ["git", "rev-parse", "--is-inside-work-tree"],
                     cwd=cwd, capture_output=True, text=True, check=False,
-                    timeout=self.git_snapshot_timeout, **hidden_run_kwargs()
+                    timeout=self.git_snapshot_timeout, max_output_bytes=8_000, **hidden_run_kwargs()
                 )
-                if cp_rev.returncode == 0:
-                    cp_untracked = subprocess.run(
+                if cp_rev.returncode == 0 and not getattr(cp_rev, "stdout_truncated", False):
+                    cp_untracked = run_hidden(
                         ["git", "ls-files", "--others", "--exclude-standard"],
                         cwd=cwd, capture_output=True, text=True, check=False,
-                        timeout=self.git_snapshot_timeout, **hidden_run_kwargs()
+                        timeout=self.git_snapshot_timeout, max_output_bytes=1_000_000, **hidden_run_kwargs()
                     )
-                    git_snapshot = {
-                        "cwd": cwd,
-                        "untracked": set(cp_untracked.stdout.splitlines()),
-                    }
-            except Exception:
-                pass
+                    if cp_untracked.returncode == 0 and not getattr(cp_untracked, "stdout_truncated", False):
+                        git_snapshot = {
+                            "cwd": cwd,
+                            "untracked": set(cp_untracked.stdout.splitlines()),
+                        }
+                    else:
+                        git_snapshot_error = "Git untracked-file inventory was incomplete"
+                else:
+                    git_snapshot_error = "Git repository identity was unavailable"
+            except Exception as exc:
+                git_snapshot_error = f"Git snapshot could not be captured: {type(exc).__name__}"
         pre_execution_criterion_input_sha256 = None
         if record_verification and task_id and classification.get("class") in {"test", "benchmark"}:
             pre_execution_criterion_input_sha256 = self._command_criterion_input_sha256(
@@ -678,11 +761,7 @@ class CommandRunMixin:
                 str(state.get("root") or cwd),
             )
         try:
-            if (
-                is_mutating
-                or auto_fix
-                or (rollback_on_failure and classification.get("class") == "unknown")
-            ) and not _transaction_context:
+            if private_mutation and not _transaction_context:
                 result = self._run_private_transaction(
                     command, cwd, task_id=task_id, paths=list(declared_paths or []),
                     timeout=effective_timeout, docker_image=docker_image,
@@ -713,14 +792,18 @@ class CommandRunMixin:
                     execute_options["environment_overrides"] = _environment_overrides
                 if stdin is not None or input is not None:
                     execute_options["stdin"] = stdin if stdin is not None else input
-                result = self._execute(
-                    command,
-                    cwd,
-                    int(timeout or self.timeout),
-                    cancel_event,
-                    log_callback=log_callback,
-                    **execute_options,
-                )
+                if observe_pytest and not is_mutating:
+                    from .pytest_observation import capture_pytest_observation
+                    result = capture_pytest_observation(
+                        lambda **options: self._execute(command, cwd, int(timeout or self.timeout),
+                            cancel_event, log_callback=log_callback, **options),
+                        str(state.get("root") or cwd), execute_options,
+                    )
+                else:
+                    result = self._execute(
+                        command, cwd, int(timeout or self.timeout), cancel_event,
+                        log_callback=log_callback, **execute_options,
+                    )
             execution_timings = result.pop("phase_timings_ms", {})
             result["phase_timings_ms"] = {**phase_timings_ms, **execution_timings}
             # CPython compileall reports missing targets as a diagnostic while
@@ -757,6 +840,10 @@ class CommandRunMixin:
                     )
             elif snapshot and git_snapshot:
                 result["snapshot_taken"] = True
+            elif snapshot:
+                result["snapshot_taken"] = False
+                result["snapshot_incomplete"] = True
+                result["snapshot_error"] = git_snapshot_error or "Git snapshot unavailable"
             result["diagnostics"] = self._extract_diagnostics(result)
             expected_no_match = self._expected_search_no_match(command, classification, result, argv_override)
             if not expected_no_match and not result.get("success") and not result.get("cancelled"):
@@ -764,54 +851,49 @@ class CommandRunMixin:
                 result["error_distillation"] = self._distill_error(result)
                 result["error_distillation_source"] = "deterministic"
             diag_paths = [d["path"] for d in result.get("diagnostics", []) if d.get("path")]
-            if (
-                not result.get("success")
-                and not expected_no_match
-                and (not result.get("cancelled") or result.get("outcome_unknown"))
-                and self.incident_store is not None
-                and not result.get("incident_recorded")
-            ):
+            if (not result.get("success") and not expected_no_match
+                    and (not result.get("cancelled") or result.get("outcome_unknown"))):
                 try:
                     from .agent_incidents import ToolOutcome, _extract_root_cause_and_fix
                     outcome = ToolOutcome(
-                        tool_name="command",
-                        command=command,
+                        tool_name="command", command=command,
                         error=(
                             f"rollback failed; filesystem outcome unknown: {result.get('rollback_error', '')}"
                             if result.get("outcome_unknown")
                             else str(result.get("error") or result.get("stderr") or ("exit code " + str(result.get("exit_code", 1))))
                         ),
                         exit_code=int(result.get("exit_code", 1)),
-                        state_revision=str(state.get("fingerprint", "")),
-                        repository_root=cwd,
-                        timed_out=bool(result.get("timed_out")),
-                        cancelled=bool(result.get("cancelled")),
+                        state_revision=str(state.get("fingerprint", "")), repository_root=cwd,
+                        timed_out=bool(result.get("timed_out")), cancelled=bool(result.get("cancelled")),
                         metadata={"outcome_unknown": True, "rollback_error": result.get("rollback_error", "")} if result.get("outcome_unknown") else {},
-                        affected_paths=tuple(
-                            scope_paths or result.get("rollback_paths") or set(diag_paths)
-                        ),
+                        affected_paths=tuple(scope_paths or result.get("rollback_paths") or set(diag_paths)),
                     )
-                    inc = self.incident_store.capture(outcome)
-                    _, suggested_fix, _ = _extract_root_cause_and_fix(
+                    cause, suggested_fix, confidence = _extract_root_cause_and_fix(
                         outcome.error, outcome.tool_name, outcome.timed_out
                     )
+                    inc = None
+                    if record_incident and self.incident_store is not None and not result.get("incident_recorded"):
+                        try:
+                            inc = self.incident_store.capture(outcome)
+                        except Exception:
+                            pass
                     if inc:
                         result["incident_id"] = inc.incident_id
                         result["incident_recorded"] = True
-                    if inc and (inc.root_cause or inc.has_verified_fix() or suggested_fix):
+                    if cause or suggested_fix or inc:
                         result["remediation"] = {
-                            "incident_id": inc.incident_id,
-                            "root_cause": inc.root_cause,
-                            "verified_fix": inc.verified_fix if inc.has_verified_fix() else None,
+                            "incident_id": inc.incident_id if inc else None,
+                            "root_cause": inc.root_cause if inc else cause,
+                            "verified_fix": inc.verified_fix if inc and inc.has_verified_fix() else None,
                             "suggested_fix": suggested_fix or None,
-                            "confidence": inc.confidence,
-                            "attempts": inc.attempts,
+                            "confidence": inc.confidence if inc else confidence,
+                            "attempts": inc.attempts if inc else 1,
                         }
                 except Exception:
                     pass
 
             if not expected_no_match:
-                if not result.get("success") and self.incident_store is not None:
+                if record_incident and not result.get("success") and self.incident_store is not None:
                     try:
                         find_negative_knowledge = getattr(self.incident_store, "find_negative_knowledge", None)
                         if callable(find_negative_knowledge):
@@ -832,33 +914,34 @@ class CommandRunMixin:
                                 ]
                     except Exception:
                         pass
-                try:
-                    from .repo_project_incidents import find_project_incidents
-                    target_paths = set(diag_paths)
-                    for cp in state.get("changed_paths", []):
-                        target_paths.add(str(cp))
-                    search_query = command
-                    if not result.get("success") and result.get("error_distillation"):
-                        search_query = f"{command} {result['error_distillation']}"
-                    pitfalls = find_project_incidents(
-                        cwd, query=search_query, affected_paths=tuple(target_paths), limit=3,
-                    )
-                    if pitfalls:
-                        result["known_pitfalls"] = [
-                            {
-                                "incident_id": p.get("id"),
-                                "root_cause": p.get("payload", {}).get("root_cause"),
-                                "verified_fix": p.get("payload", {}).get("verified_fix"),
-                            }
-                            for p in pitfalls
-                            if p.get("payload", {}).get("root_cause") or p.get("payload", {}).get("verified_fix")
-                        ]
-                except (OSError, ValueError):
-                    pass
-                except Exception as exc:
-                    logging.getLogger(__name__).warning(
-                        "Canonical incident lookup unavailable (%s)", type(exc).__name__,
-                    )
+                if record_incident and not result.get("success"):
+                    try:
+                        from .repo_project_incidents import find_project_incidents
+                        target_paths = set(diag_paths)
+                        for cp in state.get("changed_paths", []):
+                            target_paths.add(str(cp))
+                        search_query = command
+                        if not result.get("success") and result.get("error_distillation"):
+                            search_query = f"{command} {result['error_distillation']}"
+                        pitfalls = find_project_incidents(
+                            cwd, query=search_query, affected_paths=tuple(target_paths), limit=3,
+                        )
+                        if pitfalls:
+                            result["known_pitfalls"] = [
+                                {
+                                    "incident_id": p.get("id"),
+                                    "root_cause": p.get("payload", {}).get("root_cause"),
+                                    "verified_fix": p.get("payload", {}).get("verified_fix"),
+                                }
+                                for p in pitfalls
+                                if p.get("payload", {}).get("root_cause") or p.get("payload", {}).get("verified_fix")
+                            ]
+                    except (OSError, ValueError):
+                        pass
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning(
+                            "Canonical incident lookup unavailable (%s)", type(exc).__name__,
+                        )
 
             raw = dict(result)
             uncertain_outcome = any(
@@ -869,6 +952,14 @@ class CommandRunMixin:
                     "log_callback_delivery_unconfirmed",
                 )
             )
+            if observe_pytest and not uncertain_outcome and not result.get("success"):
+                from .pytest_observation import persist_failed_pytest_observation
+                diagnostic_id = persist_failed_pytest_observation(
+                    self.artifacts, result, command_id=execution_id,
+                    root=str(state.get("root") or cwd), revision=str(state.get("fingerprint") or ""),
+                )
+                if diagnostic_id:
+                    result["test_observation_artifact_id"] = diagnostic_id
             if cacheable and not bypass_cache and not uncertain_outcome:
                 (self.success_cache if result.get("success") else self.failure_cache).set(key, raw)
             if (
@@ -958,9 +1049,16 @@ class CommandRunMixin:
                         duration_ms = (finished_at - float(active_command.get("started_at", finished_at))) * 1000
                     self._recent_commands.append({
                         "execution_id": execution_id,
+                        "name": str(active_command.get("name") or "unknown"),
                         "class": str(active_command.get("class") or "unknown"),
+                        "cwd": str(active_command.get("cwd") or ""),
                         "outcome": outcome,
                         "duration_ms": max(0, int(duration_ms)),
+                        "timeout_seconds": active_command.get("timeout_seconds"),
+                        **({"exit_code": completed_result["exit_code"]}
+                           if type(completed_result.get("exit_code")) is int else {}),
+                        **({"output_truncated": completed_result["output_truncated"]}
+                           if type(completed_result.get("output_truncated")) is bool else {}),
                         "finished_at": finished_at,
                     })
                 if singleflight:
@@ -973,7 +1071,7 @@ class CommandRunMixin:
                         event.owner_result = dict(completed_result)
                     event.set()
 
-        return self._finalize_run_result(
+        finalized_result = self._finalize_run_result(
             result,
             command=command,
             cwd=cwd,
@@ -989,6 +1087,8 @@ class CommandRunMixin:
             work_attempt_fence=_work_attempt_fence,
             request_cancel_event=request_cancel_event,
         )
+        self._record_recent_command_result(execution_id, finalized_result)
+        return finalized_result
 
     def _finalize_run_result(
         self,

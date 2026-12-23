@@ -8,6 +8,32 @@ import pytest
 from local_ai_hub.resilience import RecoveryJournal
 
 
+def test_journal_readiness_fails_closed_when_stat_fails(tmp_path, monkeypatch):
+    journal = RecoveryJournal(tmp_path / "state")
+    original = Path.is_file
+
+    def failing_stat(path):
+        if path == journal.path:
+            raise OSError("resource unavailable")
+        return original(path)
+
+    try:
+        monkeypatch.setattr(Path, "is_file", failing_stat)
+        assert journal.available is False
+    finally:
+        journal.close()
+
+
+def test_journal_claim_failure_logs_type_without_private_details(caplog):
+    from local_ai_hub.http_server import _recovery_claim_failure_response
+
+    response = _recovery_claim_failure_response(object(), sqlite3.DatabaseError("private payload"))
+    assert response["error_code"] == "request_journal_error"
+    assert response["outcome_unknown"] is False
+    assert "DatabaseError" in caplog.text
+    assert "private payload" not in caplog.text
+
+
 def test_registration_call_shape_replays_identical_completed_request(tmp_path: Path) -> None:
     journal = RecoveryJournal(tmp_path / "state")
     payload = {"query": "same registration"}
@@ -70,20 +96,46 @@ def test_status_reports_unavailable_without_opening_or_creating_journal_database
     assert database.exists() is False
 
 
+def test_status_preserves_existing_database_when_unavailable_marker_is_present(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    database = state_dir / "recovery.sqlite3"
+    original = b"incomplete journal must remain untouched"
+    database.write_bytes(original)
+    (state_dir / "recovery.unavailable").touch()
+    journal = RecoveryJournal(state_dir)
+
+    def fail_if_opened():
+        pytest.fail("unavailable status must not open the journal database")
+
+    monkeypatch.setattr(journal, "_connect_status", fail_if_opened)
+
+    status = journal.status()
+
+    assert status["counts"] == {}
+    assert status["recent"] == []
+    assert status["journal_available"] is False
+    assert status["journal_unavailable_code"] == "unavailable_marker_present"
+    assert database.read_bytes() == original
+
+
 def test_status_discards_rows_if_journal_becomes_unavailable_during_read(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
     journal = RecoveryJournal(tmp_path / "state")
     journal.begin("request-1", action="/api/search", payload={"query": "safe"})
-    connect = journal._connect
+    connect = journal._connect_status
 
     def connect_then_mark_unavailable():
         connection = connect()
         journal._journal_unavailable = True
         return connection
 
-    monkeypatch.setattr(journal, "_connect", connect_then_mark_unavailable)
+    monkeypatch.setattr(journal, "_connect_status", connect_then_mark_unavailable)
 
     status = journal.status()
 
@@ -119,13 +171,13 @@ def test_status_handles_database_loss_between_availability_check_and_open(
 ) -> None:
     journal = RecoveryJournal(tmp_path / "state")
     database = journal.path
-    connect = journal._connect
+    connect = journal._connect_status
 
     def remove_database_then_open():
         database.unlink()
         return connect()
 
-    monkeypatch.setattr(journal, "_connect", remove_database_then_open)
+    monkeypatch.setattr(journal, "_connect_status", remove_database_then_open)
 
     status = journal.status()
 
@@ -155,6 +207,19 @@ def test_missing_database_after_process_restart_is_not_treated_as_first_initiali
     assert status["recent"] == []
     assert status["journal_available"] is False
     assert status["journal_unavailable_reason"] == "request journal database is missing"
+    assert status["journal_unavailable_code"] == "database_missing"
+    from local_ai_hub.http_server import _recovery_claim_failure_response
+
+    response = _recovery_claim_failure_response(next_process)
+    assert response["journal_reason_code"] == "database_missing"
+    assert response["terminal"] is True and response["retryable"] is False
+    from local_ai_hub.response_protocol import project_response
+
+    for profile in ("minimal", "compact", "standard"):
+        projected = project_response(response, profile=profile, return_fields=["success"])
+        assert projected["journal_reason_code"] == "database_missing"
+        assert projected["error_code"] == "request_journal_unavailable"
+        assert projected["terminal"] is True and projected["retryable"] is False
     with pytest.raises(sqlite3.DatabaseError, match="refusing mutation dispatch"):
         next_process.begin("request-after-restart", action="/api/search", payload={"query": "safe"})
     assert database.exists() is False

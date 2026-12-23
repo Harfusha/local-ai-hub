@@ -124,7 +124,7 @@ def lookup(setup, *, previous=None):
     tasks, _, _, _, root, context = setup
     token = trace_context.set_context(agent="trace-agent", request_id="trace-request")
     try:
-        return tasks._task_memory_context("snapshot-task", GoalContract(goal="use verified fact"), context, root_override=str(root), previous=previous)
+        return tasks._task_memory_context("snapshot-task", _snapshot_contract("use verified fact", "verify fact"), context, root_override=str(root), previous=previous)
     finally:
         trace_context.reset_context(token)
 

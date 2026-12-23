@@ -78,6 +78,163 @@ def test_internal_claim_removes_its_partial_digest_after_write_failure(tmp_path,
     assert not path.exists()
 
 
+def test_internal_claim_keeps_preparing_owner_when_partial_digest_cannot_be_removed(tmp_path, monkeypatch):
+    path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(path, clock=lambda: 100.0)
+    original_fsync = os.fsync
+    original_unlink = Path.unlink
+    fsync_calls = 0
+    fail_digest_unlink = True
+
+    def fail_digest_sync_on_second_call(fd):
+        nonlocal fsync_calls
+        fsync_calls += 1
+        if fsync_calls == 2:
+            raise OSError("simulated digest fsync failure")
+        return original_fsync(fd)
+
+    def fail_fence_unlink_once(candidate, *args, **kwargs):
+        nonlocal fail_digest_unlink
+        if candidate == path and fail_digest_unlink:
+            fail_digest_unlink = False
+            raise OSError("simulated Windows sharing violation")
+        return original_unlink(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fsync", fail_digest_sync_on_second_call)
+    monkeypatch.setattr(Path, "unlink", fail_fence_unlink_once)
+
+    digest = _digest("internal-owner")
+    assert store.claim_internal(digest) is False
+    assert path.read_text(encoding="ascii") == digest
+    record = json.loads(store.metadata_path.read_text(encoding="utf-8"))
+    assert record["state"] == "preparing"
+    assert record["owner"] == f"hub-scheduler:{os.getpid()}"
+
+    monkeypatch.setattr("local_ai_hub.process_utils.process_is_alive", lambda _pid: False)
+    reaped, record, _ = store.scheduler_snapshot()
+
+    assert reaped is True
+    assert record is None
+    assert not path.exists()
+    assert not store.metadata_path.exists()
+
+
+def test_active_internal_fence_is_kept_after_hub_owner_exits(tmp_path, monkeypatch):
+    now = [100.0]
+    store = ExternalGpuReservationStore(
+        tmp_path / "external-gpu-reservation", ttl_seconds=60, clock=lambda: now[0]
+    )
+    digest = _digest("internal-owner")
+    assert store.claim_internal(digest)
+    monkeypatch.setattr("local_ai_hub.process_utils.process_is_alive", lambda _pid: False)
+
+    reaped, record, _ = store.scheduler_snapshot()
+
+    assert reaped is False
+    assert record is not None
+    assert record["state"] == "active"
+    assert store.path.exists()
+    assert store.metadata_path.exists()
+    assert store.reap_expired() is False
+    assert store.claim_internal(_digest("replacement-owner")) is False
+    assert store.reserve(
+        _digest("external-owner"), owner_vram_budget_bytes=1024, owner="external-session"
+    ) is None
+    assert store.capacity_snapshot() is None
+    assert store.path.exists()
+
+    # Expiry cannot prove that the external provider ended a request after
+    # the Hub process disappeared.
+    now[0] = 1000.0
+    reaped, record, _ = store.scheduler_snapshot()
+    assert reaped is False
+    assert record is not None
+    assert store.path.exists()
+
+
+def test_internal_snapshot_does_not_probe_owner_for_an_unreapable_fence(tmp_path, monkeypatch):
+    store = ExternalGpuReservationStore(tmp_path / "reservation", clock=lambda: 100.0)
+    assert store.claim_internal(_digest("internal-owner"))
+    def unexpected_probe(_pid):
+        raise AssertionError("internal provider completion cannot be inferred from PID")
+    monkeypatch.setattr("local_ai_hub.process_utils.process_is_alive", unexpected_probe)
+    reaped, record, _ = store.scheduler_snapshot()
+    assert not reaped and record is not None
+
+def test_scheduler_reaps_abandoned_preparing_fence_and_partial_digest(tmp_path, monkeypatch):
+    store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation", clock=lambda: 100.0)
+    digest = _digest("interrupted-claim")
+    record = {
+        "schema_version": 1,
+        "generation": "a" * 32,
+        "token_digest": digest,
+        "owner": f"hub-scheduler:{os.getpid()}",
+        "state": "preparing",
+        "created_at": 100.0,
+        "updated_at": 100.0,
+        "expires_at": 160.0,
+    }
+    assert store._write_metadata(record)
+    store.path.write_bytes(digest.encode("ascii")[:12])
+    monkeypatch.setattr("local_ai_hub.process_utils.process_is_alive", lambda _pid: False)
+
+    reaped, current, _ = store.scheduler_snapshot()
+
+    assert reaped is True
+    assert current is None
+    assert not store.path.exists()
+    assert not store.metadata_path.exists()
+
+
+def test_expired_preparing_reservation_recovers_after_interrupted_commit(tmp_path, monkeypatch):
+    now = [100.0]
+    store = ExternalGpuReservationStore(
+        tmp_path / "external-gpu-reservation", ttl_seconds=10, clock=lambda: now[0]
+    )
+    write_metadata = store._write_metadata
+
+    def interrupt_final_commit(record):
+        if record.get("state") == "idle":
+            raise KeyboardInterrupt("simulated process interruption")
+        return write_metadata(record)
+
+    monkeypatch.setattr(store, "_write_metadata", interrupt_final_commit)
+    with pytest.raises(KeyboardInterrupt):
+        store.reserve(_digest("external-owner"), owner_vram_budget_bytes=1024, owner="external-session")
+
+    preparing = store.read()
+    assert preparing["state"] == "preparing"
+    assert store.path.exists()
+
+    now[0] = 111.0
+    reaped, record, _ = store.scheduler_snapshot()
+
+    assert reaped is True
+    assert record is None
+    assert not store.path.exists()
+    assert not store.metadata_path.exists()
+
+
+def test_status_reports_metadata_only_preparation_as_present(tmp_path):
+    store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation", clock=lambda: 100.0)
+    assert store._write_metadata({
+        "schema_version": 1,
+        "generation": "b" * 32,
+        "token_digest": _digest("interrupted-claim"),
+        "owner": "external-session",
+        "state": "preparing",
+        "created_at": 100.0,
+        "updated_at": 100.0,
+        "expires_at": 160.0,
+    })
+
+    record, present, reason, _, _ = store.status_snapshot()
+
+    assert record is None
+    assert present is True
+    assert reason == "reservation_metadata_without_fence"
+
+
 def test_internal_claim_removes_partial_digest_when_write_raises(tmp_path, monkeypatch):
     path = tmp_path / "external-gpu-reservation"
     store = ExternalGpuReservationStore(path, clock=lambda: 100.0)
@@ -416,7 +573,8 @@ def test_expired_active_reservation_allows_internal_gpu_claim(tmp_path):
     internal = ExternalGpuReservationStore(path, ttl_seconds=10, clock=lambda: now[0])
     internal_digest = _digest("internal-token")
     assert internal.claim_internal(internal_digest)
-    assert not internal.metadata_path.exists()
+    assert internal.read()["owner"].startswith("hub-scheduler:")
+    assert internal.read()["state"] == "active"
     assert internal.path.read_text(encoding="ascii") == internal_digest
     assert internal.release_internal(internal_digest)
 
@@ -682,6 +840,19 @@ def test_consent_release_removes_active_reservation_when_owner_process_is_gone(t
     )
     assert store.read() is None
 
+
+def test_consented_internal_release_requires_confirmed_dead_owner(tmp_path, monkeypatch):
+    path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(path, ttl_seconds=900, clock=lambda: 100.0)
+    assert store.claim_internal(_digest("internal-work"))
+    generation = store.read()["generation"]
+    monkeypatch.setattr("local_ai_hub.process_utils.process_is_alive", lambda pid: None)
+    assert not store.release_with_consent(generation, consent=True, audit_reason="operator review")
+    monkeypatch.setattr("local_ai_hub.process_utils.process_is_alive", lambda pid: False)
+    assert not store.release_with_consent(generation, consent=False, audit_reason="operator review")
+    assert not store.release_with_consent("different-generation", consent=True, audit_reason="operator review")
+    assert store.release_with_consent(generation, consent=True, audit_reason="operator confirmed provider stopped")
+    assert store.read() is None
 
 def test_consent_release_removes_active_embedding_reservation_when_owner_process_is_gone(tmp_path, monkeypatch):
     now = [100.0]

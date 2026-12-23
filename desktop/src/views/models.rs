@@ -87,20 +87,12 @@ fn evaluation_result_select(
         });
 }
 
-fn workspace_matches(item: &Value, query: &str, availability: &str) -> bool {
-    (availability.trim().is_empty() || workspace_status(item) == availability)
-        && (query.trim().is_empty()
-            || [
-                "project",
-                "root",
-                "status",
-                "state",
-                "model",
-                "embedding_model",
-            ]
-            .iter()
-            .filter_map(|key| item[*key].as_str())
-            .any(|value| value.to_lowercase().contains(&query.trim().to_lowercase())))
+fn workspace_matches(item: &Value, availability: &str) -> bool {
+    availability.trim().is_empty() || workspace_status(item) == availability
+}
+
+fn workspace_response_matches_query(data: &Value, query: &str) -> bool {
+    data["query"].as_str().unwrap_or("").trim() == query.trim()
 }
 
 fn workspace_status(item: &Value) -> &'static str {
@@ -355,10 +347,14 @@ fn workspace_inventory_rows(
                             |ui| {
                                 ui.set_width(unit * widths[col]);
                                 ui.horizontal(|ui| {
-                                    workspace_title_text(
-                                        ui,
-                                        *value,
-                                        reported_root.unwrap_or(&path),
+                                    let title_width = (unit * widths[col] - 100.0).max(20.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(title_width, 20.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_width(title_width);
+                                            workspace_title_text(ui, *value, reported_root.unwrap_or(&path));
+                                        },
                                     );
                                     workspace_details_menu(
                                         ui,
@@ -442,16 +438,42 @@ fn model_overview_metric_for(
     path: &str,
 ) -> String {
     let value = snapshot
-        .filter(|snapshot| snapshot["success"] != false)
-        .and_then(|snapshot| {
-            let reported = snapshot.pointer(path);
-            if reported.is_none() && path == "/scheduler/pending_jobs_total" {
-                snapshot.pointer("/scheduler/queued")
-            } else {
-                reported
-            }
+        .filter(|snapshot| {
+            snapshot["success"] != false
+                && snapshot["outcome_unknown"] != true
+                && snapshot["snapshot_warming"] != true
         })
-        .and_then(Value::as_u64);
+        .and_then(|snapshot| {
+            let (component_name, dependency_name) = match path.split('/').nth(1)? {
+                "scheduler" => ("scheduler", "scheduler"),
+                "observability" => ("observability", "telemetry.summary"),
+                _ => return None,
+            };
+            let component = snapshot.get(component_name)?;
+            let dependency = &snapshot["dependency_status"][dependency_name];
+            if component["success"] == false
+                || component["enabled"] == false
+                || component["degraded"] == true
+                || dependency["success"] == false
+                || dependency["enabled"] == false
+                || dependency["degraded"] == true
+            {
+                return None;
+            }
+
+            let reported = snapshot.pointer(path).and_then(Value::as_u64);
+            reported.or_else(|| {
+                if path == "/scheduler/pending_jobs_total" {
+                    component["queued"].as_u64().or_else(|| {
+                        let jobs = component["pending_jobs"].as_array()?;
+                        (component["pending_jobs_truncated"] != true && component["has_more"] != true)
+                            .then_some(jobs.len() as u64)
+                    })
+                } else {
+                    None
+                }
+            })
+        });
     value
         .map_or_else(
             || translations::text(locale, "Not reported").into(),
@@ -594,7 +616,7 @@ fn model_use_preview(
 ) {
     let telemetry = model_use_telemetry(snapshot);
     let t = |key| translations::text(locale, key);
-    theme::card(ui).inner_margin(12).show(ui, |ui| {
+    theme::card(ui).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(t("Recorded activity"), 16.0));
@@ -635,7 +657,7 @@ fn loaded_models_preview(
     missing_snapshot_message: &'static str,
 ) {
     let t = |key| translations::text(locale, key);
-    theme::card(ui).inner_margin(12).show(ui, |ui| {
+    theme::card(ui).show(ui, |ui| {
         ui.label(theme::title(t("Loaded models"), 16.0));
         let Some(snapshot) = snapshot else {
             ui.small(t(missing_snapshot_message));
@@ -681,9 +703,36 @@ fn loaded_models_preview(
             }
         } else {
             let count = names.len();
-            for name in names.into_iter().take(3) { ui.label(name); }
-            if count > 3 {
-                ui.small(format!("+{}", count - 3));
+            let details = inventory["loaded_model_details"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(3)
+                .collect::<Vec<_>>();
+            let detail_count = details.len();
+            if details.is_empty() {
+                for name in names.iter().take(3) { ui.label(*name); }
+                if count > 3 {
+                    ui.small(format!("+{}", count - 3));
+                }
+                ui.small(t("Runner details are not reported in this snapshot."));
+            }
+            for row in details {
+                let name = row["name"].as_str().unwrap_or_default();
+                if name.is_empty() {
+                    continue;
+                }
+                ui.separator();
+                ui.strong(name);
+                for (label, value) in loaded_model_runtime_fields(locale, row) {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.small(t(label));
+                        ui.label(value);
+                    });
+                }
+            }
+            if detail_count > 0 && count > detail_count {
+                ui.small(format!("+{}", count - detail_count));
             }
         }
     });
@@ -723,6 +772,23 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
         "cloud_fallback_enabled" => translations::text(locale, "Cloud fallback").to_owned(),
         "device_priority" => translations::text(locale, "Device priority").to_owned(),
         "served_model" => translations::text(locale, "Served model").to_owned(),
+        "load_mode" => translations::text(locale, "Requested load mode").to_owned(),
+        "no_repack" => translations::text(locale, "Disable model repacking").to_owned(),
+        "gpu_layers" => translations::text(locale, "GPU layers").to_owned(),
+        "n_cpu_moe" => translations::text(locale, "MoE experts on CPU").to_owned(),
+        "moe_cache_mib" => translations::text(locale, "MoE cache size").to_owned(),
+        "cache_type_k" => translations::text(locale, "KV cache K type").to_owned(),
+        "cache_type_v" => translations::text(locale, "KV cache V type").to_owned(),
+        "batch_size" => translations::text(locale, "Batch size").to_owned(),
+        "ubatch_size" => translations::text(locale, "Microbatch size").to_owned(),
+        "mode" => translations::text(locale, "Mode").to_owned(),
+        "context_tokens" => translations::text(locale, "Context tokens").to_owned(),
+        "large_context_tokens" => translations::text(locale, "Large context tokens").to_owned(),
+        "max_context_tokens" => translations::text(locale, "Maximum context tokens").to_owned(),
+        "parallel" => translations::text(locale, "Parallel requests").to_owned(),
+        "max_prompt_tokens" => translations::text(locale, "Maximum prompt tokens").to_owned(),
+        "context_reserve_tokens" => translations::text(locale, "Reserved context tokens").to_owned(),
+        "thinking" => translations::text(locale, "Thinking").to_owned(),
         _ => crate::records::localized_column_label(locale, field),
     };
     if parts.first() == Some(&"model_execution") && parts.len() >= 3 {
@@ -733,6 +799,8 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
             _ => parts[1],
         };
         format!("{profile} · {label}")
+    } else if parts.first() == Some(&"llama_cpp") && parts.len() == 2 {
+        label
     } else if let Some(model_fields) = key.strip_prefix("llama_cpp.models.") {
         let suffix = format!(".{field}");
         let model = model_fields.strip_suffix(&suffix).unwrap_or(model_fields);
@@ -743,6 +811,72 @@ fn model_configuration_field(locale: crate::settings::Locale, key: &str) -> Stri
     } else {
         label
     }
+}
+
+fn reported_model_runtime_value(
+    locale: crate::settings::Locale,
+    value: &Value,
+) -> Option<String> {
+    match value {
+        Value::String(value) if !value.trim().is_empty() => Some(value.chars().take(2048).collect()),
+        Value::Bool(value) => Some(translations::text(locale, if *value { "Yes" } else { "No" }).into()),
+        Value::Number(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+fn loaded_model_runtime_fields(
+    locale: crate::settings::Locale,
+    row: &Value,
+) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    for (label, key) in [
+        ("Runner", "backend"),
+        ("Served model", "served_model"),
+        ("Runtime status", "status"),
+    ] {
+        if row[key].as_str().is_some_and(|value| !value.trim().is_empty()) {
+            fields.push((label, row[key].as_str().unwrap_or_default().to_owned()));
+        }
+    }
+    if row["context_length"].as_u64().is_some_and(|value| value > 0) {
+        fields.push((
+            "Effective context",
+            format!("{} tokens", row["context_length"].as_u64().unwrap_or_default()),
+        ));
+    }
+    if row["placement_observed"] == true {
+        for (label, key) in [("GPU allocation", "vram_bytes"), ("CPU allocation", "cpu_bytes")] {
+            if row[key].as_u64().is_some() {
+                fields.push((label, format!("{} bytes", row[key].as_u64().unwrap_or_default())));
+            }
+        }
+    }
+    let mut runner_settings_reported = false;
+    for (label, key) in [
+        ("Runner-reported load mode", "load_mode"),
+        ("Runner-reported no-repack", "no_repack"),
+        ("Runner-reported GPU layers", "gpu_layers"),
+        ("Runner-reported MoE CPU experts", "n_cpu_moe"),
+        ("Runner-reported MoE cache", "moe_cache_mib"),
+        ("Runner-reported KV cache K", "cache_type_k"),
+        ("Runner-reported KV cache V", "cache_type_v"),
+        ("Runner-reported batch size", "batch_size"),
+        ("Runner-reported microbatch size", "ubatch_size"),
+        ("Fallback reason", "fallback_reason"),
+    ] {
+        if let Some(value) = reported_model_runtime_value(locale, &row[key]) {
+            runner_settings_reported |= key != "fallback_reason";
+            fields.push((label, value));
+        }
+    }
+    if !runner_settings_reported {
+        fields.push((
+            "Runner execution settings",
+            translations::text(locale, "Not reported").into(),
+        ));
+    }
+    fields
 }
 
 impl Desktop {
@@ -852,14 +986,15 @@ impl Desktop {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     for (label, path) in [
-                        ("Active", "/observability/active_request_count"),
+                        ("Active requests", "/observability/active_request_count"),
                         ("Queued", "/scheduler/pending_jobs_total"),
                         ("Running", "/scheduler/inflight"),
                     ] {
                         let label = translations::text(self.locale, label);
                         let value = model_overview_metric_for(self.locale, snapshot, path);
                         let compact = if value == translations::text(self.locale, "Not reported") { "—" } else { &value };
-                        ui.label(egui::RichText::new(format!("{label}: {compact}")).size(12.0))
+                    ui.label(theme::title(format!("{label}: {compact}"), 15.0)
+                        .color(if compact == "—" { theme::muted(ui) } else { theme::section_color(ui, 4) }))
                             .on_hover_text(format!("{label}: {value} · {}", translations::text(self.locale, "Last observed")));
                     }
                     ui.small(if snapshot.is_some() { translations::text(self.locale, "Last observed") } else { translations::text(self.locale, "Not loaded") })
@@ -987,17 +1122,15 @@ impl Desktop {
                     let data = inventory.as_ref().unwrap();
                     let workspaces = data["workspaces"].as_array().unwrap();
                     let total = data["total"].as_u64().map(|value| value as usize);
-                    if total == Some(0) && workspaces.is_empty() {
-                        self.workspace_page_offset = 0;
-                        ui.label(translations::text(
-                            self.locale,
-                            "No RAG workspaces are reported.",
-                        ));
-                        return;
-                    }
                     let page_offset = data["offset"]
                         .as_u64()
                         .map_or(self.workspace_page_offset, |n| n as usize);
+                    let page_offset = if total == Some(0) {
+                        self.workspace_page_offset = 0;
+                        0
+                    } else {
+                        page_offset
+                    };
                     let mut page_label = String::new();
                     if let Some(total) = total {
                         if total > 0 && page_offset >= total {
@@ -1027,14 +1160,18 @@ impl Desktop {
                             translations::text(self.locale, "total unknown")
                         );
                     }
+                    let mut search_requested = false;
                     ui.horizontal_wrapped(|ui| {
-                        let label = translations::text(self.locale, "Filter indexes on this page");
+                        let label = translations::text(self.locale, "Search all indexes");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
                                 .desired_width(246.0)
                                 .hint_text(label),
                         )
                         .on_hover_text(label);
+                        if ui.button(label).clicked() {
+                            search_requested = true;
+                        }
                         egui::ComboBox::from_label(translations::text(
                             self.locale,
                             "Project status",
@@ -1067,19 +1204,35 @@ impl Desktop {
                         {
                             self.filter.clear();
                             self.workspace_availability_filter.clear();
+                            search_requested = true;
                         }
-                        if ui
-                            .button(translations::text(self.locale, WORKSPACE_REVIEW_LABEL))
-                            .clicked()
+                        if !workspaces.is_empty()
+                            && ui
+                                .button(translations::text(self.locale, WORKSPACE_REVIEW_LABEL))
+                                .clicked()
                         {
                             self.record_detail = crate::records::workspace_review(data);
                         }
                     });
-                    let query = self.filter.clone();
+                    if search_requested {
+                        self.workspace_page_offset = 0;
+                        self.refresh(ctx);
+                        return;
+                    }
+                    if !workspace_response_matches_query(data, &self.filter) {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            translations::text(
+                                self.locale,
+                                "Search results do not match the current query. Search all indexes to update them.",
+                            ),
+                        );
+                        return;
+                    }
                     let rows: Vec<_> = workspaces
                         .iter()
                         .filter(|item| {
-                            workspace_matches(item, &query, &self.workspace_availability_filter)
+                            workspace_matches(item, &self.workspace_availability_filter)
                         })
                         .collect();
                     let show_verification_column = workspaces
@@ -1126,7 +1279,11 @@ impl Desktop {
                         }
                     });
                     if rows.is_empty() {
-                        ui.label(if workspaces.is_empty() {
+                        ui.label(if total == Some(0) && !self.filter.trim().is_empty() {
+                            translations::text(self.locale, "No RAG indexes match this query.")
+                        } else if total == Some(0) && workspaces.is_empty() {
+                            translations::text(self.locale, "No RAG workspaces are reported.")
+                        } else if workspaces.is_empty() {
                             translations::text(self.locale, "No workspaces are returned on this page. Refresh to update the inventory.")
                         } else {
                             translations::text(self.locale, "No workspaces match these filters.")
@@ -1160,6 +1317,12 @@ impl Desktop {
                 .filter(|_| self.snapshot_view == "Model configuration")
             {
                 let entries = crate::records::model_configuration_entries(snapshot);
+                if entries.iter().any(|(key, _)| key.starts_with("llama_cpp.models.")) {
+                    ui.small(translations::text(
+                        self.locale,
+                        "llama.cpp model values show configured intent. They do not prove runner load mode, MoE cache, effective context, or placement.",
+                    ));
+                }
                 if entries.is_empty() {
                     if snapshot["success"] == true && snapshot["config"].is_object() {
                         theme::empty_state(
@@ -1178,13 +1341,39 @@ impl Desktop {
                         );
                     }
                 } else {
+                    let search_id = egui::Id::unique(("configuration_search", self.scope_id));
+                    let mut query = ui.data(|data| data.get_temp::<String>(search_id)).unwrap_or_default();
+                    let t = |key| translations::text(self.locale, key);
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label(t("Find setting"));
+                        let input = ui.add(egui::TextEdit::singleline(&mut query)
+                            .desired_width(ui.available_width().min(300.0))
+                            .hint_text(t("Model, profile or value…"))).labelled_by(label.id);
+                        if self.can_edit_context() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                            input.request_focus();
+                        }
+                        if !query.is_empty() && ui.button(t("Clear filters")).clicked() {
+                            query.clear();
+                            input.request_focus();
+                        }
+                    });
+                    ui.data_mut(|data| data.insert_temp(search_id, query.clone()));
+                    let term = query.trim().to_lowercase();
                     let mut groups =
                         std::collections::BTreeMap::<String, Vec<(String, String)>>::new();
                     for (key, value) in entries {
                         let category = key.split('.').next().unwrap_or("Models").to_owned();
-                        groups.entry(category).or_default().push((key, value));
+                        let label = model_configuration_field(self.locale, &key);
+                        if term.is_empty() || [key.as_str(), &value, &label,
+                            model_configuration_category(self.locale, &category)]
+                            .iter().any(|part| part.to_lowercase().contains(&term)) {
+                            groups.entry(category).or_default().push((key, value));
+                        }
                     }
-                    let columns = if ui.available_width() >= 850.0 { 2 } else { 1 };
+                    if groups.is_empty() {
+                        theme::empty_state(ui, t("No matching settings"), t("Try a shorter name or clear the filter."));
+                    }
+                    let columns = if groups.len() > 1 && ui.available_width() >= 900.0 { 2 } else { 1 };
                     ui.columns(columns, |columns| {
                         let column_count = columns.len();
                         for (index, (category, entries)) in groups.iter().enumerate() {
@@ -1199,33 +1388,23 @@ impl Desktop {
                                     ui.small(entries.len().to_string());
                                 });
                                 ui.separator();
-                                egui::Grid::new(("model_configuration_values", category))
-                                    .num_columns(2)
-                                    .striped(true)
-                                    .show(ui, |ui| {
-                                        for (key, value) in entries {
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(
-                                                        model_configuration_field(self.locale, key),
-                                                    )
-                                                    .small(),
-                                                )
-                                                .wrap(),
-                                            )
-                                            .on_hover_text(key);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    egui::RichText::new(value)
-                                                        .monospace()
-                                                        .small(),
-                                                )
-                                                .wrap()
-                                                .selectable(true),
-                                            );
-                                            ui.end_row();
-                                        }
-                                    });
+                                for (index, (key, value)) in entries.iter().enumerate() {
+                                    if index > 0 { ui.separator(); }
+                                    let label = model_configuration_field(self.locale, key);
+                                    let field = egui::Label::new(egui::RichText::new(label).small()).wrap();
+                                    let setting = egui::Label::new(egui::RichText::new(value)
+                                        .monospace().strong()).wrap().selectable(true);
+                                    if ui.available_width() < 340.0 {
+                                        ui.add(field).on_hover_text(key);
+                                        ui.add(setting);
+                                    } else {
+                                        ui.horizontal_top(|ui| {
+                                            let width = (ui.available_width() - ui.spacing().item_spacing.x) * 0.55;
+                                            ui.add_sized([width, 0.0], field).on_hover_text(key);
+                                            ui.add_sized([ui.available_width(), 0.0], setting);
+                                        });
+                                    }
+                                }
                             });
                         }
                     });
@@ -1276,6 +1455,7 @@ impl Desktop {
                     response.clicked()
                 }).inner;
                 ui.small(translations::text(self.locale, "The prompt is sent to the configured model provider after confirmation."));
+                ui.small(translations::text(self.locale, "The benchmark stores prompt-free measurements in its own history. Detailed telemetry is not required."));
                 ui.small(translations::text(self.locale, "The Hub checks the requested context against its current memory budget."));
                 if run {
                     self.confirm(
@@ -1693,7 +1873,7 @@ mod tests {
                 "Před přechodem vyřešte otevřenou výzvu.",
             ),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.repo = repo.into();
@@ -1740,7 +1920,7 @@ mod tests {
 
     #[test]
     fn project_knowledge_action_still_navigates_when_enabled() {
-        let mut app = crate::Desktop::new();
+        let mut app = crate::Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "C:\\project".into();
         (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
@@ -1805,7 +1985,7 @@ mod tests {
             (Locale::English, "Hub on", ["Hub on", "Hub off"]),
             (Locale::Czech, "Hub zapnutý", ["Hub zapnutý", "Hub vypnutý"]),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.benchmark_operation = "Record evaluation result".into();
@@ -1930,7 +2110,7 @@ mod tests {
             (420.0, Locale::Czech),
             (920.0, Locale::Czech),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             let context = egui::Context::default();
@@ -2022,7 +2202,7 @@ mod tests {
                 "Loaded model inventory is not included in this overview snapshot.",
             ),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.snapshot_view = "Models & search".into();
             app.snapshot = snapshot;
@@ -2045,7 +2225,7 @@ mod tests {
     }
 
     #[test]
-    fn model_configuration_labels_keep_dotted_model_ids_distinct() {
+    fn moe_configuration_labels_keep_dotted_model_ids_distinct() {
         assert_eq!(
             super::model_configuration_field(
                 crate::settings::Locale::English,
@@ -2071,11 +2251,83 @@ mod tests {
             ),
             "Nested keys need distinct visible labels; the raw key remains available on hover."
         );
+        for (key, expected) in [
+            ("llama_cpp.models.gemma26b.load_mode", "gemma26b · Requested load mode"),
+            ("llama_cpp.models.gemma26b.no_repack", "gemma26b · Disable model repacking"),
+            ("llama_cpp.models.gemma26b.n_cpu_moe", "gemma26b · MoE experts on CPU"),
+            ("llama_cpp.models.gemma26b.moe_cache_mib", "gemma26b · MoE cache size"),
+            ("llama_cpp.models.gemma26b.cache_type_k", "gemma26b · KV cache K type"),
+            ("llama_cpp.models.gemma26b.cache_type_v", "gemma26b · KV cache V type"),
+            ("llama_cpp.models.gemma26b.batch_size", "gemma26b · Batch size"),
+            ("llama_cpp.models.gemma26b.ubatch_size", "gemma26b · Microbatch size"),
+        ] {
+            assert_eq!(super::model_configuration_field(crate::settings::Locale::English, key), expected);
+        }
+        assert_eq!(
+            super::translations::text(crate::settings::Locale::Czech, "Requested load mode"),
+            "Požadovaný režim načítání"
+        );
+        assert_eq!(
+            super::translations::text(crate::settings::Locale::Czech, "MoE cache size"),
+            "Velikost MoE cache"
+        );
+        assert_eq!(
+            super::translations::text(
+                crate::settings::Locale::Czech,
+                "llama.cpp model values show configured intent. They do not prove runner load mode, MoE cache, effective context, or placement."
+            ),
+            "Hodnoty modelu llama.cpp ukazují nastavený záměr. Nedokládají režim načítání runneru, MoE cache, efektivní kontext ani umístění výpočtu."
+        );
+    }
+
+    #[test]
+    fn moe_runner_inventory_shows_only_reported_context_placement_and_fallback() {
+        let fields = super::loaded_model_runtime_fields(
+            crate::settings::Locale::English,
+            &json!({
+                "name":"gemma26b", "served_model":"gemma26b-main", "backend":"llama.cpp-cuda",
+                "status":"loaded", "context_length":8192, "placement_observed":true,
+                "vram_bytes":6442450944_u64, "cpu_bytes":1073741824_u64,
+                "load_mode":"dio", "no_repack":true, "gpu_layers":99, "n_cpu_moe":11,
+                "moe_cache_mib":1024, "cache_type_k":"q4_0", "cache_type_v":"q4_0",
+                "batch_size":128, "ubatch_size":32, "fallback_reason":"CUDA cache option unavailable"
+            }),
+        );
+        for expected in [
+            ("Runner", "llama.cpp-cuda"),
+            ("Served model", "gemma26b-main"),
+            ("Runtime status", "loaded"),
+            ("Effective context", "8192 tokens"),
+            ("GPU allocation", "6442450944 bytes"),
+            ("CPU allocation", "1073741824 bytes"),
+            ("Runner-reported load mode", "dio"),
+            ("Runner-reported no-repack", "Yes"),
+            ("Runner-reported GPU layers", "99"),
+            ("Runner-reported MoE CPU experts", "11"),
+            ("Runner-reported MoE cache", "1024"),
+            ("Runner-reported KV cache K", "q4_0"),
+            ("Runner-reported KV cache V", "q4_0"),
+            ("Runner-reported batch size", "128"),
+            ("Runner-reported microbatch size", "32"),
+            ("Fallback reason", "CUDA cache option unavailable"),
+        ] {
+            assert!(fields.contains(&(expected.0, expected.1.to_owned())), "Missing {expected:?}");
+        }
+
+        let unknown = super::loaded_model_runtime_fields(
+            crate::settings::Locale::English,
+            &json!({"name":"managed-llama", "backend":"llama.cpp-sycl", "status":"loaded", "context_length":0}),
+        );
+        assert!(unknown.contains(&("Runner execution settings", "Not reported".into())));
+        assert!(!unknown.iter().any(|(label, _)| matches!(*label, "GPU allocation" | "CPU allocation" | "Effective context")));
     }
 
     #[test]
     fn model_overview_metrics_preserve_unknown_and_real_zero() {
         let path = "/scheduler/pending_jobs_total";
+        assert_eq!(super::model_overview_metric(Some(&json!({"scheduler":{"pending_jobs":[]}})), path), "0");
+        assert_eq!(super::model_overview_metric(Some(&json!({"scheduler":{"pending_jobs":[{}],"pending_jobs_truncated":true}})), path), "Not reported");
+        assert_eq!(super::model_overview_metric(Some(&json!({"scheduler":{"pending_jobs":[],"has_more":true}})), path), "Not reported");
         assert_eq!(super::model_overview_metric(None, path), "Not reported");
         assert_eq!(
             super::model_overview_metric(Some(&json!({})), path),
@@ -2107,6 +2359,69 @@ mod tests {
             ),
             "0"
         );
+        for unavailable in [
+            json!({"success":true,"scheduler":{"enabled":false,"pending_jobs_total":0}}),
+            json!({"success":true,"scheduler":{"degraded":true,"pending_jobs_total":0}}),
+            json!({"success":true,"scheduler":{"success":false,"pending_jobs_total":0}}),
+            json!({"success":true,"dependency_status":{"scheduler":{"degraded":true}},"scheduler":{"pending_jobs_total":0}}),
+            json!({"success":true,"dependency_status":{"scheduler":{"enabled":false}},"scheduler":{"pending_jobs_total":0}}),
+            json!({"success":true,"snapshot_warming":true,"scheduler":{"pending_jobs_total":0}}),
+        ] {
+            assert_eq!(super::model_overview_metric(Some(&unavailable), path), "Not reported");
+        }
+        assert_eq!(
+            super::model_overview_metric(
+                Some(&json!({"success":true,"scheduler":{"queued":7,"pending_jobs_total":null}})), path
+            ),
+            "7"
+        );
+        assert_eq!(
+            super::model_overview_metric(
+                Some(&json!({"success":true,"scheduler":{"queued":7,"pending_jobs_total":"unknown"}})), path
+            ),
+            "7"
+        );
+        assert_eq!(
+            super::model_overview_metric_for(
+                crate::settings::Locale::English,
+                Some(&json!({"success":true,"dependency_status":{"telemetry.summary":{"degraded":true}},
+                    "observability":{"enabled":true,"active_request_count":0}})),
+                "/observability/active_request_count"
+            ),
+            "Not reported"
+        );
+        assert_eq!(
+            super::model_overview_metric_for(
+                crate::settings::Locale::English,
+                Some(&json!({"success":true,"observability":{"enabled":false,"active_request_count":0}})),
+                "/observability/active_request_count"
+            ),
+            "Not reported"
+        );
+        assert_eq!(
+            super::model_overview_metric_for(
+                crate::settings::Locale::English,
+                Some(&json!({"success":true,"observability":{"degraded":true,"active_request_count":0}})),
+                "/observability/active_request_count"
+            ),
+            "Not reported"
+        );
+        assert_eq!(
+            super::model_overview_metric_for(
+                crate::settings::Locale::English,
+                Some(&json!({"success":true,"observability":{"success":false,"active_request_count":0}})),
+                "/observability/active_request_count"
+            ),
+            "Not reported"
+        );
+        assert_eq!(
+            super::model_overview_metric_for(
+                crate::settings::Locale::English,
+                Some(&json!({"success":true,"observability":{"enabled":true,"active_request_count":0}})),
+                "/observability/active_request_count"
+            ),
+            "0"
+        );
     }
 
     #[test]
@@ -2128,7 +2443,7 @@ mod tests {
 
     #[test]
     fn workspace_page_shows_verification_column_only_when_some_row_reports_time() {
-        let mut app = crate::Desktop::new();
+        let mut app = crate::Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
         app.snapshot_view = "Search workspaces".into();
@@ -2182,17 +2497,24 @@ mod tests {
 
     #[test]
     fn model_overview_uses_scheduler_producer_totals_instead_of_job_row_counts() {
-        let mut app = crate::Desktop::new();
+        assert_eq!(
+            super::translations::text(crate::settings::Locale::Czech, "Active requests"),
+            "Aktivní požadavky"
+        );
+        let mut app = crate::Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = crate::view_destination("Resident inventory").unwrap();
         app.snapshot_view = "Resident inventory".into();
         app.snapshot = Some(json!({"success":true,"loaded_models_available":true,
-            "model_inventory_available":true,"loaded_models":["resident-qwen"]}));
+            "model_inventory_available":true,"loaded_models":["resident-qwen"],
+            "loaded_model_details":[{"name":"resident-qwen","served_model":"resident-qwen-main",
+                "backend":"llama.cpp-cuda","status":"loaded","context_length":8192,
+                "placement_observed":true,"vram_bytes":4096,"cpu_bytes":1024}]}));
         assert!(app.cache_current_view());
         (app.page, app.view) = crate::view_destination("Models & search").unwrap();
         app.snapshot_view = "Models & search".into();
         app.snapshot = Some(json!({"success":true,
-            "observability":{"enabled":true,"data_available":true,"scope":"process","inference_events":7,
+            "observability":{"enabled":true,"data_available":true,"scope":"process","active_request_count":2,"inference_events":7,
                 "by_model":[{"model":"used-llama","calls":7,"last_used_at":1700000000.0}]},
             "scheduler":{"inflight":7,"inflight_jobs":[{},{},{},{},{},{},{}],
                 "queued":11,"pending_jobs_total":11,"pending_jobs":[{}],"pending_jobs_truncated":true}
@@ -2205,10 +2527,16 @@ mod tests {
         });
         let update = output.platform_output.accesskit_update.unwrap();
         for label in [
+            "Active requests: 2",
             "Running: 7",
             "Queued: 11",
             "used-llama",
             "resident-qwen",
+            "llama.cpp-cuda",
+            "Effective context",
+            "8192 tokens",
+            "GPU allocation",
+            "4096 bytes",
             "Last known from Loaded models",
             "Events 7",
             "Since restart",
@@ -2242,7 +2570,7 @@ mod tests {
 
     #[test]
     fn model_configuration_failed_observation_explains_refresh_recovery() {
-        let mut app = crate::Desktop::new();
+        let mut app = crate::Desktop::ready_for_test();
         app.auto_probe = false;
         app.page = 4;
         app.view = 3;
@@ -2289,7 +2617,7 @@ mod tests {
             (420.0, Locale::Czech),
             (1200.0, Locale::Czech),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             (app.page, app.view) = crate::view_destination("Model configuration").unwrap();
@@ -2340,12 +2668,11 @@ mod tests {
     }
 
     #[test]
-    fn rag_workspace_search_keeps_unknown_status_and_filters_reported_fields() {
+    fn rag_workspace_query_results_keep_server_matches_and_filter_availability() {
         let item = json!({"root":"/repo/alpha", "status":"indexed", "chunks":12});
         assert_eq!(workspace_status(&item), "unverified");
-        assert!(workspace_matches(&item, "alpha", "unverified"));
-        assert!(!workspace_matches(&item, "beta", "unverified"));
-        assert!(!workspace_matches(&item, "alpha", "missing"));
+        assert!(workspace_matches(&item, "unverified"));
+        assert!(!workspace_matches(&item, "missing"));
         assert_eq!(workspace_status(&json!({})), "unknown");
         let unregistered = json!({"workspace":"private-id", "registration_status":"unregistered"});
         assert_eq!(workspace_status(&unregistered), "unregistered");
@@ -2353,23 +2680,15 @@ mod tests {
             workspace_root_label(&unregistered),
             "Unregistered project (RAG index only)"
         );
-        assert!(!workspace_matches(&unregistered, "private-id", ""));
+        assert!(workspace_matches(&unregistered, "unregistered"));
         assert!(workspace_matches(
-            &json!({"project":"Scan2CAD", "root":"/repo/scan2cad"}),
-            "scan2cad",
-            ""
-        ));
-        assert!(!workspace_matches(
-            &json!({"project":"Scan2CAD", "workspace":"private-index-id"}),
-            "private-index-id",
-            ""
+            &json!({"project":"Scan2CAD", "root":"/repo/scan2cad"}), "",
         ));
         let unknown = json!({"registration_status":"unknown"});
         assert_eq!(workspace_root_label(&unknown), "Project root unknown");
         let retired = json!({"repository_root":"/retired", "path":"/obsolete"});
         assert_eq!(workspace_root_label(&retired), "Root not reported");
-        assert!(!workspace_matches(&retired, "retired", ""));
-        assert!(!workspace_matches(&retired, "obsolete", ""));
+        assert!(workspace_matches(&retired, ""));
         let registered = json!({
             "workspace":"project-abcdef123456",
             "root":"/repo/project",
@@ -2385,7 +2704,7 @@ mod tests {
             (crate::settings::Locale::English, 800.0),
             (crate::settings::Locale::Czech, 1200.0),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
@@ -2451,7 +2770,7 @@ mod tests {
 
     #[test]
     fn workspace_path_preview_keeps_only_the_two_rightmost_components() {
-        assert_eq!(super::workspace_path_preview(r"C:\Users\Adam\repo\project"), r"…\repo\project");
+        assert_eq!(super::workspace_path_preview(r"C:\Users\ExampleUser\repo\project"), r"…\repo\project");
         assert_eq!(super::workspace_path_preview("/repo/project"), "…/repo/project");
         assert_eq!(super::workspace_path_preview("project"), "…\\project");
     }
@@ -2462,7 +2781,7 @@ mod tests {
             (crate::settings::Locale::English, 1000.0),
             (crate::settings::Locale::Czech, 390.0),
         ] {
-            let mut app = crate::Desktop::new();
+            let mut app = crate::Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
@@ -2569,30 +2888,25 @@ mod tests {
     }
 
     #[test]
-    fn workspace_filter_counts_only_matching_rows_returned_on_the_page() {
-        let mut app = crate::Desktop::new();
+    fn workspace_search_uses_server_matches_and_exact_global_count() {
+        let mut app = crate::Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = crate::view_destination("Search workspaces").unwrap();
         app.snapshot_view = "Search workspaces".into();
         app.filter = "alpha".into();
-        app.workspace_page_offset = 10;
-        let rows: Vec<_> = (11..=20)
-            .map(|n| {
-                let name = if matches!(n, 12 | 15) {
-                    "Alpha"
-                } else {
-                    "Beta"
-                };
-                json!({"project":format!("{name} project {n}"), "root":format!("/repo/{n}"),
-                       "registration_status":"registered", "root_available":true,
-                       "status":"ready", "files":4, "chunks":12})
-            })
+        app.workspace_page_offset = 0;
+        let rows: Vec<_> = [12, 15]
+            .into_iter()
+            .map(|n| json!({"project":format!("Alpha project {n}"), "root":format!("/repo/{n}"),
+                   "registration_status":"registered", "root_available":true,
+                   "status":"ready", "files":4, "chunks":12}))
             .collect();
         app.snapshot = Some(json!({
             "success":true,
-            "total":25,
+            "query":"alpha",
+            "total":2,
             "limit":10,
-            "offset":10,
+            "offset":0,
             "workspaces":rows
         }));
         let context = egui::Context::default();
@@ -2617,8 +2931,8 @@ mod tests {
             .into_iter()
             .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
             .collect::<Vec<_>>();
-        assert!(labels.contains(&"2/10 matching on this page".to_owned()));
-        assert!(labels.contains(&"Workspaces 11–20 of 25".to_owned()));
+        assert!(labels.contains(&"2/2 matching on this page".to_owned()));
+        assert!(labels.contains(&"Workspaces 1–2 of 2".to_owned()));
         assert!(labels.contains(&"Clear filters".to_owned()));
         assert!(labels.contains(&"Alpha project 12".to_owned()));
         assert!(labels.contains(&"Alpha project 15".to_owned()));

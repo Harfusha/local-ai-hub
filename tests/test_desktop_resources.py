@@ -1,6 +1,53 @@
 from __future__ import annotations
 
+import pytest
+
 from local_ai_hub.desktop_resources import ProcessReading, ResourceSampler, collect_process_tree
+
+
+@pytest.mark.parametrize("error", [OSError(1455, "paging file"), MemoryError()])
+def test_resource_snapshot_recovers_from_process_enumeration_failure(monkeypatch, error):
+    from local_ai_hub import desktop_resources as resources
+
+    def unavailable(*args, **kwargs):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(resources.psutil.Process, "children", unavailable)
+        result = resources.resource_snapshot()
+    assert result["success"] and not result["available"]
+    assert result["memory_bytes"] is None and result["process_count"] is None
+    assert result["shared_backend_included"] is None
+    monkeypatch.setattr(resources, "collect_process_tree", lambda pid: [
+        ProcessReading(pid, 10.0, 1.0, 400, "unique"),
+    ])
+    monkeypatch.setattr(resources, "_SAMPLER", ResourceSampler())
+    assert resources.resource_snapshot()["memory_bytes"] == 400
+
+
+@pytest.mark.parametrize("stage", ["listeners", "children"])
+def test_backend_pressure_keeps_managed_process_metrics(monkeypatch, stage):
+    from types import SimpleNamespace
+    from local_ai_hub import desktop_resources as resources
+
+    def listeners(kind):
+        if stage == "listeners":
+            raise MemoryError()
+        return [SimpleNamespace(pid=20, status="LISTEN", laddr=SimpleNamespace(ip="127.0.0.1", port=11434))]
+
+    def collect(pid):
+        if pid == 20:
+            raise OSError("process enumeration failed")
+        return [ProcessReading(pid, 10.0, 1.0, 400, "unique")]
+
+    monkeypatch.setattr(resources.psutil, "net_connections", listeners)
+    monkeypatch.setattr(resources.psutil, "Process", lambda pid: SimpleNamespace(create_time=lambda: 20.0))
+    monkeypatch.setattr(resources, "collect_process_tree", collect)
+    monkeypatch.setattr(resources, "_SAMPLER", ResourceSampler())
+    result = resources.resource_snapshot("http://localhost:11434")
+    assert result["available"] and result["memory_bytes"] == 400
+    assert result["shared_backend_state"] == "unavailable"
+    assert result["shared_backend_memory_bytes"] is None
 
 
 def test_resource_sampler_deduplicates_processes_and_waits_for_a_real_cpu_delta() -> None:

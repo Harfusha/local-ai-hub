@@ -242,12 +242,20 @@ def test_real_http_publish_rebuild_and_read_business_state(tmp_path, monkeypatch
         status, uninitialized_task = _post(base_url, "/api/agent-state/tasks", {
             "action": "create", "root": str(uninitialized_root), "repo_root": str(uninitialized_root),
             "task_id": "task-uninitialized-project", "contract": task_contract(
-                "No project task before stable identity", acceptance_criteria=("No SQLite-only project task",),
+                "Create a project task without a separate bootstrap step",
+                acceptance_criteria=("Persist the task in shared project storage",),
             ).to_dict(),
         })
-        assert status == 400 and uninitialized_task["success"] is False
-        assert "stable project identity" in uninitialized_task["error"]
-        assert not app.agent_tasks.has_task("task-uninitialized-project")
+        assert status == 200 and uninitialized_task["success"] is True, uninitialized_task
+        initialized_manifest = json.loads((uninitialized_control / "project.json").read_text(encoding="utf-8"))
+        assert initialized_manifest["mode"] == "shared"
+        assert initialized_manifest["project_id"] == subprocess.run(
+            ["git", "-C", str(uninitialized_root), "config", "--local", "--get", "local-ai-hub.project-id"],
+            check=True, capture_output=True, text=True, timeout=15,
+        ).stdout.strip()
+        assert uninitialized_task["task"]["checkpoint"]["state_data"]["_agent_task_scope"]["project_id"] == initialized_manifest["project_id"]
+        assert (uninitialized_control / "agent-os/tasks/task-uninitialized-project.json").is_file()
+        assert app.agent_tasks.has_task("task-uninitialized-project")
 
         readonly_root = tmp_path / "readonly-project"
         readonly_control = readonly_root / ".local-ai-hub"

@@ -361,6 +361,12 @@ def test_rag_cleanup_escaped_path_removes_ref_safely(tmp_path):
         assert con.execute("SELECT COUNT(*) FROM source_index").fetchone()[0] == 0
 
 
+def connect_idle_rag(db):
+    con = sqlite3.connect(db)
+    con.row_factory = sqlite3.Row
+    return con
+
+
 def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -389,7 +395,7 @@ def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
     pre._stats_lock = threading.RLock()
     pre._stats = {}
     pre._rag_inventory_digests = {}
-    pre._connect = lambda: sqlite3.connect(db)
+    pre._connect = lambda: connect_idle_rag(db)
     pre._yield = lambda: False
     pre.cfg = {"rag_idle_audit_cadence_seconds": 300.0}
     pre.deterministic = None
@@ -445,13 +451,16 @@ def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
             self.prune_calls += 1
             return 0
 
+        def index_paths_step(self, *_args, **_kwargs):
+            return {"preempted": True}
+
     rag = Rag()
     prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
     prep._db_lock = threading.RLock()
     prep._stats_lock = threading.RLock()
-    prep._stats = {}
+    prep._stats = {"rag_steps": 0}
     prep._rag_inventory_digests = {}
-    prep._connect = lambda: sqlite3.connect(db)
+    prep._connect = lambda: connect_idle_rag(db)
     prep._yield = lambda: False
     prep.cfg = {"rag_idle_audit_cadence_seconds": 300.0}
     prep.deterministic = None
@@ -462,7 +471,7 @@ def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
     assert prep._step_rag({"root": str(root), "workspace": "ws"})
     assert rag.prune_calls == 1
     rag.chunks = 0
-    assert prep._step_rag({"root": str(root), "workspace": "ws"})
+    assert prep._step_rag({"root": str(root), "workspace": "ws"}) is False
     assert rag.prune_calls == 1  # Missing index triggers rag_hash invalidation instead of false DONE.
     with closing(sqlite3.connect(db)) as con:
         assert con.execute("SELECT rag_hash FROM file_refs").fetchone()[0] is None

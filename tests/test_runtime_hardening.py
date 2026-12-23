@@ -294,6 +294,8 @@ def test_embedding_first_batch_uses_persistent_cache(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(embeddings, "_ensure_model", lambda: True)
     identity = f"sentence-transformers:cpu:{model_name}"
+    embeddings._active_cache_identity = identity
+    embeddings._record_model_provenance(identity, revision="a" * 40)
     key = embeddings._embedding_cache_key(identity, False, "shared content")
     embeddings.cache.set(key, {"identity": identity, "dimension": 2, "vector": [0.2, 0.8]})
 

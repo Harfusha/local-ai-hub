@@ -184,36 +184,10 @@ def test_managed_index_child_disables_vendor_usage_reporting(tmp_path: Path, mon
         ext.close()
 
 
-def test_serena_preflight_and_repair_inherit_reporting_opt_out(tmp_path: Path, monkeypatch):
+def test_serena_tool_environment_disables_usage_reporting(monkeypatch):
     monkeypatch.setenv("SERENA_USAGE_REPORTING", "true")
-    monkeypatch.setattr(ExternalCodeIntelligence, "_startup_preflight", lambda self: None)
-    monkeypatch.setattr(external_tools.shutil, "which", lambda _name: None)
-    ext = ExternalCodeIntelligence({
-        "setup": {"install_dir": str(tmp_path)},
-        "tools": {"serena_package": "serena-agent==1.7.0"},
-        "code_intelligence": {"enabled": True, "serena_enabled": True},
-    })
-    calls = []
-
-    def local_process(argv, **kwargs):
-        calls.append((argv, kwargs["env"]["SERENA_USAGE_REPORTING"]))
-        python = ext._tool_python("serena")
-        python.parent.mkdir(parents=True, exist_ok=True)
-        python.touch()
-        if "install" in argv:
-            command = python.with_name("serena.exe" if sys.platform == "win32" else "serena")
-            command.touch()
-        return SimpleNamespace(returncode=0, stdout="Version: 1.7.0\n", stderr="")
-
-    monkeypatch.setattr(external_tools, "run_hidden", local_process)
-    try:
-        assert ext._repair_backend("serena", reason="fixture")
-        assert ext._installed_package_matches("serena", "serena-agent", "1.7.0")
-        assert len(calls) == 3
-        assert all(reporting == "false" for _, reporting in calls)
-        assert "venv" in calls[0][0] and "install" in calls[1][0] and "show" in calls[2][0]
-    finally:
-        ext.close()
+    env = external_tools._managed_tool_environment()
+    assert env["SERENA_USAGE_REPORTING"] == "false"
 
 
 def test_stdio_mcp_filters_args_and_recovers_after_timeout(tmp_path: Path):

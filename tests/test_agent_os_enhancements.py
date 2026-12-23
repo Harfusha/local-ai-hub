@@ -435,9 +435,8 @@ def test_task_store_auto_complete_and_fail(tmp_path: Path):
             }}},
         )
 
-    # Empty task contracts are rejected; VEE requires an explicit typed criterion.
-    with pytest.raises(ValueError, match="nonempty verified_execution contract"):
-        task_store.create(GoalContract(goal="Do quick task"), ScopeContext(task_id="t-1"), task_id="t-1")
+    # Project publication requires criteria; local contract construction remains possible.
+    assert not GoalContract(goal="Do quick task").has_criteria()
     assert task_store.count() == 0
 
     # 2. Auto complete with criteria gates

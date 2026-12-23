@@ -5,12 +5,71 @@ No separate graph database, source claim promotion, or background writes.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from collections import deque
 from typing import Any
 
 from .repo_plan.schema_validation import RepoPlanValidationError
 
 _DEPENDENCY_TYPES = frozenset({"depends_on", "derived_from", "verified_by"})
 _STATE_RANK = {"matching_sources": 0, "unknown": 1, "stale": 2}
+
+
+def traverse_declared_graph(
+    catalog: Mapping[str, Any], kind: str, record_id: str, *, node_limit: int, max_depth: int = 3,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Traverse typed declared relations in both directions within explicit budgets."""
+    if type(node_limit) is not int or not 1 <= node_limit <= 32 or type(max_depth) is not int or not 0 <= max_depth <= 5:
+        raise ValueError("Invalid knowledge graph budget")
+    rows = {(row["record"]["kind"], row["record"]["id"]): row for row in catalog["records"]}
+    adjacency: dict[tuple[str, str], list[tuple[str, tuple[str, str], tuple[str, str], str]]] = {}
+    for source, row in rows.items():
+        for relation in row["record"]["relations"]:
+            target = (relation["target_kind"], relation["target_id"])
+            edge = (relation["type"], source, target, relation.get("target_revision", ""))
+            adjacency.setdefault(source, []).append(edge)
+            if target != source:
+                adjacency.setdefault(target, []).append(edge)
+    root = (kind, record_id)
+    graph: dict[str, Any] = {
+        "authority": "repository_declaration", "root": {"kind": kind, "id": record_id},
+        "node_limit": node_limit, "max_depth": max_depth, "catalog_complete": bool(catalog["complete"]),
+        "root_found": root in rows, "nodes": [], "edges": [], "truncated": False,
+    }
+    if root not in rows:
+        return [], graph
+    depths = {root: 0}
+    queue = deque([root])
+    visited_edges: set[tuple[str, tuple[str, str], tuple[str, str], str]] = set()
+    while queue:
+        current = queue.popleft()
+        depth = depths[current]
+        for edge in sorted(adjacency.get(current, [])):
+            relation_type, source, target, pin = edge
+            neighbor = target if current == source else source
+            if edge not in visited_edges and len(visited_edges) >= 128:
+                graph["truncated"] = True
+                continue
+            if neighbor in rows and neighbor not in depths:
+                if depth >= max_depth or len(depths) >= node_limit:
+                    graph["truncated"] = True
+                    continue
+                depths[neighbor] = depth + 1
+                queue.append(neighbor)
+            if edge in visited_edges:
+                continue
+            visited_edges.add(edge)
+            target_row = rows.get(target)
+            alternate = catalog.get("checkout_revisions", {}).get(f"{target[0]}/{target[1]}")
+            pin_status = ("missing_target" if target_row is None else "unpinned" if not pin
+                          else "matching_revision" if pin in (target_row["revision"], alternate) else "revision_changed")
+            graph["edges"].append({
+                "type": relation_type, "source": {"kind": source[0], "id": source[1]},
+                "target": {"kind": target[0], "id": target[1]},
+                "target_revision": pin or None, "target_status": pin_status,
+            })
+    graph["nodes"] = [{"kind": key[0], "id": key[1], "depth": depth,
+                       "revision": rows[key]["revision"]} for key, depth in depths.items()]
+    return [rows[key] for key in depths], graph
 
 
 def project_dependency_freshness(

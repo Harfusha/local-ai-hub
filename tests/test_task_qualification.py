@@ -9,11 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from capability_evidence_support import config, identity, model, perf, receipt
+from capability_evidence_support import config, identity, model, perf
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.model_capability_matrix import execution_settings_identity, load_execution_manifest
 from local_ai_hub.model_policy import ModelExecutionPolicy
+from local_ai_hub.preprocess_contract import FILE_CARD_PROMPT_VERSION
 from local_ai_hub.task_qualification import (
     BackendMemorySampler, _validated_suite, evaluate_task_qualification, persist_task_qualification,
     profile_evidence_rows, run_task_cases,
@@ -93,7 +94,11 @@ class FakeRuntime:
         return self.digest
 
     def loaded_model_details(self, **_kwargs):
-        return [{"name": self.model_name, "size_bytes": 600_000_000, "vram_bytes": 0}]
+        return [{"name": self.model_name, "size_bytes": 600_000_000, "vram_bytes": 0,
+                 "placement_observed": True}]
+
+    def loaded_model_inventory(self, **_kwargs):
+        return {"complete": True, "models": []}
 
 
 class FakeScheduler:
@@ -120,7 +125,8 @@ def recorded_run(count=40):
             "language": "en", "domain": "general", "modality": "text",
             "output_schema_id": "bounded_assist.classify.v1", "max_output_tokens": 128,
             "latency_budget_ms": 1800},
-        "requested_case_count": count, "complete": True, "profile": "cpu", "host_id": "test-host",
+        "requested_case_count": count, "complete": True, "identity_recheck": "matched",
+        "profile": "cpu", "host_id": "test-host",
         "measurement_mode": "live", "observed_hardware_profile": "cpu",
         "hardware_fingerprint": "synthetic-test-hardware", "hardware": {"os": "test", "cpu": {"name": "fixture"}},
         "cases": [{"id": f"case-{i}", "group": f"repo-{i % 2}", "source_hash": f"hash-{i}",
@@ -137,6 +143,66 @@ def recorded_run(count=40):
     }
 
 
+def test_qualification_accepts_ollama_implicit_latest_without_weakening_digest_check(tmp_path, monkeypatch):
+    engine = runner(tmp_path)
+    engine.runtime.model_name = "small:latest"
+    report = run_task_cases(engine, suite(1), model="small", timeout_seconds=30, max_calls=1)
+    assert report["identity_recheck"] == "matched"
+    assert report["complete"]
+
+    original = engine.runtime.request
+    calls = 0
+
+    def request(endpoint, payload=None, **kwargs):
+        nonlocal calls
+        result = original(endpoint, payload, **kwargs)
+        if endpoint == "/api/tags":
+            calls += 1
+            if calls > 1:
+                result["models"][0]["digest"] = "b" * 64
+        return result
+
+    monkeypatch.setattr(engine.runtime, "request", request)
+    changed = run_task_cases(engine, suite(1), model="small", timeout_seconds=30, max_calls=1)
+    assert changed["identity_recheck"] == "changed"
+    assert not changed["complete"]
+
+
+@pytest.mark.parametrize("changed", ["template", "version", "digest", "unavailable"])
+def test_qualification_rejects_identity_change_at_end(tmp_path, monkeypatch, changed):
+    engine = runner(tmp_path)
+    original = engine.runtime.request
+    counts = {}
+
+    def request(endpoint, payload=None, **kwargs):
+        counts[endpoint] = counts.get(endpoint, 0) + 1
+        result = original(endpoint, payload, **kwargs)
+        if counts[endpoint] > 1:
+            if changed == "template" and endpoint == "/api/show":
+                result["template"] = "changed template"
+            if changed == "version" and endpoint == "/api/version":
+                result["version"] = "changed version"
+            if changed == "digest" and endpoint == "/api/tags":
+                result["models"][0]["digest"] = "b" * 64
+            if changed == "unavailable" and endpoint == "/api/show":
+                raise OSError("backend unavailable")
+        return result
+
+    monkeypatch.setattr(engine.runtime, "request", request)
+    report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
+    assert not report["complete"]
+    assert report["identity_recheck"] == ("unavailable" if changed == "unavailable" else "changed")
+    assert report["host_measurements"] == []
+
+
+def test_qualification_requires_final_identity_recheck():
+    run = recorded_run()
+    run.pop("identity_recheck")
+    result = evaluate_task_qualification(run, reviewed=True)
+    assert not result["quality_eligible"]
+    assert "execution_identity_not_reconfirmed" in result["qualification"]["ineligibility_reasons"]
+
+
 def test_live_adapter_runs_same_prompt_contract_through_existing_scheduler(tmp_path):
     engine = runner(tmp_path)
     report = run_task_cases(engine, suite(2), model="small:1.5b", timeout_seconds=30, max_calls=2)
@@ -147,7 +213,8 @@ def test_live_adapter_runs_same_prompt_contract_through_existing_scheduler(tmp_p
     assert all(payload["think"] is False and payload["format"] == "json" for payload in payloads)
     assert all(payload["options"]["num_predict"] == 128 for payload in payloads)
     assert all("source_text" in payload["prompt"] for payload in payloads)
-    assert report["inventory"]["prompt_contract"] == "bounded-assist-v2"
+    from local_ai_hub.service_bounded_assist import BOUNDED_ASSIST_PROMPT_CONTRACT
+    assert report["inventory"]["prompt_contract"] == BOUNDED_ASSIST_PROMPT_CONTRACT
     assert report["inventory"]["model_digest"] == "a" * 64
     assert report["inventory"]["execution_settings_hash"] == execution_settings_identity(payloads[0])
     assert report["complete"] is True
@@ -171,14 +238,14 @@ def test_preprocess_suite_accepts_exact_model_metadata_contract():
     scope, cases = _validated_suite(preprocess_suite(), 2)
 
     assert scope["task_kind"] == "preprocess"
-    assert scope["output_schema_id"] == "preprocess.file-card.v7"
+    assert scope["output_schema_id"] == "preprocess.file-card.v9"
     assert scope["max_output_tokens"] == 3072
     assert len(cases) == 2
 
 
-def test_preprocess_suite_rejects_v7_prompt_contract():
+def test_preprocess_suite_rejects_previous_v9_prompt_contract():
     suite = preprocess_suite()
-    suite["scope"]["prompt_contract_id"] = "file-card-v7"
+    suite["scope"]["prompt_contract_id"] = "file-card-v9"
 
     with pytest.raises(ValueError, match="exact task prompt contract"):
         _validated_suite(suite, 2)
@@ -196,7 +263,7 @@ def test_code_generation_suite_is_rejected_before_provider_dispatch(tmp_path):
 
 
 def test_preprocess_evaluation_uses_q4_metadata_and_production_schema_without_tag_suffix(tmp_path):
-    from local_ai_hub.preprocess import CARD_SCHEMA
+    from local_ai_hub.preprocess import FILE_CARD_GENERATION_SCHEMA
     engine = runner(tmp_path)
     engine.runtime.model_name = "qwen2.5-coder-prep-v4:3b"
     engine.runtime.config["model_execution"]["fast"].update(context_tokens=8192, max_context_tokens=8192)
@@ -213,12 +280,12 @@ def test_preprocess_evaluation_uses_q4_metadata_and_production_schema_without_ta
                                 row["measurement"].get("error_code"), row["measurement"].get("status"))
                                for row in report["cases"]]
     assert all(payload["model"] == "qwen2.5-coder-prep-v4:3b" for payload in payloads)
-    assert all(payload["format"] == CARD_SCHEMA for payload in payloads)
+    assert all(payload["format"] == FILE_CARD_GENERATION_SCHEMA for payload in payloads)
     assert report["inventory"]["quantization"] == "Q4_K_M"
     assert report["inventory"]["prompt_contract"] == hashlib.sha256(
         report["scope"]["system"].encode("utf-8")
     ).hexdigest()
-    assert report["scope"]["prompt_contract_id"] == "file-card-v8"
+    assert report["scope"]["prompt_contract_id"] == FILE_CARD_PROMPT_VERSION
     assert all(row["source_shape_valid"] for row in report["cases"])
 
 
@@ -297,7 +364,8 @@ def test_explicit_evaluation_authorizes_only_reserved_transport_and_clears_conte
     report = run_task_cases(engine, suite(1), model="small:1.5b", timeout_seconds=30, max_calls=1)
     assert report["complete"] is True
     endpoint, payload = observed[0]
-    assert admit_transport(engine.runtime, endpoint, payload, provider="ollama") is None
+    rejected = admit_transport(engine.runtime, endpoint, payload, provider="ollama")
+    assert rejected["error_code"] == "execution_scope_missing"
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -700,6 +768,43 @@ def test_zero_vram_without_actual_cpu_intent_is_unknown(tmp_path, monkeypatch):
     run = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
     assert run["host_measurements"] == []
     assert run["inventory"]["device"] == "unmeasured"
+
+
+def test_host_qualification_requires_observed_placement_and_unique_gpu():
+    from local_ai_hub.task_qualification import _host_observations
+
+    inventory = {**model(), "device_kind": "gpu", "device": "unmeasured"}
+    scope = {"task_kind": "classify", "purpose": "log_level", "language": "en",
+             "output_schema_id": "schema", "prompt_contract_id": "prompt"}
+    measurement = {"end_to_end_latency_ms": 10, "peak_ram_bytes": 100, "ram_budget_bytes": 1000,
+                   "model_load_event": True, "vram_required_bytes": 200, "gpu_name": "GPU A",
+                   "peak_vram_bytes": 300, "vram_budget_bytes": 2000,
+                   "peak_vram_scope": "device_wide_sampled_during_inference"}
+    row = {"success": True, "measurement": measurement, "allocated_context_tokens": 4096,
+           "input_tokens": 100, "output_limit": 128}
+    def observe(names):
+        return _host_observations([row], dict(inventory), scope=scope, receipt_id="receipt", gpu_names=names)
+
+    assert observe(("GPU A",)) == []  # An estimate alone is not placement evidence.
+    measurement.update(observed_device_kind="gpu", vram_required_source="loaded_model_details")
+    assert observe(("GPU A", "GPU B")) == []
+    assert observe(("GPU B",)) == []
+    assert observe(("GPU A",))[0]["device"] == "gpu:GPU A"
+    measurement.pop("peak_vram_scope")
+    assert observe(("GPU A",)) == []
+
+
+def test_missing_residency_inventory_cannot_claim_cold_or_warm(tmp_path, monkeypatch):
+    import local_ai_hub.task_qualification as module
+    monkeypatch.setattr(module, "BackendMemorySampler", lambda url, **kwargs:
+                        BackendMemorySampler(url, psutil_module=process_api()))
+    engine = runner(tmp_path)
+    monkeypatch.setattr(engine.runtime, "loaded_model_inventory",
+                        lambda **_: {"complete": False, "models": []})
+    report = run_task_cases(engine, suite(20), model="small:1.5b", timeout_seconds=30, max_calls=20)
+    assert report["host_measurements"] == []
+    assert all(not row["measurement"]["model_load_event"] and not row["measurement"]["model_reuse_event"]
+               for row in report["cases"])
 
 
 def test_all_seven_profiles_remain_visible_without_fabricated_host_coverage():

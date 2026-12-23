@@ -53,7 +53,10 @@ def test_priority_write_starts_a_separate_batch(tmp_path, monkeypatch) -> None:
             con.execute("INSERT INTO writes VALUES (?)", (value,))
             return value
 
-        actor._queue.put((priority, next(actor._sequence), (operation, future)))
+        if priority == 1:
+            assert actor._background_slots.acquire(blocking=False)
+        assert actor._queue_slots.acquire(blocking=False)
+        actor._queue.put_nowait((priority, next(actor._sequence), (operation, future)))
         return future
 
     low_first = enqueue(1, "low-first")

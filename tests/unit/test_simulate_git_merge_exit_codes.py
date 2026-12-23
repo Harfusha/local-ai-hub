@@ -51,6 +51,31 @@ def test_clean_merge_is_successful(conflicted_repo):
     assert result["conflicts"] == []
 
 
+def test_truncated_merge_tree_output_is_incomplete_not_successful(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub import git_worktrees
+
+    calls = []
+
+    def truncated_merge(argv, **kwargs):
+        calls.append((argv, kwargs["max_output_bytes"], kwargs["timeout"]))
+        return SimpleNamespace(
+            returncode=0, stdout="a" * 40, stderr="", stdout_truncated=True, stderr_truncated=False,
+        )
+
+    monkeypatch.setattr(git_worktrees, "run_hidden", truncated_merge)
+    result = simulate_git_merge(tmp_path, "source", "target")
+
+    assert result == {
+        "success": False,
+        "exit_code": 0,
+        "error": "git merge simulation output incomplete",
+        "incomplete": True,
+    }
+    assert calls[0][1:] == (1_000_000, 30)
+
+
 def test_service_simulates_real_conflict(conflicted_repo):
     from local_ai_hub.services import LocalAIServices
 

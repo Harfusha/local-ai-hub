@@ -155,6 +155,73 @@ def test_project_completion_forwards_config_and_task_generation_to_t09_store(
     assert result.receipts[0].repository_revision == "revision-21"
 
 
+def test_project_completion_without_trusted_root_skips_project_and_receipt_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    task_store = TaskStore(state_store)
+    persisted_store = VerificationStore(state_store, task_store=task_store)
+    task_id = "task-without-project-root"
+    task_store.create(
+        GoalContract(goal="project task", acceptance_criteria=("acceptance",)),
+        ScopeContext(task_id=task_id),
+        task_id=task_id,
+        actor="owner-no-root",
+    )
+    completion_store = _T09CompletionStore(task_store, persisted_store)
+
+    def unexpected_project_resolution(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("project resolution must not run without a trusted task root")
+
+    monkeypatch.setattr(
+        "local_ai_hub.project_config.resolve_project_context",
+        unexpected_project_resolution,
+    )
+
+    result = evaluate_project_completion(
+        completion_store,
+        task_id,
+        state_dir=tmp_path / "state",
+    )
+
+    assert result.task_id == task_id
+    assert result.complete is False
+    assert result.unsatisfied_criteria == ("trusted_project_root",)
+    assert completion_store.completion_calls == 0
+
+
+def test_project_completion_missing_resolver_returns_configuration_blocker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = tmp_path / "trusted-project"
+    project_root.mkdir()
+    bootstrap_project(project_root)
+    state_store = AgentStateStore(tmp_path / "agent-state.sqlite3")
+    task_store = TaskStore(state_store)
+    persisted_store = VerificationStore(state_store, task_store=task_store)
+    task_id = "task-without-project-resolver"
+    task_store.create(
+        GoalContract(goal="project task", acceptance_criteria=("acceptance",)),
+        ScopeContext(task_id=task_id, repository_id=str(project_root)),
+        task_id=task_id,
+        actor="owner-no-resolver",
+        repo_root=str(project_root),
+    )
+    completion_store = _T09CompletionStore(task_store, persisted_store)
+    monkeypatch.delattr("local_ai_hub.project_config.resolve_project_context")
+
+    result = evaluate_project_completion(
+        completion_store,
+        task_id,
+        state_dir=tmp_path / "state",
+    )
+
+    assert result.task_id == task_id
+    assert result.complete is False
+    assert result.unsatisfied_criteria == ("project_configuration",)
+    assert completion_store.completion_calls == 0
+
+
 @pytest.mark.parametrize("generation", [True, -1, "7", None])
 def test_project_completion_rejects_invalid_mutation_generation_before_t09_call(
     tmp_path: Path, generation: Any

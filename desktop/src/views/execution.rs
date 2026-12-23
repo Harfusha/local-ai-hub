@@ -446,12 +446,14 @@ impl Desktop {
                     return;
                 }
             } else {
-                ui.small(t(if self.entity.is_empty() {
-                    "Choose a task from this project, or enter its exact ID manually."
+                let choose = if self.entity.is_empty() {
+                    theme::start_panel(ui, 2, t("Which task do you want to inspect?"),
+                        t("Choose a task to review its progress, run history and live events."), t("Choose a task"))
                 } else {
-                    "Remove spaces around the task ID."
-                }));
-                if theme::primary_button(ui, t("Choose a task")).clicked() {
+                    ui.colored_label(ui.visuals().error_fg_color, t("Remove spaces around the task ID."));
+                    theme::primary_button(ui, t("Choose a task"))
+                };
+                if choose.clicked() {
                     let (page, view) = view_destination("Tasks").expect("task list");
                     self.open_destination(ctx, page, view);
                     return;
@@ -463,7 +465,7 @@ impl Desktop {
                 "Enter task ID manually"
             };
             let mut task_id_changed = false;
-            egui::CollapsingHeader::new(manual_id_label)
+            egui::CollapsingHeader::new(translations::text(self.locale, manual_id_label))
                 .id_salt(("work_center_id_manual", self.scope_id))
                 .default_open(!self.entity.is_empty() && !had_task)
                 .show(ui, |ui| {
@@ -576,15 +578,20 @@ impl Desktop {
                         .on_hover_text(&self.plan_execution_id);
                 });
             }
-            if !plan_id_valid {
-                ui.small(translations::text(
-                    self.locale,
-                    if self.plan_execution_id.is_empty() {
-                        "Choose a plan from this project, or enter its exact ID manually."
-                    } else {
-                        "Remove spaces around the repository plan ID."
-                    },
-                ));
+            let choose = if self.plan_execution_id.is_empty() {
+                theme::start_panel(ui, 2,
+                    translations::text(self.locale, "Which plan do you want to inspect?"),
+                    translations::text(self.locale, "Choose a plan to see its tasks and execution status."),
+                    translations::text(self.locale, "Choose a plan")).clicked()
+            } else if !plan_id_valid {
+                ui.colored_label(ui.visuals().error_fg_color,
+                    translations::text(self.locale, "Remove spaces around the repository plan ID."));
+                theme::primary_button(ui, translations::text(self.locale, "Choose a plan")).clicked()
+            } else { false };
+            if choose {
+                let (page, view) = view_destination("Plans").expect("plan list");
+                self.open_destination(ctx, page, view);
+                return;
             }
             let manual_id_label = if plan_id_valid { "Change plan ID manually" } else { "Enter plan ID manually" };
             let mut plan_id_changed = false;
@@ -598,8 +605,8 @@ impl Desktop {
             let plan_id_valid = valid_id(&self.plan_execution_id);
             let mut load_plan = false;
             let mut choose_plan = false;
-            ui.horizontal_wrapped(|ui| {
-                if plan_id_valid {
+            if plan_id_valid {
+                ui.horizontal_wrapped(|ui| {
                     load_plan = ui
                         .add(egui::Button::new(translations::text(
                             self.locale,
@@ -611,14 +618,8 @@ impl Desktop {
                         translations::text(self.locale, "Choose a plan"),
                     )
                     .clicked();
-                } else {
-                    choose_plan = theme::primary_button(
-                        ui,
-                        translations::text(self.locale, "Choose a plan"),
-                    )
-                    .clicked();
-                }
-            });
+                });
+            }
             if choose_plan {
                 let (page, view) = view_destination("Plans").expect("plan list");
                 self.open_destination(ctx, page, view);
@@ -1065,7 +1066,7 @@ mod integration_tests {
 
     #[test]
     fn work_center_protects_the_previous_task_when_following_a_different_run() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "fixture".into();
         (app.page, app.view) = view_destination("Work Center").unwrap();
@@ -1091,7 +1092,7 @@ mod integration_tests {
     #[test]
     fn selected_plan_deep_link_keeps_editor_draft_and_requests_only_that_plan() {
         let ctx = egui::Context::default();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "fixture".into();
         let (plans_page, plans_view) = view_destination("Plans").unwrap();
@@ -1115,7 +1116,7 @@ mod integration_tests {
 
     #[test]
     fn late_task_status_cannot_enable_completion_for_another_task() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Work Center").unwrap();
         app.entity = "task-a".into();
@@ -1138,7 +1139,7 @@ mod integration_tests {
 
     #[test]
     fn a_late_knowledge_preview_cannot_authorize_changed_publication_inputs() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let pending = begin_read(
             &mut app,
@@ -1159,7 +1160,7 @@ mod integration_tests {
 
     #[test]
     fn critic_review_result_remains_visible_in_work_center() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Work Center").unwrap();
         let pending = begin_read(

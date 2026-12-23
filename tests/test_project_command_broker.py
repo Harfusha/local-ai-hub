@@ -243,7 +243,6 @@ def test_project_environment_invalidates_suppression_and_success_cache(
             })()
 
     broker.set_task_store(TaskStore())
-    broker.policy_blocking = True
     classify_calls = 0
 
     def classify(_command: str) -> dict[str, object]:

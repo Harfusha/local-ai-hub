@@ -36,6 +36,23 @@ def assert_old_payload(install):
     assert (install / "config.toml").read_text(encoding="utf-8") == "old config"
 
 
+def test_staging_reports_source_change_and_preserves_install(payload, monkeypatch):
+    source, install, config = payload
+    copytree = shutil.copytree
+
+    def changing_copy(src, dst, *args, **kwargs):
+        result = copytree(src, dst, *args, **kwargs)
+        if Path(src) == source / "src":
+            (source / "src" / "payload.txt").write_text("changed", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(update_transaction.shutil, "copytree", changing_copy)
+    success, detail = update_transaction.replace_install_payload(source, install, config, ())
+    assert not success
+    assert "source changed during staging" in detail
+    assert_old_payload(install)
+
+
 def test_interrupt_during_activation_restores_old_payload_and_runtime(payload):
     source, install, config = payload
     events = []
@@ -270,6 +287,9 @@ def test_report_success_publishes_flushed_json(tmp_path, monkeypatch):
     {"model_provisioning": {"hugging_face_models": {"status": "unavailable"}}},
     {"model_provisioning": {"openvino_models": {"status": "dependencies_unavailable"}}},
     {"model_provisioning": {"laya_cpu_verified": False}},
+    {"selected": {"laya_runtime": True}, "model_provisioning": {
+        "laya_checkpoint": {"integrity_check": "failed"},
+    }},
     {"selected": {"laya_runtime": True}, "model_provisioning": {"laya_checkpoint": {"status": "missing"}}},
     {"provider_integration": {"antigravity": {"selected_for_setup": True, "plugin": "selected_but_plugin_not_present"}}},
 ])
@@ -279,6 +299,8 @@ def test_report_identifies_components_requiring_repair(report):
 
 @pytest.mark.parametrize("report", [
     {"status": "completed"},
+    {"model_provisioning": {"laya_cpu_verified": None}},
+    {"model_provisioning": {"laya_cpu_verified": True}},
     {"status": "completed_with_manual_steps", "manual_actions": ["Restart the coding agent."]},
     {"installed": {"local_nlp": "not_installed"}, "selected": {"local_nlp": False}},
     {"installed": {"service": "not_selected"}, "desktop": {"status": "not_selected"}},
@@ -292,8 +314,28 @@ def test_report_keeps_routine_activation_and_skipped_components_separate(report)
 
 
 def test_managed_copy_contains_declared_build_assets_and_local_recovery_guides(tmp_path):
-    source = Path(__file__).resolve().parents[1]
+    checkout = Path(__file__).resolve().parents[1]
+    source = tmp_path / "source"
+    source.mkdir()
     install = tmp_path / "install"
+
+    # Snapshot only the files this contract checks. Copying the whole checkout
+    # races concurrent UI edits and includes unrelated generated workspace data.
+    project = tomllib.loads((checkout / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = {relative for paths in project["tool"]["setuptools"]["data-files"].values()
+                for relative in paths}
+    required = declared | set(update_transaction.PAYLOAD_FILES) | {
+        "MANIFEST.in", "docs/INSTALLATION.md", "docs/INSTALLER_RECOVERY.md",
+        "desktop/Cargo.toml", "desktop/Cargo.lock",
+    }
+    for relative in required:
+        original = checkout / relative
+        if original.is_file():
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(original, target)
+    for directory in update_transaction.REQUIRED_PAYLOAD_DIRECTORIES:
+        (source / directory).mkdir(exist_ok=True)
 
     success, detail = update_transaction.replace_install_payload(
         source, install, source / "config.toml.example", update_transaction.PAYLOAD_FILES,
@@ -303,12 +345,12 @@ def test_managed_copy_contains_declared_build_assets_and_local_recovery_guides(t
     project = tomllib.loads((install / "pyproject.toml").read_text(encoding="utf-8"))
     for paths in project["tool"]["setuptools"]["data-files"].values():
         for relative in paths:
-            assert (install / relative).read_bytes() == (source / relative).read_bytes(), relative
+            assert (install / relative).read_bytes() == (checkout / relative).read_bytes(), relative
     for relative in (
         "MANIFEST.in", "docs/INSTALLATION.md", "docs/INSTALLER_RECOVERY.md",
         "desktop/Cargo.toml", "desktop/Cargo.lock",
     ):
-        assert (install / relative).read_bytes() == (source / relative).read_bytes(), relative
+        assert (install / relative).read_bytes() == (checkout / relative).read_bytes(), relative
 
 
 @pytest.mark.parametrize("fail_activation", [False, True])

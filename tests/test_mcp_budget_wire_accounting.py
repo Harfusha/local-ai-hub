@@ -14,7 +14,6 @@ def portable_semantic_actions_for_mocked_dispatch(monkeypatch):
     # synthetic local-model qualification or inference is represented.
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
 
@@ -61,7 +60,7 @@ def test_admission_diagnostics_survive_minimal_mcp_wire(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("second_opinion",)))
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
         "success": False, "error": "insufficient VRAM for model admission", "retryable": True,
         "last_admission_state": "rejected", "last_admission_reason": "vram_budget", "last_admission_model": "qwen2.5-coder:7b"})
@@ -111,7 +110,7 @@ def test_truncated_model_output_stays_failure_on_minimal_mcp_wire(monkeypatch):
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("delegate",)))
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     monkeypatch.setattr(mcp_server.CLIENT, "post", lambda *_a, **_kw: {
         "success": False, "error": "local model output reached its token limit", "terminal": True,
         "retryable": False, "output_truncated": True, "stop_reason": "length", "text": "partial"})
@@ -225,7 +224,7 @@ def test_plan_edit_budget_fallback_reports_applied_partial_success(monkeypatch) 
     assert wire_tokens <= 128
     assert parsed["success"] is True, parsed
     assert parsed["partial"] is True
-    assert contents[0].text == "Plan edit applied; see structuredContent."
+    assert contents[0].text == "Plan edit result; see structuredContent."
     assert parsed["mutation_applied"] is True
     assert parsed["plan_id"] == "plan_example"
     assert parsed["task_id"] == "task_example"

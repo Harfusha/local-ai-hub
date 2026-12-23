@@ -26,6 +26,21 @@ const CATALOG: &[(&str, &str)] = &[
         "Načíst akce integrace klientů",
     ),
     ("Client status", "Stav klienta"),
+    ("Client status check is running.", "Kontrola klienta právě probíhá."),
+    ("Client status check completed.", "Kontrola klienta byla dokončena."),
+    ("Client status check failed.", "Kontrola klienta selhala."),
+    (
+        "Client instructions are integrated.",
+        "Pokyny klienta jsou integrovány.",
+    ),
+    (
+        "Client instructions are not integrated.",
+        "Pokyny klienta nejsou integrovány.",
+    ),
+    (
+        "Hub returned no concise client status fields.",
+        "Hub nevrátil stručné údaje o stavu klienta.",
+    ),
     (
         "This action is not available in the loaded operator catalog.",
         "Tato akce není dostupná v načteném katalogu operací.",
@@ -140,7 +155,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Choose folder…", "Vybrat složku…"),
     (
         "Scan configured agent directories across detected user homes",
-        "Prohledat nakonfigurované adresáře agentů v nalezených domovských složkách uživatelů",
+        "Prohledat nastavené složky agentů ve všech nalezených profilech",
     ),
     (
         "Uses .gemini, .codex, .claude, .agents, .cursor and .copilot directories; repository selection is not used.",
@@ -216,6 +231,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Telemetry", "Telemetrie"),
     ("Telemetry level", "Úroveň telemetrie"),
     ("Current level", "Aktuální úroveň"),
+    ("After Hub restart", "Po restartu Hubu"),
+    ("Restart the Hub to fully apply the new level.", "Nová úroveň se plně projeví po restartu Hubu."),
     (
         "Unknown; level not reported.",
         "Neznámá; úroveň nebyla nahlášena.",

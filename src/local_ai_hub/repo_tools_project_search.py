@@ -33,6 +33,7 @@ from .repo_tools_path_helpers import (
 
 
 RepositoryTools = None
+_PATH_VALIDATION_SLOTS = threading.BoundedSemaphore(2)
 
 
 class RepoToolsProjectSearchMixin:
@@ -433,15 +434,21 @@ class RepoToolsProjectSearchMixin:
                         continue
                     pending_keys.add(key)
                     deduplicated.append((path, key))
-                if len(deduplicated) >= 32:
-                    with ThreadPoolExecutor(
-                        max_workers=min(8, len(deduplicated)),
-                        thread_name_prefix="repo-path-check",
-                    ) as executor:
-                        yield from accept_validated(
-                            deduplicated,
-                            executor.map(is_allowed, (path for path, _key in deduplicated)),
-                        )
+                if len(deduplicated) >= 32 and _PATH_VALIDATION_SLOTS.acquire(blocking=False):
+                    try:
+                        try:
+                            with ThreadPoolExecutor(
+                                max_workers=min(8, len(deduplicated)),
+                                thread_name_prefix="repo-path-check",
+                            ) as executor:
+                                allowed = list(executor.map(is_allowed, (path for path, _key in deduplicated)))
+                        except (MemoryError, RuntimeError):
+                            # Thread creation can fail under host pressure. Preserve
+                            # validation and finish synchronously in that case.
+                            allowed = list(map(is_allowed, (path for path, _key in deduplicated)))
+                        yield from accept_validated(deduplicated, allowed)
+                    finally:
+                        _PATH_VALIDATION_SLOTS.release()
                 else:
                     yield from accept_validated(
                         deduplicated,

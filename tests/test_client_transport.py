@@ -354,8 +354,26 @@ def test_get_retries_transient_read_transport_failures_within_deadline(tmp_path,
     result = client.get("/health", timeout=1)
 
     assert result["success"] is True
-    assert len(start_timeouts) == 2
+    assert len(start_timeouts) == 1
     assert len(sent_ids) == 3 and len(set(sent_ids)) == 1
+
+
+def test_get_limits_startup_to_once_even_if_listener_stays_unavailable(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    client.auto_start = True
+    starts, reads = [], []
+
+    def unavailable(*args, **kwargs):
+        reads.append(args[3]["X-LocalAI-Request-ID"])
+        raise client_module._TransportFailure(ConnectionRefusedError(), request_not_sent=True)
+
+    monkeypatch.setattr(client, "ensure_server", lambda **kwargs: starts.append(kwargs) or True)
+    monkeypatch.setattr(client, "_open", unavailable)
+    result = client.get("/health", timeout=1)
+    assert len(starts) == 1
+    assert reads == [result["request_id"]] * 3
+    assert result["status_code"] == 503 and result["request_not_sent"]
+    assert result["retried"] and not result["outcome_unknown"]
 
 
 def test_get_retries_snapshot_warming_status_within_deadline(tmp_path, monkeypatch):
@@ -403,6 +421,7 @@ def test_coalesced_replay_safe_post_timeout_returns_owner_request_id(tmp_path, m
     assert owner_result["success"] is True
     assert waiter["success"] is False
     assert waiter["retry_timeout"] is True
+    assert waiter["in_progress"] is True and waiter["retryable"] is False
     assert waiter["request_id"] == sent_ids[0]
     assert len(sent_ids) == 1
 
@@ -447,7 +466,7 @@ def test_singleflight_removes_completed_flight_before_signaling(tmp_path, monkey
     assert flight_present_at_signal == [False]
 
 
-def test_client_reconnects_on_idle_disconnect(tmp_path, monkeypatch):
+def test_client_discards_ambiguous_idle_disconnect_before_next_request(tmp_path, monkeypatch):
     class Response:
         status = 200
         reason = "OK"
@@ -471,39 +490,50 @@ def test_client_reconnects_on_idle_disconnect(tmp_path, monkeypatch):
     monkeypatch.setattr(client_module.http.client, "HTTPConnection", FailingThenWorkingConnection)
     client = _client(tmp_path)
     res = client.get("/health")
+    assert res["success"] is False
+    assert len(FailingThenWorkingConnection.instances) == 1
+    res = client.get("/health")
     assert res["success"] is True
     assert len(FailingThenWorkingConnection.instances) == 2
 
 
-def test_client_replays_duplicate_request_until_owner_finishes(tmp_path, monkeypatch):
+def test_client_returns_in_progress_without_polling(tmp_path, monkeypatch):
     client = _client(tmp_path)
-    calls = 0
-    request_ids = []
-    attempt_timeouts = []
+    calls = []
 
     def pooled_open(_method, _path, _body, headers, _timeout, **_kwargs):
-        nonlocal calls
-        calls += 1
-        request_ids.append(headers["X-LocalAI-Request-ID"])
-        attempt_timeouts.append(_timeout)
-        if calls == 1:
-            time.sleep(0.1)
-            raise HTTPError(
-                "http://127.0.0.1/api/search",
-                409,
-                "Conflict",
-                {},
-                BytesIO(b'{"success":false,"retryable":true,"in_progress":true,"retry_after_seconds":0.01}'),
-            )
-        return b'{"success":true,"value":"owner-result"}'
+        calls.append(headers["X-LocalAI-Request-ID"])
+        raise HTTPError(
+            "http://127.0.0.1/api/search", 409, "Conflict", {},
+            BytesIO(b'{"success":false,"retryable":true,"in_progress":true,"retry_after_seconds":0.01}'),
+        )
 
     monkeypatch.setattr(client, "_pooled_open", pooled_open)
     result = client.post("/api/search", {"root": "repo"}, timeout=1)
 
-    assert result == {"success": True, "value": "owner-result"}
-    assert calls == 2
-    assert len(set(request_ids)) == 1
-    assert attempt_timeouts[1] < attempt_timeouts[0] - 0.05
+    assert result["success"] is False
+    assert result["in_progress"] is True
+    assert result["retryable"] is True
+    assert len(calls) == 1
+
+
+def test_unknown_http_outcome_preserves_only_verified_nonterminal_state():
+    for payload, terminal in (
+        ({"success": False, "terminal": False, "outcome_unknown": True}, False),
+        ({"success": False, "in_progress": True, "outcome_unknown": True}, False),
+        ({"success": False, "terminal": True, "outcome_unknown": True}, True),
+        ({"success": False, "outcome_unknown": True}, True),
+        ({"success": True, "terminal": False, "in_progress": True}, True),
+        ({"terminal": False, "retryable": True}, True),
+    ):
+        error = HTTPError("http://127.0.0.1/api/task/vision", 504, "timeout", {},
+                          BytesIO(json.dumps(payload).encode()))
+        result = HubClient._error_response(error, "synthetic", replay_safe=False)
+        assert result["success"] is False
+        assert result["terminal"] is terminal, payload
+        assert result["outcome_unknown"] is True
+        assert result["retryable"] is False
+        assert error.fp.closed
 
 
 def test_client_does_not_replay_ambiguous_default_post(tmp_path, monkeypatch):
@@ -1504,3 +1534,113 @@ def test_async_job_submit_replays_after_transport_disconnect_with_stable_identit
         "request_id": "stable-submit",
     }
     assert calls[0]["request_id"].startswith("req_")
+
+
+def test_async_submit_rejection_only_describes_second_attempt(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    calls = []
+
+    def open_request(method, path, body, headers, timeout, **kwargs):
+        calls.append((headers["X-LocalAI-Request-ID"], json.loads(body)["request_id"]))
+        if len(calls) == 1:
+            raise URLError("response lost after send")
+        raise HTTPError(path, 503, "Unavailable", {}, BytesIO(
+            b'{"success":false,"operation_not_started":true,"request_not_sent":true,'
+            b'"error_code":"request_journal_unavailable","retryable":true}'))
+
+    monkeypatch.setattr(client, "_open", open_request)
+    result = client.submit_async_job("reason", {"task": "test"}, request_id="stable-submit")
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert result["outcome_unknown"] is True and result["retryable"] is False
+    assert not result.get("operation_not_started") and not result.get("request_not_sent")
+    assert result["error_code"] == "request_journal_unavailable"
+    assert result["request_id"] == calls[0][0]
+
+
+def test_async_submit_without_receipt_never_claims_delivery(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    for raw in (b'{"success":true}', b'{"success":true,"job_id":" "}', b'[]', b'not-json'):
+        calls = []
+
+        def open_request(*args, **kwargs):
+            calls.append(args[1])
+            return raw
+
+        monkeypatch.setattr(client, "_open", open_request)
+        result = client.submit_async_job("reason", {"task": "test"}, request_id="stable-submit")
+        assert calls == ["/api/async-jobs"]
+        assert result["success"] is False and result["outcome_unknown"] is True
+        assert result["retryable"] is False
+
+
+def test_async_retry_without_receipt_is_unknown(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    monkeypatch.setattr(client, "_open", lambda *a, **k: b'{"success":true}')
+    result = client.post("/api/async-jobs", {"action": "retry", "job_id": "old", "root": str(tmp_path)})
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+
+
+def test_async_submit_proven_prewrite_failure_preserves_next_rejection(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    calls = []
+
+    def open_request(*args, **kwargs):
+        calls.append(args[1])
+        if len(calls) == 1:
+            raise client_module._TransportFailure(ConnectionRefusedError(), request_not_sent=True)
+        return b'{"success":false,"operation_not_started":true,"retryable":true}'
+
+    monkeypatch.setattr(client, "_open", open_request)
+    result = client.submit_async_job("reason", {"task": "test"}, request_id="stable-submit")
+    assert calls == ["/api/async-jobs"] * 2
+    assert result["operation_not_started"] and result["retryable"]
+    assert not result.get("outcome_unknown")
+
+
+def test_passive_monitor_does_not_start_or_repeat_after_transport_failure(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    calls = []
+    starts = []
+
+    def open_request(*args, **kwargs):
+        calls.append(args[1])
+        raise client_module._TransportFailure(ConnectionRefusedError(), request_not_sent=True)
+
+    monkeypatch.setattr(client, "_open", open_request)
+    monkeypatch.setattr(client, "ensure_server", lambda **kwargs: starts.append(kwargs) or True)
+    for auto_start in (True, False):
+        client.auto_start = auto_start
+        calls.clear()
+        result = client.get("/api/desktop/resources", desktop_monitor=True, timeout=1)
+        assert not starts
+        assert calls == ["/api/desktop/resources"]
+        assert result["success"] is False and result["status_code"] == 503
+        assert result["request_not_sent"] is True and not result.get("retried")
+
+
+def test_get_does_not_poll_in_progress_snapshot(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    calls = []
+
+    def open_request(*args, **kwargs):
+        calls.append(1)
+        return b'{"success":false,"snapshot_warming":true,"in_progress":true}'
+
+    monkeypatch.setattr(client, "_open", open_request)
+    result = client.get("/api/live/status?light=1", timeout=1)
+    assert result["in_progress"] is True
+    assert len(calls) == 1
+
+
+def test_desktop_monitor_returns_warming_snapshot_without_polling(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    calls = []
+    def open_request(*args, **kwargs):
+        calls.append(args)
+        return json.dumps({"success": True, "snapshot_warming": True, "retry_after_ms": 100}).encode("utf-8")
+    monkeypatch.setattr(client, "_open", open_request)
+    result = client.get("/api/live/status?light=1", timeout=1, desktop_monitor=True)
+    assert result["snapshot_warming"] is True
+    assert len(calls) == 1

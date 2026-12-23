@@ -186,6 +186,31 @@ def test_binary_reads_never_return_partial_payloads(tmp_path: Path) -> None:
     assert base64.b64decode(binary_result["data_base64"]) == PNG
 
 
+def test_binary_metadata_returns_identity_without_loading_payload(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    artifact_id = store.put_bytes(PNG, kind="vision-image", mime_type="image/png")
+
+    result = store.get_binary_metadata(artifact_id)
+
+    assert result["success"] is True
+    assert result["artifact_id"] == artifact_id
+    assert result["kind"] == "vision-image"
+    assert result["mime_type"] == "image/png"
+    assert result["size_bytes"] == len(PNG)
+    assert result["sha256"] == hashlib.sha256(PNG).hexdigest()
+    assert "data_base64" not in result
+
+
+def test_binary_metadata_reports_text_artifact_as_non_binary(tmp_path: Path) -> None:
+    store = ArtifactStore(tmp_path)
+    artifact_id = store.put("ordinary text", kind="async-job")
+
+    assert store.get_binary_metadata(artifact_id) == {
+        "success": False,
+        "error": "artifact is not binary",
+    }
+
+
 def test_invalid_binary_ref_has_bounded_sanitized_failure(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path)
     invalid_ref = r"C:\Users\secret\Cookies.sqlite"
@@ -282,6 +307,18 @@ def test_http_binary_artifact_get_is_owner_global_and_complete(tmp_path: Path) -
             owner_global_payload = json.loads(response.read().decode("utf-8"))
         assert owner_global_payload["success"] is True
         assert base64.b64decode(owner_global_payload["data_base64"]) == PNG
+
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_address[1]}/api/artifact/get",
+            data=json.dumps({"artifact_id": artifact_id, "binary": True, "metadata_only": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request) as response:
+            metadata_payload = json.loads(response.read().decode("utf-8"))
+        assert metadata_payload["success"] is True
+        assert metadata_payload["size_bytes"] == len(PNG)
+        assert "data_base64" not in metadata_payload
     finally:
         server.shutdown()
         server.server_close()
@@ -292,10 +329,11 @@ def test_http_binary_artifact_get_is_owner_global_and_complete(tmp_path: Path) -
 def test_mcp_binary_artifact_response_is_metadata_only(monkeypatch: pytest.MonkeyPatch) -> None:
     from local_ai_hub import mcp_server
 
-    monkeypatch.setattr(
-        mcp_server.CLIENT,
-        "post",
-        lambda *_args, **_kwargs: {
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    def fake_post(path: str, payload: dict[str, object]) -> dict[str, object]:
+        calls.append((path, payload))
+        return {
             "success": True,
             "artifact_id": "art_image",
             "kind": "vision-image",
@@ -306,7 +344,12 @@ def test_mcp_binary_artifact_response_is_metadata_only(monkeypatch: pytest.Monke
             "sha256": "fixture-sha256",
             "identity": {"artifact_id": "art_image"},
             "data_base64": base64.b64encode(PNG).decode("ascii"),
-        },
+        }
+
+    monkeypatch.setattr(
+        mcp_server.CLIENT,
+        "post",
+        fake_post,
     )
 
     result = mcp_server.local_ai_artifact(action="get", artifact_id="art_image", binary=True)
@@ -314,6 +357,32 @@ def test_mcp_binary_artifact_response_is_metadata_only(monkeypatch: pytest.Monke
     assert result["success"] is True
     assert "data_base64" not in result
     assert result["binary_payload"] == "available through /api/artifact/get with binary=true"
+    assert calls[0][0] == "/api/artifact/get"
+    assert calls[0][1]["binary"] is True
+    assert calls[0][1]["metadata_only"] is True
+
+
+def test_mcp_text_artifact_request_omits_binary_metadata_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from local_ai_hub import mcp_server
+
+    calls: list[tuple[str, dict[str, object]]] = []
+    store = ArtifactStore(tmp_path)
+    artifact_id = store.put("hello", kind="text")
+    response = store.get(artifact_id)
+
+    def fake_post(path: str, payload: dict[str, object]) -> dict[str, object]:
+        calls.append((path, payload))
+        return response
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", fake_post)
+
+    result = mcp_server.local_ai_artifact(action="get", artifact_id=artifact_id)
+
+    assert result["success"] is True, result
+    assert result["text"] == "hello"
+    assert calls[0][0] == "/api/artifact/get"
+    assert calls[0][1]["binary"] is False
+    assert "metadata_only" not in calls[0][1]
 
 
 def test_json_bundle_size_is_bounded(tmp_path: Path) -> None:

@@ -3,36 +3,72 @@
 Configuration, action discovery, backend readiness and task quality are separate
 questions. A model name or hardware profile does not prove installed weights,
 image/tool support, GPU residency or acceptable output. The connected MCP schema
-reports the actions available to that installation after current task evidence
-and host envelope checks. See [qualified execution](EXECUTION_POLICY.md) for the
-canonical manifest, request budgets and provider activation contract.
+reports actions enabled by that installation's current configuration and
+profile. Ordinary requests check the actual configured provider/model and current
+request/resource limits. Optional evaluation evidence describes measured task
+quality; it does not gate normal dispatch. See
+[execution policy](EXECUTION_POLICY.md) for request budgets and resource admission.
 
-## Capability semaphore
+For managed Ollama, `ollama.kv_cache_type` selects `q4_0` (default), `q8_0`
+or `f16` at server startup. Higher precision uses more GPU memory. The setting
+applies to all models on that managed server. The background endpoint keeps
+its own settings.
 
-Capability `state` is evidence status: `green` qualifies the exact bounded
-route, `amber` qualifies only stated and runtime-enforced conditions, `red`
-records a known quality or compatibility failure, and `grey` means evidence is
-missing, stale or otherwise unverified. Model names, parameter counts and
-profiles are estimates only; they never promote a route to green. Qualification
-is scoped to model artifact and variant, task, language, context, backend,
-output schema, budgets and host evidence.
+The 3B Python JSON review checks citations and asks for a concrete input,
+actual result and expected result. A review flagged `requires_verification`
+is inconclusive even when the raw model text says `pass`. Check the reported
+reason and any separate static findings. A pass cannot prove correctness.
 
-Each general task qualification and host measurement must carry the same
-nonempty output-schema ID, task, purpose, language and qualification receipt ID.
-The bounded-assist evaluator accepts only its task's registered schema ID.
-Missing or mismatched fields leave the route unavailable until fresh evidence is
-recorded; old evidence is not upgraded by a matching model name.
+For an installation inside a project checkout, enable
+`workspace_cache.warm_installation_tasks` to prepare the local task list at
+startup. The first request still checks the current checkout and records.
 
-`operational_state` is separate: it reports whether a qualified capability is
-currently available, blocked by profile/configuration, unqualified, or waiting
-for its verified runtime to become ready. A busy queue is temporary admission
-pressure, not a change to qualification. Discovery and runtime handlers both
-recheck current evidence, so stale client schemas cannot authorize a removed
-route. Portable provider markers bind generated file content and invalidate
-stale same-version caches; they do not encode host identity or qualification
-evidence. Effective setup output is configuration-aware, but qualification
-changes after setup require regenerating installed instructions. The live MCP
-schema and runtime gate remain authoritative while provider clients reload.
+## Optional evaluation status
+
+Capability `state` describes evaluation evidence: `green` means the recorded
+evaluation and compatible host observation exist, `amber` means evaluation
+exists without a matching host observation, `red` records an explicit failed or
+withdrawn evaluation, and `grey` means evidence is missing or incomplete. These
+states are informational for ordinary requests. Model names, parameter counts
+and profiles are estimates only; actual provider readiness and resource fit are
+checked when a request runs.
+
+Explicit evaluation records bind the compared model artifact and variant, task,
+language, context, backend, output schema, budgets and host evidence. The
+bounded-assist evaluator accepts only its task's registered schema ID. Missing
+or mismatched fields make that evaluation incomplete; they do not make a
+configured ordinary request unavailable.
+
+For bounded assistance, an explicit configured text model takes precedence.
+On high and max profiles, classification and summarization prefer the configured
+reasoning model. Other profiles and extraction retain the fast text route.
+The scheduler still checks resource availability before dispatch. Summaries
+must preserve numeric literals from the cited passages and end with sentence
+punctuation unless copied verbatim from a cited passage. These checks cannot
+prove that a paraphrase preserves the meaning of its source.
+
+`operational_state` reports whether a configured capability is available to
+attempt, blocked by an explicit profile/configuration choice, or waiting for its
+runtime. A busy queue is temporary admission pressure, not an evaluation result.
+Discovery and runtime handlers check current configuration and request state, so
+stale client schemas cannot authorize a removed action. Portable provider markers
+bind generated file content and invalidate stale same-version caches; they do
+not encode host identity or evaluation evidence. Effective setup output is
+configuration-aware; changed generated content requires refreshing its managed
+snapshot, while evaluation changes alone do not.
+`bounded_assistance` can retain green evidence while reporting
+`operational_state="feature_disabled"` and `reason="model_tasks_disabled"` when
+the configured model-task runtime is disabled.
+Reranking availability follows the RAG and reranker config. Evaluation manifests
+are informational and never gate a configured local reranker; the actual runtime
+load and request report missing packages, incompatible vectors, resource pressure,
+or provider errors when they occur.
+
+For the bundled BGE embedding and reranking models, a complete cached snapshot
+with the configured revision and matching weight hash loads offline even when
+downloads are enabled. A hash mismatch stops loading. If a CUDA worker cannot
+open a resolved local snapshot, it reports the original error and keeps the
+requested model identity.
 
 Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 [hardware.py](../src/local_ai_hub/hardware.py),
@@ -47,12 +83,11 @@ Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 | `ollama.enabled` | `false` | Ollama use is disabled until explicitly enabled. |
 | `server.auto_start_ollama` | `false` | The Hub does not start Ollama by default. |
 | `llama_cpp.mode` | `"auto"` | Discover configured existing loopback endpoints; `"on"` selects the managed setup path. |
-| `models.allow_hf_downloads` | `true` | Missing configured Hugging Face artifacts may be fetched; set `false` for cache-only use. |
-| `models.embedding` | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | Configured embedding artifact, subject to pinned-file checks, runtime installation and device readiness. |
-| `models.reranker` | `Harfusha/local-ai-hub-bge-reranker-v2-m3-code` | Configured reranker artifact; an enabled flag does not establish successful inference. |
-| `features.pull_models_during_setup` | `true` | A setup download permission, not evidence that Ollama is enabled or a model is installed. Backend-specific setup gates still apply. |
-| `features.local_reranking` | `true` | Optional RAG reranking is configuration-enabled; provider/device failure can still prevent inference. |
-| `features.bounded_local_work` | `true` | The flag alone cannot admit a work submission: profile, executor, scope, permissions and quality gates remain. |
+| `models.allow_hf_downloads` | `false` | Missing Hugging Face artifacts stay cache-only unless explicitly enabled for provisioning. Inference never provisions models. |
+| `models.embedding` | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | Configured embedding artifact; provider, dimensions and vector-space identity are checked at use. |
+| `models.reranker` | `Harfusha/local-ai-hub-bge-reranker-v2-m3-code` | Configured reranker artifact; runtime/provider availability is checked when used. |
+| `features.pull_models_during_setup` | `false` | Explicit setup download permission. Configured models do not require a quality receipt; availability is checked at runtime. |
+| `features.bounded_local_work` | `true` | The flag exposes bounded submission; runtime still checks the executor, task/path scope, applicable authorization and request/resource limits. Quality evaluations do not gate submission. |
 | `background_gpu.enabled` | `false` | Idle background GPU work requires explicit enabling and scheduler admission. |
 
 Automatic hardware overlays and explicit user overrides produce the effective
@@ -80,6 +115,12 @@ route upgrades to `qwen2.5-coder:32b-instruct-q4_K_M` only when one detected GPU
 reports at least 32 GiB VRAM. The baseline stays 14B without that evidence.
 Explicit model overrides and the FP4 catalog may alter effective tags.
 
+For delegation, reasoning and review, an explicit configured model takes
+precedence over the project's `model_profile`, even if the selected tag
+matches the host default. The project prompt still applies. Residency and
+Laya suggestions only affect automatic selection. The chosen model remains
+subject to its context and resource limits.
+
 The preprocessing route keys are `cpu=qwen2.5-coder-prep-v3:1.5b`,
 `integrated=qwen2.5-coder-prep-v3:1.5b`, `low=qwen2.5-coder-prep-v4:3b`,
 `balanced=qwen2.5-coder-prep-v4:3b`, `medium=qwen2.5-coder-prep-v4:3b`,
@@ -89,48 +130,69 @@ These are separate trained preprocessing models. Draft/refiner roles also
 remain separate from the foreground model map. A profile named `cpu` does not guarantee acceptable latency for every
 configured foreground model.
 
-File-card generation uses prompt contract `file-card-v8` with output schema
-`preprocess.file-card.v7`. The prompt asks for a source-grounded description
-of the file's behavior and a supporting quotation. Qualification must use the
-current prompt contract and exact prompt text.
+File-card generation uses prompt contract `file-card-v11` with output schema
+`preprocess.file-card.v9`. The host assigns provenance and removes model confidence.
+The prompt asks for a source-grounded description
+of file behavior and exact quotations. It can return domain-neutral business
+rules only when each rule has a matching source quote. It may also return a
+short process flow only when one contiguous source slice directly supports its
+entry, steps, and transitions. Rules and flows are unreviewed interpretations,
+not runtime proof. Qualification receipts bind to the exact prompt and schema;
+prompt qualification is evaluation metadata and does not gate ordinary card
+generation.
 
-Semantic RAG uses both a reviewed retrieval route for the document or query
-language and an embedding execution qualification for the corresponding
-`document` or `query` purpose. If a reviewed document route still lacks its
-execution qualification, background preprocessing stays queued for a later
-retry and keeps any existing vectors.
+Semantic RAG uses the configured embedding model and backend for document and
+query vectors. Evaluation receipts and host measurements describe quality and
+performance; they do not enable or block indexing. Each actual vector response
+supplies the embedding-space identity. Query dimensions and stored vector-space
+identity are still checked before semantic ranking so incompatible vectors are
+never mixed; lexical retrieval remains available when the runtime is unavailable.
 
-## Capability ceilings
+## Capability profiles
 
-This table reports minimum profiles from `CAPABILITY_REGISTRY`, not measured
-hardware performance or a promise that each feature is enabled.
+This table reports profile labels from `CAPABILITY_REGISTRY`. They do not
+measure hardware performance or control access to an operation.
 
 | Capability | Minimum profile | Additional gate |
 | --- | --- | --- |
-| Repository search summaries | `balanced` | `features.search_summaries=true`, a per-call `summarize_results=true`, usable model route. |
-| Diff review and semantic task analysis | `balanced` | `features.local_semantic_analysis=true`; task-specific quality requirements. |
-| Repository `solve` | `medium` | `features.local_semantic_analysis=true`; current source evidence. |
-| Vision | `cpu` | `features.local_vision=true`, valid configured vision role and ready provider. `features.vision` alone is insufficient. |
-| Code-generation proposals | `medium` | `features.local_code_generation=true`; proposal authority is not permission to apply files. |
-| Local automation | `medium` | `features.local_automation=true`, automation runtime configuration and explicit operation authorization. |
-| RAG reranking | `cpu` | `features.local_reranking=true` and a usable configured reranker. |
-| Bounded work `submit` / `continue` | `high` | Bounded-work flag, enabled work executor, exact file/command scope, task-quality gate and permissions. |
+| Repository search summaries | `cpu` | Per-call `summarize_results=true`; advisory local inference uses normal request/context budgets. Exact search rows remain authoritative; evaluation receipts do not gate access. |
+| Local text actions (`delegate`, `explore`, `reason`, `review`, `second_opinion`, `continue`, `batch`) | `cpu` | Advisory only; uses the configured local model and normal request/context budgets. No qualification receipt or semantic-analysis opt-in is required. |
+| Repository diff review, delegation, and `solve` | `cpu` | Available with local task inference. Results are advisory; evaluation is informative and does not gate access. Repository scope, context budget, cancellation, and local-provider routing still apply. |
+| Vision | `cpu` | Tasks and `features.vision` enabled with a configured model; each request checks the selected local model's vision capability and normal resource budget. Evaluation evidence is informational. |
+| Code-generation proposals (`complete_code`, `scaffold`, `speculative_draft`) | `cpu` | Available with local task inference. Evaluation is informational; generated code is returned as an unvalidated proposal and is never applied by this action. |
+| Speculative lint | `cpu` | Runs local commands only when `speculative_lint.enabled=true`; command scope and runtime limits remain enforced. |
+| Local automation | `cpu` | `[automation].enabled=true`; the broker checks the configured target, owned session and each requested operation. Model evaluation does not authorize or block a direct operation. |
+| RAG reranking | `cpu` | RAG and reranker are enabled; installed runtime/provider availability is checked when used. |
+| Bounded work `submit` / `continue` | `cpu` | Bounded-work opt-in and enabled executor. File scope remains explicit; only listed commands can run, and an empty command list runs no shell. Model evaluation and manual permissions objects are not required. |
+
+Grouped code-generation status lists the configured actions in
+`eligible_actions`. Availability reflects feature settings. Provider readiness
+and resource capacity are checked for the actual request. Historical evaluation
+results remain separate evidence.
 
 `cpu`, `integrated`, `low`, `balanced`, `medium`, `high` and `max` are distinct
-profiles. Low-tier management, compression, route selection, evaluation and
-existing-job recovery have separate action contracts. Unknown profile names are
-handled conservatively by feature discovery. Consult the live schema instead of
-copying a static action list from another profile.
+configuration profiles. Consult the live schema for enabled actions and the
+runtime response for resource admission.
 
-Status exposes configuration gates separately from `execution_capabilities`, its
-stable generation and each task's green/amber/red/grey evidence state.
-`provider_readiness="measured"` refers to an eligible measured envelope; live
-queue/resource admission remains per-request. Missing evidence is unknown, and
-a generated policy or true feature flag is never a benchmark receipt.
+In `/api/capabilities`, the summary and the detailed embedding and reranking
+entries use the same fields. Read `available`, `operational_state` and `reason`
+for current availability. The separate `state` and `evidence_reason` describe
+prior evaluation. Missing evidence appears grey. A red evaluation can coexist
+with an available feature. A green evaluation does not prove that a provider
+is loaded. `provider_readiness="not_checked"` means the request did not
+establish readiness. The scheduler checks resources when work is submitted.
+
+`local_ai_status` applies the connected MCP adapter's configuration to the
+server's capability list. An action hidden by the adapter reports
+`operational_state="feature_disabled"` and `reason="disabled_in_mcp_adapter"`.
+This leaves the server's evaluation state intact. A failed status request
+without capability data returns an empty capability map. If a capability
+has no valid boolean availability, the response omits that entry and marks
+the status degraded.
 
 ## Model scope and bounded execution
 
-The prompt capability map limits intended work: the 0.5B tier handles extraction,
+The prompt capability map describes intended work: the 0.5B tier handles extraction,
 classification and compression; the 1.5B Qwen2.5-Coder tier is preprocessing-only;
 the declared foreground 3B model handles bounded review/test plans; declared 7B
 and larger code/reasoning models handle broader advisory analysis. Declared
@@ -142,8 +204,8 @@ Capability lookup recognizes exact catalog identities and explicitly listed
 quantization aliases while preserving the requested model identity. An unknown
 model has no declared task capabilities; a name containing `7b`, `14b` or `vl`,
 or assignment to a vision role, does not grant them. The pinned `prep-v3` and
-`prep-v4` models retain their preprocessing-only scope. This map describes
-intended use, not measured quality, installation status or provider readiness.
+`prep-v4` models are intended for preprocessing. This map describes intended
+use, not measured quality, installation status or provider readiness.
 
 The tool-aware loop in [tool_agent.py](../src/local_ai_hub/tool_agent.py) caps a
 run at three model steps and six tool calls, with lower configured limits still
@@ -165,15 +227,14 @@ before claiming GPU/NPU use. When reranking cannot run, retrieval may retain its
 candidates with heuristic ranking; that is degradation, not a successful model
 inference. CPU execution must follow the configured provider/device policy.
 
-Automatic resident-model reuse and generation fallback require the replacement
-to cover the requested model's declared scope for the operation. A tiny,
-preprocessing-only, unknown or vision-only model cannot acquire code/reasoning
-scope from a configured role label. Existing fallback tier restrictions still
-apply. An explicitly selected model or heavy complexity bypasses resident-model
-optimization; direct requests for custom models remain possible. Timing
-calibration does not qualify a model for a task. Pure generation cache identities include the qualification and execution
-contracts. Whole mutable tool stages do not reuse a previous assessment;
-independent checks also bypass completed-generation reuse.
+Automatic generation fallback follows the configured model roles and fallback
+limit. Model-name capability guesses and quality tiers do not gate these calls.
+An explicitly selected model bypasses substitution. Provider support, installed
+availability, context budget, cancellation and resource admission are checked
+at use. Preprocessing retains its separate configured route.
+Timing calibration does not qualify a model for a task. Pure generation cache
+identities include the execution contract. Whole mutable tool stages do not reuse
+a previous assessment; independent checks also bypass completed-generation reuse.
 
 FP4 eligibility comes from the shipped
 [static catalog](../src/local_ai_hub/data/fp4_model_support.json), including its
@@ -183,26 +244,25 @@ fresh benchmark or independently qualify every listed model.
 The current Ollama `qwen3.5:9b-nvfp4` tag is MLX-only, so it is not eligible for
 Windows auto-routing; the older CUDA measurement does not qualify this artifact.
 
-Transcription is opt-in. An installed Hub uses the `whisper-bounded-v1` Python
-worker recipe with verified cached OpenAI Whisper weights, an explicit qualified
-language and CPU execution. Its current receipt must cover the exact checkpoint,
-tokenizer, package version, decoding settings, audio duration and measured CPU/RAM
-envelope. The worker reads the receipt again after model loading. Missing or
-revoked evidence prevents decoding; the general bounded-assist qualification
-suite does not qualify speech recognition.
+Local transcription is available when local task execution is enabled. It uses
+the `whisper-bounded-v2` CPU worker with an already installed OpenAI Whisper
+checkpoint verified against its official SHA-256. Evaluation and latency
+measurements remain informational; they do not prevent a user-requested transcript.
+The runtime checks actual model availability, reserves CPU memory from verified
+checkpoint size, enforces the request deadline and model-call/token budget, and
+never downloads missing weights on the installed path. Language may be explicit
+or automatically detected by Whisper.
 
 Each call decodes one audio chunk of at most 30 seconds with one greedy trajectory
 and an enforced sampled-token limit. The shared request budget bounds all chunks,
-model loads, verification, conversion and cancellation waits. Audio must fit both
-the measured duration limit and the implementation's 300-second ceiling. Explicit
-language avoids an extra language-detection inference. Reaching the token limit
-returns an incomplete transcript, and uncertain worker cleanup retains the CPU
-reservation. The installed request path never downloads missing weights.
+model setup, verification, conversion and cancellation waits; total audio remains
+bounded to 300 seconds. Reaching the token limit returns an incomplete transcript,
+and uncertain worker cleanup retains its CPU reservation.
 
 The older CLI adapter is retained for portable source fixtures; its separate
 `allow_model_downloads` switch does not authorize downloads by the installed
 bounded worker. See [bounded transcription](EXECUTION_POLICY.md#bounded-transcription)
-for request fields and evidence limits.
+for request fields and runtime limits.
 
 ## Interpreting results
 

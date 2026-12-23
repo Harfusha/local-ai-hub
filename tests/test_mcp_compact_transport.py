@@ -18,7 +18,6 @@ from local_ai_hub.token_accounting import json_tokens
 def qualified_semantic_actions(monkeypatch):
     monkeypatch.setattr(local_ai_mcp.FEATURES, "tasks", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(local_ai_mcp.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(local_ai_mcp.FEATURES, "has_any_model", lambda: True)
 
 
@@ -216,8 +215,8 @@ def test_mcp_delegate_autostarts_owned_daemon_and_preserves_http_payload(tmp_pat
     # Use a scoped synthetic delegate route; no installed qualification is asserted.
     manifest = execution_manifest_for_task_actions(("delegate",))
     monkeypatch.setattr(local_ai_mcp.FEATURES, "execution_manifest", manifest)
-    monkeypatch.setattr(local_ai_mcp, "_refresh_assist_capability_projection", lambda: False)
-    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
+    monkeypatch.setattr(local_ai_mcp, "_refresh_assist_capability_projection", lambda **_kwargs: False)
+    monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config, **_kwargs: manifest)
 
     if simulate_posix:
         monkeypatch.setattr(client_module, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
@@ -777,7 +776,7 @@ def test_local_ai_repo_context_rejects_non_object_route_response(monkeypatch) ->
         "success": False,
         "status_code": 502,
         "terminal": True,
-        "retryable": True,
+        "retryable": False,
         "error": "context pack response must be a JSON object",
     }
 

@@ -1,4 +1,4 @@
-"""Antigravity adapter — hook integration, stream parsing, and token economy enforcement."""
+"""Antigravity session guidance and stream parsing."""
 from __future__ import annotations
 
 from typing import Any
@@ -11,8 +11,8 @@ class AntigravityAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="antigravity",
         display_name="Google Antigravity",
-        hook_support=HookSupport.INVOCATION_TOOL,
-        hook_events=("SessionStart", "PreToolUse", "PostToolUse"),
+        hook_support=HookSupport.SESSION_START,
+        hook_events=("SessionStart",),
         instruction_targets=(InstructionTarget.GEMINI_MD, InstructionTarget.AGENTS_MD),
         has_token_tracking=True,
         has_reasoning_tokens=True,

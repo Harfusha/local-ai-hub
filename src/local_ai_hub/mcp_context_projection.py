@@ -6,7 +6,7 @@ from typing import Any
 def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = None) -> Any:
     from . import mcp_server as services_module
     if not isinstance(value, dict):
-        return {"success": False, "status_code": 502, "terminal": True, "retryable": True, "error": "context pack response must be a JSON object"}
+        return {"success": False, "status_code": 502, "terminal": True, "retryable": False, "error": "context pack response must be a JSON object"}
     options = services_module._CURRENT_RESPONSE_OPTIONS.get()
     from .context_delivery import prepare_context_delivery
     requested_context_budget, _, _, _ = services_module._response_budget("context", options)
@@ -112,7 +112,7 @@ def _context_pack_projection(value: Any, *, extra_fields: list[str] | None = Non
         if isinstance(context_pack, dict) and isinstance(context_pack.get("evidence"), list):
             context_pack = dict(context_pack)
             context_pack["evidence"] = [
-                {key: item[key] for key in ("evidence_id", "path", "start_line", "end_line", "source") if key in item}
+                {key: item[key] for key in ("evidence_id", "path", "start_line", "end_line", "source", "file_sha256") if key in item}
                 for item in context_pack["evidence"][:24]
                 if isinstance(item, dict)
             ]

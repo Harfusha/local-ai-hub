@@ -22,6 +22,9 @@ from .rag_constants import (
 )
 
 def _check_rag_publish_budget(*, started_at: float, stage: str, budget_seconds: float) -> None:
+    from .rag_index_wait import check_rag_index_active
+
+    check_rag_index_active()
     elapsed_seconds = time.monotonic() - started_at
     if elapsed_seconds > budget_seconds:
         raise TimeoutError(
@@ -73,6 +76,29 @@ def _simhash(text: str) -> int:
         shingles = [clean[i : i + 4] for i in range(len(clean) - 3)]
     if not shingles:
         return 0
+
+    # Indexed chunks are only SimHashed above 80 characters, so 64 shingles
+    # covers every normal dedup candidate while keeping NumPy setup amortized.
+    if len(shingles) >= 64:
+        try:
+            import numpy as np
+
+            hashes = np.fromiter(
+                (_simhash_shingle_hash(shingle) for shingle in shingles),
+                dtype=np.uint64,
+                count=len(shingles),
+            )
+            bits = np.unpackbits(
+                hashes.view(np.uint8).reshape((-1, 8)), axis=1, bitorder="little",
+            )
+            bit_counts = bits.sum(axis=0, dtype=np.int64)
+            return sum(
+                1 << bit for bit, count in enumerate(bit_counts)
+                if int(count) * 2 > len(shingles)
+            )
+        except (ImportError, TypeError):
+            # Keep minimal installs and older NumPy versions functional.
+            pass
 
     # Start at -N, then add two for each set bit. This is mathematically
     # identical to adding +1/-1 for every bit, without 64 Python bit tests

@@ -36,7 +36,7 @@ def test_model_list_uses_the_configured_inference_endpoint(monkeypatch):
     def open_inventory(request, timeout):
         seen.append(request.full_url)
         if request.full_url.endswith("/api/tags"):
-            return BytesIO(b'{"models":[{"name":"prep:3b","size":100}]}')
+            return BytesIO(b'{"models":[{"name":"prep:3b","size":3221225472},{"name":"unknown-size"}]}')
         return BytesIO(b'{"models":[]}')
 
     monkeypatch.setattr(http_server.urllib.request, "urlopen", open_inventory)
@@ -45,6 +45,8 @@ def test_model_list_uses_the_configured_inference_endpoint(monkeypatch):
 
     assert result["success"] is True
     assert result["models"][0]["name"] == "prep:3b"
+    assert result["models"][0]["size_gb"] == 3.0
+    assert result["models"][1]["size_gb"] is None
     assert seen == ["http://ollama.test:12450/api/tags", "http://ollama.test:12450/api/ps"]
 
 

@@ -98,8 +98,9 @@ def test_laya_disabled_action_cannot_be_dispatched():
 def test_hooks_only_mention_laya_when_enabled_without_probing_hardware(tmp_path, monkeypatch, host, event, enabled):
     from local_ai_hub import config
 
-    def load(*, probe_hardware):
+    def load(*, probe_hardware, include_capability_evidence):
         assert probe_hardware is False
+        assert include_capability_evidence is False
         return {"laya": {"enabled": enabled}}
 
     monkeypatch.setattr(config, "load_config", load)

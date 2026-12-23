@@ -123,3 +123,35 @@ def test_invalid_repository_fingerprint_bypasses_cache_and_coalescing(state) -> 
     assert first["workspace_cache"]["reason"] == "missing_or_invalid_fingerprint"
     assert first["cache_layer"] == "workspace-miss"
     assert second["value"] == ["original"]
+
+
+def test_code_query_cache_key_tracks_index_generation(tmp_path: Path) -> None:
+    class Index:
+        generation = 1
+        calls = 0
+
+        def _query_terms(self, query):
+            return [query.lower()]
+
+        def _cache_generation(self):
+            return self.generation
+
+        def query(self, *_args, **_kwargs):
+            self.calls += 1
+            return {"success": True, "symbols": [], "coverage": {"complete": False}}
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    flight = RecordingFlight()
+    service = _service({"fingerprint": "stable", "kind": "indexed"}, flight)
+    service.code_index = Index()
+    service.learner = None
+    service._refresh_changed_intelligence = lambda _root: True
+
+    service.code_query(str(root), "symbol")
+    service.code_query(str(root), "symbol")
+    service.code_index.generation += 1
+    service.code_query(str(root), "symbol")
+
+    assert service.code_index.calls == 2
+    assert len(set(flight.keys)) == 2

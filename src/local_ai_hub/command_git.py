@@ -105,6 +105,40 @@ def classify_git_command(
         "verify-commit",
         "verify-tag",
     }
+    args = list(tokens[sub_idx + 1:])
+    lower_args = [arg.lower() for arg in args]
+    # Some Git verbs have both inspection and mutation forms. Classify the
+    # actual invocation before applying the read-only verb list.
+    if sub in {"branch", "tag"}:
+        listing = {"--list", "-l"}
+        display = {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current"}
+        filters = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+        def is_listing_filter(arg: str) -> bool:
+            return arg.split("=", 1)[0] in filters
+        explicit_list = any(arg in listing or is_listing_filter(arg) for arg in lower_args)
+        simple_display = all(arg in display or arg in listing for arg in lower_args)
+        forbidden = any(
+            arg.startswith("-") and arg not in display and arg not in listing
+            and not arg.startswith(("--format=", "--sort="))
+            and not is_listing_filter(arg)
+            for arg in lower_args
+        )
+        if forbidden or not (simple_display or explicit_list):
+            git_read_subs.discard(sub)
+    elif sub == "remote":
+        if lower_args and lower_args not in (["-v"], ["--verbose"]) and lower_args[0] != "get-url":
+            git_read_subs.discard(sub)
+    elif sub == "reflog":
+        if lower_args and lower_args[0] != "show" and lower_args[0] != "exists":
+            git_read_subs.discard(sub)
+    elif sub == "hash-object" and any(arg in {"-w", "--write"} for arg in lower_args):
+        git_read_subs.discard(sub)
+
+    if sub in git_read_subs and any(
+        arg == "--output" or arg.startswith("--output=") for arg in lower_args
+    ):
+        git_read_subs.discard(sub)
+
     if sub in git_read_subs:
         return _classification_result(
             "read", cacheable=True, allowed=bool(cfg.get("allow_read", True)),
@@ -113,8 +147,10 @@ def classify_git_command(
 
     if sub == "stash":
         stash_args = [t.lower() for t in tokens[sub_idx + 1 :] if not t.startswith("-")]
-        stash_sub = stash_args[0] if stash_args else "list"
-        if stash_sub in {"list", "show"}:
+        stash_sub = stash_args[0] if stash_args else "push"
+        if stash_sub in {"list", "show"} and not any(
+            t == "--output" or t.startswith("--output=") for t in (a.lower() for a in tokens[sub_idx + 1:])
+        ):
             return _classification_result(
                 "read", cacheable=True, allowed=bool(cfg.get("allow_read", True)),
                 reason=f"read-only git stash {stash_sub}",
@@ -122,7 +158,7 @@ def classify_git_command(
 
     if sub == "worktree":
         wt_args = [t.lower() for t in tokens[sub_idx + 1 :] if not t.startswith("-")]
-        wt_sub = wt_args[0] if wt_args else "list"
+        wt_sub = wt_args[0] if wt_args else ""
         if wt_sub in {"list"}:
             return _classification_result(
                 "read", cacheable=True, allowed=bool(cfg.get("allow_read", True)),
@@ -137,8 +173,6 @@ def classify_git_command(
             "--get-regexp",
             "-l",
             "--list",
-            "--show-origin",
-            "--show-scope",
         }
         if any(rf in config_args for rf in read_flags):
             return _classification_result(

@@ -270,6 +270,7 @@ class RepoToolsWorkspaceMixin:
             candidates, accelerator_failed = self._ripgrep_candidates(
                 base, terms, candidate_limit + 1,
                 scope_path=scope if scope != base.resolve(strict=False) else None,
+                whole_word=bool(literal),
             )
         else:
             candidate_budget = candidate_limit + 1
@@ -345,6 +346,7 @@ class RepoToolsWorkspaceMixin:
                 request_matches, request_failed = self._ripgrep_candidates(
                     base, terms, candidate_budget,
                     candidate_paths=request_priority_candidates,
+                    whole_word=bool(literal),
                 )
             else:
                 request_matches, request_failed = None, False
@@ -357,6 +359,7 @@ class RepoToolsWorkspaceMixin:
                     priority_matches, priority_failed = self._ripgrep_candidates(
                         base, terms, remaining_budget,
                         candidate_paths=other_priority_candidates,
+                        whole_word=bool(literal),
                     )
                 if priority_matches is None:
                     candidates = request_matches
@@ -369,6 +372,7 @@ class RepoToolsWorkspaceMixin:
                         remaining_matches, remaining_failed = self._ripgrep_candidates(
                             base, terms, remaining_budget,
                             candidate_paths=remaining_candidates,
+                            whole_word=bool(literal),
                         )
                     if remaining_matches is None:
                         candidates = [*request_matches, *priority_matches]
@@ -387,11 +391,13 @@ class RepoToolsWorkspaceMixin:
                     priority_matches, priority_failed = self._ripgrep_candidates(
                         base, terms, candidate_budget,
                         candidate_paths=priority_candidates,
+                        whole_word=bool(literal),
                     )
                 if priority_matches is None:
                     candidates, accelerator_failed = self._ripgrep_candidates(
                         base, terms, candidate_budget,
                         candidate_paths=project_candidates,
+                        whole_word=bool(literal),
                     )
                     accelerator_failed = accelerator_failed or priority_failed
                 else:
@@ -402,6 +408,7 @@ class RepoToolsWorkspaceMixin:
                         remaining_matches, remaining_failed = self._ripgrep_candidates(
                             base, terms, remaining_budget,
                             candidate_paths=remaining_candidates,
+                            whole_word=bool(literal),
                         )
                     if remaining_matches is None:
                         candidates = priority_matches
@@ -421,7 +428,9 @@ class RepoToolsWorkspaceMixin:
             git_grep_failed = False
             if project_settings is None:
                 if scope == base.resolve(strict=False):
-                    candidates, git_grep_failed = self._git_grep_candidates(base, terms, candidate_limit + 1)
+                    candidates, git_grep_failed = self._git_grep_candidates(
+                        base, terms, candidate_limit + 1, whole_word=bool(literal),
+                    )
                 else:
                     candidates, git_grep_failed = None, False
             accelerator_failed = accelerator_failed or git_grep_failed

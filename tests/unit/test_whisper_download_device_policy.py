@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-import json
+import pytest
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -99,55 +99,22 @@ def test_invalid_cache_dir_type_fails_closed() -> None:
     assert result.reason == "cache_unavailable"
 
 
-def test_transcribe_passes_verified_model_path_and_explicit_cpu_flags(tmp_path: Path) -> None:
+def test_prepared_whisper_model_uses_verified_cache_and_cpu(tmp_path: Path) -> None:
     payload = b"verified model bytes"
     cache = tmp_path / "cache"
     model_path = _cache_with_model(cache, payload=payload)
-    audio = tmp_path / "input.wav"
-    audio.write_bytes(b"audio")
-    service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {"transcription": {
-        "cache_dir": str(cache), "device": "cpu", "allow_model_downloads": False,
-    }}
-    seen: list[str] = []
-
-    def fake_run_hidden(command: list[str], **kwargs: object) -> SimpleNamespace:
-        seen.extend(command)
-        output_dir = Path(command[command.index("--output_dir") + 1])
-        (output_dir / "input.json").write_text(json.dumps({"text": "hello"}), encoding="utf-8")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    with (
-        patch.dict(whisper_policy.MODEL_SHA256, {"base": hashlib.sha256(payload).hexdigest()}),
-        patch("local_ai_hub.services.shutil.which", return_value="fake-whisper"),
-        patch("local_ai_hub.process_utils.run_hidden", side_effect=fake_run_hidden),
-    ):
-        result = service.transcribe({"audio": str(audio)})
-
-    assert result["success"] is True
-    assert result["text"] == "hello"
-    assert seen[seen.index("--model") + 1] == str(model_path.resolve())
-    assert seen[seen.index("--model_dir") + 1] == str(cache.resolve())
-    assert seen[seen.index("--device") + 1] == "cpu"
+    with patch.dict(whisper_policy.MODEL_SHA256, {"base": hashlib.sha256(payload).hexdigest()}):
+        result = whisper_policy.prepare_whisper_model("base", cache_dir=cache, device="cpu")
+    assert result.ok
+    assert result.cached_model == str(model_path.resolve())
+    assert result.model_dir == str(cache.resolve())
+    assert result.device == "cpu"
 
 
-def test_transcribe_does_not_invoke_cli_for_missing_model_without_opt_in(tmp_path: Path) -> None:
-    audio = tmp_path / "input.wav"
-    audio.write_bytes(b"audio")
-    service = LocalAIServices.__new__(LocalAIServices)
-    service.config = {"transcription": {
-        "cache_dir": str(tmp_path / "cache"), "device": "cpu", "allow_model_downloads": False,
-    }}
-    with (
-        patch("local_ai_hub.services.shutil.which", return_value="fake-whisper"),
-        patch("local_ai_hub.process_utils.run_hidden") as run_hidden,
-    ):
-        result = service.transcribe({"audio": str(audio)})
-    assert result["reason"] == "model_missing"
-    assert result["terminal"] is True
-    assert result["retryable"] is False
-    assert result["request_not_sent"] is True
-    run_hidden.assert_not_called()
+def test_missing_whisper_model_is_not_downloaded_without_opt_in(tmp_path: Path) -> None:
+    result = whisper_policy.prepare_whisper_model("base", cache_dir=tmp_path / "cache", allow_downloads=False)
+    assert not result.ok
+    assert result.reason == "model_missing"
 
 
 def test_transcribe_disabled_by_config_never_checks_cli_or_audio(tmp_path: Path) -> None:
@@ -163,3 +130,22 @@ def test_transcribe_disabled_by_config_never_checks_cli_or_audio(tmp_path: Path)
     assert result["request_not_sent"] is True
     which.assert_not_called()
     run_hidden.assert_not_called()
+
+@pytest.mark.parametrize("reason,retryable,cancelled", [
+    ("model_verify_timeout", True, False),
+    ("cancelled", False, True),
+    ("model_corrupt", False, False),
+])
+def test_bounded_whisper_reports_preparation_outcome(tmp_path, monkeypatch, reason, retryable, cancelled):
+    from types import SimpleNamespace
+    from local_ai_hub import whisper_execution
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+
+    monkeypatch.setattr(whisper_execution, "locate_whisper_model_for_worker",
+                        lambda *a, **k: SimpleNamespace(ok=False, cached_model=None, reason=reason, error="fixture"))
+    with execution_budget_scope(ExecutionBudget.from_request({})):
+        result = whisper_execution.transcribe_bounded(SimpleNamespace(config={}), {}, tmp_path / "audio.wav", "base", "auto")
+    assert result["request_not_sent"] is True
+    assert result["retryable"] is retryable
+    assert bool(result.get("cancelled")) is cancelled
+    assert result["reason"] == reason

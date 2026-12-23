@@ -2159,3 +2159,26 @@ def test_live_posix_daemon_tree_preserves_process_group_termination(
         grace_seconds=1.5,
         process_handle=mock.ANY,
     )
+
+
+def test_unbound_daemon_can_be_stopped_without_a_task(tmp_path: Path) -> None:
+    broker = _broker(tmp_path, allow_unknown=True)
+    daemon = broker.spawn_daemon(
+        [sys.executable, "-c", "import time; time.sleep(30)"], str(tmp_path),
+    )
+    assert daemon["success"] is True, daemon
+    try:
+        wrong = broker.stop_daemon(daemon["daemon_id"], task_id="other-task")
+        assert wrong["policy_blocked"] is True
+        stopped = broker.stop_daemon(daemon["daemon_id"])
+        assert stopped["success"] is True
+        assert stopped["process_tree_stopped"] is True
+    finally:
+        broker._stop_daemon(daemon["daemon_id"])
+
+
+def test_unbound_daemon_rejects_git_scope_override(tmp_path: Path) -> None:
+    broker = _broker(tmp_path, allow_unknown=True)
+    result = broker.spawn_daemon(["git", "-C", str(tmp_path.parent), "status"], str(tmp_path))
+    assert result["success"] is False
+    assert "outside" in result["error"]

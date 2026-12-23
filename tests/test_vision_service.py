@@ -21,9 +21,43 @@ from local_ai_hub.vision_contracts import (
     VISION_MAX_PROMPT_CHARS,
     VISION_MAX_SCHEMA_CHARS,
     VisionParseResult,
+    normalize_vision_error_envelope,
 )
+from local_ai_hub.operation_contracts import validate_operation_output
 from local_ai_hub.vision_response import build_vision_request, vision_success_payload
 from local_ai_hub.vision_inputs import VisionInputs, prepare_vision_inputs
+from local_ai_hub.vision_service import VisionService
+
+
+def test_vision_error_envelope_matches_http_and_mcp_contract() -> None:
+    normalized = normalize_vision_error_envelope({
+        "success": False,
+        "terminal": True,
+        "retryable": False,
+        "error": {"code": "malformed_vision_output", "message": "Vision output is invalid."},
+    })
+
+    assert normalized["error"] == "Vision output is invalid."
+    assert normalized["error_code"] == "malformed_vision_output"
+    assert validate_operation_output("local_ai_task", "vision", normalized) is None
+
+
+@pytest.mark.parametrize(
+    ("malformed_error", "expected_failure_error"),
+    [({"message": "stale"}, "stale"), (["stale"], "Vision request failed."), (7, "Vision request failed.")],
+)
+def test_vision_normalizes_non_string_error_for_success_and_failure(
+    malformed_error, expected_failure_error: str,
+) -> None:
+    successful = normalize_vision_error_envelope({"success": True, "error": malformed_error})
+    assert successful == {"success": True}
+    assert validate_operation_output("local_ai_task", "vision", successful) is None
+
+    failed = normalize_vision_error_envelope({
+        "success": False, "terminal": True, "retryable": False, "error": malformed_error,
+    })
+    assert failed["error"] == expected_failure_error
+    assert validate_operation_output("local_ai_task", "vision", failed) is None
 
 
 def test_vision_success_payload_assembles_review_without_runtime() -> None:
@@ -225,14 +259,14 @@ def _services(tmp_path: Path, *, models: dict[str, str] | None = None):
             }
         )
     }
-    def request(endpoint, payload=None, timeout=None):
+    def request(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion", "vision"]}
         return runtime.request.return_value
     runtime.request.side_effect = request
     config = {
         "server": {"state_dir": str(tmp_path)},
-        "models": models or {},
+        "models": {"vision": "qwen3-vl:4b"} if models is None else models,
     }
     services = LocalAIServices(
         config=config,
@@ -251,6 +285,21 @@ def _services(tmp_path: Path, *, models: dict[str, str] | None = None):
     services.scheduler = None
     services.artifacts.put.return_value = "art_vision_raw"
     return services, runtime, image
+
+
+def test_services_vision_normalizes_malformed_error_before_http_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    services, _runtime, image = _services(tmp_path)
+
+    def malformed_success(_service, _args, cancel_event=None):
+        return {"success": True, "error": ["stale failure"]}
+
+    monkeypatch.setattr("local_ai_hub.vision_service.VisionService.run", malformed_success)
+    result = services.vision({"image": str(image)})
+
+    assert result == {"success": True}
+    assert validate_operation_output("local_ai_task", "vision", result) is None
 
 
 @pytest.mark.parametrize("payload", [None, [], "malformed"])
@@ -312,7 +361,7 @@ def test_vision_cancellation_after_generation_discards_output(tmp_path: Path) ->
     services, runtime, image = _services(tmp_path, models={"vision": "qwen3-vl:4b"})
     cancelled = threading.Event()
 
-    def cancel_after_generation(endpoint, payload=None, timeout=None):
+    def cancel_after_generation(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion", "vision"]}
         cancelled.set()
@@ -459,7 +508,7 @@ def test_vision_rejects_parseable_output_with_invalid_field_shape(
 
     assert result["success"] is False
     assert result["error_code"] == "vision_output_invalid"
-    assert expected_error in result["error"]["message"]
+    assert expected_error in result["error"]
 
 
 def test_vision_normalizes_data_url_to_provider_base64(tmp_path: Path) -> None:
@@ -537,7 +586,8 @@ def test_vision_rejects_oversized_inline_context_before_json_loads(
     result = services.vision({"image": str(image), "runtime": raw})
 
     assert result["terminal"] is True
-    assert result["error"]["code"] == "frontend_context_too_large"
+    assert result["error_code"] == "frontend_context_too_large"
+    assert isinstance(result["error"], str)
     assert runtime.request.call_count == 0
 
 
@@ -558,7 +608,8 @@ def test_vision_rejects_deep_inline_context_before_parser_recursion(
     result = services.vision({"image": str(image), field_name: raw})
 
     assert result["terminal"] is True
-    assert result["error"]["code"] == "frontend_context_too_deep"
+    assert result["error_code"] == "frontend_context_too_deep"
+    assert isinstance(result["error"], str)
     assert runtime.request.call_count == 0
 
 
@@ -709,7 +760,7 @@ def test_vision_rejects_custom_output_that_does_not_match_schema(tmp_path: Path)
     assert result["success"] is False
     assert result["terminal"] is True
     assert result["error_code"] == "vision_output_invalid"
-    assert "supplied JSON Schema" in result["error"]["message"]
+    assert "supplied JSON Schema" in result["error"]
 
 
 def test_vision_rejects_invalid_json_schema_before_runtime(tmp_path: Path) -> None:
@@ -1145,7 +1196,7 @@ def test_vision_rejects_findings_without_cited_evidence(tmp_path: Path) -> None:
 
     assert result["success"] is False
     assert result["terminal"] is True
-    assert "evidence" in result["error"]["message"]
+    assert "evidence" in result["error"]
 
 
 def test_malformed_vision_output_is_terminal_structured_failure(tmp_path: Path) -> None:
@@ -1488,7 +1539,7 @@ def test_vision_rejects_oversized_runtime_output_without_echo(tmp_path: Path) ->
 def test_text_only_vision_override_is_explicitly_unsupported(tmp_path: Path) -> None:
     services, runtime, image = _services(tmp_path, models={"vision": "qwen3-vl:4b"})
 
-    def text_only_request(endpoint, payload=None, timeout=None):
+    def text_only_request(endpoint, payload=None, timeout=None, **_kwargs):
         if endpoint == "/api/show":
             return {"capabilities": ["completion"]}
         return {"response": json.dumps({"summary": "unexpected", "findings": []})}
@@ -1550,3 +1601,117 @@ def test_vision_model_has_separate_single_slot_policy(tmp_path: Path) -> None:
     assert profile.tier == "vision"
     assert profile.parallel_limit == 1
     assert override_profile.tier == "vision"
+
+
+def test_native_cpu_vision_resource_uses_current_route_and_ram_without_qualification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = {
+        "model": "native-vl", "model_digest": "a" * 64, "provider": "llama.cpp-cpu",
+        "device_kind": "cpu", "device": "cpu:x86_64", "runtime_version": "build:sha256:" + "b" * 64,
+        "provider_settings_hash": "c" * 64, "cpu_threads": 4, "max_context_tokens": 8192,
+    }
+    runtime = MagicMock()
+    runtime.cpu_route_device_for_model.return_value = "none"
+    runtime.cpu_memory_estimate_for_model.return_value = {"required_memory_bytes": 700_000_000}
+    observed = {}
+
+    def verify(_runtime, model, **kwargs):
+        observed.update(model=model, **kwargs)
+        return plan
+
+    monkeypatch.setattr("local_ai_hub.backend_execution_identity.verify_llama_cpp_cpu_load_plan", verify)
+    service = VisionService(
+        config={}, runtime=runtime, artifacts=MagicMock(), model_policy=ModelExecutionPolicy({}),
+        repo_tools=MagicMock(), max_output_tokens=512, scheduler=MagicMock(),
+    )
+    payload = {"model": "native-vl", "options": {
+        "num_ctx": 4096, "num_predict": 512, "num_gpu": 0, "num_thread": 4,
+    }}
+    stop = lambda: False
+
+    resource = service._runtime_cpu_resource("native-vl", payload, {}, deadline=123.0, should_stop=stop)
+
+    assert resource["route_kind"] == "managed_native_cpu"
+    assert resource["model_digest"] == plan["model_digest"]
+    assert resource["provider_settings_hash"] == payload["options"]["native_backend_settings_hash"]
+    assert resource["required_memory_bytes"] == 700_000_000
+    assert resource["execution_settings_hash"]
+    assert observed == {"model": "native-vl", "payload": None, "deadline": 123.0, "should_stop": stop}
+    runtime.request.assert_not_called()
+
+def test_cpu_vision_admission_failure_reports_no_dispatch(monkeypatch):
+    runtime = MagicMock()
+    runtime.cpu_route_device_for_model.return_value = "none"
+    monkeypatch.setattr("local_ai_hub.backend_execution_identity.managed_cpu_execution_resource",
+                        lambda *args, **kwargs: None)
+    service = VisionService(config={}, runtime=runtime, artifacts=MagicMock(),
+                            model_policy=ModelExecutionPolicy({}), repo_tools=MagicMock(),
+                            max_output_tokens=512, scheduler=MagicMock())
+    result = service._runtime_cpu_resource("native-vl", {"options": {"num_gpu": 0}}, {})
+    assert result["error_code"] == "cpu_resource_metadata_unavailable"
+    assert result["terminal"] is False and result["retryable"] is True
+    assert result["request_not_sent"] is True
+    assert result["operation_not_started"] is True
+    runtime.request.assert_not_called()
+
+
+def test_vision_generation_transport_failure_does_not_repeat(tmp_path):
+    services, runtime, image = _services(tmp_path, models={"vision": "qwen3-vl:4b"})
+
+    def request(endpoint, *_args, **_kwargs):
+        if endpoint == "/api/show":
+            return {"capabilities": ["vision"]}
+        raise TimeoutError("connection lost after dispatch")
+
+    runtime.request.side_effect = request
+    result = services.vision({"image": str(image)})
+    assert result["outcome_unknown"] is True
+    assert result["cleanup_unconfirmed"] is True
+    assert result["retryable"] is False
+    assert result["error_code"] == "vision_outcome_unknown"
+
+
+def test_vision_async_cancellation_skips_preflight(tmp_path):
+    from local_ai_hub.async_jobs import _JOB_CANCELLED
+
+    services, runtime, image = _services(tmp_path)
+    token = _JOB_CANCELLED.set(lambda: True)
+    try:
+        result = services.vision({"image": str(image)})
+    finally:
+        _JOB_CANCELLED.reset(token)
+    assert result["cancelled"] is True
+    runtime.request.assert_not_called()
+
+
+def test_vision_links_async_cancellation_to_physical_request(tmp_path):
+    from local_ai_hub.async_jobs import _JOB_CANCELLED
+
+    services, _runtime, image = _services(tmp_path, models={"vision": "test-vision"})
+    stopped = threading.Event()
+    calls = []
+
+    class Runtime:
+        def request(self, endpoint, payload=None, **kwargs):
+            assert endpoint == "/api/show"
+            return {"capabilities": ["completion", "vision"]}
+
+        def request_interruptible(self, endpoint, payload, *, should_stop, **kwargs):
+            calls.append(endpoint)
+            assert not should_stop()
+            stopped.set()
+            assert should_stop()
+            return {"cancelled": True, "outcome_unknown": True, "cleanup_unconfirmed": True}
+
+    services.runtime = Runtime()
+    token = _JOB_CANCELLED.set(stopped.is_set)
+    try:
+        result = services.vision({"image": str(image)})
+    finally:
+        _JOB_CANCELLED.reset(token)
+    assert calls == ["/api/generate"]
+    assert result["cancelled"] is True
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+    services.artifacts.put.assert_not_called()

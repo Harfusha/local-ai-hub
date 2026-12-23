@@ -1,5 +1,10 @@
 # Complete Modular Decomposition Design
 
+> Historical design snapshot from 2026-11-21. Its inventory records what was
+> present then, not current repository state. In particular, the listed
+> `tools/convert_single_owner_state.py` was removed on 2026-12-02; no current
+> converter is provided. See `docs/audits/2026-12-02-local-ai-hub-cleanup-residual-gaps.md`.
+
 ## Goal
 
 Split every remaining source monolith in Local AI Hub into responsibility-owned modules, migrate all internal callers to those modules, then delete legacy import-only facades.

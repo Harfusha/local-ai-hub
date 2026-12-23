@@ -19,6 +19,12 @@ enum HomePanel {
     Tools,
 }
 
+#[cfg(test)]
+pub(crate) fn select_usage_panel_for_visual_review(ctx: &egui::Context, scope_id: u64) {
+    let panel_id = egui::Id::unique(("home_panel", scope_id));
+    ctx.data_mut(|data| data.insert_temp(panel_id, HomePanel::Usage));
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum OverviewRowTarget {
     CurrentWorkRequest(String),
@@ -210,18 +216,6 @@ fn scheduler_count_value(
         })
 }
 
-fn scheduler_metric_count(
-    locale: settings::Locale,
-    scheduler: Option<&Value>,
-    primary: &str,
-    fallback: Option<&str>,
-    rows_field: &str,
-    truncated_field: &str,
-) -> String {
-    scheduler_count_value(scheduler, primary, fallback, rows_field, truncated_field)
-        .map_or_else(|| translations::text(locale, "Not reported").to_owned(), |value| value.to_string())
-}
-
 fn metric_links(
     ui: &mut egui::Ui,
     metrics: &[(&str, &str, &'static str)],
@@ -240,8 +234,20 @@ fn metric_links(
         ui.columns(row.len(), |cells| {
             for (cell, (label, metric, destination)) in cells.iter_mut().zip(row) {
                 cell.spacing_mut().item_spacing.y = 1.0;
-                cell.small(*label);
-                if cell.add(egui::Button::new(*metric).frame(false).wrap()).clicked() {
+                let label_color = theme::muted(cell);
+                cell.add(
+                    egui::Label::new(egui::RichText::new(*label).size(12.0).color(label_color))
+                        .wrap(),
+                );
+                cell.add_space(3.0);
+                if cell
+                    .add(
+                        egui::Button::new(egui::RichText::new(*metric).size(19.0).strong())
+                            .frame(false)
+                            .wrap(),
+                    )
+                    .clicked()
+                {
                     action = Some(Action::View(*destination));
                 }
             }
@@ -419,6 +425,7 @@ fn current_work_metric_group(
                 value,
                 *destination,
                 can_navigate,
+                MetricLayout::Counter,
             );
             if let Some(selected) = selected {
                 action = Some(selected);
@@ -436,6 +443,13 @@ fn current_work_metric_short_label(label: &'static str) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum MetricLayout {
+    Counter,
+    Inline,
+    Model,
+}
+
 fn current_work_metric_row(
     ui: &mut egui::Ui,
     locale: settings::Locale,
@@ -443,125 +457,88 @@ fn current_work_metric_row(
     value: &str,
     destination: &'static str,
     enabled: bool,
+    layout: MetricLayout,
 ) -> Option<Action> {
+    let compact = layout != MetricLayout::Counter;
     let full_label = translations::text(locale, label);
-    let compact_label = translations::text(locale, current_work_metric_short_label(label));
     let display_value = if value == translations::text(locale, "Not reported") {
         "—"
     } else {
         value
     };
-    let accessible_name = format!("{full_label} · {value}");
-    let row = egui::Frame::new()
-        .fill(ui.visuals().faint_bg_color)
-        .corner_radius(5)
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let width = ui.available_width();
-            let gap = ui.spacing().item_spacing.x;
-            let usable_width = (width - gap).max(1.0);
-            let value_reserve = ui.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(
-                        display_value.to_owned(),
-                        egui::TextStyle::Body.resolve(ui.style()),
-                        ui.visuals().text_color(),
-                    )
-                    .size()
-                    .x
-                    .clamp(18.0, 36.0)
-            });
-            let label_limit = (usable_width - value_reserve).max(1.0);
-            let full_label_width = ui.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(
-                        full_label.to_owned(),
-                        egui::TextStyle::Body.resolve(ui.style()),
-                        ui.visuals().text_color(),
-                    )
-                    .size()
-                    .x
-            });
-            let visible_label = if label == "Active requests"
-                && full_label_width + 1.0 <= label_limit
-            {
-                full_label
+    let series = match label {
+        "Active requests" => Some(0),
+        "Running jobs" => Some(1),
+        "Queued jobs" => Some(2),
+        _ => None,
+    }.filter(|_| display_value != "—");
+    let accent = if display_value == "—" {
+        theme::muted(ui)
+    } else if label == "Active requests" {
+        theme::accent(ui)
+    } else {
+        ui.visuals().text_color()
+    };
+    let queued = label == "Queued jobs" && value.parse::<u64>().is_ok_and(|n| n > 0);
+    let primary = label == "Active requests" && !compact && series.is_some();
+    let accent = if queued { theme::series_color(ui, 1) }
+        else if label == "Running jobs" && series.is_some() { theme::section_color(ui, 1) }
+        else { accent };
+    let frame = if primary { theme::hero(ui) } else if queued && !compact { theme::series_card(ui, 1) } else { theme::card(ui) }.inner_margin(if compact { egui::Margin::symmetric(8, 3) }
+        else { egui::Margin::symmetric(16, 11) });
+    let row = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if !compact && series.is_some() {
+            ui.set_min_height(70.0);
+        }
+        ui.spacing_mut().item_spacing.y = 3.0;
+        if layout == MetricLayout::Model {
+            ui.label(egui::RichText::new(full_label).size(12.0).color(theme::muted(ui)));
+            ui.add(egui::Label::new(theme::title(display_value, 15.0).color(accent)).truncate())
+                .on_hover_text(value);
+        } else if compact {
+            let visible_label = if ui.available_width() < 140.0 || label == "Models used · calls in period" {
+                translations::text(locale, current_work_metric_short_label(label))
             } else {
-                compact_label
+                full_label
             };
-            let label_natural_width = ui.fonts_mut(|fonts| {
-                fonts
-                    .layout_no_wrap(
-                        visible_label.to_owned(),
-                        egui::TextStyle::Body.resolve(ui.style()),
-                        ui.visuals().text_color(),
-                    )
-                    .size()
-                    .x
-            });
-            let label_width = (label_natural_width + 1.0).min(label_limit);
-            let value_width = (usable_width - label_width).max(1.0);
-            let value_text = egui::RichText::new(display_value).strong();
-            let row_height = egui::WidgetText::from(value_text.clone())
-                .into_galley(ui, Some(egui::TextWrapMode::Wrap), value_width, egui::TextStyle::Body)
-                .size().y.max(22.0);
-            let (rect, _) = ui.allocate_exact_size(
-                egui::vec2(width, row_height),
-                egui::Sense::hover(),
-            );
-            let left_rect = egui::Rect::from_min_max(
-                rect.left_top(),
-                egui::pos2(rect.left() + label_width, rect.bottom()),
-            );
-            let right_rect = egui::Rect::from_min_max(
-                egui::pos2(rect.right() - value_width, rect.top()),
-                rect.right_bottom(),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(left_rect)
-                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 20.0),
+                egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    ui.add(egui::Label::new(visible_label).truncate())
-                        .on_hover_text(full_label);
+                ui.add(egui::Label::new(theme::title(display_value, 16.0).color(accent)).truncate())
+                    .on_hover_text(value);
+                ui.add(egui::Label::new(egui::RichText::new(visible_label)
+                    .size(12.0).color(theme::muted(ui))).truncate());
                 },
             );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(right_rect)
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                |ui| {
-                    ui.add(egui::Label::new(value_text).wrap())
-                        .on_hover_text(value);
-                },
-            );
-        });
-    let response = ui
-        .add_enabled_ui(enabled, |ui| {
-            ui.interact(
-                row.response.rect,
-                ui.make_persistent_id(("overview_metric_row", destination, label)),
-                egui::Sense::click(),
-            )
-        })
-        .inner
-        .on_hover_cursor(if enabled {
-            egui::CursorIcon::PointingHand
         } else {
-            egui::CursorIcon::Default
-        })
-        .on_hover_text(format!("{full_label} · {value}"));
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, accessible_name.clone())
+            ui.add(egui::Label::new(egui::RichText::new(full_label)
+                .size(12.0).color(theme::muted(ui))).wrap());
+            ui.add(egui::Label::new(theme::title(display_value, if series.is_some() { 34.0 } else { 23.0 }).color(accent)).truncate())
+                .on_hover_text(value);
+        }
     });
-    if response.hovered() || response.has_focus() {
-        ui.painter().rect_stroke(
-            row.response.rect,
-            5,
-            egui::Stroke::new(1.0, theme::accent(ui)),
-            egui::StrokeKind::Inside,
+    let response = ui.add_enabled_ui(enabled, |ui| {
+        ui.interact(row.response.rect, ui.make_persistent_id(("overview_metric_row", destination, label)),
+            egui::Sense::click())
+    }).inner.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
+        .on_hover_text(format!("{full_label} · {value}"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{full_label} · {value}")));
+    let rect = row.response.rect;
+    if series.is_some() && !compact {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 1.0, rect.top() + 10.0),
+                egui::vec2(3.0, (rect.height() - 20.0).max(0.0)),
+            ),
+            2.0,
+            accent,
         );
+    }
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_stroke(rect, 12.0, egui::Stroke::new(1.5, theme::accent(ui)),
+            egui::StrokeKind::Inside);
     }
     (enabled && response.clicked()).then_some(Action::View(destination))
 }
@@ -583,6 +560,7 @@ fn current_work_compact_metric_rows(
                 value,
                 *destination,
                 can_navigate,
+                MetricLayout::Inline,
             );
             if let Some(selected) = selected {
                 action = Some(selected);
@@ -590,6 +568,79 @@ fn current_work_compact_metric_rows(
         }
     });
     action
+}
+
+#[test]
+fn incomplete_modeled_scenario_keeps_overview_renderable() {
+    let ctx = egui::Context::default();
+    theme::install(&ctx);
+    for scenario in [serde_json::json!({}), serde_json::json!({"interpretation": "modeled_not_measured"})] {
+        let measured = serde_json::json!({"cloud_usage_scenario": scenario});
+        let _ = crate::run_ui_frame(&ctx, Default::default(), |ui| {
+            runtime_metrics(ui, settings::Locale::Czech, Some(&measured), &mut String::new());
+        });
+    }
+}
+
+fn savings_cost_interval(recorded: Option<f64>, modeled: Option<f64>) -> Option<String> {
+    let recorded = recorded.filter(|v| v.is_finite())?;
+    let modeled = modeled.filter(|v| v.is_finite())?;
+    let money = |value: f64| {
+        if value == 0.0 {
+            "$0".to_owned()
+        } else {
+            format!("{}${:.4}", if value < 0.0 { "-" } else { "+" }, value.abs())
+        }
+    };
+    let low = money(recorded.min(modeled));
+    let high = money(recorded.max(modeled));
+    Some(if low == high { low } else { format!("{low} – {high}") })
+}
+
+#[cfg(test)]
+#[test]
+fn savings_interval_preserves_overhead_and_requires_both_values() {
+    assert_eq!(
+        savings_cost_interval(Some(-0.2), Some(0.7)).as_deref(),
+        Some("-$0.2000 – +$0.7000")
+    );
+    assert_eq!(savings_cost_interval(Some(0.0), Some(0.0)).as_deref(), Some("$0"));
+    assert_eq!(savings_cost_interval(None, Some(0.7)), None);
+    assert_eq!(savings_cost_interval(Some(-0.2), None), None);
+    assert_eq!(savings_cost_interval(Some(f64::NAN), Some(0.7)), None);
+    assert_eq!(
+        savings_cost_interval(Some(-0.2), Some(-0.4)).as_deref(),
+        Some("-$0.4000 – -$0.2000")
+    );
+}
+
+// Reuse the shared token-channel calculation shown in the performance summary.
+pub(crate) fn reprice_savings(scenario: &Value, rates: [f64; 3]) -> Option<String> {
+    if scenario["status"] != "available" {
+        return None;
+    }
+    let breakdown = crate::summary::token_efficiency_breakdown(scenario, Some(rates));
+    savings_cost_interval(
+        breakdown.strict_cost_usd,
+        breakdown.realistic_cost_usd,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn savings_profiles_reprice_both_signed_endpoints_without_inventing_channels() {
+    let scenario = serde_json::json!({
+        "status": "available",
+        "recorded_accounting": { "status": "available", "estimated_tokens": {"input": -100000, "output": 20000}},
+        "estimated_tokens": {"repository_slice": 60000, "agent_output": 20000, "cache_read": 100000}
+    });
+    assert_eq!(reprice_savings(&scenario, [2.0, 5.0, 0.5]).as_deref(), Some("-$0.1000 – +$0.1700"));
+    assert_eq!(reprice_savings(&scenario, [4.0, 10.0, 1.0]).as_deref(), Some("-$0.2000 – +$0.3400"));
+    assert_eq!(reprice_savings(&scenario, [0.0; 3]).as_deref(), Some("$0"));
+    let mut missing = scenario.clone();
+    missing["estimated_tokens"]["cache_read"] = Value::Null;
+    assert_eq!(reprice_savings(&missing, [2.0, 5.0, 0.5]), None);
+    assert_eq!(reprice_savings(&scenario, [2.0, -5.0, 0.5]), None);
 }
 
 pub(super) fn runtime_metrics(
@@ -607,22 +658,9 @@ pub(super) fn runtime_metrics(
             format!("{value:+}")
         }
     };
-    let money = |value: f64| {
-        if value == 0.0 {
-            "$0".into()
-        } else {
-            format!("{}${:.4}", if value < 0.0 { "-" } else { "+" }, value.abs())
-        }
-    };
-    let token_balance = measured.and_then(|value| {
-        let low = value["net_cloud_token_delta_est"].as_i64()?;
-        Some(
-            match value["realistic_net_cloud_token_delta_est"].as_i64() {
-                Some(high) => format!("{} / {}", signed(low), signed(high)),
-                None => signed(low),
-            },
-        )
-    });
+    let token_balance = measured
+        .and_then(|value| value["net_cloud_token_delta_est"].as_i64())
+        .map(signed);
     let generation_cache = measured
         .and_then(|value| {
             let events = value["inference_events"].as_u64()?;
@@ -634,118 +672,44 @@ pub(super) fn runtime_metrics(
                 .then(|| format!("{:.0}%", rate * 100.0))
         })
         .unwrap_or_else(|| unknown.to_owned());
-    let profiles = measured.and_then(|value| value["pricing_profiles"].as_object());
-    let active = measured
-        .and_then(|value| value["active_pricing_profile"].as_str())
-        .unwrap_or_default();
-    let mut profile = if profiles
-        .is_some_and(|profiles| profiles.contains_key(selected_pricing_profile.as_str()))
-    {
-        selected_pricing_profile.clone()
-    } else {
-        active.to_owned()
-    };
-    let display_profile = |id: &str| {
-        profiles
-            .and_then(|p| p.get(id))
-            .and_then(|row| row["name"].as_str())
-            .unwrap_or(unknown)
-    };
-    let channels = measured.map(|value| {
-        let net = |gross: &str, overhead: &str| {
-            value[gross]
-                .as_i64()
-                .zip(value[overhead].as_i64())
-                .and_then(|(gross, overhead)| gross.checked_sub(overhead))
-                .map(signed)
-                .unwrap_or_else(|| unknown.to_owned())
-        };
-        [
-            (
-                "Input tokens",
-                net(
-                    "gross_input_cloud_tokens_avoided_est",
-                    "agent_tool_response_tokens_est",
-                ),
-            ),
-            (
-                "Output tokens",
-                net(
-                    "gross_output_cloud_tokens_avoided_est",
-                    "agent_tool_request_tokens_est",
-                ),
-            ),
-        ]
+    let scenario = measured.and_then(|value| {
+        let scenario = value.get("cloud_usage_scenario")?;
+        (scenario["interpretation"] == "modeled_not_measured").then_some(scenario)
     });
     let period = savings_measurement_summary(locale, measured);
     let mut action = None;
     ui.add_space(8.0);
-    theme::card(ui).inner_margin(10).show(ui, |ui| {
-        let before = profile.clone();
-        if let Some(profiles) = profiles.filter(|profiles| !profiles.is_empty()) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(t("Pricing profile"));
-                egui::ComboBox::from_id_salt("overview_pricing_profile")
-                    .selected_text(display_profile(&profile))
-                    .show_ui(ui, |ui| {
-                        for id in profiles.keys() {
-                            ui.selectable_value(&mut profile, id.clone(), display_profile(id));
-                        }
-                    });
-            });
-        }
-        if profile != before {
-            *selected_pricing_profile = profile.clone();
-        }
-        let pricing_complete =
-            measured.is_some_and(|value| value["estimated_savings_pricing_mode"] == "input_output");
-        let pricing_incomplete =
-            measured.is_some_and(|value| value["estimated_savings_pricing_mode"] != "input_output");
-        let realistic_channels = measured.and_then(|value| {
-            let breakdown = value["realistic_savings_breakdown"].as_object()?;
-            let avoided_turns = breakdown["avoided_turns"].as_i64()?;
-            let dynamic_depth_tokens = breakdown["dynamic_depth_tokens"].as_i64()?;
-            if avoided_turns < 0 || dynamic_depth_tokens < 0 {
-                return None;
-            }
-            let input_tokens = value["gross_input_cloud_tokens_avoided_est"]
-                .as_i64()?
-                .checked_add(avoided_turns.checked_mul(600)?)?
-                .checked_sub(value["agent_tool_response_tokens_est"].as_i64()?)?;
-            let output_tokens = value["gross_output_cloud_tokens_avoided_est"]
-                .as_i64()?
-                .checked_add(avoided_turns.checked_mul(250)?)?
-                .checked_sub(value["agent_tool_request_tokens_est"].as_i64()?)?;
-            let cache_tokens = avoided_turns.checked_mul(dynamic_depth_tokens)?;
-            let cache_cost = if pricing_complete {
-                profiles
-                    .and_then(|profiles| profiles.get(&profile))
-                    .and_then(|profile| profile["cache_read"].as_f64())
-                    .filter(|rate| rate.is_finite() && *rate >= 0.0)
-                    .and_then(|rate| {
-                        let cost = cache_tokens as f64 * rate / 1_000_000.0;
-                        cost.is_finite().then_some(cost)
-                    })
-            } else {
-                None
-            };
-            Some((input_tokens, output_tokens, cache_tokens, cache_cost))
+    theme::card(ui).inner_margin(16).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("Savings & token estimates"), 17.0));
         });
-        // Both scenarios use the same profile. The topline estimated_savings_usd
-        // uses separate configured rates and must not be mixed with this range.
-        let estimate = measured
-            .filter(|_| pricing_complete)
-            .and_then(|value| value["estimated_savings_by_pricing_profile"].get(&profile))
-            .and_then(|range| {
-                let low = range["strict_min_usd"].as_f64().filter(|v| v.is_finite())?;
-                let high = range["realistic_usd"].as_f64().filter(|v| v.is_finite())?;
-                Some(format!("{} / {}", money(low), money(high)))
-            });
-        let estimate_display = if pricing_incomplete {
-            t("Estimated cost unavailable: incomplete data").to_owned()
-        } else {
-            estimate.unwrap_or_else(|| unknown.to_owned())
-        };
+        let catalog = measured.and_then(|sample| sample["pricing_profiles"].as_object());
+        let chosen = catalog.and_then(|entries| entries.get(selected_pricing_profile.as_str()));
+        let default_profile = scenario.and_then(|value| value["pricing"]["profile"].as_str());
+        if catalog.is_some_and(|entries| !entries.is_empty()) || !selected_pricing_profile.is_empty() {
+            let displayed = if selected_pricing_profile.is_empty() {
+                default_profile.unwrap_or_else(|| t("Backend pricing profile")).to_owned()
+            } else {
+                chosen.and_then(|entry| entry["name"].as_str())
+                    .unwrap_or(selected_pricing_profile.as_str())
+                    .to_owned()
+            };
+            egui::ComboBox::from_label(t("Pricing profile"))
+                .selected_text(displayed)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(selected_pricing_profile, String::new(), t("Backend pricing profile"));
+                    for (id, entry) in catalog.into_iter().flatten() {
+                        ui.selectable_value(selected_pricing_profile, id.clone(), entry["name"].as_str().unwrap_or(id));
+                    }
+                });
+        }
+        let breakdown = measured.filter(|_| scenario.is_some()).and_then(|sample|
+            crate::summary::selected_token_efficiency(sample, selected_pricing_profile.as_str()));
+        let money = |value: f64| format!("{}${:.4}", if value < 0.0 { "-" } else { "+" }, value.abs());
+        let estimate_display = breakdown.as_ref().and_then(|value| value.realistic_cost_usd.zip(value.strict_cost_usd)
+            .map(|(realistic, strict)| format!("{} – {}", money(strict), money(realistic)))
+        )
+            .unwrap_or_else(|| unknown.to_owned());
         let metrics = [
             (
                 t("Generation cache hit rate"),
@@ -753,50 +717,79 @@ pub(super) fn runtime_metrics(
                 "Telemetry report",
             ),
             (
-                t("Cloud token balance (est.)"),
+                t("Recorded net token savings (est.)"),
                 token_balance.as_deref().unwrap_or(unknown),
                 "Telemetry report",
             ),
             (
-                t("Cloud cost balance (est.)"),
+                t("Estimated savings range (USD)"),
                 estimate_display.as_str(),
                 "Telemetry report",
             ),
         ];
         action = metric_links(ui, &metrics);
-        ui.small(t("Conservative / realistic estimate"));
-        if let Some(channels) = channels.as_ref() {
-            ui.horizontal_wrapped(|ui| {
-                ui.small(t("Conservative net tokens:"));
-                for (label, value) in channels {
-                    ui.small(format!("{}: {value}", t(label)));
+        ui.add_space(8.0);
+        ui.separator();
+        ui.label(theme::title(t("Calculation details"), 14.0));
+        ui.small(t("Recorded-token estimate / modeled scenario"));
+        if let (Some(scenario), Some(breakdown)) = (scenario, breakdown) {
+            let display = |value: Option<f64>| value.map(|value| format!("{value:+.0}")).unwrap_or_else(|| unknown.to_owned());
+            ui.label(t("Token delta breakdown"));
+            ui.small(t("Conservative total is input/output only; cache is unknown."));
+            ui.columns(3, |columns| {
+                columns[0].strong("");
+                columns[1].strong(t("Conservative"));
+                columns[2].strong(t("Modeled"));
+                for (label, conservative, modeled) in [
+                    ("Total", display(breakdown.strict_total), display(breakdown.realistic_total)),
+                    ("Input", display(breakdown.strict_input), display(breakdown.realistic_input)),
+                    ("Output", display(breakdown.strict_output), display(breakdown.realistic_output)),
+                    ("Cache", unknown.to_owned(), display(breakdown.realistic_cache_read)),
+                ] {
+                    columns[0].label(t(label));
+                    columns[1].label(conservative);
+                    columns[2].label(modeled);
                 }
-            });
-        }
-        if let Some((input, output, cache, cache_cost)) = realistic_channels {
-            ui.horizontal_wrapped(|ui| {
-                ui.small(t("Realistic net tokens:"));
-                ui.small(format!("{}: {}", t("Input tokens"), signed(input)));
-                ui.small(format!("{}: {}", t("Output tokens"), signed(output)));
-            });
-            if let Some(cache_cost) = cache_cost {
-                ui.small(format!(
-                    "{} {} tokens · {}",
-                    t("Realistic modeled cache read:"),
-                    signed(cache),
-                    money(cache_cost)
-                ));
+                });
+            ui.add_space(6.0);
+            ui.label(t("Scenario assumptions:"));
+            let assumptions = &scenario["assumptions"];
+            if assumptions.is_object() {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, key) in [
+                        ("Input tokens per event", "repository_slice_tokens_per_event"),
+                        ("Output tokens per event", "agent_output_tokens_per_event"),
+                        ("Estimated calls per session", "calls_per_session_estimate"),
+                        ("Cache read tokens per event", "cache_read_tokens_per_event"),
+                        ("Base cache depth", "cache_read_depth_base_tokens"),
+                        ("Extra cache tokens per call", "cache_read_depth_tokens_per_call"),
+                        ("Cache depth cap", "cache_read_depth_cap_tokens"),
+                    ] {
+                        if let Some(value) = assumptions[key].as_u64() {
+                            ui.small(format!("{}: {value}", t(label)));
+                        }
+                    }
+                });
             } else {
-                ui.small(format!(
-                    "{} {} tokens",
-                    t("Realistic modeled cache read:"),
-                    signed(cache)
-                ));
+                ui.small(unknown);
             }
-        } else {
-            ui.small(t("Realistic channel and cache details not reported."));
-        }
+                if let Some(profile) = chosen.and_then(|entry| entry["name"].as_str()).or(default_profile) {
+                    ui.small(format!(
+                        "{} {profile}",
+                        t("Scenario pricing profile:")
+                    ));
+                }
+                if scenario["status"] == "incomplete" {
+                    ui.small(t(
+                        "Scenario accounting boundary is incomplete; totals may omit records.",
+                    ));
+                }
+                if scenario["delta_convention"] == "positive_is_modeled_savings" {
+                    ui.small(t("Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings."));
+                }
+        } else { ui.small(t("Modeled scenario details unavailable.")); }
         ui.small(&period);
+        ui.small(t("Modeled scenario values are heuristic, not measured savings or an upper bound."));
         ui.small(t(
             "A loaded model is not proof of use. Negative estimates mean overhead, not savings.",
         ));
@@ -822,16 +815,17 @@ pub(super) fn endpoint_metrics(
     let failing = summary.and_then(|value| value["failing_count"].as_u64());
     let mut action = None;
     ui.add_space(8.0);
-    theme::card(ui).inner_margin(10).show(ui, |ui| {
+    theme::card(ui).inner_margin(16).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(theme::title(t("API and MCP usage"), 15.0));
+            ui.label(theme::title(t("API and MCP usage"), 17.0));
             if theme::quiet_button(ui, t("Open endpoint analytics")).clicked() {
                 action = Some(Action::Endpoints(EndpointSummaryAction::All));
             }
         });
         if [used, unused, slow, failing].iter().all(Option::is_none) {
-            ui.small(t("Endpoint counts are unavailable."));
+            let status = endpoint_counts_status(snapshot);
+            ui.small(t(status));
             return;
         }
         let metrics = [
@@ -849,11 +843,19 @@ pub(super) fn endpoint_metrics(
                         .unwrap_or_else(|| t("Not reported").into());
                     let text = format!("{} · {value}", t(label));
                     let width = cell.available_width();
+                    let color = match (*label, *count) {
+                        ("Failing", Some(n)) if n > 0 => cell.visuals().error_fg_color,
+                        ("Slow", Some(n)) if n > 0 => cell.visuals().warn_fg_color,
+                        ("Used", Some(n)) if n > 0 => theme::status_color(cell, Some(true)),
+                        _ => theme::muted(cell),
+                    };
+                    let button = egui::Button::new(egui::RichText::new(text).color(color).strong())
+                        .fill(color.gamma_multiply(if cell.visuals().dark_mode { 0.13 } else { 0.08 }))
+                        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.45)))
+                        .wrap()
+                        .min_size(egui::vec2(width, 34.0));
                     if cell
-                        .add_enabled(
-                            count.is_some(),
-                            egui::Button::new(text).wrap().min_size(egui::vec2(width, 30.0)),
-                        )
+                        .add_enabled(count.is_some(), button)
                         .clicked()
                     {
                         action = Some(Action::Endpoints(*group));
@@ -872,8 +874,31 @@ pub(super) fn endpoint_metrics(
             ui.small("·");
             ui.small(t("Counts include manual reads."));
         });
+        ui.small(t("Historical route counts do not verify current endpoint availability."));
+        if let Some(unknown) = summary.and_then(|sample| sample["unknown_outcomes"].as_u64()).filter(|n| *n > 0) {
+            let label = format!("{}: {unknown}", t("Requests with an unknown outcome"));
+            ui.colored_label(ui.visuals().warn_fg_color, &label).widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &label)
+            });
+        }
     });
     action
+}
+
+fn endpoint_counts_status(snapshot: Option<&Value>) -> &'static str {
+    let Some(snapshot) = snapshot else {
+        return "Endpoint counts are loading.";
+    };
+    let Some(stats) = snapshot.get("overview_endpoint_stats") else {
+        return "Endpoint summary was not included in this snapshot.";
+    };
+    if stats["success"] == false {
+        return "Endpoint counts could not be loaded.";
+    }
+    if stats["available"] == false || stats["outcome_unknown"] == true {
+        return "Endpoint counts are unavailable.";
+    }
+    "Endpoint counts were not reported."
 }
 
 #[derive(Clone)]
@@ -1088,6 +1113,9 @@ pub(super) fn current_work(
     } else {
         format!("{used} · {period}")
     };
+    let running = scheduler_count_value(scheduler, "inflight", None, "inflight_jobs", "inflight_jobs_truncated");
+    let queued = scheduler_count_value(scheduler, "pending_jobs_total", Some("queued"), "pending_jobs", "pending_jobs_truncated");
+    let display = |count: Option<u64>| count.map_or_else(|| t("Not reported").to_owned(), |value| value.to_string());
     let count_metrics = [
         (
             "Active requests",
@@ -1096,12 +1124,12 @@ pub(super) fn current_work(
         ),
         (
             "Running jobs",
-            scheduler_metric_count(locale, scheduler, "inflight", None, "inflight_jobs", "inflight_jobs_truncated"),
+            display(running),
             "Scheduler running",
         ),
         (
             "Queued jobs",
-            scheduler_metric_count(locale, scheduler, "pending_jobs_total", Some("queued"), "pending_jobs", "pending_jobs_truncated"),
+            display(queued),
             "Scheduler queue",
         ),
     ];
@@ -1109,53 +1137,49 @@ pub(super) fn current_work(
         ("Loaded model", loaded, "Models & search"),
         ("Models used · calls in period", used, "Model statistics"),
     ];
-    ui.horizontal_wrapped(|ui| {
-        ui.label(theme::title(t("Current work"), 15.0));
-        if api_reports_zero && scheduler_reports_zero {
-            ui.label(egui::RichText::new(t("No current work reported")).color(theme::muted(ui)));
-        }
-    });
+    if api_reports_zero && scheduler_reports_zero {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("Current work"), 19.0));
+            theme::badge(ui, t("No current work reported"), theme::status_color(ui, Some(true)));
+        });
+    } else {
+    theme::feature_heading(ui, t("Current work"));
+    }
     let metric_spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 3.0;
-    if ui.available_width() >= 1000.0 {
-        ui.columns(2, |columns| {
-            action = current_work_metric_group(
-                &mut columns[0],
-                locale,
-                &count_metrics,
-                can_navigate,
-            )
-            .or(action.take());
-            action = current_work_compact_metric_rows(
-                &mut columns[1],
-                locale,
-                &model_metrics,
-                can_navigate,
-            )
-            .or(action.take());
-        });
-    } else if ui.available_width() < 460.0 {
-        let metrics = count_metrics
-            .iter()
-            .chain(model_metrics.iter())
-            .cloned()
-            .collect::<Vec<_>>();
+    if ui.available_width() < 460.0 {
+        let metrics = count_metrics.iter().chain(model_metrics.iter()).cloned().collect::<Vec<_>>();
         action = current_work_compact_metric_rows(ui, locale, &metrics, can_navigate).or(action);
+    } else if ui.available_width() >= 820.0 {
+        let left = (ui.available_width() - ui.spacing().item_spacing.x) * 0.65;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(left);
+                action = current_work_metric_group(ui, locale, &count_metrics, can_navigate)
+                    .or(action.take());
+            });
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                for (label, value, destination) in &model_metrics {
+                    action = current_work_metric_row(ui, locale, label, value, destination, can_navigate, MetricLayout::Model)
+                        .or(action.take());
+                }
+            });
+        });
+        if let (Some(running), Some(queued)) = (running, queued) {
+            theme::scheduler_chart(ui, locale, running, queued);
+        }
     } else {
-        action = current_work_metric_group(
-            ui,
-            locale,
-            &count_metrics,
-            can_navigate,
-        )
-        .or(action);
-        action = current_work_metric_group(
-            ui,
-            locale,
-            &model_metrics,
-            can_navigate,
-        )
-        .or(action);
+        action = current_work_metric_group(ui, locale, &count_metrics, can_navigate).or(action);
+        if let (Some(running), Some(queued)) = (running, queued) {
+            theme::scheduler_chart(ui, locale, running, queued);
+        }
+        ui.columns(2, |columns| {
+            for (column, (label, value, destination)) in columns.iter_mut().zip(&model_metrics) {
+                action = current_work_metric_row(column, locale, label, value, destination, can_navigate, MetricLayout::Inline)
+                    .or(action.take());
+            }
+        });
     }
     ui.spacing_mut().item_spacing.y = metric_spacing;
     let telemetry_unavailable = snapshot.is_some_and(|value| {
@@ -1408,171 +1432,184 @@ pub(super) fn current_work(
         .map(|(label, value)| format!("{}: {value}", t(label)))
         .collect::<Vec<_>>()
     };
-    if ui.available_width() >= 900.0 {
-        // Keep headers and values on the same tracks, even when a translated
-        // reason wraps. A push_id around a Grid row makes it a single cell.
-        let gap = 8.0;
-        let button_width = 144.0;
-        let show_model = rows.iter().any(|row| row.model != "—" && !row.model.is_empty());
-        let show_wait = rows.iter().any(|row| row.wait != "—" && !row.wait.is_empty());
-        let show_reason = rows.iter().any(|row| row.reason != "—" && !row.reason.is_empty());
-        let omitted_fields = [
-            ("Model", !show_model),
-            ("Wait", !show_wait),
-            ("Wait reason", !show_reason),
-        ]
-        .into_iter()
-        .filter(|(_, omitted)| *omitted)
-        .map(|(label, _)| t(label))
-        .collect::<Vec<_>>();
-        let columns = [
-            ("State", 0.17, true),
-            ("Agent / source", 0.23, true),
-            ("Model", 0.13, show_model),
-            ("Wait", 0.07, show_wait),
-            ("Duration", 0.18, true),
-            ("Wait reason", 0.22, show_reason),
-        ]
-        .into_iter()
-        .filter(|(_, _, shown)| *shown)
-        .collect::<Vec<_>>();
-        let weight_total = columns.iter().map(|(_, weight, _)| *weight).sum::<f32>();
-        let text_width = ui.available_width() - button_width - columns.len() as f32 * gap;
-        let mut render_row = |ui: &mut egui::Ui, entry: Option<&CurrentWorkRow>| {
-            let duration = entry.map(|row| format!("{}: {}", t(row.duration_kind), row.duration));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (label, weight, _) in &columns {
-                    let value = match entry {
-                        Some(row) => match *label {
-                            "State" => t(row.state),
-                            "Agent / source" => row.source.as_str(),
-                            "Model" => row.model.as_str(),
-                            "Wait" => row.wait.as_str(),
-                            "Duration" => duration.as_deref().unwrap_or_default(),
-                            "Wait reason" => row.reason.as_str(),
-                            _ => unreachable!("unknown current work column"),
-                        },
-                        None => t(*label),
-                    };
-                    let width = text_width * *weight / weight_total;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, 32.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_width(width);
-                            let text = egui::RichText::new(value);
-                            let text = if entry.is_some() {
-                                text
-                            } else {
-                                text.small().color(theme::muted(ui))
-                            };
-                            ui.add(egui::Label::new(text).wrap());
-                        },
-                    );
-                }
-                if let Some(row) = entry {
-                    render_row_action(ui, row, true);
-                }
-            });
-        };
-        let table_spacing = ui.spacing().item_spacing.y;
-        ui.spacing_mut().item_spacing.y = 4.0;
-        render_row(ui, None);
-        for (index, row) in rows.iter().enumerate() {
-            ui.separator();
-            ui.push_id(("home_current_work", index), |ui| render_row(ui, Some(row)));
-        }
-        ui.spacing_mut().item_spacing.y = table_spacing;
-        if !omitted_fields.is_empty() {
-            let note = t("Not reported in these rows: {}.").replace("{}", &omitted_fields.join(", "));
-            ui.label(egui::RichText::new(note).small().color(theme::muted(ui)));
-        }
-    } else if ui.available_width() >= 680.0 {
-        for (index, row) in rows.iter().enumerate() {
-            ui.push_id(("home_current_work_medium", index), |ui| {
-                let width = ui.available_width();
-                let state_width = 126.0;
-                let action_width = 144.0;
-                // Two gaps and a small inset keep rounded button edges inside the clip.
-                let details_width = width - state_width - action_width - 2.0 * 8.0 - 2.0;
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(state_width, 32.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.set_min_width(state_width);
-                            theme::badge(ui, t(row.state), theme::muted(ui));
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(details_width, 32.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(details_width);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(&row.source).strong())
-                                        .wrap(),
-                                );
-                                if row.duration != "—" {
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{}: {}",
-                                            t(row.duration_kind),
-                                            row.duration
-                                        ))
-                                        .small()
-                                        .color(theme::muted(ui)),
-                                    );
+    theme::card(ui).inner_margin(10).show(ui, |ui| {
+        if ui.available_width() >= 900.0 {
+            // Keep headers and values on the same tracks, even when a translated
+            // reason wraps. A push_id around a Grid row makes it a single cell.
+            let gap = 8.0;
+            let button_width = 144.0;
+            let show_model = rows.iter().any(|row| row.model != "—" && !row.model.is_empty());
+            let show_wait = rows.iter().any(|row| row.wait != "—" && !row.wait.is_empty());
+            let show_reason = rows.iter().any(|row| row.reason != "—" && !row.reason.is_empty());
+            let omitted_fields = [
+                ("Model", !show_model),
+                ("Wait", !show_wait),
+                ("Wait reason", !show_reason),
+            ]
+            .into_iter()
+            .filter(|(_, omitted)| *omitted)
+            .map(|(label, _)| t(label))
+            .collect::<Vec<_>>();
+            let columns = [
+                ("State", 0.17, true),
+                ("Agent / source", 0.23, true),
+                ("Model", 0.13, show_model),
+                ("Wait", 0.07, show_wait),
+                ("Duration", 0.18, true),
+                ("Wait reason", 0.22, show_reason),
+            ]
+            .into_iter()
+            .filter(|(_, _, shown)| *shown)
+            .collect::<Vec<_>>();
+            let weight_total = columns.iter().map(|(_, weight, _)| *weight).sum::<f32>();
+            let text_width = ui.available_width() - button_width - columns.len() as f32 * gap;
+            let mut render_row = |ui: &mut egui::Ui, entry: Option<&CurrentWorkRow>| {
+                let duration = entry.map(|row| format!("{}: {}", t(row.duration_kind), row.duration));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for (label, weight, _) in &columns {
+                        let value = match entry {
+                            Some(row) => match *label {
+                                "State" => t(row.state),
+                                "Agent / source" => row.source.as_str(),
+                                "Model" => row.model.as_str(),
+                                "Wait" => row.wait.as_str(),
+                                "Duration" => duration.as_deref().unwrap_or_default(),
+                                "Wait reason" => row.reason.as_str(),
+                                _ => unreachable!("unknown current work column"),
+                            },
+                            None => t(*label),
+                        };
+                        let width = text_width * *weight / weight_total;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, 32.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_width(width);
+                                if *label == "State" && entry.is_some() {
+                                    theme::badge(ui, value, theme::accent(ui));
+                                    return;
                                 }
-                            });
-                            let details = row_details(row);
-                            if !details.is_empty() {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(details.join(" · "))
-                                            .small()
-                                            .color(theme::muted(ui)),
-                                    )
-                                    .wrap(),
-                                );
-                            }
-                        },
-                    );
-                    render_row_action(ui, row, true);
-                });
-                if index + 1 < shown {
-                    ui.separator();
-                }
-            });
-        }
-    } else {
-        for (index, row) in rows.iter().enumerate() {
-            ui.push_id(("home_current_work_compact", index), |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.horizontal_wrapped(|ui| {
-                        theme::badge(ui, t(row.state), theme::muted(ui));
-                        ui.strong(&row.source);
-                        render_row_action(ui, row, false);
-                        if row.duration != "—" {
-                            ui.label(format!("{}: {}", t(row.duration_kind), row.duration));
-                        }
-                    });
-                    let details = row_details(row);
-                    if !details.is_empty() {
-                        ui.label(details.join(" · "));
+                                if *label == "State" {
+                                    ui.add_space(8.0);
+                                }
+                                let text = egui::RichText::new(value);
+                                let text = if entry.is_some() {
+                                    text
+                                } else {
+                                    text.small().color(theme::muted(ui))
+                                };
+                                ui.add(egui::Label::new(text).wrap());
+                            },
+                        );
+                    }
+                    if let Some(row) = entry {
+                        render_row_action(ui, row, true);
                     }
                 });
-                if index + 1 < shown {
-                    ui.separator();
-                }
-            });
+            };
+            let table_spacing = ui.spacing().item_spacing.y;
+            ui.spacing_mut().item_spacing.y = 4.0;
+            render_row(ui, None);
+            for (index, row) in rows.iter().enumerate() {
+                ui.separator();
+                ui.push_id(("home_current_work", index), |ui| render_row(ui, Some(row)));
+            }
+            ui.spacing_mut().item_spacing.y = table_spacing;
+            if !omitted_fields.is_empty() {
+                let note = t("Not reported in these rows: {}.").replace("{}", &omitted_fields.join(", "));
+                ui.label(egui::RichText::new(note).small().color(theme::muted(ui)));
+            }
+        } else if ui.available_width() >= 680.0 {
+            for (index, row) in rows.iter().enumerate() {
+                ui.push_id(("home_current_work_medium", index), |ui| {
+                    let width = ui.available_width();
+                    let state_width = 126.0;
+                    let action_width = 144.0;
+                    // Two gaps and a small inset keep rounded button edges inside the clip.
+                    let details_width = width - state_width - action_width - 2.0 * 8.0 - 2.0;
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(state_width, 32.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.set_min_width(state_width);
+                                theme::badge(ui, t(row.state), theme::muted(ui));
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(details_width, 32.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_width(details_width);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&row.source).strong())
+                                            .wrap(),
+                                    );
+                                    if row.duration != "—" {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "{}: {}",
+                                                t(row.duration_kind),
+                                                row.duration
+                                            ))
+                                            .small()
+                                            .color(theme::muted(ui)),
+                                        );
+                                    }
+                                });
+                                let details = row_details(row);
+                                if !details.is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(details.join(" · "))
+                                                .small()
+                                                .color(theme::muted(ui)),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            },
+                        );
+                        render_row_action(ui, row, true);
+                    });
+                    if index + 1 < shown {
+                        ui.separator();
+                    }
+                });
+            }
+        } else {
+            for (index, row) in rows.iter().enumerate() {
+                ui.push_id(("home_current_work_compact", index), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal_wrapped(|ui| {
+                            theme::badge(ui, t(row.state), theme::muted(ui));
+                            ui.strong(&row.source);
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            if row.duration != "—" {
+                                ui.label(egui::RichText::new(format!(
+                                    "{}: {}", t(row.duration_kind), row.duration
+                                )).small().color(theme::muted(ui)));
+                            }
+                            render_row_action(ui, row, false);
+                        });
+                        let details = row_details(row);
+                        if !details.is_empty() {
+                            ui.label(details.join(" · "));
+                        }
+                    });
+                    if index + 1 < shown {
+                        ui.separator();
+                    }
+                });
+            }
         }
-    }
+    });
     let count_text = if shown < known_total || truncated {
         format!(
             "{} {} {} {} {}{}",
@@ -1867,7 +1904,8 @@ fn project_inventory_retains_last_good(
 }
 
 fn project_priority(project: &Value) -> (bool, u8) {
-    let active = matches!(project["status"].as_str(), Some("running" | "indexing"));
+    let active = project["root_available"] != false
+        && matches!(project["status"].as_str(), Some("running" | "indexing"));
     let worktree = match project["is_worktree"].as_bool() {
         Some(false) => 0,
         Some(true) => 1,
@@ -1886,7 +1924,7 @@ fn project_status(project: &Value, stale: bool) -> (&'static str, &'static str) 
         };
     }
     match state {
-        "missing" => ("Folder unavailable", "error"),
+        "missing" => ("Folder unavailable", "warning"),
         "error" => ("Indexing needs attention", "error"),
         "paused" => ("Indexing paused", "warning"),
         "waiting" => ("Indexing waiting", "warning"),
@@ -3126,13 +3164,13 @@ impl Desktop {
                     Some((ctx, self.scope_id)),
                 )
                 .or(action);
-                action = endpoint_metrics(ui, self.locale, snapshot, true).or(action);
                 super::home_live_charts(
                     ui,
                     self.locale,
                     &self.live_telemetry_samples,
                     self.auto_probe,
                 );
+                action = endpoint_metrics(ui, self.locale, snapshot, true).or(action);
                 ui.horizontal_wrapped(|ui| {
                     if theme::quiet_button(ui, translations::text(self.locale, "Performance & health"))
                         .clicked()

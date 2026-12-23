@@ -246,7 +246,7 @@ class OllamaModelsMixin:
 
     def _prepare_ollama_fallback(
         self, model: str, *, unload_others: bool, post_unload_admission: Any | None,
-        should_stop: Any, deadline: float,
+        should_stop: Any, deadline: float, task_strategy: str | None = None,
     ) -> list[str]:
         def check() -> None:
             if should_stop():
@@ -255,12 +255,18 @@ class OllamaModelsMixin:
                 raise ModelPreparationNotStarted("model preparation deadline expired")
 
         check()
-        if self._is_embedding_model(model) or not self.ensure_running():
+        if self._is_embedding_model(model):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_unavailable"})
+        if not self.ensure_running(should_stop=should_stop, deadline=deadline):
+            check()
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_unavailable"})
+        check()
         snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=deadline, force_refresh=True, include_llama=False)
         if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "ollama_fallback_inventory_incomplete"})
-        profile = self.model_policy.profile(model)
+        profile = self.model_policy.profile(model, **(
+            {"task_strategy": task_strategy} if task_strategy is not None else {}
+        ))
         evicted: list[str] = []
         keep_current = False
         for row in snapshot["models"]:
@@ -331,6 +337,7 @@ class OllamaModelsMixin:
         deadline: float | None = None,
         execution_admission: Mapping[str, Any] | None = None,
         cpu_only: bool = False,
+        task_strategy: str | None = None,
     ) -> list[str]:
         """Ensure ``model`` is resident with the execution policy's context size.
 
@@ -371,16 +378,19 @@ class OllamaModelsMixin:
                         )
                     acquired = self._mixed_provider_lock.acquire(timeout=min(0.1, remaining))
                 return self._prepare_model_impl(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
-                                                should_stop=should_stop, deadline=limit, cpu_only=cpu_only)
+                                                should_stop=should_stop, deadline=limit, cpu_only=cpu_only,
+                                                task_strategy=task_strategy)
             finally:
                 if acquired:
                     self._mixed_provider_lock.release()
         return self._prepare_model_impl(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
-                                        should_stop=should_stop, deadline=deadline, cpu_only=cpu_only)
+                                        should_stop=should_stop, deadline=deadline, cpu_only=cpu_only,
+                                        task_strategy=task_strategy)
 
     def _prepare_model_impl(
         self, model: str, *, unload_others: bool, post_unload_admission: Any | None,
         should_stop: Any | None, deadline: float | None, cpu_only: bool,
+        task_strategy: str | None = None,
     ) -> list[str]:
         model = str(model or "").strip()
         if not model:
@@ -404,19 +414,31 @@ class OllamaModelsMixin:
                     raise ModelPreparationNotStarted("model preparation deadline expired")
                 raise TimeoutError("model preparation deadline expired")
 
-        def require_model_residency(row: dict[str, Any] | None) -> None:
-            try:
-                size = int(row["size_bytes"]) if row is not None else 0
-                vram = int(row["vram_bytes"]) if row is not None else 0
-                cpu = int(row["cpu_bytes"]) if row is not None else -1
-            except (KeyError, TypeError, ValueError):
-                size, vram, cpu = 0, 0, -1
+        def require_model_residency(row: dict[str, Any] | None, *, allow_resident_hybrid: bool = False) -> None:
+            size = row.get("size_bytes") if isinstance(row, dict) else None
+            vram = row.get("vram_bytes") if isinstance(row, dict) else None
+            cpu = row.get("cpu_bytes") if isinstance(row, dict) else None
+            placement_observed = isinstance(row, dict) and row.get("placement_observed") is True
+            if type(size) is not int or size <= 0:
+                size = 0
+            if type(vram) is not int or vram < 0:
+                vram = -1
+            if type(cpu) is not int or cpu < 0:
+                cpu = -1
             if cpu_only:
-                if size > 0 and vram == 0 and cpu == size:
+                if placement_observed and size > 0 and vram == 0 and cpu == size:
                     return
                 reason = "ollama_cpu_residency_unverified"
             else:
-                if size > 0 and vram >= size and cpu == 0:
+                if placement_observed and size > 0 and vram >= size and cpu == 0:
+                    return
+                if (
+                    allow_resident_hybrid
+                    and row is not None
+                    and row.get("placement_observed") is True
+                    and size > 0 and 0 < vram <= size and cpu >= 0
+                    and vram + cpu == size and cpu > 0
+                ):
                     return
                 reason = "ollama_cpu_offload_forbidden" if cpu > 0 else "ollama_gpu_residency_unverified"
             unloaded = self.unload_model(model, should_stop=stopped, deadline=prepare_deadline)
@@ -459,7 +481,8 @@ class OllamaModelsMixin:
                 self._mixed_fallback_preparing = True
                 try:
                     prepared = self._prepare_ollama_fallback(model, unload_others=unload_others,
-                        post_unload_admission=post_unload_admission, should_stop=stopped, deadline=prepare_deadline)
+                        post_unload_admission=post_unload_admission, should_stop=stopped,
+                        deadline=prepare_deadline, task_strategy=task_strategy)
                     self._mixed_fallback_admitted = True
                     return already_evicted + prepared
                 finally:
@@ -491,8 +514,9 @@ class OllamaModelsMixin:
                     return fallback
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_inventory_incomplete"})
             configured_context = selected[0].get("context_length")
+            profile_kwargs = {"task_strategy": task_strategy} if task_strategy is not None else {}
             if (not isinstance(configured_context, int) or isinstance(configured_context, bool)
-                    or configured_context < self.model_policy.profile(model).num_ctx):
+                    or configured_context < self.model_policy.profile(model, **profile_kwargs).num_ctx):
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_cuda_context_insufficient"})
             evicted: list[str] = []
 
@@ -572,11 +596,15 @@ class OllamaModelsMixin:
         check_active()
         if llama_enabled and not bool(self.config.get("llama_cpp", {}).get("fallback_to_ollama", True)) and self.llama_cpp.supports_model(model):
             raise RuntimeError("configured llama.cpp SYCL model is not available")
-        if not self.ensure_running():
+        if not self.ensure_running(should_stop=stopped, deadline=prepare_deadline):
+            check_active()
             raise RuntimeError("Ollama is not available")
         check_active()
 
-        profile = self.model_policy.profile(model, background=True) if cpu_only else self.model_policy.profile(model)
+        profile_kwargs = {"background": True, "resource_device": "cpu"} if cpu_only else {}
+        if task_strategy is not None:
+            profile_kwargs["task_strategy"] = task_strategy
+        profile = self.model_policy.profile(model, **profile_kwargs)
         self._invalidate_loaded_cache()
         details = self.loaded_model_details(should_stop=stopped, deadline=prepare_deadline)
         check_active()
@@ -592,8 +620,10 @@ class OllamaModelsMixin:
                 check_active()
 
         if current is not None:
-            require_model_residency(current)
-            if int(current.get("context_length", 0) or 0) >= profile.num_ctx:
+            current_context = current.get("context_length")
+            context_sufficient = type(current_context) is int and current_context >= profile.num_ctx
+            require_model_residency(current, allow_resident_hybrid=context_sufficient)
+            if context_sufficient:
                 return evicted
 
         # A runner loaded with a smaller context cannot be safely reused for a larger
@@ -728,6 +758,7 @@ class OllamaModelsMixin:
         deadline: float | None = None,
         force_refresh: bool = True,
         include_llama: bool = True,
+        single_attempt: bool = False,
     ) -> dict[str, Any]:
         """Read fresh, endpoint-identified inventory without empty-on-error fallback."""
         backends: dict[str, dict[str, Any]] = {}
@@ -747,6 +778,7 @@ class OllamaModelsMixin:
                     timeout=None if deadline is None else max(0.0, deadline - time.monotonic()),
                     should_stop=should_stop,
                     deadline=deadline,
+                    single_attempt=single_attempt,
                 )
                 if not isinstance(response, dict) or "error" in response or not isinstance(response.get("models"), list):
                     raise RuntimeError("Ollama inventory unavailable or malformed")

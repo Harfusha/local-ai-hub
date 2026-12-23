@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 from local_ai_hub.token_accounting import json_tokens
+from .telemetry_modes import telemetry_mode_settings
 
 __all__ = [
     "current_accounting_time",
@@ -94,13 +95,17 @@ class _ProtocolAccountingReporter:
     """
 
     def __init__(self) -> None:
-        self._queue: queue.Queue[tuple[dict[str, Any], Any]] = queue.Queue(maxsize=2048)
+        self._queue: queue.Queue[tuple[dict[str, Any], Any] | None] = queue.Queue(maxsize=2048)
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._closed = False
+        self._dropped_events = 0
 
     def _ensure_worker(self) -> None:
         with self._lock:
+            if self._closed:
+                return
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop.clear()
@@ -109,18 +114,47 @@ class _ProtocolAccountingReporter:
 
     def record(self, event: dict[str, Any]) -> None:
         from . import mcp_server as services_module
-        try:
-            # A queued report must keep the client that owned it at enqueue time;
-            # CLIENT can be replaced during controlled reconfiguration or tests.
-            self._queue.put_nowait((dict(event), services_module.CLIENT))
-        except services_module.queue.Full:
+        if not telemetry_mode_settings(services_module.CFG)[1]:
             return
+        # A queued report must keep the client that owned it at enqueue time;
+        # CLIENT can be replaced during controlled reconfiguration or tests.
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                self._queue.put_nowait((dict(event), services_module.CLIENT))
+            except services_module.queue.Full:
+                self._dropped_events += 1
         self._ensure_worker()
+
+    def diagnostic_snapshot(self, *, enabled: bool) -> dict[str, Any]:
+        """Return process-local queue accounting without exposing event content."""
+        with self._lock:
+            if not enabled:
+                return {
+                    "state": "disabled",
+                    "scope": "process",
+                    "queue_capacity": None,
+                    "queue_depth": None,
+                    "dropped_events": None,
+                }
+            return {
+                "state": "enabled",
+                "scope": "process",
+                "queue_capacity": self._queue.maxsize,
+                "queue_depth": self._queue.qsize(),
+                "dropped_events": self._dropped_events,
+            }
 
     def _send(self, events: list[dict[str, Any]], *, client: Any = None) -> None:
         from . import mcp_server as services_module
-        if not events:
+        if not events or not telemetry_mode_settings(services_module.CFG)[1]:
             return
+        if not services_module.detailed_diagnostics_enabled(services_module.CFG):
+            events = [
+                {key: value for key, value in event.items() if key != "request_id"}
+                for event in events
+            ]
         try:
             mode_state_dir = services_module.configured_state_dir(services_module.CFG, create=False)
             mode_snapshot = services_module.load_operational_mode(mode_state_dir)
@@ -158,13 +192,19 @@ class _ProtocolAccountingReporter:
         idle_since = services_module.time.monotonic()
         while not self._stop.is_set():
             try:
-                batch.append(self._queue.get(timeout=0.35))
+                item = self._queue.get(timeout=0.35)
+                if item is None:
+                    break
+                batch.append(item)
                 idle_since = services_module.time.monotonic()
             except services_module.queue.Empty:
                 pass
             while len(batch) < 32:
                 try:
-                    batch.append(self._queue.get_nowait())
+                    item = self._queue.get_nowait()
+                    if item is None:
+                        break
+                    batch.append(item)
                 except services_module.queue.Empty:
                     break
             if batch:
@@ -186,14 +226,25 @@ class _ProtocolAccountingReporter:
 
     def close(self) -> None:
         from . import mcp_server as services_module
-        self._stop.set()
-        thread = self._thread
+        with self._lock:
+            self._closed = True
+            self._stop.set()
+            thread = self._thread
+        # Wake an idle worker immediately, before interpreter finalization.
+        try:
+            self._queue.put_nowait(None)
+        except services_module.queue.Full:
+            pass
         if thread is not None and thread.is_alive() and thread is not services_module.threading.current_thread():
-            thread.join(timeout=0.35)
+            thread.join(timeout=2.0)
+            if thread.is_alive():
+                return
         remaining: list[tuple[dict[str, Any], Any]] = []
         while len(remaining) < 64:
             try:
-                remaining.append(self._queue.get_nowait())
+                item = self._queue.get_nowait()
+                if item is not None:
+                    remaining.append(item)
             except services_module.queue.Empty:
                 break
         if remaining:

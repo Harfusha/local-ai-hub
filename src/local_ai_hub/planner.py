@@ -54,13 +54,25 @@ def demonstrated_quality_advantage(better: Mapping[str, Any], other: Mapping[str
 
 def rank_qualified_routes(routes: list[Mapping[str, Any]], preference: str = "adaptive") -> list[Mapping[str, Any]]:
     """Rank already admitted complete executions without expanding eligibility."""
-    candidates = list(routes)
-    if preference == "quality":
-        candidates = [row for row in candidates if not any(
+    def ranking(row: Mapping[str, Any]) -> tuple[bool, float, str, str]:
+        # Quality evidence changes ordering only; it never removes a route.
+        dominated = preference == "quality" and any(
             other is not row and demonstrated_quality_advantage(other, row) for other in routes
-        )]
-    return sorted(candidates, key=lambda row: (float(row.get("p95_total_ms", float("inf"))),
-                                                str(row.get("model", "")), str(row.get("qualification_id", ""))))
+        )
+        latency = _positive_latency(row.get("p95_total_ms"))
+        return dominated, latency, str(row.get("model", "")), str(row.get("qualification_id", ""))
+
+    return sorted(routes, key=ranking)
+
+
+def _positive_latency(value: Any) -> float:
+    if type(value) not in (int, float):
+        return float("inf")
+    try:
+        latency = float(value)
+    except OverflowError:
+        return float("inf")
+    return latency if math.isfinite(latency) and latency > 0 else float("inf")
 
 
 def _safe_float(val: Any, default: float, min_val: float = 0.0, max_val: float = 1.0) -> float:
@@ -101,9 +113,6 @@ class AdaptivePlanner:
         if not isinstance(route, dict):
             return False
         return route.get("complexity") == "heavy" or _safe_int(route.get("complexity_score"), 0) >= 3
-
-    def should_use_critic(self, risk: int, task_type: str = "") -> bool:
-        return _safe_int(risk, 0) >= self.critic_risk_score or str(task_type or "").strip().lower() == "review"
 
     def _confidence(self, graph: dict[str, Any] | None, evidence_count: int) -> tuple[float, dict[str, float]]:
         if isinstance(graph, dict):
@@ -152,9 +161,10 @@ class AdaptivePlanner:
         # Evidence quantity is diagnostic only. It never certifies that a
         # semantic output is complete, and fast mode cannot lower task demands.
         needs_worker = heavy or risk_int >= self.critic_risk_score
-        needs_critic = mode_str == "quality" and task_type == "review" and needs_worker
+        # Complex work receives a preparation pass, not an automatic second opinion.
         return {"confidence": round(confidence, 4), "confidence_components": components,
-                "explorer": not needs_worker, "worker": needs_worker, "critic": needs_critic,
+                "explorer": True, "worker": needs_worker, "critic": False,
+                "preparation": needs_worker,
                 "reason": "heavy-or-high-risk" if needs_worker else "bounded-semantic-pass",
                 "coverage_complete": False, "preference": mode_str,
                 "task_type": task_type}

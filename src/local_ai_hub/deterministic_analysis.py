@@ -608,6 +608,27 @@ class DeterministicAnalysisMixin:
         if self.code_index is not None:
             try:
                 with self.code_index._lock, closing(self.code_index._connect()) as con:
+                    # The refs relation is a SQLite view over compressed graph
+                    # payloads. Querying it once per symbol repeatedly expands
+                    # every file payload, so materialize the project scan once
+                    # in a connection-local table and index by name.
+                    con.execute(
+                        """CREATE TEMP TABLE IF NOT EXISTS _lah_dead_code_refs(
+                               name TEXT NOT NULL,
+                               path TEXT NOT NULL,
+                               line INTEGER
+                           )"""
+                    )
+                    con.execute(
+                        """CREATE INDEX IF NOT EXISTS temp._lah_dead_code_refs_name_path_line
+                           ON _lah_dead_code_refs(name, path, line)"""
+                    )
+                    con.execute("DELETE FROM temp._lah_dead_code_refs")
+                    con.execute(
+                        """INSERT INTO temp._lah_dead_code_refs(name, path, line)
+                           SELECT DISTINCT name, path, line FROM refs WHERE root=?""",
+                        (resolved,),
+                    )
                     rows = con.execute(
                         """SELECT s.name, s.kind, s.path, s.line, s.container
                            FROM symbols s
@@ -628,12 +649,13 @@ class DeterministicAnalysisMixin:
                         if Path(path).name.lower() in ("main.py", "app.py", "index.ts", "index.js", "program.cs"):
                             continue
 
-                        ref_count = con.execute(
-                            "SELECT COUNT(*) FROM refs WHERE root=? AND name=? AND (path<>? OR line<>?)",
-                            (resolved, name, path, line),
-                        ).fetchone()[0]
+                        has_reference = con.execute(
+                            """SELECT 1 FROM temp._lah_dead_code_refs
+                               WHERE name=? AND (path<>? OR line<>?) LIMIT 1""",
+                            (name, path, line),
+                        ).fetchone()
 
-                        if int(ref_count) == 0:
+                        if has_reference is None:
                             dead.append({
                                 "name": name,
                                 "kind": kind,

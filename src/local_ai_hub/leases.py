@@ -8,6 +8,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from bisect import bisect_left
 from contextlib import closing
 from pathlib import Path, PureWindowsPath
 from typing import Any
@@ -123,6 +124,53 @@ def _overlap(a: str, b: str, *, case_insensitive: bool | None = None) -> bool:
     if na == nb:
         return True
     return na.startswith(nb + "/") or nb.startswith(na + "/")
+
+
+def _find_lease_conflicts(
+    requested_paths: list[str],
+    existing_rows: list[Any],
+    *,
+    case_insensitive: bool,
+) -> list[tuple[str, Any]]:
+    """Find path conflicts with one index instead of scanning every path pair."""
+
+    def key_for(path: str) -> str:
+        return path.lower() if case_insensitive else path
+
+    by_path: dict[str, list[tuple[int, Any]]] = {}
+    invalid_rows: list[tuple[int, Any]] = []
+    for index, row in enumerate(existing_rows):
+        try:
+            path = _norm_rel(row[2])
+        except (TypeError, ValueError):
+            invalid_rows.append((index, row))
+            continue
+        by_path.setdefault(key_for(path), []).append((index, row))
+
+    ordered_paths = sorted(by_path)
+    conflicts: list[tuple[str, Any]] = []
+    for requested in requested_paths:
+        try:
+            normalized = _norm_rel(requested)
+        except (TypeError, ValueError):
+            matched = list(enumerate(existing_rows))
+        else:
+            if normalized == ".":
+                matched = list(enumerate(existing_rows))
+            else:
+                matched = list(invalid_rows)
+                matched.extend(by_path.get(".", ()))
+                key = key_for(normalized)
+                parts = key.split("/")
+                for depth in range(1, len(parts) + 1):
+                    matched.extend(by_path.get("/".join(parts[:depth]), ()))
+                descendant_prefix = key + "/"
+                position = bisect_left(ordered_paths, descendant_prefix)
+                while position < len(ordered_paths) and ordered_paths[position].startswith(descendant_prefix):
+                    matched.extend(by_path[ordered_paths[position]])
+                    position += 1
+        conflicts.extend((requested, row) for _, row in sorted({index: row for index, row in matched}.items()))
+    return conflicts
 
 
 def _is_canonical_coordination_id(value: object) -> bool:
@@ -281,18 +329,15 @@ class ScopeLeaseStore:
                             "WHERE owner<>? AND expires_at>? AND (root_id=? OR (root_id=? AND root_path=?))",
                             (owner, now, root_id, physical_root_id, root_path),
                         ).fetchall()
-                    conflicts = []
-                    for requested in rels:
-                        for row in existing:
-                            if _overlap(
-                                requested,
-                                row[2],
-                                case_insensitive=case_insensitive_paths,
-                            ):
-                                conflicts.append({
-                                    "requested": requested, "held_path": row[2], "owner": row[1],
-                                    "lease_id": row[0], "purpose": row[3], "expires_at": row[4],
-                                })
+                    conflicts = [
+                        {
+                            "requested": requested, "held_path": row[2], "owner": row[1],
+                            "lease_id": row[0], "purpose": row[3], "expires_at": row[4],
+                        }
+                        for requested, row in _find_lease_conflicts(
+                            rels, existing, case_insensitive=case_insensitive_paths,
+                        )
+                    ]
                     if conflicts:
                         conflicting_owners = {c["owner"] for c in conflicts if c.get("owner")}
 

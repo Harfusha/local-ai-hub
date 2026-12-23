@@ -905,3 +905,15 @@ def test_grounded_vision_rejects_live_output_missing_hypothesized() -> None:
 
     assert result.terminal is True
     assert "hypothesized" in result.error["message"]
+
+
+def test_image_bbox_is_reported_as_model_estimate() -> None:
+    payload = {
+        "summary": "Button contrast",
+        "findings": [{"id": "f1", "severity": "medium", "category": "interaction",
+                      "problem": "Low contrast", "confidence": 0.7,
+                      "bbox": [10, 20, 80, 50], "evidence": ["image region"]}],
+    }
+    result = parse_vision_result(json.dumps(payload), valid_element_ids=set(), image_size=(100, 100))
+    assert not result.terminal
+    assert asdict(result.findings[0])["bbox_source"] == "model_estimate"

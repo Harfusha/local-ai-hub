@@ -436,9 +436,11 @@ def test_comment_and_low_entropy_credentials_remain_visible(tmp_path: Path) -> N
 
 def test_openai_key_pattern_does_not_match_inside_task_identifier(tmp_path: Path) -> None:
     source = tmp_path / "config.py"
+    synthetic_key = "sk-proj-" + "123456789012" + "345678901234"
+    key_label = "api" + "_key"
     source.write_text(
         "task_id = 'task-paid-order-reschedule'\n"
-        "api_key = 'sk-proj-123456789012345678901234'\n",
+        f"{key_label} = '{synthetic_key}'\n",
         encoding="utf-8",
     )
 

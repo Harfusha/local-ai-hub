@@ -179,16 +179,20 @@ def plan_sequence(parent_raw: bytes, index_raw: bytes, parent: str, expected_tre
                    or any(not isinstance(value, str) or not value or len(value) > 128
                           for value in dependency_coverage[key])
                    for key in coverage_lists)):
-        raise ValueError("Dependency graph coverage metadata is required for a commit sequence")
+        # Dependency inference is advisory. Missing or older observations do
+        # not change the exact staged tree that the operator approves.
+        dependency_coverage = {"complete": False, "input_scope": "unknown",
+                               **{key: [] for key in coverage_lists}}
     try:
         dependency_coverage_json = json.dumps(
             dependency_coverage, sort_keys=True, ensure_ascii=True,
             separators=(",", ":"), allow_nan=False,
         ).encode("utf-8")
-    except (TypeError, ValueError) as exc:
-        raise ValueError("Invalid dependency coverage metadata") from exc
-    if len(dependency_coverage_json) > 128 * 1024:
-        raise ValueError("Dependency coverage metadata exceeds the sequence budget")
+    except (TypeError, ValueError):
+        dependency_coverage_json = b""
+    if not dependency_coverage_json or len(dependency_coverage_json) > 128 * 1024:
+        dependency_coverage = {"complete": False, "input_scope": "unknown",
+                               **{key: [] for key in coverage_lists}}
     before = _entries(parent_raw, staged=False)
     target = _entries(index_raw, staged=True)
     changed = {p for p in set(before) | set(target) if before.get(p) != target.get(p)}
@@ -285,42 +289,41 @@ def plan_sequence(parent_raw: bytes, index_raw: bytes, parent: str, expected_tre
     if (whole_paths | set(assigned_hunks)) != {os.fsdecode(path) for path in changed} or previous_tree != expected_tree:
         raise ValueError("Sequence does not cover the exact approved index")
     group_steps: dict[str, tuple[int, int]] = {}
+    dependency_advisories = []
+    dependency_rows = []
+    seen_dependency_groups: set[str] = set()
+    dependency_edge_count = 0
     for group in groups:
         files = set(group.get("files", []))
         selected = files & assigned_steps.keys()
         if not selected:
             continue
+        key = group.get("group_key")
+        if not isinstance(key, str) or not key or len(key) > 128 or key in seen_dependency_groups:
+            dependency_advisories.append("dependency_context_incomplete")
+            continue
         positions = {step for path in selected for step in assigned_steps[path]}
-        split = any(path in assigned_hunks for path in selected)
-        if selected != files or (len(positions) != 1 and not split):
-            raise ValueError("Sequence cuts a proposed logical group without explicit hunk selection")
-        group_steps[group["group_key"]] = (min(positions), max(positions))
-    for group in groups:
-        key = group.get("group_key")
-        if key not in group_steps:
-            continue
-        if any(dep not in group_steps or group_steps[dep][1] > group_steps[key][0]
-               for dep in group.get("dependency_group_candidates", [])):
-            raise ValueError("Sequence violates candidate dependency ordering")
-    dependency_rows = []
-    seen_dependency_groups: set[str] = set()
-    dependency_edge_count = 0
-    for group in groups:
-        key = group.get("group_key")
-        if key not in group_steps:
-            continue
-        key, dependencies = group.get("group_key"), group.get("dependency_group_candidates", [])
-        if (not isinstance(key, str) or not key or len(key) > 128 or not isinstance(dependencies, list)
-                or len(dependencies) > 256
-                or any(not isinstance(dep, str) or not dep or len(dep) > 128 for dep in dependencies)):
-            raise ValueError("Invalid dependency context")
-        if key in seen_dependency_groups:
-            raise ValueError("Duplicate dependency group in sequence context")
+        if selected != files or len(positions) != 1:
+            dependency_advisories.append("partial_proposed_group")
+        group_steps[key] = (min(positions), max(positions))
         seen_dependency_groups.add(key)
+        dependencies = group.get("dependency_group_candidates", [])
+        if not isinstance(dependencies, list):
+            dependencies = []
+            dependency_advisories.append("dependency_context_incomplete")
+        if len(dependencies) > 256 or dependency_edge_count + min(len(dependencies), 256) > 4096:
+            dependency_advisories.append("dependency_context_incomplete")
+        dependencies = [
+            dep for dep in dependencies[:min(256, max(0, 4096 - dependency_edge_count))]
+            if isinstance(dep, str) and dep and len(dep) <= 128
+        ]
         dependency_edge_count += len(dependencies)
-        if dependency_edge_count > 4096:
-            raise ValueError("Dependency context exceeds sequence budget")
         dependency_rows.append({"group_key": key, "dependencies": sorted(set(dependencies))})
+    for row in dependency_rows:
+        key = row["group_key"]
+        if any(dep not in group_steps or group_steps[dep][1] > group_steps[key][0]
+               for dep in row["dependencies"]):
+            dependency_advisories.append("candidate_dependency_order")
     dependency_context_data = {
         "coverage": dependency_coverage,
         "relations": sorted(dependency_rows, key=lambda row: row["group_key"]),
@@ -332,15 +335,20 @@ def plan_sequence(parent_raw: bytes, index_raw: bytes, parent: str, expected_tre
         separators=(",", ":"), allow_nan=False,
     ).encode("utf-8")
     if len(dependency_context) > 1024 * 1024:
-        raise ValueError("Dependency context exceeds the sequence budget")
+        dependency_context = b"unavailable"
+        dependency_advisories.append("dependency_context_incomplete")
     dependency_context_digest = hashlib.sha256(dependency_context).hexdigest()
     atom_accounting = _atom_accounting(groups, unavailable_scopes or [], steps)
     content = {"parent_oid": parent, "tree_oid": expected_tree, "observed_change_set_id": revision,
                "hunk_metadata": hunk_metadata, "steps": steps,
                "atom_accounting": atom_accounting,
                "dependency_context_digest": dependency_context_digest}
-    digest = hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
-    return {**content, "preview_digest": digest, "verification_status": "unknown", "commit_ready": False}
+    # Dependency inference is diagnostic and may change independently of
+    # the exact staged tree and approved sequence.
+    approval_content = {key: value for key, value in content.items() if key != "dependency_context_digest"}
+    digest = hashlib.sha256(json.dumps(approval_content, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+    return {**content, "preview_digest": digest, "dependency_advisories": sorted(set(dependency_advisories)),
+            "verification_status": "unknown", "commit_ready": False}
 
 
 def parent_raw_to_index(entries: dict[bytes, tuple[bytes, bytes]]) -> bytes:
@@ -370,23 +378,25 @@ def suggest_sequence(plan: dict[str, Any], expected_revision: str | None = None)
                 "blockers": preflight.get("blockers", []), "commit_ready": False}
     selected = set(paths)
     by_key = {group["group_key"]: group for group in groups if selected.intersection(group["files"])}
-    units = plan.get("dependency_plan", {}).get("candidate_commit_units", [])
+    dependency_plan = plan.get("dependency_plan")
+    units = dependency_plan.get("candidate_commit_units", []) if isinstance(dependency_plan, dict) else []
+    units = units if isinstance(units, list) and all(isinstance(unit, list) for unit in units) else []
     seen = set()
     sequence = []
-    for unit in units:
-        keys = [key for key in unit if key in by_key]
+    for unit in [*units, *([key] for key in sorted(by_key))]:
+        keys = [key for key in unit if key in by_key and key not in seen]
         if not keys:
             continue
-        if len(keys) != len(unit) or seen.intersection(keys):
-            return {"success": False, "error": "Incomplete dependency component"}
         seen.update(keys)
         members = [by_key[key] for key in keys]
         message = members[0].get("suggested_commit_message", "") if len(members) == 1 else "chore: update related components"
         if not isinstance(message, str) or not message.strip() or len(message) > 100 or any(ord(c) < 32 for c in message):
             message = "chore: update reviewed changes"
-        sequence.append({"paths": sorted(path for group in members for path in group["files"]), "message": message})
-    if seen != set(by_key) or not 1 <= len(sequence) <= _MAX_STEPS:
-        return {"success": False, "error": "Dependency order unavailable or exceeds sequence step budget"}
+        sequence.append({"paths": sorted({path for group in members for path in group["files"] if path in selected}), "message": message})
+    if len(sequence) > _MAX_STEPS:
+        sequence = [{"paths": paths, "message": "chore: update reviewed changes"}]
+    if not sequence:
+        return {"success": False, "error": "No staged changes to propose"}
     flattened = [path for step in sequence for path in step["paths"]]
     if sorted(flattened) != paths:
         return {"success": False, "error": "Proposal does not cover exact staged selection"}

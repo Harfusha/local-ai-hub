@@ -9,6 +9,38 @@ from local_ai_hub.project_identity import repository_snapshot_id
 from local_ai_hub.repo_state import RepoStateTracker
 
 
+@pytest.mark.parametrize("global_flush", [False, True])
+@pytest.mark.parametrize("degraded", [False, True])
+def test_invalidation_discards_inflight_fingerprint(tmp_path, monkeypatch, global_flush, degraded):
+    tracker = RepoStateTracker({})
+    source = tmp_path / "changing.txt"
+    source.write_text("before")
+    root = str(tmp_path)
+    observed = []
+    filesystem = tracker._filesystem_result
+
+    def run_git(*args, **kwargs):
+        if degraded:
+            raise OSError("no git")
+        return subprocess.CompletedProcess(args, 128, stdout=b"")
+
+    def filesystem_then_invalidate(*args, **kwargs):
+        result = filesystem(*args, **kwargs)
+        observed.append(result["fingerprint"])
+        if len(observed) == 1:
+            source.write_text("after mutation")
+            tracker.invalidate(None if global_flush else root)
+        return result
+
+    monkeypatch.setattr(tracker, "_run_git", run_git)
+    monkeypatch.setattr(tracker, "_filesystem_result", filesystem_then_invalidate)
+    first = tracker.fingerprint(root)
+    cached = tracker.fingerprint(root)
+    assert len(observed) == 2 and observed[0] != observed[1]
+    assert first["fingerprint"] == cached["fingerprint"] == observed[1]
+    assert not tracker._generations
+
+
 def test_changed_file_signature_reads_metadata_once(tmp_path, monkeypatch):
     root = tmp_path.resolve()
     source = root / "changed.py"

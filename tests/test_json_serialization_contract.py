@@ -40,6 +40,7 @@ def test_production_json_dumps_are_compact_or_explicitly_human_readable():
         "benchmark.py",
         "command_broker.py",
         "deterministic.py",
+        "diagnostics_import.py",  # Offline CLI prints an operator-readable report.
         "diagnostics_export.py",  # Redacted config and archive manifest are operator-readable.
         "generator.py",
         "generated_assets.py",  # Generated capability manifests are inspected by operators.
@@ -51,7 +52,6 @@ def test_production_json_dumps_are_compact_or_explicitly_human_readable():
     byte_sensitive_internal_dumps = {
         ("execution_admission.py", "model_input_tokens"): 2,  # Whitespace is part of the existing token estimate.
         ("owned_model.py", "_load"): 1,  # Preserve the established 65536-byte prompt metadata limit.
-        ("resilience.py", "allow_execution"): 2,  # Existing circuit identity hashes are byte-stable.
     }
     observed_byte_sensitive_dumps = {key: 0 for key in byte_sensitive_internal_dumps}
     violations = []

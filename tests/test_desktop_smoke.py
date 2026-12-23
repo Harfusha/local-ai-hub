@@ -173,9 +173,9 @@ def _run_isolated_adapter(config, request):
 
 def test_isolated_hub_observes_actual_overview_adapter_f5_refresh(tmp_path, monkeypatch):
     request = {"op": "read", "args": {"view": "Overview", "root": "", "period": "process"}}
-    window_started_at = desktop_smoke.time.monotonic()
     monkeypatch.setattr(desktop_smoke, "focus_window", lambda _process, _window_id: None)
     with desktop_smoke.isolated_hub(tmp_path) as (config, ready, _url, observed):
+        window_started_at = desktop_smoke.time.monotonic()
         initial = _run_isolated_adapter(config, request)
         assert initial["ok"] is True
         assert initial["result"]["hub_online"] is True

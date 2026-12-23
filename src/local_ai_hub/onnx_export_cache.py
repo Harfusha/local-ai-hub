@@ -1,8 +1,9 @@
-"""Safe, local-only storage for qualified ONNX exports.
+"""Safe, local-only storage for ONNX exports from installed model snapshots.
 
-This module does not qualify models or providers. Callers must finish their
-existing qualification gate before requesting an export. Cache hits remain
-bound to the exact local model tree, provider, runtime, and purpose.
+This module does not qualify model quality or provider capability. Callers
+select an installed model and configured provider; the cache binds its export
+to the exact local model tree, provider, runtime, and purpose, and validates
+the exported artifact before publication.
 """
 
 from __future__ import annotations
@@ -72,7 +73,9 @@ class OnnxExportCache:
 
     ``exporter(snapshot_path, output_path)`` must export from the supplied
     immutable-by-convention snapshot. ``validator(output_path)`` must apply
-    the backend's completeness checks. This helper never downloads weights.
+    the backend's completeness checks. The cache verifies identity and
+    artifact integrity, not model quality or hardware suitability. It never
+    downloads weights.
     """
 
     def __init__(

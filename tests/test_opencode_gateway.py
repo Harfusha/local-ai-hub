@@ -41,6 +41,16 @@ def test_openai_request_maps_to_hub_queued_ollama_chat_without_streaming_upstrea
     }
 
 
+def test_managed_provider_prefix_is_normalized_and_still_requires_allowlist():
+    messages = [{"role": "user", "content": "synthetic"}]
+    allowed = {"qwen2.5-coder:3b"}
+    result, _ = to_ollama_chat({"model": "local-ai-hub/qwen2.5-coder:3b", "messages": messages}, allowed)
+    assert result["model"] == "qwen2.5-coder:3b"
+    for model in ("other/qwen2.5-coder:3b", "local-ai-hub/not-configured", "local-ai-hub/local-ai-hub/qwen2.5-coder:3b"):
+        with pytest.raises(ValueError, match="configured local OpenCode model"):
+            to_ollama_chat({"model": model, "messages": messages}, allowed)
+
+
 @pytest.mark.parametrize("context_override", [
     {"options": {"num_ctx": 131072}},
     {"num_ctx": 131072},
@@ -357,11 +367,9 @@ def test_proxy_request_cancellation_bypasses_cache_and_interrupts_scheduled_runt
         cancel_event=cancel_event,
     )
 
-    assert observed == {
-        "scheduler_cancel_event": cancel_event,
-        "source": "proxy:opencode",
-        "runtime_cancelled": True,
-    }
+    assert observed["scheduler_cancel_event"].is_set()
+    assert observed["source"] == "proxy:opencode"
+    assert observed["runtime_cancelled"] is True
     assert result["preempted"] is True
 
 

@@ -45,6 +45,7 @@ class _SyntheticEmbeddingServices:
             "success": True,
             "embeddings": [[1.0, float(index % 7 + 1)] for index, _text in enumerate(batch)],
             "embedding_space_id": "synthetic-benchmark-v1",
+            "model": "synthetic-benchmark", "backend": "synthetic", "device": "cpu",
         }
 
 
@@ -572,6 +573,7 @@ def test_t11_ingestion_batch_benchmark(tmp_path: Path, preprocessor_factory) -> 
             "features": {"reranker": False},
         }
         rag = RAGStore(rag_config, service)
+        rag._embedding_retrieval_route = lambda *_args, **_kwargs: {"model": "synthetic-benchmark", "backend": "synthetic", "device": "cpu"}
         pre_config = {
             "server": {"state_dir": str(state_dir)},
             "preprocessing": {"enabled": False, "rag_files_per_step": files_per_step},

@@ -52,6 +52,7 @@ def test_preprocessor_single_owner_prevents_duplicate_project_step(tmp_path: Pat
             assert release.wait(2)
             return True
         monkeypatch.setattr(pre, "_step", slow_step)
+        monkeypatch.setattr(pre, "_mark_step_recovered", lambda _root: None)
         row = {"root": str(tmp_path / "repo"), "phase": "files"}
         monkeypatch.setattr(pre, "_project_row", lambda _root: {**row, "status": "queued", "paused": 0, "retry_after": 0})
         worker = threading.Thread(target=lambda: results.append(pre._run_project_step(row)))
@@ -79,6 +80,7 @@ def test_git_file_inventory_cache_avoids_duplicate_processes(tmp_path: Path, mon
     repo = tmp_path / "repo"; repo.mkdir(); (repo / ".git").mkdir(); (repo / "a.py").write_text("x=1\n", encoding="utf-8")
     tools = RepositoryTools(config)
     calls = {"n": 0}
+    monkeypatch.setattr(tools, "_git_head_revision", lambda *_args, **_kwargs: "head")
     class FakeProc:
         pid = 1234
         def __init__(self):
@@ -101,6 +103,7 @@ def test_git_timeout_cooldown_prevents_repeated_slow_probe(tmp_path: Path, monke
     repo = tmp_path / "repo"; repo.mkdir(); (repo / ".git").mkdir()
     tools = RepositoryTools(config)
     calls = {"n": 0}
+    monkeypatch.setattr(tools, "_git_head_revision", lambda *_args, **_kwargs: "head")
     class FakeSlowProc:
         pid = 1234
         stdout = io.BytesIO(b"")
@@ -185,6 +188,12 @@ def test_git_grep_timeout_enters_cooldown(tmp_path: Path, monkeypatch: pytest.Mo
             try:
                 while not reader_release.wait(0.05):
                     yield ""
+            finally:
+                reader_stopped.set()
+        def readline(self, *_args):
+            try:
+                reader_release.wait()
+                return ""
             finally:
                 reader_stopped.set()
         def close(self):

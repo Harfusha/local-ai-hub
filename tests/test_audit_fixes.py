@@ -1,3 +1,5 @@
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 from contextlib import closing
 import io
 import os
@@ -204,7 +206,7 @@ def test_code_index_path_filtering_and_containment():
         root = str(tmp_path)
         resolved = canonical_root(root)
 
-        with idx._lock, closing(idx._connect()) as con:
+        with idx._lock, closing(RelationFixtureConnection(idx._connect())) as con:
             con.execute("INSERT INTO refs(root, path, name, line, kind) VALUES(?, ?, ?, ?, ?)",
                         (resolved, "src/a.py", "my_func", 10, "call"))
             con.execute("INSERT INTO refs(root, path, name, line, kind) VALUES(?, ?, ?, ?, ?)",

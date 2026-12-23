@@ -6,21 +6,85 @@ import threading
 import pytest
 
 from local_ai_hub.services import LocalAIServices
+from local_ai_hub.router import ModelRouter
 
 
 def service(installed=True):
     result = LocalAIServices.__new__(LocalAIServices)
     result.config = {"models": {"fast_code": "draft", "draft_code": "tiny", "heavy_code": "draft"},
                      **({"_execution_manifest": {}} if installed else {})}
+    result.router = ModelRouter(result.config)
     result.commands = None
     return result
 
 
-def test_explicit_installed_cascade_rejected_before_any_model_call():
+def test_explicit_installed_cascade_uses_configured_local_models_without_qualification():
     hub = service()
-    hub._generate = lambda *_a, **_k: pytest.fail("unqualified compound recipe")
+    calls = []
+
+    def generate(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"success": True, "model": args[0], "text": "def draft():\n    return 1"}
+
+    hub._generate = generate
     result = hub.speculative_draft({"task": "fix", "use_cascade": True})
-    assert result["error_code"] == "model_task_not_qualified" and result["operation_not_started"] is True
+    assert result["success"] is True and result["validated"] is False
+    assert result["cascade"] == ["tiny", "draft"]
+    assert [call[0][0] for call in calls] == ["tiny", "draft"]
+    for (model_args, kwargs) in calls:
+        assert kwargs["allow_model_fallback"] is False
+        assert kwargs["route"] == {
+            "task_type": "code", "purpose": "local_ai_task.speculative_draft",
+            "model": model_args[0], "advisory_model": model_args[0], "local_only": True,
+        }
+
+
+def test_installed_direct_speculative_draft_uses_configured_local_advisory_route():
+    hub = service()
+    calls = []
+
+    def generate(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"success": True, "model": args[0], "text": "def draft():\n    return 1"}
+
+    hub._generate = generate
+    result = hub.speculative_draft({"task": "write a small function", "file": "draft.py"})
+
+    assert result["success"] is True and result["validated"] is False
+    assert result["verification"]["syntax_valid"] is True
+    assert len(calls) == 1
+    _args, kwargs = calls[0]
+    assert kwargs["source"] == "speculative-draft"
+    assert kwargs["route"] == {
+        "task_type": "code", "purpose": "local_ai_task.speculative_draft",
+        "model": "draft", "advisory_model": "draft", "local_only": True,
+    }
+
+
+def test_installed_speculative_smart_review_uses_local_second_opinion_route():
+    hub = service()
+    calls = []
+    results = iter((
+        {"success": True, "model": "draft", "text": "def draft():\n    return 1"},
+        {"success": True, "model": "draft", "text": '{"approved":true,"confidence":0.7,"summary":"looks reasonable"}'},
+    ))
+
+    def generate(*args, **kwargs):
+        calls.append((args, kwargs))
+        return next(results)
+
+    hub._generate = generate
+    result = hub.speculative_draft({"task": "write a small function", "smart_review": True})
+
+    assert result["success"] is True and result["validated"] is False
+    assert len(calls) == 2
+    _args, kwargs = calls[1]
+    assert kwargs["source"] == "second-opinion"
+    assert kwargs["route"] == {
+        "task_type": "review", "model": "draft",
+        "advisory_model": "draft", "local_only": True,
+    }
+    assert kwargs["allow_model_fallback"] is False
 
 
 @pytest.mark.parametrize("flag", ["use_cascade", "smart_review", "verify_tests"])
@@ -74,7 +138,9 @@ def test_review_needs_strict_json_boolean_and_finite_confidence(review):
                     {"success": True, "model": "draft", "text": review}))
     hub._generate = lambda *_a, **_k: next(results)
     result = hub.speculative_draft({"task": "fix", "smart_review": True})
-    assert result["error_code"] == "invalid_review_output" and result["validated"] is False
+    assert result["validated"] is False
+    assert result["verification"]["smart_review"]["reason"] == "invalid_review_output"
+    assert "approved" not in result["verification"]["smart_review"]
 
 
 def test_same_model_review_is_refinement_and_result_names_actual_draft_model():
@@ -89,16 +155,19 @@ def test_same_model_review_is_refinement_and_result_names_actual_draft_model():
     assert review["independent_evidence"] is False
 
 
-def test_benchmark_uses_qualified_boundary_and_stops_at_denial():
-    hub = service()
+@pytest.mark.parametrize("installed", [True, False])
+def test_benchmark_uses_hub_generation_without_a_qualification_receipt(installed):
+    hub = service(installed=installed)
     hub.tuner = None
     hub.runtime = SimpleNamespace(request=lambda *_a, **_k: pytest.fail("raw unqualified benchmark"))
     calls = []
     def generate(*args, **kwargs):
         calls.append((args, kwargs))
-        return {"success": False, "error_code": "model_task_not_qualified", "terminal": True, "retryable": False}
+        return {"success": True, "model": args[0], "text": "OK", "eval_count": 8}
     hub._generate = generate
     result = hub.benchmark()
-    assert result["success"] is False and len(calls) == 1
+    assert result["success"] is True and len(calls) == 1
+    assert result["results"][0]["success"] is True
     assert calls[0][1]["allow_model_fallback"] is False and calls[0][1]["use_cache"] is False
-    assert result["results"][0]["error_code"] == "model_task_not_qualified"
+    assert calls[0][1]["source"] == "benchmark"
+    assert result["results"][0]["eval_count"] == 8

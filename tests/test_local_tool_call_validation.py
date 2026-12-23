@@ -14,6 +14,127 @@ class _ToolAgentServices(SimpleNamespace):
         return None
 
 
+@pytest.mark.parametrize("admission", ["response", "rejected", "pending", "running", "cancelled"])
+def test_direct_synthesis_skips_tool_probe_and_preserves_admission(tmp_path, admission):
+    from local_ai_hub.scheduler import QueueFullError, SchedulerTimeoutError
+
+    requests = []
+
+    def submit(model, execute, **kwargs):
+        if admission == "rejected":
+            raise QueueFullError("scheduler queue limit reached", reason="queue_limit")
+        if admission in {"pending", "running"}:
+            raise SchedulerTimeoutError(SimpleNamespace(id=42), admission, 1)
+        return execute()
+
+    def request(endpoint, payload, **_kwargs):
+        from local_ai_hub.execution_admission import admit_transport
+
+        requests.append(endpoint)
+        if endpoint == "/api/show":
+            pytest.fail("direct synthesis does not need tool metadata")
+        assert admit_transport(services.runtime, endpoint, payload, provider="ollama") is None
+        assert admit_transport(services.runtime, endpoint, {**payload, "model": "other"}, provider="ollama")["error_code"] == "model_route_mismatch"
+        assert admit_transport(services.runtime, endpoint, payload, provider="openai-compatible")["error_code"] == "external_dispatch_not_allowed"
+        if admission == "cancelled":
+            return {"error": "cancelled", "cancelled": True}
+        return {"error": "scheduler queue limit reached", "error_code": "queue_limit",
+                "operation_not_started": True, "retryable": True, "terminal": False}
+
+    profile = SimpleNamespace(cache_scope=lambda: {})
+    services = _ToolAgentServices(
+        model_policy=SimpleNamespace(profile=lambda *a, **k: profile,
+                                     apply_payload=lambda model, payload, **k: (payload, profile)),
+        runtime=SimpleNamespace(request=request),
+        scheduler=SimpleNamespace(submit=submit),
+        repo_tools=SimpleNamespace(_root=lambda root: root),
+        _repo_cache_state=lambda root: {"fingerprint": "same"},
+    )
+    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same",
+                                    compact_context=lambda *args: "")
+    agent = ToolAwareLocalAgent({}, services, preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
+    result = agent.run("model", "worker", "task", str(tmp_path), 128, 5,
+                       bootstrap={"deterministic": {"direct_answer": True, "confidence": 1.0}})
+    assert requests == (["/api/chat"] if admission in {"response", "cancelled"} else []), result
+    if admission == "cancelled":
+        assert result["cancelled"] is True and result["terminal"] is True and result["retryable"] is False
+        return
+    if admission in {"pending", "running"}:
+        assert result["error_code"] == "scheduler_caller_timeout"
+        assert result["scheduler_state"] == admission
+        assert result["retryable"] is (admission == "pending")
+        assert result["terminal"] is (admission == "pending")
+        assert result.get("operation_not_started", False) is (admission == "pending")
+        assert result.get("outcome_unknown", False) is (admission == "running")
+        return
+    assert result["error_code"] == "queue_limit"
+    assert result["operation_not_started"] is True
+    assert result["retryable"] is True and result["terminal"] is False
+
+
+def test_final_synthesis_preserves_admission(tmp_path):
+    class Runtime:
+        calls = 0
+
+        def request(self, endpoint, payload, **kwargs):
+            if endpoint == "/api/show":
+                return {"capabilities": ["completion", "tools"]}
+            self.calls += 1
+            if self.calls <= 2:
+                return {"message": {"tool_calls": [call("repo_search", {"query": str(self.calls)})]}}
+            return {"error": "queue full", "error_code": "queue_limit", "operation_not_started": True,
+                    "retryable": True, "terminal": False}
+
+    profile = SimpleNamespace(cache_scope=lambda: {})
+    services = _ToolAgentServices(
+        model_policy=SimpleNamespace(profile=lambda *a, **k: profile,
+                                     apply_payload=lambda model, payload, **k: (payload, profile)),
+        runtime=Runtime(), scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
+        repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "same"},
+    )
+    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same",
+                                   compact_context=lambda *args: "")
+    agent = ToolAwareLocalAgent({"local_tools": {"bootstrap_deterministic_tools": False}}, services,
+                                preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
+    agent._execute_tool = lambda *args: {"success": True}
+    result = agent.run("model", "critic", "review", str(tmp_path), 128, 5)
+    assert services.runtime.calls == 3, result
+    assert result["error_code"] == "queue_limit" and result["operation_not_started"] is True
+    assert result["retryable"] is True and result["terminal"] is False
+
+
+def test_missing_tool_metadata_does_not_disable_tool_dispatch(tmp_path):
+    class Runtime:
+        calls = 0
+
+        def request(self, endpoint, payload, **kwargs):
+            if endpoint == "/api/show":
+                return {"error": "metadata unavailable"}
+            self.calls += 1
+            if self.calls == 1:
+                assert payload.get("tools")
+                return {"message": {"tool_calls": [call("repo_search", {"query": "symbol"})]}}
+            return {"message": {"content": "answer from evidence"}}
+
+    profile = SimpleNamespace(cache_scope=lambda: {})
+    services = _ToolAgentServices(
+        model_policy=SimpleNamespace(profile=lambda *a, **k: profile,
+                                     apply_payload=lambda model, payload, **k: (payload, profile)),
+        runtime=Runtime(), scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
+        repo_tools=SimpleNamespace(_root=lambda root: root), _repo_cache_state=lambda root: {"fingerprint": "same"},
+    )
+    preprocessor = SimpleNamespace(touch_if_registered=lambda root: None, context_revision=lambda root: "same",
+                                   compact_context=lambda *args: "")
+    agent = ToolAwareLocalAgent({"local_tools": {"bootstrap_deterministic_tools": False}}, services,
+                                preprocessor, SimpleNamespace(workspace_id=lambda root: "same"))
+    executed = []
+    agent._execute_tool = lambda *args: executed.append(args) or {"success": True}
+    result = agent.run("model", "critic", "review", str(tmp_path), 128, 5)
+    assert result["success"] is True and len(executed) == 1, result
+    assert result["tool_agent"]["tool_capability"] is None
+    assert result["tool_agent"]["tool_fallback"] is False
+
+
 def call(name, arguments):
     return {"function": {"name": name, "arguments": arguments}}
 
@@ -399,6 +520,67 @@ def test_model_response_telemetry_requires_real_generation_evidence():
     assert events[0]["success"] is True
     assert events[2]["success"] is False
     assert "secret" not in str(events)
+
+
+@pytest.mark.parametrize("interruptible", [False, True])
+def test_tool_agent_records_each_supported_http_dispatch_attempt(tmp_path, interruptible):
+    import time
+    import threading
+
+    events = []
+
+    class Runtime:
+        _supports_http_attempt_telemetry = True
+
+        def model_digest(self, _model):
+            return "a" * 64
+
+        def request(self, endpoint, payload=None, timeout=None, *, on_request_attempt=None, **_kwargs):
+            if endpoint == "/api/show":
+                return {"capabilities": ["tools"]}
+            assert endpoint == "/api/chat"
+            assert callable(on_request_attempt)
+            on_request_attempt(time.time(), False, "http_503")
+            on_request_attempt(time.time(), True, "")
+            return {"message": {"role": "assistant", "content": "done"}}
+
+        def request_interruptible(
+            self, endpoint, payload, should_stop, *, on_request_attempt=None, **kwargs,
+        ):
+            return self.request(
+                endpoint, payload, on_request_attempt=on_request_attempt, **kwargs,
+            )
+
+    execution = SimpleNamespace(cache_scope=lambda: {"num_ctx": 16384})
+    services = _ToolAgentServices(
+        telemetry=SimpleNamespace(record_stage=lambda **event: events.append(event)),
+        model_policy=SimpleNamespace(profile=lambda *a, **k: execution,
+                                     apply_payload=lambda model, payload, **kwargs: (payload, execution)),
+        runtime=Runtime(),
+        scheduler=SimpleNamespace(submit=lambda model, execute, **kwargs: execute()),
+        repo_tools=SimpleNamespace(_root=lambda root: root),
+        _repo_cache_state=lambda root: {"fingerprint": "same"},
+        generation_cache=SimpleNamespace(get_or_compute=lambda key, compute: (compute(), False, False)),
+    )
+    preprocessor = SimpleNamespace(
+        touch_if_registered=lambda root: None, context_revision=lambda root: "same",
+        compact_context=lambda *args: "",
+    )
+    agent = ToolAwareLocalAgent(
+        {"local_tools": {"bootstrap_deterministic_tools": False}}, services,
+        preprocessor, SimpleNamespace(workspace_id=lambda root: "same"),
+    )
+
+    result = agent.run(
+        "model", "worker", "task", str(tmp_path), 128, 5,
+        **({"cancel_event": threading.Event()} if interruptible else {}),
+    )
+
+    attempts = [event for event in events if event.get("stage") == "inference_attempt"]
+    assert result["success"] is True, result
+    assert len(attempts) == 2
+    assert [event["success"] for event in attempts] == [False, True]
+    assert all(event["action"] == "pipeline:worker" and event["model"] == "model" for event in attempts)
 
 
 def test_local_evidence_fetch_is_confined_to_bound_root(tmp_path):

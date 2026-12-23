@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .change_git_coordination import git_worktree_paths
+from .change_tree_receipt import tree_check_payload, validate_tree_check_payload
 from .process_utils import clean_git_env, run_hidden
 
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -177,15 +178,16 @@ class CommitJournal:
         return {"status": "missing", "receipt_id": None}
 
     def record_tree_checks(self, *, root: str, tree: str, command_id: str, environment_id: str,
-                           checks: list[dict[str, Any]], ttl: int, attempt: str) -> str:
+                           checks: list[dict[str, Any]], config_digest: str, ttl: int, attempt: str) -> str:
+        payload = tree_check_payload(checks, config_digest)
         if (not _OID.fullmatch(tree) or not re.fullmatch(r"[0-9a-f]{64}", command_id)
-                or not re.fullmatch(r"[0-9a-f]{64}", environment_id) or not 1 <= ttl <= 3600
+                or not re.fullmatch(r"[0-9a-f]{64}", environment_id) or type(ttl) is not int or not 1 <= ttl <= 3600
                 or not _ID.fullmatch(attempt)
-                or not 1 <= len(checks) <= 4 or any(c.get("exit_code") != 0 or c.get("output_complete") is not True for c in checks)):
+                or not validate_tree_check_payload(payload, command_id)):
             raise ValueError("Invalid exact-tree check record")
         receipt = uuid.uuid4().hex
         now = time.time()
-        serialized = json.dumps(checks, sort_keys=True, separators=(",", ":"))
+        serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         digest = hashlib.sha256(json.dumps([receipt, root, tree, command_id, environment_id, serialized,
                                            attempt, now, now + ttl],
                                            ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
@@ -228,11 +230,7 @@ class CommitJournal:
         if row["digest"] != digest or not 0 < row["expires"] - row["observed"] <= 3600:
             return None
         try:
-            checks = json.loads(row["checks"])
-            if not isinstance(checks, list) or not 1 <= len(checks) <= 4 or any(
-                not isinstance(c, dict) or type(c.get("exit_code")) is not int or c["exit_code"] != 0
-                or c.get("output_complete") is not True for c in checks
-            ):
+            if not validate_tree_check_payload(json.loads(row["checks"]), command_id):
                 return None
         except (TypeError, ValueError):
             return None

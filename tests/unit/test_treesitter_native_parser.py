@@ -4,10 +4,30 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from local_ai_hub.process_utils import hidden_run_kwargs
+
+
+def test_pinned_language_pack_uses_canonical_csharp_name(monkeypatch):
+    from local_ai_hub import treesitter_parser as parser
+
+    language, native_parser = object(), object()
+    pack = SimpleNamespace(
+        has_language=lambda name: name == "csharp",
+        get_language=lambda name: language,
+        get_parser=lambda name: native_parser,
+    )
+    monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", pack)
+    monkeypatch.setattr(parser, "_use_isolated_worker", lambda: False)
+    monkeypatch.setattr(parser, "_INIT_ATTEMPTED", False)
+    monkeypatch.setattr(parser, "_PARSERS", {})
+    monkeypatch.setattr(parser, "_LANGUAGES", {})
+    assert parser._init_treesitter_once()
+    assert parser._PARSERS["csharp"] is native_parser
+    assert parser._LANGUAGES["csharp"] is language
 
 
 @pytest.mark.parametrize("grammar_provider", ["pack", "wheel"])
@@ -58,7 +78,8 @@ for name in expected:
     rows.append(name)
 print(json.dumps(rows))
 """
-    env = dict(os.environ, PYTHONPATH=str(root / "src"))
+    paths = [str(root / "src"), *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(paths))
     completed = subprocess.run(
         [sys.executable, "-c", script, grammar_provider], cwd=root, env=env,
         capture_output=True, timeout=35, **hidden_run_kwargs(text=True),

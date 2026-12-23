@@ -54,7 +54,7 @@ from .preprocess_lexical import (
     has_canonical_shared_fts as has_canonical_shared_fts,
     initialize_fts_rows, insert_fts_rows, writable_fts_layout,  # noqa: F401
 )
-from .preprocess_write_actor import WriteQueueTimeout  # noqa: F401
+from .preprocess_write_actor import WriteQueueSaturated, WriteQueueTimeout  # noqa: F401
 from .process_utils import (
     canonical_root,  # noqa: F401
     is_rooted_path,
@@ -211,6 +211,7 @@ CARD_SCHEMA = {
     "type": "object",
     "properties": {
         "purpose": {"type": "string", "minLength": 1, "maxLength": 500},
+        "business_rules": {"type": "array", "maxItems": 12, "items": {"type": "string", "minLength": 1, "maxLength": 500}},
         "symbols": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 180}},
         "dependencies": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 1, "maxLength": 180}},
         "side_effects": {"type": "array", "maxItems": 24, "items": {"type": "string", "minLength": 1, "maxLength": 240}},
@@ -253,7 +254,7 @@ CARD_SCHEMA = {
             "items": {
                 "type": "object",
                 "properties": {
-                    "field": {"type": "string", "enum": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow"]},
+                    "field": {"type": "string", "enum": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "process_flow", "business_rules"]},
                     "value": {"type": "string", "minLength": 1, "maxLength": 500},
                     "quote": {"type": "string", "minLength": 1, "maxLength": 500},
                 },
@@ -269,6 +270,13 @@ CARD_SCHEMA = {
     },
     "required": ["purpose", "symbols", "dependencies", "side_effects", "risks", "tests", "keywords"],
     "additionalProperties": False,
+}
+
+# Provenance and calibration are assigned by the host after source checking.
+FILE_CARD_GENERATION_SCHEMA = {
+    **CARD_SCHEMA,
+    "properties": {key: value for key, value in CARD_SCHEMA["properties"].items()
+                   if key not in {"epistemic_class", "confidence"}},
 }
 
 MODULE_SCHEMA = {
@@ -299,6 +307,82 @@ PROJECT_SCHEMA = {
         "concurrency": {"type": "array", "items": {"type": "string"}},
         "risks": {"type": "array", "items": {"type": "string"}},
         "infrastructure": {"type": "array", "items": {"type": "string"}},
+        "business_logic": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "maxLength": 1600},
+                "summary_evidence_ids": {
+                    "type": "array", "minItems": 1, "maxItems": 12,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 48},
+                },
+                "processes": {
+                    "type": "array", "maxItems": 16,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "minLength": 1, "maxLength": 160},
+                            "statement": {"type": "string", "minLength": 1, "maxLength": 500},
+                            "evidence_ids": {
+                                "type": "array", "minItems": 1, "maxItems": 8,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 48},
+                            },
+                        },
+                        "required": ["title", "statement", "evidence_ids"],
+                        "additionalProperties": False,
+                    },
+                },
+                "entities": {
+                    "type": "array", "maxItems": 16,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "minLength": 1, "maxLength": 160},
+                            "statement": {"type": "string", "minLength": 1, "maxLength": 500},
+                            "evidence_ids": {
+                                "type": "array", "minItems": 1, "maxItems": 8,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 48},
+                            },
+                        },
+                        "required": ["title", "statement", "evidence_ids"],
+                        "additionalProperties": False,
+                    },
+                },
+                "relationships": {
+                    "type": "array", "maxItems": 16,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "source_entity": {"type": "string", "minLength": 1, "maxLength": 160},
+                            "target_entity": {"type": "string", "minLength": 1, "maxLength": 160},
+                            "statement": {"type": "string", "minLength": 1, "maxLength": 500},
+                            "evidence_ids": {
+                                "type": "array", "minItems": 1, "maxItems": 8,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 48},
+                            },
+                        },
+                        "required": ["source_entity", "target_entity", "statement", "evidence_ids"],
+                        "additionalProperties": False,
+                    },
+                },
+                "rules": {
+                    "type": "array", "maxItems": 32,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "statement": {"type": "string", "minLength": 1, "maxLength": 500},
+                            "evidence_ids": {
+                                "type": "array", "minItems": 1, "maxItems": 8,
+                                "items": {"type": "string", "minLength": 1, "maxLength": 48},
+                            },
+                        },
+                        "required": ["statement", "evidence_ids"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["summary", "summary_evidence_ids", "processes", "rules", "entities", "relationships"],
+            "additionalProperties": False,
+        },
     },
     "required": ["architecture", "entry_points", "hot_paths", "testing", "configuration", "data_flow", "security", "concurrency", "risks"],
 }
@@ -478,12 +562,14 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._last_touch: dict[str, float] = {}
         self._touch_debounce_seconds = max(1.0, _safe_float(self.cfg.get("touch_debounce_seconds"), 15.0))
         self._watcher_active = False
+        self._watched_roots: frozenset[str] = frozenset()
         # Filesystem events are coalesced in memory. A normal edit should not force a
         # full repository inventory nor one SQLite write per editor event.
         self._dirty_lock = threading.RLock()
         self._watch_cache_lock = threading.Lock()
         self._watch_extensions_cache: dict[str, tuple[ProjectContext, set[str]]] = {}
         self._dirty_paths: dict[str, set[str]] = {}
+        self._pending_inventory_requests: dict[str, int] = {}
         self._watch_revisions: dict[str, int] = {}
         self._recent_watch_events: dict[tuple[str, str], tuple[float, str]] = {}
         # CPU hashing/lexical work reuses one bounded pool instead of creating and
@@ -511,6 +597,10 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self._deterministic_pruned_generations: set[tuple[str, int]] = set()
         self._missing_refs_checked_generations: set[tuple[str, int]] = set()
         self._code_index_allowed_cache_lock = threading.Lock()
+        self._code_index_demand_cache: dict[Any, list[str]] = {}
+        self._code_index_scan_cursors: dict[
+            str, tuple[tuple[Any, ...], tuple[tuple[str, str], ...], int, tuple[str, ...]]
+        ] = {}
         self._code_index_allowed_cache: dict[
             str, tuple[int, int, Any, dict[str, str]]
         ] = {}
@@ -519,6 +609,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         # project while still allowing independent projects to progress concurrently.
         self._step_locks_guard = threading.Lock()
         self._step_locks: dict[str, threading.Lock] = {}
+        self._cpu_index_step = threading.local()
         self._sqlite_busy_seconds = max(1.0, _safe_float(self.cfg.get("sqlite_busy_timeout_seconds"), 5.0))
         self._sqlite_write_retries = max(1, _safe_int(self.cfg.get("sqlite_write_retries"), 6))
         from .preprocess_write_actor import PreprocessWriteActor
@@ -666,6 +757,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
 
     _PROJECT_COLUMNS = frozenset({
         "workspace", "status", "phase", "generation", "force_refresh",
+        "inventory_request_generation", "inventory_completed_generation",
         "inventory_hash", "structural_hash", "registered_at", "updated_at",
         "last_complete_at", "next_check_at", "retry_after", "last_error",
         "stats_json", "paused", "last_requested_at", "registration_source",
@@ -698,6 +790,7 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
 __all__ = [
     'Any',
     'CARD_SCHEMA',
+    'FILE_CARD_GENERATION_SCHEMA',
     'FILE_CARD_PROMPT_VERSION',
     'MODULE_SCHEMA',
     'NamedTuple',
@@ -721,6 +814,7 @@ __all__ = [
     'PureWindowsPath',
     'SHARED_FTS_ROWS',
     'ThreadPoolExecutor',
+    'WriteQueueSaturated',
     'WriteQueueTimeout',
     '_CallablePathPolicy',
     '_FileCardClaim',

@@ -25,8 +25,8 @@ from .rag_constants import (
     RAG_CHUNKER_VERSION,
     _CENTROID_PROBES,
 )
-from .rag_search_helpers import _search_limit_reached, _semantic_embedding_query
-from .search_modes import search_execution_stopped
+from .rag_search_helpers import _search_limit_reached, _semantic_embedding_query, fts_query_terms
+from .search_modes import stop_search, stopped_search_result
 from .sqlite_support import sqlite_batches
 
 
@@ -268,7 +268,29 @@ class RAGSearchMixin:
         return result
 
     def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None) -> dict[str, Any]:
+        def finish(result: dict[str, Any]) -> dict[str, Any]:
+            if (semantic_only and result.get("degraded") is True and not result.get("results")
+                    and result.get("fallback") not in (None, "empty_index")):
+                result["success"] = False
+                result.setdefault("error_code", result["fallback"])
+            return self._postprocess_search_payload(result, top_k)
+
+        def route_wait_failure() -> dict[str, Any]:
+            cancelled = cancel_event is not None and cancel_event.is_set()
+            return {"success": False, "workspace": workspace, "results": [], "degraded": True,
+                    "fully_indexed": False, "cancelled": cancelled, "timed_out": not cancelled,
+                    "fallback": "cancelled" if cancelled else "deadline_exceeded",
+                    "error_code": "cancelled" if cancelled else "deadline_exceeded",
+                    "reason": "search was cancelled" if cancelled else "search deadline was exceeded"}
+
         clean_query = normalize_query(query)
+        # Respect an explicit OpenVINO CPU fallback opt-in. Other backends
+        # remain on their selected device, including during background load.
+        openvino = self.config.get("openvino", {})
+        reranker = getattr(self, "reranker", None)
+        backend = getattr(reranker, "active_backend", None) or getattr(reranker, "backend", None)
+        allow_cpu_fallback = (backend == "openvino" and isinstance(openvino, dict)
+                              and openvino.get("cpu_fallback") is True)
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
@@ -293,12 +315,10 @@ class RAGSearchMixin:
                     )
                 )
             except TimeoutError:
-                return {
-                    "success": True, "workspace": workspace, "results": [], "degraded": True,
-                    "fallback": "deadline_exceeded", "reason": "search deadline was exceeded",
-                }
-        cache_identity_known = self._embedding_space_cache_identity_known()
-        query_space = self._embedding_space_id()
+                return finish(route_wait_failure())
+        embedding_disabled = self._embedding_route_disabled()
+        cache_identity_known = lexical_only or (not embedding_disabled and self._embedding_space_cache_identity_known())
+        query_space = None if lexical_only or embedding_disabled else self._embedding_space_id()
         with closing(self._connect()) as con:
             con.execute("BEGIN")
             generation = self._workspace_index_generation(con, workspace)
@@ -307,12 +327,13 @@ class RAGSearchMixin:
             revision = self._revision_from_connection(
                 con, workspace, generation, time.monotonic(), publication,
             )
-        cache_dimension = self._embedding_dimension_cache_identity()
+        cache_dimension = {} if lexical_only or embedding_disabled else self._embedding_dimension_cache_identity()
 
         def cache_key(space: str | None, dimension: dict[str, Any], index_generation: int) -> str:
             return stable_hash({
                 "workspace": workspace, "revision": revision, "generation": index_generation,
                 "query": clean_query, "top_k": top_k, "reranker": use_reranker,
+                "allow_cpu_fallback": allow_cpu_fallback,
                 "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
                 "language": language,
                 "embedding_retrieval_route": embedding_route_identity,
@@ -332,21 +353,23 @@ class RAGSearchMixin:
             return isinstance(result, dict) and (
                 result.get("retrieval_mode") == "lexical_fallback"
                 or result.get("fallback") in ("embedding_backend", "embedding_identity_unavailable")
+                # Keep deterministic fallback for this response only. A
+                # recovered reranker must see the next independent query.
+                or "reranker" in (result.get("fallbacks") or ())
+            )
+
+        def uncached_search() -> dict[str, Any]:
+            options = dict(retrieval_options)
+            if deadline is not None or cancel_event is not None:
+                options.update(deadline=deadline, cancel_event=cancel_event)
+            return self._search_uncached(
+                clean_query, workspace, top_k, use_reranker, priority, scope_path,
+                allow_cpu_fallback=allow_cpu_fallback, **options,
             )
 
         def compute_search() -> dict[str, Any]:
-            if deadline is not None or cancel_event is not None:
-                raw_result = self._search_uncached(
-                    clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                    deadline=deadline, cancel_event=cancel_event,
-                    allow_cpu_fallback=False, **retrieval_options,
-                )
-            else:
-                raw_result = self._search_uncached(
-                    clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                    allow_cpu_fallback=False, **retrieval_options,
-                )
-            if search_execution_stopped(raw_result):
+            raw_result = uncached_search()
+            if stop_search(raw_result):
                 return {**raw_result, "success": False, "_cacheable": False}
             if is_transient_fallback(raw_result):
                 return {**raw_result, "_cacheable": False}
@@ -358,8 +381,9 @@ class RAGSearchMixin:
             ):
                 # A partial result must not be published under either embedding identity.
                 return {**raw_result, "_cacheable": False}
-            observed_identity["space"] = self._embedding_space_id()
-            observed_identity["dimension"] = self._embedding_dimension_cache_identity()
+            if not lexical_only:
+                observed_identity["space"] = self._embedding_space_id()
+                observed_identity["dimension"] = self._embedding_dimension_cache_identity()
             return raw_result
 
         def get_cached_search(search_key: str, compute: Callable[[], dict[str, Any]]) -> tuple[dict[str, Any], bool, bool]:
@@ -385,49 +409,115 @@ class RAGSearchMixin:
             if hit and is_transient_fallback(raw):
                 self.search_flight.cache.delete(key)
         else:
-            if deadline is not None or cancel_event is not None:
-                raw = self._search_uncached(
-                    clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                    deadline=deadline, cancel_event=cancel_event,
-                    allow_cpu_fallback=False, **retrieval_options,
-                )
-            else:
-                raw = self._search_uncached(
-                    clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                    deadline=deadline, cancel_event=cancel_event,
-                    allow_cpu_fallback=False, **retrieval_options,
-                )
+            raw = uncached_search()
             hit, coalesced = False, False
-        if search_execution_stopped(raw):
-            result = {**raw, "index_revision": revision,
-                      "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision}}
-            result.pop("_cacheable", None)
-            return result
-        if cancel_event is not None and cancel_event.is_set():
-            return {
-                "success": False, "cancelled": True, "terminal": True, "retryable": False,
-                "error": "search cancelled", "results": [],
-                "index_revision": revision,
-                "search_cache": {"hit": hit, "coalesced": coalesced, "revision": revision},
-            }
-        with closing(self._connect()) as con:
-            con.execute("BEGIN")
-            latest_generation = self._workspace_index_generation(con, workspace)
-            latest_publication = self._workspace_publication(con, workspace, latest_generation)
-            index_changed = latest_generation != generation or latest_publication != publication
-            if index_changed:
+
+        # A concurrent publication permits one fresh read within the original
+        # deadline. Apply the same outcome and snapshot checks to both reads.
+        for attempt in range(2):
+            cache_info = {"hit": hit, "coalesced": coalesced, "revision": revision}
+            if stop_search(raw):
+                result = {**stopped_search_result(raw), "index_revision": revision, "search_cache": cache_info}
+                result.pop("_cacheable", None)
+                return result
+            if cancel_event is not None and cancel_event.is_set():
+                return {
+                    "success": False, "cancelled": True, "terminal": True, "retryable": False,
+                    "error": "search cancelled", "results": [],
+                    "index_revision": revision, "search_cache": cache_info,
+                }
+            with closing(self._connect()) as con:
+                con.execute("BEGIN")
+                latest_generation = self._workspace_index_generation(con, workspace)
+                latest_publication = self._workspace_publication(con, workspace, latest_generation)
+                if latest_generation == generation and latest_publication == publication:
+                    latest_chunker_index_current = self._workspace_chunker_index_is_current(con, workspace)
+                    break
                 revision = self._revision_from_connection(
                     con, workspace, latest_generation, time.monotonic(), latest_publication,
                 )
-            latest_chunker_index_current = self._workspace_chunker_index_is_current(con, workspace)
-        if index_changed:
-            raw = self._search_uncached(
-                clean_query, workspace, top_k, use_reranker, priority, scope_path,
-                deadline=deadline, cancel_event=cancel_event,
-                allow_cpu_fallback=False, **retrieval_options,
-            )
+            if _search_limit_reached(deadline, cancel_event):
+                return finish(route_wait_failure())
+            if attempt:
+                return {
+                    "success": False, "workspace": workspace, "results": [], "fully_indexed": False,
+                    "status_code": 409, "retryable": True, "terminal": False,
+                    "error_code": "index_changed_during_search", "error": "Index changed during both search attempts",
+                    "index_revision": revision, "search_cache": {**cache_info, "revision": revision},
+                }
+            generation, publication = latest_generation, latest_publication
+            raw = uncached_search()
             hit, coalesced = False, False
         result = dict(raw) if isinstance(raw, dict) else {"success": False, "error": "search failed"}
+        result["index_revision"] = revision
+        result["search_cache"] = {"hit": hit, "coalesced": coalesced, "revision": revision}
+        # LAH-025: Explicitly mark lexical fallback as degraded and report fully_indexed=False
+        if (
+            result.get("retrieval_mode") == "lexical_fallback"
+            or result.get("result_source") == "lexical_fallback"
+            or result.get("fallback") in (
+                "embedding_backend", "embedding_identity_unavailable", "embedding_space_mismatch",
+                "document_embedding_identity_mismatch", "missing_vectors", "bm25_fts", "lexical",
+            )
+            or result.get("fallback") == "source_read_uncertain"
+            or (isinstance(result.get("fallbacks"), (list, tuple))
+                and "source_read_uncertain" in result["fallbacks"])
+            or result.get("fallback_used") is True
+        ):
+            result["degraded"] = True
+            result["fully_indexed"] = False
+        elif "fully_indexed" not in result:
+            result["fully_indexed"] = True
+        if not latest_chunker_index_current:
+            result["degraded"] = True
+            result["fully_indexed"] = False
+            result["reindex_required"] = True
+            result["index_state"] = "stale"
+            result["stale_reason"] = "chunker_version_mismatch"
+        # Lexical matches survive route changes, but a pending rebuild target
+        # still needs validation against the current route before it is queued.
+        lexical_fallback = result.get("retrieval_mode") == "lexical_fallback"
+        validate_target = result.get("reindex_required") is True and bool(result.get("embedding_space_id"))
+        if isinstance(embedding_route, dict) and (not lexical_fallback or validate_target):
+            latest_query_route = self._embedding_retrieval_route("query", **route_options)
+            latest_query_identity = (
+                stable_hash(latest_query_route) if isinstance(latest_query_route, dict) else None
+            )
+            try:
+                _latest_document_routes, latest_document_route_identity, _has_document_routes = (
+                    self._qualified_document_routes_for_query(
+                        workspace, embedding_route, deadline=deadline, cancel_event=cancel_event,
+                    )
+                )
+            except TimeoutError:
+                self.search_flight.cache.delete(key)
+                if lexical_fallback:
+                    result["reindex_required"] = not latest_chunker_index_current
+                    result.pop("embedding_space_id", None)
+                    result["reindex_scheduled"] = False
+                else:
+                    result.update(route_wait_failure())
+                return finish(result)
+            if (latest_query_identity != embedding_route_identity
+                    or latest_document_route_identity != document_route_identity):
+                self.search_flight.cache.delete(key)
+                if not lexical_fallback:
+                    result["results"] = []
+                    result["fallback"] = (
+                        "query_embedding_qualification_changed"
+                        if latest_query_identity != embedding_route_identity
+                        else "document_embedding_qualification_changed"
+                    )
+                    result["reason"] = "embedding route evidence changed during search"
+                result["degraded"] = True
+                result["fully_indexed"] = False
+                # The old target cannot authorize a rebuild for the new route.
+                # A separately stale chunker still needs its own rebuild.
+                result["reindex_required"] = not latest_chunker_index_current
+                result.pop("embedding_space_id", None)
+                result.pop("reindex_scheduled", None)
+                result.pop("reindex_schedule_error", None)
+                return finish(result)
         if result.get("reindex_required") is True and (
             result.get("fallback") == "embedding_space_mismatch"
             or "embedding_space_rebuild_pending" in (result.get("fallbacks") or ())
@@ -442,62 +532,7 @@ class RAGSearchMixin:
                     result["reindex_schedule_error"] = str(exc)
             else:
                 result["reindex_scheduled"] = False
-        result["index_revision"] = revision
-        result["search_cache"] = {"hit": hit, "coalesced": coalesced, "revision": revision}
-        # LAH-025: Explicitly mark lexical fallback as degraded and report fully_indexed=False
-        if (
-            result.get("retrieval_mode") == "lexical_fallback"
-            or result.get("result_source") == "lexical_fallback"
-            or result.get("fallback") in (
-                "embedding_backend", "embedding_identity_unavailable", "embedding_space_mismatch",
-                "document_embedding_identity_mismatch", "missing_vectors", "bm25_fts", "lexical",
-            )
-            or result.get("fallback_used") is True
-        ):
-            result["degraded"] = True
-            result["fully_indexed"] = False
-        elif "fully_indexed" not in result:
-            result["fully_indexed"] = True
-        if not latest_chunker_index_current:
-            result["degraded"] = True
-            result["fully_indexed"] = False
-            result["reindex_required"] = True
-            result["index_state"] = "stale"
-            result["stale_reason"] = "chunker_version_mismatch"
-        if isinstance(embedding_route, dict):
-            latest_query_route = self._embedding_retrieval_route("query", **route_options)
-            latest_query_identity = (
-                stable_hash(latest_query_route) if isinstance(latest_query_route, dict) else None
-            )
-            try:
-                _latest_document_routes, latest_document_route_identity, _has_document_routes = (
-                    self._qualified_document_routes_for_query(
-                        workspace, embedding_route, deadline=deadline, cancel_event=cancel_event,
-                    )
-                )
-            except TimeoutError:
-                self.search_flight.cache.delete(key)
-                result["results"] = []
-                result["degraded"] = True
-                result["fully_indexed"] = False
-                result["reindex_required"] = True
-                result["fallback"] = "deadline_exceeded"
-                result["reason"] = "search deadline was exceeded during route revalidation"
-                return self._postprocess_search_payload(result, top_k)
-            if (latest_query_identity != embedding_route_identity
-                    or latest_document_route_identity != document_route_identity):
-                self.search_flight.cache.delete(key)
-                result["results"] = []
-                result["degraded"] = True
-                result["fully_indexed"] = False
-                result["reindex_required"] = True
-                result["fallback"] = (
-                    "query_embedding_qualification_changed"
-                    if latest_query_identity != embedding_route_identity
-                    else "document_embedding_qualification_changed"
-                )
-                result["reason"] = "embedding route evidence changed during search"
-        return self._postprocess_search_payload(result, top_k) if isinstance(result, dict) else result
+        return finish(result) if isinstance(result, dict) else result
 
     @staticmethod
     def _search_path_exclusion(
@@ -533,16 +568,21 @@ class RAGSearchMixin:
         self, query: str, workspace: str, limit: int = 16,
         scope_path: str | None = None, embedding_space: str | None = None,
         excluded_paths: set[str] | None = None,
+        *, deadline: float | None = None, cancel_event: Any | None = None,
     ) -> dict[str, Any]:
         try:
-            tokens = [re.sub(r"[^\w_]", "", t) for t in query.split()]
-            tokens = [t for t in tokens if len(t) > 1]
+            tokens = fts_query_terms(query)
             if not tokens:
                 return {"status": "MATCHES_EMPTY", "candidates": []}
             fts_expr = " OR ".join(f'"{t}"' for t in tokens[:8])
             space_filter = " AND c.embedding_space=?" if embedding_space is not None else ""
             space_params = (embedding_space,) if embedding_space is not None else ()
             with closing(self._connect()) as con:
+                bounded = deadline is not None or cancel_event is not None
+                if bounded:
+                    con.set_progress_handler(
+                        lambda: int(_search_limit_reached(deadline, cancel_event)), 1000,
+                    )
                 path_filter = self._search_path_exclusion(con, excluded_paths, "c.path")
                 if scope_path:
                     norm_scope = scope_path.replace("\\", "/").rstrip("/")
@@ -572,6 +612,8 @@ class RAGSearchMixin:
                 ]
                 return {"status": "MATCHES_FOUND" if candidates else "MATCHES_EMPTY", "candidates": candidates}
         except sqlite3.Error as exc:
+            if _search_limit_reached(deadline, cancel_event):
+                raise TimeoutError("RAG FTS5 search exceeded its budget") from exc
             return {"status": self._fts_error_status(exc), "candidates": []}
 
     def _search_token_overlap(

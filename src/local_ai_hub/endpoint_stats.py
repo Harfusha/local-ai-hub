@@ -318,11 +318,11 @@ class EndpointStatsStore:
         item_type: str,
         item_name: str,
         duration_ms: float,
-        success: bool = True,
+        success: bool | None = True,
         root: str = "",
         event_id: str = "",
     ) -> None:
-        """Record an endpoint or MCP tool call into the histogram."""
+        """Record a call; None leaves its outcome unknown while retaining latency."""
         if not self.enabled:
             return
         clean_type = "mcp" if str(item_type).lower().strip() == "mcp" else "endpoint"
@@ -333,8 +333,8 @@ class EndpointStatsStore:
             return
         safe_root = _exact_project_scope(root)
         b_idx = get_latency_bucket_index(duration_ms)
-        is_succ = 1 if success else 0
-        is_fail = 0 if success else 1
+        is_succ = 1 if success is not None and bool(success) else 0
+        is_fail = 1 if success is not None and not success else 0
         now = time.time()
 
         col_b = f"b{b_idx}"
@@ -409,11 +409,13 @@ class EndpointStatsStore:
                 "calls": 0,
                 "success_calls": 0,
                 "fail_calls": 0,
+                "unknown_calls": 0,
                 "success_rate": None,
                 "p50_ms": 0.0,
                 "p95_ms": 0.0,
                 "p99_ms": 0.0,
                 "latency_censored": False,
+                "latency_lower_bounds": [],
                 "last_used": 0.0,
                 "status": "unused",
                 "issues": [],
@@ -440,11 +442,13 @@ class EndpointStatsStore:
                                 "calls": 0,
                                 "success_calls": 0,
                                 "fail_calls": 0,
+                                "unknown_calls": 0,
                                 "success_rate": None,
                                 "p50_ms": 0.0,
                                 "p95_ms": 0.0,
                                 "p99_ms": 0.0,
                                 "latency_censored": False,
+                                "latency_lower_bounds": [],
                                 "last_used": 0.0,
                                 "status": "unused",
                                 "issues": [],
@@ -485,7 +489,14 @@ class EndpointStatsStore:
                     l_used = float(r[5 + NUM_BUCKETS] or 0.0)
 
                     p50, p95, p99 = calculate_percentiles(b_counts, calls)
-                    succ_rate = round((succ / calls) * 100.0, 1) if calls > 0 else None
+                    before_open_bucket = sum(b_counts[:-1])
+                    latency_lower_bounds = [
+                        key
+                        for key, quantile in (("p50_ms", 0.50), ("p95_ms", 0.95), ("p99_ms", 0.99))
+                        if b_counts[-1] > 0 and quantile * calls > before_open_bucket
+                    ]
+                    known = succ + fail
+                    succ_rate = round((succ / known) * 100.0, 1) if known > 0 else None
 
                     issues: list[str] = []
                     status = "active"
@@ -505,11 +516,13 @@ class EndpointStatsStore:
                         "calls": calls,
                         "success_calls": succ,
                         "fail_calls": fail,
+                        "unknown_calls": max(0, calls - known),
                         "success_rate": succ_rate,
                         "p50_ms": p50,
                         "p95_ms": p95,
                         "p99_ms": p99,
                         "latency_censored": bool(b_counts and b_counts[-1] > 0),
+                        "latency_lower_bounds": latency_lower_bounds,
                         "last_used": l_used,
                         "status": status,
                         "issues": issues,

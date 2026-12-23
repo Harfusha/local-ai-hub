@@ -42,7 +42,8 @@ def test_t12_case_reports_backend_throughput_and_end_to_end_latency(tmp_path: Pa
 
         def loaded_model_details(self, *, force_refresh=False):
             del force_refresh
-            return [{"name": "qwen2.5-coder:7b", "vram_bytes": 400 * 1024 * 1024}]
+            return [{"name": "qwen2.5-coder:7b", "vram_bytes": 400 * 1024 * 1024,
+                     "placement_observed": True}]
 
     class Scheduler:
         def __init__(self) -> None:

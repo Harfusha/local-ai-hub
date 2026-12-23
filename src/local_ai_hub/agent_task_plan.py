@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, ExitStack, nullcontext
 from dataclasses import replace
 import hashlib
 import json
@@ -33,6 +33,39 @@ from .sqlite_support import connect_sqlite, write_transaction
 
 
 TaskStore = None
+
+
+@contextmanager
+def _task_commit_file_update(path: Path):
+    from .file_locks import exclusive_file_update
+
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(exclusive_file_update(path))
+        except TimeoutError as exc:
+            raise ConcurrentTaskUpdateError(
+                "Task commit is busy; reload the task before retrying"
+            ) from exc
+        yield
+
+
+def _project_task_write_scope_current(
+    root: str, project_id: str, worktree_id: str, source_snapshot_id: str | None,
+) -> bool:
+    """Check project identity and any explicitly required source snapshot."""
+    from .agent_task_core import _shared_project_task_store
+    from .project_identity import repository_snapshot_id, worktree_scope_id
+
+    try:
+        manifest, _ = _shared_project_task_store(root, read_only=True).manifest()
+        return (
+            bool(project_id and worktree_id)
+            and manifest["project_id"] == project_id
+            and worktree_scope_id(root) == worktree_id
+            and (source_snapshot_id is None or repository_snapshot_id(root) == source_snapshot_id)
+        )
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 def _same_task_create_request(left: dict[str, Any], right: dict[str, Any]) -> bool:
@@ -372,6 +405,11 @@ class TaskPlanSyncMixin:
             self._write_plan_sync_intent(pending, record)
             selected = [entry["event_id"] for entry in committed]
 
+        for entry in committed:
+            project_update = entry.get("project_update")
+            if project_update is not None:
+                self._apply_project_task_update(root, project_update)
+
         if before != after:
             sync_checkpoint_to_plan(
                 storage=storage, binding=binding, agent_status=latest.status.value,
@@ -394,6 +432,49 @@ class TaskPlanSyncMixin:
                 pending.unlink()
         return "reconciled"
 
+    def _sync_unbound_project_intents(self, state: TaskState, root: str,
+                                      lock_target: Path, pending: Path) -> str:
+        from .file_locks import exclusive_file_update
+        from .repo_plan.agent_bridge import TaskBindingManager
+        from .repo_plan.schema_validation import RepoPlanConflictError
+
+        commit_lock = self._plan_commit_lock(lock_target)
+        with exclusive_file_update(commit_lock):
+            record = self._read_plan_sync_intent(pending)
+            latest = self.get(state.task_id)
+            if (record.get("version") != 4 or latest is None
+                    or _task_scope_root(latest) != root or record.get("root") != root
+                    or record.get("task_id") != state.task_id
+                    or TaskBindingManager(root).get_binding(state.task_id) is not None):
+                raise ValueError("unbound project recovery record identity is invalid")
+            entries = record.get("entries")
+            committed = self._committed_plan_intents(record)
+            digest = self._plan_sync_task_digest(latest)
+            if not committed:
+                if not entries or digest != entries[0]["previous_task_digest"]:
+                    raise RepoPlanConflictError("task changed since project intent; reconcile the conflict")
+                pending.unlink()
+                return "not_pending"
+            if digest != committed[-1]["next_task_digest"]:
+                raise RepoPlanConflictError("task changed since project intent; reconcile the conflict")
+            record["entries"] = committed
+            self._write_plan_sync_intent(pending, record)
+            selected = [entry["event_id"] for entry in committed]
+
+        for entry in committed:
+            project_update = entry.get("project_update")
+            if project_update is not None:
+                self._apply_project_task_update(root, project_update)
+
+        with exclusive_file_update(commit_lock):
+            record = self._read_plan_sync_intent(pending)
+            entries = record.get("entries")
+            if (record.get("version") != 4 or not isinstance(entries, list)
+                    or [entry.get("event_id") for entry in entries] != selected):
+                raise RepoPlanConflictError("project task intents changed during publication")
+            pending.unlink()
+        return "reconciled"
+
     def _sync_project_plan_checkpoint(self, state: TaskState, *, only_if_pending: bool = False,
                                       _lock_held: bool = False) -> str:
         """Serialize projection writes and project the latest persisted checkpoint."""
@@ -408,8 +489,12 @@ class TaskPlanSyncMixin:
                 raise ValueError("checkpoint recovery record is a link")
             if only_if_pending and not pending.exists():
                 return "not_pending"
-            if pending.exists() and self._read_plan_sync_intent(pending).get("version") == 3:
-                return self._sync_plan_intents(state, lock_target, pending)
+            if pending.exists():
+                version = self._read_plan_sync_intent(pending).get("version")
+                if version == 3:
+                    return self._sync_plan_intents(state, lock_target, pending)
+                if version == 4:
+                    return self._sync_unbound_project_intents(state, root, lock_target, pending)
             latest = self.get(state.task_id)
             if latest is None or _task_scope_root(latest) != root:
                 raise RuntimeError("persisted task or repository scope changed during plan sync")
@@ -472,6 +557,13 @@ class TaskPlanSyncMixin:
                     pending.unlink()
                 return "reconciled"
             return "not_bound"
+
+    def _notify_projection_warmup(self, state: TaskState) -> None:
+        target = getattr(self, "_projection_warmup", None)
+        if target is not None:
+            scope = state.checkpoint.state_data.get("_agent_task_scope")
+            if isinstance(scope, Mapping) and scope.get("repo_root") == target[0]:
+                target[1].set()
 
     def _commit_create(
         self, state: TaskState, event: AgentEvent, *, canonical_project_root: str = "",
@@ -589,6 +681,7 @@ class TaskPlanSyncMixin:
             self._sync_project_plan_checkpoint(res)
         except Exception as exc:
             raise TaskPlanCheckpointSyncError(res.task_id) from exc
+        self._notify_projection_warmup(res)
         return res
 
     def _commit_update(
@@ -602,8 +695,10 @@ class TaskPlanSyncMixin:
         expected_revision: float | None = None,
         allow_server_execution_update: bool = False,
         allow_server_mutation_freshness: bool = False,
+        allow_server_scope_snapshot_update: bool = False,
         _rollback_snapshot: TaskScopeSnapshot | None = None,
         _plan_commit_lock_held: bool = False,
+        _expected_verification_receipts: tuple[tuple[Any, ...], ...] | None = None,
     ) -> TaskState:
         """CAS-update projection and append its event/cursor in one transaction."""
         if updated.updated_at <= current.updated_at:
@@ -616,6 +711,7 @@ class TaskPlanSyncMixin:
             allow_server_work_update=allow_server_work_update,
             allow_server_execution_update=allow_server_execution_update,
             allow_server_mutation_freshness=allow_server_mutation_freshness,
+            allow_server_scope_snapshot_update=allow_server_scope_snapshot_update,
             allow_server_contract_update=event.kind == "task.contract_revised",
         )
         if checkpoint != updated.checkpoint:
@@ -626,10 +722,16 @@ class TaskPlanSyncMixin:
             if event.kind != "task.rolled_back" or not _plan_commit_lock_held or not root:
                 raise ValueError("rollback snapshot requires the guarded task rollback lifecycle")
             work_snapshot = _rollback_snapshot
+        elif (event.kind == "task.contract_revised" and root
+              and "verified_execution" not in current.contract.slo_profile
+              and "verified_execution" in updated.contract.slo_profile):
+            # First verified revision needs a snapshot just like verified creation.
+            # Never refresh an existing verified task through contract edits.
+            work_snapshot = TaskScopeSnapshot.capture(root, require_current_snapshot=True)
         elif allow_server_work_update and "_pending_fenced_work" in current.checkpoint.state_data and root:
             # Only the fenced work lifecycle may advance the source snapshot
             # after its own writes. Ordinary stale task mutations stay rejected.
-            work_snapshot = TaskScopeSnapshot.capture(root)
+            work_snapshot = TaskScopeSnapshot.capture(root, require_current_snapshot="verified_execution" in current.contract.slo_profile)
         if work_snapshot is not None:
             scope = current.checkpoint.state_data.get("_agent_task_scope", {})
             if (scope.get("project_id") != work_snapshot.project_id
@@ -686,12 +788,27 @@ class TaskPlanSyncMixin:
         )
         published: list[AgentEvent] = []
 
-        def _do_commit(con: sqlite3.Connection) -> tuple[TaskState, list[AgentEvent]]:
+        def _do_task_db_commit(con: sqlite3.Connection) -> tuple[TaskState, list[AgentEvent]]:
             published.clear()
             with write_transaction(
                 con, max_duration_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS,
                 rollback_label="Agent task update"
             ):
+                if _expected_verification_receipts is not None:
+                    actual_verification_receipts = tuple(
+                        tuple(row)
+                        for row in con.execute(
+                            """SELECT receipt_id, task_id, criterion, change_intent_id, evidence_id,
+                                      command_id, repository_revision, observed_at, expires_at, passed, details
+                               FROM agent_verification_receipts
+                               WHERE task_id = ? ORDER BY receipt_id""",
+                            (current.task_id,),
+                        ).fetchall()
+                    )
+                    if actual_verification_receipts != _expected_verification_receipts:
+                        raise ConcurrentTaskUpdateError(
+                            f"Task {current.task_id} verification receipts changed during transition; reload and retry"
+                        )
                 if event.idempotency_key:
                     existing = con.execute(
                         "SELECT stream_id, seq, event_id, kind, payload, idempotency_key, "
@@ -771,18 +888,47 @@ class TaskPlanSyncMixin:
                 if appended.event:
                     published.append(appended.event)
                 return updated, published
+
+        def _do_commit(con: sqlite3.Connection) -> tuple[TaskState, list[AgentEvent]]:
+            requires_completion_lease = (
+                current.status is not TaskStatus.COMPLETED
+                and updated.status is TaskStatus.COMPLETED
+                and isinstance(updated.contract.slo_profile, Mapping)
+                and "verified_execution" in updated.contract.slo_profile
+            )
+            if not requires_completion_lease:
+                return _do_task_db_commit(con)
+
+            verification_store = getattr(self, "verification_store", None)
+            artifact_store = getattr(verification_store, "artifact_store", None)
+            lease_factory = getattr(artifact_store, "completion_evidence_lease", None)
+            if not callable(lease_factory):
+                raise RuntimeError("verified execution completion artifact lease is unavailable")
+            verify_completion = getattr(type(self), "_verify_completion", None)
+            if not callable(verify_completion):
+                raise RuntimeError("verified execution completion evaluator is unavailable")
+            state_data = updated.checkpoint.state_data
+            with lease_factory():
+                verify_completion(
+                    self,
+                    updated,
+                    current_revision=str(state_data.get("repository_revision", "")),
+                    _operator_waiver=event.payload.get("operator_waiver"),
+                )
+                return _do_task_db_commit(con)
         root = _task_scope_root(current)
         if not root:
             return self._run_ordered_task_write(
                 _do_commit, timeout_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS
             )
 
-        from .file_locks import exclusive_file_update
         from .repo_plan.agent_bridge import TaskBindingManager, project_checkpoint_fields
         from .repo_plan.storage import RepoPlanStorage
 
         lock_target, pending = self._plan_sync_paths(current.task_id)
-        with nullcontext() if _plan_commit_lock_held else exclusive_file_update(self._plan_commit_lock(lock_target)):
+        if pending.exists() and not _plan_commit_lock_held:
+            self._sync_project_plan_checkpoint(current, only_if_pending=True)
+        with nullcontext() if _plan_commit_lock_held else _task_commit_file_update(self._plan_commit_lock(lock_target)):
             if not _plan_commit_lock_held:
                 from .agent_task_rollback import assert_no_pending_rollback
 
@@ -796,15 +942,67 @@ class TaskPlanSyncMixin:
                 self.state_store.event_by_idempotency_key(event.stream_id, event.idempotency_key)
                 if event.idempotency_key else None
             )
+            binding = TaskBindingManager(root).get_binding(current.task_id)
+            if pending.exists():
+                pending_record = self._read_plan_sync_intent(pending)
+                committed_pending = self._committed_plan_intents(pending_record)
+                if any(entry.get("project_update") is not None for entry in committed_pending):
+                    raise ConcurrentTaskUpdateError(
+                        "canonical task update recovery is pending; retry transition"
+                    )
+            project_update = None
             if replayed_event is None:
                 if expected_revision is not None and current.updated_at != expected_revision:
                     raise ConcurrentTaskUpdateError(
                         f"Task {current.task_id} checkpoint revision changed; reload and retry"
                     )
-                self._publish_project_task_update(current, updated, event, root, work_snapshot=work_snapshot)
-            binding = TaskBindingManager(root).get_binding(current.task_id)
+                slo_profile = getattr(current.contract, "slo_profile", None)
+                if (
+                    current.status is not TaskStatus.COMPLETED
+                    and updated.status is TaskStatus.COMPLETED
+                    and isinstance(slo_profile, Mapping)
+                    and "verified_execution" in slo_profile
+                ):
+                    if _expected_verification_receipts is not None:
+                        with closing(connect_sqlite(
+                            self.state_store.db_path,
+                            isolation_level=None,
+                            timeout_seconds=5.0,
+                        )) as receipt_con:
+                            actual_verification_receipts = tuple(
+                                tuple(row)
+                                for row in receipt_con.execute(
+                                    """SELECT receipt_id, task_id, criterion, change_intent_id, evidence_id,
+                                              command_id, repository_revision, observed_at, expires_at, passed, details
+                                       FROM agent_verification_receipts
+                                       WHERE task_id = ? ORDER BY receipt_id""",
+                                    (current.task_id,),
+                                ).fetchall()
+                            )
+                        if actual_verification_receipts != _expected_verification_receipts:
+                            raise ConcurrentTaskUpdateError(
+                                f"Task {current.task_id} verification receipts changed during transition; reload and retry"
+                            )
+                    # Completion evidence is stored outside this task database.
+                    # Re-evaluate it at the project publication boundary so a
+                    # proof purged after the lifecycle check cannot publish a
+                    # completed project record or leave a pending plan intent.
+                    verify_completion = getattr(type(self), "_verify_completion", None)
+                    if not callable(verify_completion):
+                        raise RuntimeError("verified execution completion evaluator is unavailable")
+                    state_data = updated.checkpoint.state_data
+                    verify_completion(
+                        self,
+                        updated,
+                        current_revision=str(state_data.get("repository_revision", "")),
+                        _operator_waiver=event.payload.get("operator_waiver"),
+                    )
+                project_update = self._publish_project_task_update(
+                    current, updated, event, root, work_snapshot=work_snapshot, prepare_only=True,
+                )
+            intent_written = False
             if binding is None and pending.exists():
-                raise ValueError("checkpoint recovery binding is unavailable")
+                raise ConcurrentTaskUpdateError("project task recovery is pending; retry transition")
             if binding is not None:
                 storage = RepoPlanStorage(root)
                 plan, _revision = storage.read_plan_file(binding.plan_rel_path)
@@ -840,26 +1038,50 @@ class TaskPlanSyncMixin:
                     "previous_task_digest": self._plan_sync_task_digest(current),
                     "next_task_digest": self._plan_sync_task_digest(updated),
                     "after": {name: projected.get(name) for name in fields},
+                    **({"project_update": project_update} if project_update is not None else {}),
                 })
                 if len(record["entries"]) > 64:
                     raise ValueError("too many pending checkpoint updates")
                 self._write_plan_sync_intent(pending, record)
-            res = self._run_ordered_task_write(
-                _do_commit, timeout_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS
-            )
+                intent_written = True
+            elif project_update is not None:
+                record = {"version": 4, "task_id": current.task_id, "root": root, "entries": []}
+                record["entries"].append({
+                    "stream_id": event.stream_id, "event_id": event.event_id,
+                    "previous_task_digest": self._plan_sync_task_digest(current),
+                    "next_task_digest": self._plan_sync_task_digest(updated),
+                    "after": {}, "project_update": project_update,
+                })
+                self._write_plan_sync_intent(pending, record)
+                intent_written = True
+            try:
+                res = self._run_ordered_task_write(
+                    _do_commit, timeout_seconds=_AGENT_TASK_WRITE_TIMEOUT_SECONDS
+                )
+            except Exception:
+                if intent_written and pending.exists():
+                    record = self._read_plan_sync_intent(pending)
+                    committed = self._committed_plan_intents(record)
+                    if committed:
+                        record["entries"] = committed
+                        self._write_plan_sync_intent(pending, record)
+                    else:
+                        pending.unlink()
+                raise
         if _plan_commit_lock_held:
             return res
         try:
             self._sync_project_plan_checkpoint(res)
         except Exception as exc:
             raise TaskPlanCheckpointSyncError(res.task_id) from exc
+        self._notify_projection_warmup(res)
         return res
 
     def _publish_project_task_update(
         self, current: TaskState, updated: TaskState, event: AgentEvent, root: str,
-        *, work_snapshot: TaskScopeSnapshot | None = None,
-    ) -> None:
-        """CAS-publish shared task progress before updating its SQLite projection."""
+        *, work_snapshot: TaskScopeSnapshot | None = None, prepare_only: bool = False,
+    ) -> dict[str, Any] | None:
+        """Prepare a bound project update or CAS-publish an unbound update."""
         from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
         from .repo_project_tasks import (
             build_historical_verification, build_project_task_record, validate_project_task_payload,
@@ -868,13 +1090,18 @@ class TaskPlanSyncMixin:
 
         store = _shared_project_task_store(root)
         manifest, _ = store.manifest()
-        scope = current.checkpoint.state_data.get("_agent_task_scope", {})
+        scope = updated.checkpoint.state_data.get(
+            "_agent_task_scope", current.checkpoint.state_data.get("_agent_task_scope", {})
+        )
         if scope.get("project_id") != manifest["project_id"]:
             raise ValueError("Task project identity no longer matches its repository manifest")
-        from .project_identity import repository_snapshot_id
+        from .project_identity import repository_snapshot_id, worktree_scope_id
 
+        project_id = manifest["project_id"]
+        worktree_id = worktree_scope_id(root)
+        needs_snapshot = "verified_execution" in current.contract.slo_profile or work_snapshot is not None
         try:
-            source_snapshot_id = repository_snapshot_id(root)
+            source_snapshot_id = repository_snapshot_id(root) if needs_snapshot else None
         except (OSError, RepoPlanValidationError) as exc:
             raise TaskRepositorySnapshotUnavailableError(
                 "repository snapshot unavailable; task update was not started"
@@ -882,7 +1109,8 @@ class TaskPlanSyncMixin:
         if work_snapshot is not None:
             if not work_snapshot.is_current():
                 raise ConcurrentTaskUpdateError("fenced work source changed during task update")
-        elif scope.get("snapshot_id") != source_snapshot_id:
+        elif ("verified_execution" in current.contract.slo_profile
+              and scope.get("snapshot_id") != source_snapshot_id):
             raise ConcurrentTaskUpdateError("repository snapshot changed; reload task before updating")
 
         try:
@@ -904,6 +1132,7 @@ class TaskPlanSyncMixin:
             }
             if (
                 state.status is TaskStatus.COMPLETED
+                and "verified_execution" in state.contract.slo_profile
                 and "completion_waiver" not in state.checkpoint.state_data
             ):
                 export = self.verification_store.export_receipts(state.task_id, format="json")
@@ -922,35 +1151,152 @@ class TaskPlanSyncMixin:
         durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
 
         def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
-            return all(payload.get(key) == expected.get(key) for key in durable_fields)
+            return all(
+                (key in payload) == (key in expected)
+                and (key not in expected or payload[key] == expected[key])
+                for key in durable_fields
+            )
 
         if has_payload(actual_payload, updated_payload):
-            return
+            if prepare_only and not has_payload(actual_payload, current_payload):
+                raise ConcurrentTaskUpdateError(
+                    f"Canonical task {current.task_id} is ahead of its committed task event"
+                )
+            return None
         if not has_payload(actual_payload, current_payload):
             raise ConcurrentTaskUpdateError(
                 f"Canonical task {current.task_id} changed in Git; reload before retrying"
             )
 
         candidate_record = dict(existing_record)
-        candidate_record["payload"] = {**actual_payload, **updated_payload}
+        candidate_payload = dict(actual_payload)
+        for key in durable_fields:
+            if key in updated_payload:
+                candidate_payload[key] = updated_payload[key]
+            else:
+                candidate_payload.pop(key, None)
+        candidate_record["payload"] = candidate_payload
+        validate_project_task_payload(candidate_record)
+        idempotency_key = (f"rollback-{event.event_id}" if event.kind == "task.rolled_back"
+                           else event.idempotency_key)
+        if prepare_only:
+            # Check authority before committing the local projection. Publication
+            # repeats the fence because checkout identity can change afterward.
+            store.save(
+                candidate_record, expected_revision=existing["revision"],
+                owner=event.actor or "agent-task-update", idempotency_key=idempotency_key,
+                authorize_write=lambda: _project_task_write_scope_current(
+                    root, project_id, worktree_id, source_snapshot_id
+                ) and (work_snapshot is None or work_snapshot.is_current()), validate_only=True,
+            )
+            return {
+                "version": 1,
+                "task_id": current.task_id,
+                "source_snapshot_id": source_snapshot_id,
+                "project_id": project_id,
+                "worktree_id": worktree_id,
+                "expected_before_revision": existing["revision"],
+                "before_payload": {key: actual_payload[key] for key in durable_fields if key in actual_payload},
+                "after_payload": {key: updated_payload[key] for key in durable_fields if key in updated_payload},
+                "owner": event.actor or "agent-task-update",
+                "idempotency_key": idempotency_key,
+            }
+        return self._apply_project_task_update(root, {
+            "version": 1,
+            "task_id": current.task_id,
+            "source_snapshot_id": source_snapshot_id,
+            "project_id": project_id,
+            "worktree_id": worktree_id,
+            "expected_before_revision": existing["revision"],
+            "before_payload": {key: actual_payload[key] for key in durable_fields if key in actual_payload},
+            "after_payload": {key: updated_payload[key] for key in durable_fields if key in updated_payload},
+            "owner": event.actor or "agent-task-update",
+            "idempotency_key": idempotency_key,
+        }, work_snapshot=work_snapshot)
+
+    def _apply_project_task_update(
+        self, root: str, prepared: dict[str, Any], *,
+        work_snapshot: TaskScopeSnapshot | None = None,
+    ) -> None:
+        from .repo_plan.schema_validation import RepoPlanConflictError, RepoPlanValidationError
+        from .repo_project_tasks import validate_project_task_payload
+        from .agent_task_core import _shared_project_task_store
+
+        task_id = prepared.get("task_id")
+        before_payload = prepared.get("before_payload")
+        after_payload = prepared.get("after_payload")
+        expected_revision = prepared.get("expected_before_revision")
+        durable_fields = ("task_id", "status", "contract", "checkpoint", "historical_verification")
+        if (prepared.get("version") != 1 or not isinstance(task_id, str)
+                or not isinstance(before_payload, dict) or not isinstance(after_payload, dict)
+                or not isinstance(expected_revision, (str, int, float))
+                or isinstance(expected_revision, bool)
+                or any(key not in before_payload or key not in after_payload
+                       for key in ("task_id", "status", "contract", "checkpoint"))
+                or any(key not in durable_fields for key in (*before_payload, *after_payload))):
+            raise ValueError("canonical task recovery intent is invalid")
+        from .project_identity import repository_snapshot_id
+
+        source_snapshot_id = prepared.get("source_snapshot_id")
+        if source_snapshot_id is None:
+            scope_current = _project_task_write_scope_current(
+                root, prepared.get("project_id", ""), prepared.get("worktree_id", ""), None
+            )
+        else:
+            try:
+                scope_current = repository_snapshot_id(root) == source_snapshot_id
+            except (OSError, RepoPlanValidationError) as exc:
+                raise TaskRepositorySnapshotUnavailableError(
+                    "repository snapshot unavailable; canonical task update remains pending"
+                ) from exc
+        if not scope_current or (work_snapshot is not None and not work_snapshot.is_current()):
+            raise ConcurrentTaskUpdateError(
+                "repository scope changed; canonical task update remains pending"
+            )
+        store = _shared_project_task_store(root)
+        existing = store.get("task", task_id, verify_sources=False)
+        existing_record = existing["record"]
+        actual_payload = existing_record.get("payload", {})
+
+        def has_payload(payload: Mapping[str, Any], expected: Mapping[str, Any]) -> bool:
+            return all(
+                (key in payload) == (key in expected)
+                and (key not in expected or payload[key] == expected[key])
+                for key in durable_fields
+            )
+
+        if has_payload(actual_payload, after_payload):
+            return None
+        if existing["revision"] != expected_revision or not has_payload(actual_payload, before_payload):
+            raise ConcurrentTaskUpdateError(
+                f"Canonical task {task_id} changed in Git; reconcile pending task update"
+            )
+        candidate_record = dict(existing_record)
+        candidate_payload = dict(actual_payload)
+        for key in durable_fields:
+            if key in after_payload:
+                candidate_payload[key] = after_payload[key]
+            else:
+                candidate_payload.pop(key, None)
+        candidate_record["payload"] = candidate_payload
         validate_project_task_payload(candidate_record)
         try:
             saved = store.save(
                 candidate_record,
-                expected_revision=existing["revision"],
-                owner=event.actor or "agent-task-update",
-                idempotency_key=(f"rollback-{event.event_id}" if event.kind == "task.rolled_back"
-                                 else event.idempotency_key),
+                expected_revision=expected_revision,
+                owner=prepared.get("owner") or "agent-task-update",
+                idempotency_key=prepared.get("idempotency_key"),
                 authorize_write=lambda: (
-                    work_snapshot.is_current() if work_snapshot is not None
-                    else repository_snapshot_id(root) == source_snapshot_id
-                ),
+                    _project_task_write_scope_current(
+                        root, prepared.get("project_id", ""), prepared.get("worktree_id", ""), None
+                    ) if source_snapshot_id is None else repository_snapshot_id(root) == source_snapshot_id
+                ) and (work_snapshot is None or work_snapshot.is_current()),
             )
         except RepoPlanConflictError as exc:
-            expected_target = f".local-ai-hub/agent-os/tasks/{current.task_id}.json"
+            expected_target = f".local-ai-hub/agent-os/tasks/{task_id}.json"
             if str(exc).startswith(f"Content revision conflict on {expected_target}:"):
                 raise ConcurrentTaskUpdateError(
-                    f"Canonical task {current.task_id} changed in Git; reload before retrying"
+                    f"Canonical task {task_id} changed in Git; reload before retrying"
                 ) from exc
             raise
         if saved.get("success") is True:
@@ -959,13 +1305,13 @@ class TaskPlanSyncMixin:
         # A same-checkout agent may have published the identical safe state
         # after our read. Only that exact result counts as an idempotent retry.
         try:
-            latest_record = store.get("task", current.task_id, verify_sources=False)["record"]
+            latest_record = store.get("task", task_id, verify_sources=False)["record"]
         except FileNotFoundError:
             latest_record = None
-        if latest_record is not None and has_payload(latest_record.get("payload", {}), updated_payload):
+        if latest_record is not None and has_payload(latest_record.get("payload", {}), after_payload):
             return
         raise ConcurrentTaskUpdateError(
-            f"Canonical task {current.task_id} changed in Git; reload before retrying"
+            f"Canonical task {task_id} changed in Git; reload before retrying"
         )
 
     def _row_to_state(self, row: tuple[Any, ...]) -> TaskState:

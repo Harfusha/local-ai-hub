@@ -882,6 +882,11 @@ fn trace_client_delivery(session: &Value, locale: crate::settings::Locale) -> Op
     }
 }
 
+fn trace_token_count(value: &Value) -> String {
+    // The telemetry store uses zero defaults for missing token counts.
+    value.as_u64().filter(|count| *count > 0).map(|count| count.to_string()).unwrap_or_else(|| "—".into())
+}
+
 fn render_trace_telemetry(ui: &mut egui::Ui, locale: crate::settings::Locale, metrics: &Value) {
     ui.horizontal_wrapped(|ui| {
         ui.small(translations::text(locale, "Cache telemetry"));
@@ -903,14 +908,13 @@ fn render_trace_telemetry(ui: &mut egui::Ui, locale: crate::settings::Locale, me
         for (label, value) in [
             ("Cache hits", count("cache_hits")),
             ("Cache hit rate", hit_rate),
-            ("Cache read tokens", count("cache_read_tokens")),
-            (
-                "Estimated avoided cloud tokens",
-                count("avoided_cloud_tokens"),
-            ),
+            ("Cache read tokens", trace_token_count(&metrics["cache_read_tokens"])),
+            ("Estimated input tokens", trace_token_count(&metrics["input_tokens"])),
+            ("Estimated output tokens", trace_token_count(&metrics["output_tokens"])),
         ] {
             ui.small(format!("{} · {value}", translations::text(locale, label)));
         }
+        ui.small(translations::text(locale, "Savings require a matched baseline."));
     });
 }
 
@@ -2215,7 +2219,7 @@ impl Desktop {
                 self.shell.expanded_actions = true;
             }
             if compact_trace_toolbar {
-                ui.menu_button(translations::text(self.locale, "Data"), |ui| {
+                ui.menu_button(translations::text(self.locale, "Details"), |ui| {
                     if ui.button(translations::text(self.locale, "Technical data")).clicked() {
                         self.raw_view = true;
                         ui.close();
@@ -2783,6 +2787,13 @@ mod content_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_counts_do_not_treat_default_zero_as_reported() {
+        assert_eq!(trace_token_count(&json!(0)), "—");
+        assert_eq!(trace_token_count(&Value::Null), "—");
+        assert_eq!(trace_token_count(&json!(12)), "12");
+    }
 
     #[test]
     fn rag_search_trace_shows_recorded_results_and_degraded_index_state() {
@@ -3615,7 +3626,7 @@ mod tests {
                 "Výstup modelu se ukončil dříve, než byla vrácena úplná odpověď.",
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             (app.page, app.view) = view_destination("Trace index").unwrap();
@@ -3692,7 +3703,7 @@ mod tests {
             }
         }
 
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
         (app.page, app.view) = view_destination("Trace index").unwrap();
@@ -3740,6 +3751,8 @@ mod tests {
                 "cache_hits":1,
                 "cache_hit_rate":1.0,
                 "cache_read_tokens":12,
+                "input_tokens":50,
+                "output_tokens":30,
                 "avoided_cloud_tokens":42
             }
         });
@@ -3770,7 +3783,9 @@ mod tests {
             "Cache hits · 1",
             "Cache hit rate · 100.0%",
             "Cache read tokens · 12",
-            "Estimated avoided cloud tokens · 42",
+            "Estimated input tokens · 50",
+            "Estimated output tokens · 30",
+            "Savings require a matched baseline.",
         ] {
             assert!(
                 nodes.iter().any(|(_, node)| {
@@ -3780,6 +3795,7 @@ mod tests {
                 "Missing trace metric {expected}"
             );
         }
+        assert!(!nodes.iter().any(|(_, node)| node.label().is_some_and(|label| label.contains("42"))));
         assert!(!nodes.iter().any(|(_, node)| {
             node.label().is_some_and(|label| label.contains("HTTP status"))
                 || node.value().is_some_and(|value| value.contains("HTTP status"))
@@ -3791,7 +3807,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         crate::theme::install(&ctx);
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Trace index").unwrap();
         app.entity = "trace-http-503".into();
@@ -4007,7 +4023,7 @@ mod tests {
     #[test]
     fn receive_does_not_replace_another_selected_trace_with_a_late_response() {
         for requested in ["trace_old", "trace_new"] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             (app.page, app.view) = view_destination("Trace index").unwrap();
             app.entity = requested.into();
@@ -4057,7 +4073,7 @@ mod tests {
 
     #[test]
     fn trace_opens_hub_logs_for_its_recorded_request_id() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-trace-log-test-installation".into();
         app.repo = "/repo/traced-project".into();
@@ -4139,7 +4155,7 @@ mod tests {
 
     #[test]
     fn rendered_trace_has_direct_tabs_and_literal_input_without_a_reveal_gate() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Trace index").unwrap();
         app.entity = "trace_a".into();

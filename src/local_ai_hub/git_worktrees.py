@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 from typing import Any
@@ -828,7 +827,17 @@ def simulate_git_merge(
 
     try:
         cmd = ["git", "-C", str(repo), "merge-tree", "--write-tree", target_branch, source_branch]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=30, **hidden_run_kwargs())
+        proc = run_hidden(
+            cmd, capture_output=True, text=True, check=False, timeout=30,
+            max_output_bytes=1_000_000, **hidden_run_kwargs(),
+        )
+        if getattr(proc, "stdout_truncated", False) or getattr(proc, "stderr_truncated", False):
+            return {
+                "success": False,
+                "exit_code": proc.returncode,
+                "error": "git merge simulation output incomplete",
+                "incomplete": True,
+            }
         first_line = proc.stdout.splitlines()[0].strip() if proc.stdout else ""
         has_tree_oid = len(first_line) in (40, 64) and all(
             char in "0123456789abcdefABCDEF" for char in first_line

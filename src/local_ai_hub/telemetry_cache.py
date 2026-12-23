@@ -17,13 +17,18 @@ def http_cache_observation(data: Any) -> dict[str, Any]:
     }
 
 
-def timeline_cache_observation(event_type: str, hit: Any, coalesced: Any, layer: Any) -> dict[str, Any]:
+def cache_flag_measured(value: Any) -> int:
+    """Distinguish an explicit false from an unreported cache observation."""
+    return int(type(value) in (bool, int) and value in (0, 1))
+
+
+def timeline_cache_observation(event_type: str, hit: Any, coalesced: Any, layer: Any,
+                               hit_measured: Any = 0, coalesced_measured: Any = 0) -> dict[str, Any]:
     if event_type not in {"http", "inference"}:
         return {"cache_hit": None, "coalesced": None, "cache_layer": None}
     layer = str(layer or "") or None
-    known_layer = layer in {"exact", "semantic", "ollama", "single-flight"}
     return {
-        "cache_hit": bool(hit) if hit or known_layer else None,
-        "coalesced": bool(coalesced) if coalesced or known_layer else None,
+        "cache_hit": bool(hit) if hit or hit_measured == 1 else None,
+        "coalesced": bool(coalesced) if coalesced or coalesced_measured == 1 else None,
         "cache_layer": layer,
     }

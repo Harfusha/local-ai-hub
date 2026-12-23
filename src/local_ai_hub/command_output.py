@@ -146,17 +146,31 @@ class CommandOutputMixin:
     def stats(self) -> dict[str, Any]:
         now = time.time()
         with self._lock:
-            active = [
-                self._public_active(dict(v, age_ms=max(0, int((now - float(v.get("started_at", now))) * 1000))))
-                for v in self._active_commands.values()
-            ]
+            active = []
+            for value in self._active_commands.values():
+                row = self._public_active(dict(
+                    value, age_ms=max(0, int((now - float(value.get("started_at", now))) * 1000)),
+                ))
+                # Status is not a command replay surface. Keep only the safe name,
+                # never the redacted-but-still-argument-bearing command string.
+                row.pop("command", None)
+                active.append(row)
             recent = [
                 {
                     "execution_id": item["execution_id"],
+                    "name": item.get("name", "unknown"),
                     "class": item["class"],
+                    "cwd": item.get("cwd", ""),
                     "outcome": item["outcome"],
                     "duration_ms": item["duration_ms"],
                     "age_ms": max(0, int((now - item["finished_at"]) * 1000)),
+                    **({"timeout_seconds": item["timeout_seconds"]}
+                       if isinstance(item.get("timeout_seconds"), (int, float))
+                       and not isinstance(item.get("timeout_seconds"), bool) else {}),
+                    **({"exit_code": item["exit_code"]}
+                       if type(item.get("exit_code")) is int else {}),
+                    **({"output_truncated": item["output_truncated"]}
+                       if type(item.get("output_truncated")) is bool else {}),
                 }
                 for item in reversed(self._recent_commands)
             ]
@@ -169,3 +183,17 @@ class CommandOutputMixin:
             "active_count": len(active), "active": active[:24], "recent": recent,
             "success_cache": self.success_cache.stats(), "failure_cache": self.failure_cache.stats(),
         }
+
+    def _record_recent_command_result(self, execution_id: str, result: Any) -> None:
+        """Attach only safe completion metadata to the matching recent command."""
+        if not isinstance(result, dict):
+            return
+        with self._lock:
+            for item in self._recent_commands:
+                if item.get("execution_id") != execution_id:
+                    continue
+                if type(result.get("exit_code")) is int:
+                    item["exit_code"] = result["exit_code"]
+                if type(result.get("output_truncated")) is bool:
+                    item["output_truncated"] = result["output_truncated"]
+                return

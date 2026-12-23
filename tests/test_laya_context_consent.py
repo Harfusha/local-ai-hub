@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+import threading
 
 import pytest
 
@@ -14,12 +15,13 @@ from local_ai_hub.laya_decisions import DecisionResult, DecisionStatus
 def laya_request(request, tmp_path, monkeypatch):
     context_sources = {"E" + "a" * 20: "indexed", "E" + "b" * 20: "rag"}
     app = LocalAIApp.__new__(LocalAIApp)
+    app._laya_runtime_adapter_lock = threading.RLock()
     app.config = {
         "server": {"state_dir": str(tmp_path / "state")},
         "laya": {"runtime": {
             "hf_repo_id": "Harfusha/local-ai-hub-laya-run-expanded",
             "hf_revision": "a" * 40,
-            "hf_sha256": {"model.safetensors": "b" * 64},
+            "hf_sha256": {"model.safetensors": "b" * 64, "tokenizer/tokenizer.json": "c" * 64},
         }},
     }
     app.laya_candidates = LayaCandidateStore
@@ -106,11 +108,14 @@ def test_laya_request_checks_evidence_before_resolving_checkpoint(laya_request, 
 
 
 def test_laya_training_text_redacts_common_credentials():
+    project_key = "sk-proj-" + "abcdefghijklmnopqrstuvwxyz" + "123456"
+    private_key_begin = "-----BEGIN " + "PRIVATE KEY-----"
+    private_key_end = "-----END " + "PRIVATE KEY-----"
     value = (
         "Authorization: Bearer bearer-secret "
         "https://user:url-secret@example.test/path "
-        "sk-proj-abcdefghijklmnopqrstuvwxyz123456 "
-        "-----BEGIN PRIVATE KEY-----\nprivate-secret\n-----END PRIVATE KEY-----"
+        f"{project_key} "
+        f"{private_key_begin}\nprivate-secret\n{private_key_end}"
     )
 
     redacted = _redact_laya_training_text(value)
@@ -124,11 +129,12 @@ def test_laya_training_text_redacts_common_credentials():
 
 def test_evaluate_decision_keeps_memory_ids_out_of_model_input(tmp_path, monkeypatch):
     app = LocalAIApp.__new__(LocalAIApp)
+    app._laya_runtime_adapter_lock = threading.RLock()
     app.config = {
         "laya": {"runtime": {
             "checkpoint_path": str(tmp_path / "rev-1"),
             "revision": "rev-1",
-            "expected_sha256": {"model.safetensors": "a" * 64},
+            "expected_sha256": {"model.safetensors": "a" * 64, "tokenizer/tokenizer.json": "b" * 64},
             "allow_cpu": False,
         }},
         "server": {"state_dir": str(tmp_path / "state")},

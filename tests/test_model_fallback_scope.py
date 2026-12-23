@@ -37,16 +37,16 @@ def _service(requested: str, fallback: str, *, fail_requested: bool = True):
     "qwen2.5-coder-prep-v4:3b", "qwen3-vl:4b", "custom:14b",
 ])
 @pytest.mark.parametrize("source", ["review", "delegate:reasoning", "complete_code"])
-def test_backend_failure_never_substitutes_insufficient_model_from_higher_configured_role(candidate, source):
+def test_backend_failure_uses_configured_fallback_without_name_qualification(candidate, source):
     requested = "qwen2.5-coder:7b"
     service, calls = _service(requested, candidate)
 
     result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
                                source=source, priority=5, use_cache=False)
 
-    assert result["success"] is False
-    assert calls == [requested]
-    assert service.fallback_count == 0
+    assert result["success"] is True
+    assert calls == [requested, candidate]
+    assert service.fallback_count == 1
 
 
 @pytest.mark.parametrize("source", ["review", "delegate:reasoning", "complete_code", "pipeline:worker"])
@@ -65,22 +65,22 @@ def test_backend_failure_can_use_known_candidate_with_preserved_task_scope(sourc
     assert calls == [requested, fallback]
 
 
-@pytest.mark.parametrize(("route", "source", "fallback_allowed"), [
-    ({"task_type": "review"}, "opaque:caller", True),
-    ({"task_type": "undeclared"}, "review", False),
-    (None, "unknown:reasoning", False),
-    (None, "delegate:undeclared", False),
-    (None, "pipeline:undeclared", False),
+@pytest.mark.parametrize(("route", "source"), [
+    ({"task_type": "review"}, "opaque:caller"),
+    ({"task_type": "undeclared"}, "review"),
+    (None, "unknown:reasoning"),
+    (None, "delegate:undeclared"),
+    (None, "pipeline:undeclared"),
 ])
-def test_fallback_uses_effective_task_and_does_not_guess_unknown_source_scope(route, source, fallback_allowed):
+def test_configured_fallback_does_not_require_a_named_task_scope(route, source):
     requested, fallback = "qwen2.5-coder:7b", "qwen2.5-coder:14b"
     service, calls = _service(requested, fallback)
 
     result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
                                source=source, route=route, priority=5, use_cache=False)
 
-    assert result["success"] is fallback_allowed
-    assert calls == ([requested, fallback] if fallback_allowed else [requested])
+    assert result["success"] is True
+    assert calls == [requested, fallback]
 
 
 @pytest.mark.parametrize("fail_requested", [True, False])
@@ -89,7 +89,7 @@ def test_explicit_custom_model_executes_without_inventing_an_automatic_replaceme
     service, calls = _service(requested, "qwen2.5-coder:14b", fail_requested=fail_requested)
 
     result = service._generate(requested, "Review the supplied source.", "", 64, 0.0,
-                               source="review", priority=5, use_cache=False)
+                               source="review", route={"model_override": True}, priority=5, use_cache=False)
 
     assert result["success"] is (not fail_requested)
     assert calls == [requested]

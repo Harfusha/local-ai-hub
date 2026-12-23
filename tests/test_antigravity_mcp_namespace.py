@@ -31,14 +31,13 @@ def test_antigravity_hook_guidance_uses_plugin_namespace(monkeypatch):
     ][0]["systemMessage"]["systemMessage"]
     assert f'ServerName="{ANTIGRAVITY_SERVER}"' in message
 
-    read_denial = handle_pre_tool_use({
+    read_result = handle_pre_tool_use({
         "toolCall": {
             "name": "read_file",
             "args": {"Path": "src/large.py", "StartLine": 1, "EndLine": 100},
         }
     })
-    assert read_denial["decision"] == "deny"
-    assert f'ServerName="{ANTIGRAVITY_SERVER}"' in read_denial["reason"]
+    assert read_result == {}
 
 
 def test_provider_skill_snapshots_do_not_publish_a_wrong_lazy_server_alias():

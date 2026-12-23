@@ -57,6 +57,7 @@ def test_stopped_dispatched_job_does_not_start_execute_and_releases_capacity(sto
     scheduler._inflight_jobs = {job.id: job}
     scheduler._inflight_background = 0
     scheduler._last_foreground_activity = 0.0
+    scheduler._active_model = None
     released = []
 
     def release_capacity(*identity):

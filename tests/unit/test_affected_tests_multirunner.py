@@ -93,7 +93,7 @@ def test_auto_patch_verification_rejects_mixed_runner_selection(
     monkeypatch.setattr(command_patch, "_patch_write_paths", lambda *_args: ["note.txt"])
     monkeypatch.setattr(command_patch, "_snapshot_patch_targets", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(command_patch, "_assert_patch_root", lambda *_args: None)
-    monkeypatch.setattr(command_patch.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
+    monkeypatch.setattr(command_patch, "run_hidden", lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"", stderr=b""))
     broker.run = Mock(return_value={"success": True, "exit_code": 0})
     fake = SimpleNamespace(
         affected_tests=lambda *_args, **_kwargs: {

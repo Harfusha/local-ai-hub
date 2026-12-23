@@ -30,6 +30,15 @@ from local_ai_hub.laya_runtime import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _disable_external_opencode_priority_for_unit_laya(monkeypatch):
+    # These tests exercise Laya device lifecycle using synthetic candidates.
+    # Host-wide OpenCode priority belongs to integration tests and must not
+    # silently remove the synthetic dGPU route from this unit suite.
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    monkeypatch.setattr(runtime_module, "opencode_has_priority", lambda: False)
+
+
 def test_context_source_evaluation_has_only_canonical_decision_entrypoint():
     assert hasattr(LayaRuntimeAdapter, "evaluate_decision")
     assert not hasattr(LayaRuntimeAdapter, "evaluate_context_source")
@@ -281,6 +290,23 @@ def test_adapter_verifies_artifacts_before_load_and_binds_identity(tmp_path):
             expected_sha256=HASHES,
             device_candidates=[candidate("cuda:0")],
         )
+
+
+def test_local_checkpoint_resolution_reaches_advisory_and_rejects_mutation(tmp_path):
+    from local_ai_hub.trained_models import resolve_laya_checkpoint
+
+    checkpoint = make_checkpoint(tmp_path)
+    path, revision, hashes = resolve_laya_checkpoint({"checkpoint_path": str(checkpoint)}, {})
+    model = LayaRuntimeAdapter(
+        checkpoint_path=path, revision=revision, expected_sha256=hashes,
+        device_candidates=[candidate("cuda:0")],
+        loader=lambda _path, *, device, expected_sha256: FakeAgent(device),
+    )
+    request, evidence = request_and_evidence()
+    assert model.evaluate_decision(request, evidence, session_lifecycle=lifecycle()).decision.success
+    checkpoint.joinpath("model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        model._load()
 
 
 def lifecycle():
@@ -545,6 +571,8 @@ def test_context_source_uses_redacted_training_content_and_returns_unverified_ru
     assert set(questions["context_source"]["criteria"]) == {"indexed", "artifact"}
     assert result.runtime.execution_verification == "NOT_VERIFIED"
     assert result.runtime.quality_status == "NOT_EVALUATED"
+    assert len(result.runtime.model_digest) == 64
+    assert len(result.runtime.tokenizer_digest) == 64
     assert result.runtime.input_tokens == 31
     assert result.runtime.output_tokens == 4
 
@@ -859,6 +887,27 @@ def test_gpu_capacity_rejection_happens_before_provider_load(tmp_path):
     assert events and events[0][0] == "acquire"
     assert not any(item[0] == "load" for item in events)
     assert capacity.releases == []
+
+
+def test_gpu_capacity_rejection_logs_only_known_diagnostics(tmp_path, monkeypatch, caplog):
+    capacity = FakeCapacityManager(admitted=False)
+    monkeypatch.setattr(capacity, "acquire_gpu_capacity_lease", lambda *_args: {
+        "state": "rejected", "reason": "gpu_capacity_unknown",
+        "detail": "capacity_ledger_unreadable",
+    })
+    model = adapter(
+        tmp_path, lambda *_args, **_kwargs: pytest.fail("provider must not load"),
+        capacity_manager=capacity, capacity_request_bytes=1024,
+    )
+    request, evidence = request_and_evidence()
+    result = model.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert result.decision.status is DecisionStatus.ERROR
+    assert "reason=gpu_capacity_unknown detail=capacity_ledger_unreadable" in caplog.text
+
+    from local_ai_hub.laya_runtime import _LayaCapacityUnavailable
+
+    error = _LayaCapacityUnavailable("private arbitrary value", "private arbitrary detail")
+    assert str(error) == "gpu_capacity_rejected"
 
 
 def test_actual_provider_capacity_failure_stays_unavailable(tmp_path):

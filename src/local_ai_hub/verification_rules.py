@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -80,6 +81,7 @@ def evaluate_project_completion(
     now: float | None = None,
     obligation_offset: int = 0,
     obligation_limit: int = 12,
+    _waiver_capability: Any = None,
 ) -> CompletionResult:
     """Delegate project-aware completion to T09's persisted receipt gate."""
     if isinstance(settings_or_task_id, str):
@@ -97,14 +99,16 @@ def evaluate_project_completion(
         ):
             return CompletionResult(task_key, False, (), ("trusted_task_context",), (), ())
         trusted_root = _task_execution_root(task_store, task)
-        if trusted_root is None:
+        if not trusted_root:
             return CompletionResult(task_key, False, (), ("trusted_project_root",), (), ())
         requested_root = str(root or "").strip()
         if requested_root and _canonical_project_root(requested_root) != _canonical_project_root(trusted_root):
             return CompletionResult(task_key, False, (), ("trusted_project_root",), (), ())
         try:
             from .project_config import ProjectConfigError, resolve_project_context
-
+        except ImportError:
+            return CompletionResult(task_key, False, (), ("project_configuration",), (), ())
+        try:
             project = resolve_project_context(trusted_root, state_dir)
         except (ProjectConfigError, OSError, RuntimeError, ValueError):
             return CompletionResult(
@@ -139,6 +143,7 @@ def evaluate_project_completion(
             project_root=trusted_root,
             obligation_offset=obligation_offset,
             obligation_limit=obligation_limit,
+            _waiver_capability=_waiver_capability,
         )
 
     settings = settings_or_task_id
@@ -146,7 +151,7 @@ def evaluate_project_completion(
     revision = str(repository_revision or current_revision or "").strip()
     if not task_key:
         raise ValueError("task_id is required")
-    if not revision:
+    if not revision and _waiver_capability is None:
         raise ValueError("repository_revision is required")
 
     task_store = getattr(verification_store, "task_store", None)
@@ -174,6 +179,7 @@ def evaluate_project_completion(
         project_root=project_root,
         obligation_offset=obligation_offset,
         obligation_limit=obligation_limit,
+        **({"_waiver_capability": _waiver_capability} if _waiver_capability is not None else {}),
     )
 
 
@@ -451,7 +457,12 @@ def complete_task_with_project_rules(
         raise CompletionGateError("expected root does not match the stored task project root")
     memory_audit_validator = getattr(task_store, "_validate_memory_audit", None)
     if callable(memory_audit_validator):
-        memory_audit_validator(before)
+        profile = getattr(getattr(before, "contract", None), "slo_profile", None)
+        from .verified_execution import EXECUTION_KEY
+        if isinstance(profile, Mapping) and EXECUTION_KEY in profile:
+            memory_audit_validator(before)
+        else:
+            memory_audit_validator(before, require_audit=False)
     try:
         from .project_config import ProjectConfigError, resolve_project_context
     except ImportError as exc:
@@ -475,9 +486,15 @@ def complete_task_with_project_rules(
     slo_profile = getattr(contract, "slo_profile", None)
     from .verified_execution import EXECUTION_KEY
 
-    if (contract is None or not getattr(contract, "acceptance_criteria", ())
-            or not isinstance(slo_profile, Mapping) or EXECUTION_KEY not in slo_profile):
-        raise CompletionGateError("task requires a canonical verified_execution contract before completion")
+    if contract is None or not getattr(contract, "acceptance_criteria", ()):
+        checkpoint_data = getattr(getattr(before, "checkpoint", None), "state_data", {})
+        migration = checkpoint_data.get("vee_migration") if isinstance(checkpoint_data, Mapping) else None
+        if isinstance(migration, Mapping) and migration.get("requires_recontract") is True:
+            raise CompletionGateError("task requires a canonical verified_execution contract with acceptance criteria before completion")
+        raise CompletionGateError("task requires a contract with acceptance criteria before completion")
+    if slo_profile is not None and not isinstance(slo_profile, Mapping):
+        raise CompletionGateError("task completion profile is invalid")
+    requires_verified_execution = isinstance(slo_profile, Mapping) and EXECUTION_KEY in slo_profile
     before_generation = _completion_mutation_generation(before)
     preflight_current = task_store.get(task_key)
     if (
@@ -510,25 +527,26 @@ def complete_task_with_project_rules(
         if callable(preflight_fn)
         else None
     )
-    result = evaluate_project_completion(
-        verification_store,
-        project.settings,
-        task_id=task_key,
-        repository_revision=revision,
-        project_config_digest=project.config_digest,
-        configured_environment_sha256={
-            name: project_command_environment_sha256(project.settings, name)
-            for name in project.settings.commands
-        },
-        project_root=project.root,
-        now=now,
-    )
-    if result.complete is not True and not (operator_waiver is not None and result.complete is False):
-        missing = ", ".join(result.unsatisfied_criteria + result.stale_criteria)
-        raise CompletionGateError(
-            f"Cannot complete task {task_key}: verification incomplete"
-            + (f" ({missing})" if missing else "")
+    if requires_verified_execution:
+        result = evaluate_project_completion(
+            verification_store,
+            project.settings,
+            task_id=task_key,
+            repository_revision=revision,
+            project_config_digest=project.config_digest,
+            configured_environment_sha256={
+                name: project_command_environment_sha256(project.settings, name)
+                for name in project.settings.commands
+            },
+            project_root=project.root,
+            now=now,
         )
+        if result.complete is not True and not (operator_waiver is not None and result.complete is False):
+            missing = ", ".join(result.unsatisfied_criteria + result.stale_criteria)
+            raise CompletionGateError(
+                f"Cannot complete task {task_key}: verification incomplete"
+                + (f" ({missing})" if missing else "")
+            )
     if before is not None and hasattr(before, "checkpoint"):
         current = task_store.get(task_key)
         if current is None:
@@ -560,7 +578,25 @@ def complete_task_with_project_rules(
             expected_completion_content = None
     if expected_binding is not _BINDING_UNSET and expected_completion_content is None:
         raise CompletionGateError("expected goal binding requires an atomic completion snapshot")
-    return task_store.complete(
+    complete_fn = getattr(task_store, "complete", None)
+    if not callable(complete_fn):
+        raise CompletionGateError("trusted task completion is unavailable")
+    try:
+        trusted_revision_parameter = inspect.signature(complete_fn).parameters.get(
+            "_trusted_current_revision"
+        )
+    except (TypeError, ValueError) as exc:
+        raise CompletionGateError(
+            "task store cannot verify the trusted current revision during completion"
+        ) from exc
+    if trusted_revision_parameter is None or trusted_revision_parameter.kind not in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    ):
+        raise CompletionGateError(
+            "task store cannot verify the trusted current revision during completion"
+        )
+    return complete_fn(
         task_key,
         reason=reason,
         actor=actor,
@@ -570,6 +606,7 @@ def complete_task_with_project_rules(
         _prepared_completion_updated_at=prepared_completion_updated_at,
         _expected_completion_content=expected_completion_content,
         operator_waiver=operator_waiver,
+        _trusted_current_revision=revision,
         **({"expected_binding_revision": expected_binding_revision} if expected_binding_revision is not None else {}),
     )
 

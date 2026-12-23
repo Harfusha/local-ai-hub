@@ -54,22 +54,21 @@ The supported access model is one local owner over loopback, without Hub API
 tokens or tenant partitions. Do not add a remote-access example or token setting
 that the runtime rejects. See [the security model](docs/SECURITY_MODEL.md).
 
-## Validate the changed behavior
+## Optional checks
 
-Select tests for the affected behavior and record the actual command and result.
-For example, changes to Git snapshot/commit handling can use:
+Routine personal development does not require tests, lint, builds, or formal
+quality review. Run a focused check when requested or when it helps diagnose a
+concrete issue. For Git snapshot or commit changes, one useful focused command is:
 
 ```bash
 python -m pytest -q tests/test_git_change_intelligence.py tests/test_change_commit_preflight.py
 ```
 
-The repository deliberately rejects unselected `pytest` runs. A full run is an
-explicit release/integration activity, not a prerequisite for every prose edit.
-[Testing](docs/TESTING.md) describes selectors, fresh execution, native desktop
-checks and the release sequence.
+The repository deliberately rejects unselected `pytest` runs. Full-suite,
+coverage, desktop, and release checks are optional for local use. See
+[Testing](docs/TESTING.md) when you choose to run them.
 
-For documentation and generated instructions, run the focused checks in
-[documentation maintenance](docs/DOCUMENTATION.md). Update the canonical generator
+For documentation and generated instructions, update the canonical generator
 before regenerating provider copies. Do not run setup against a live installation
 just to validate prose.
 

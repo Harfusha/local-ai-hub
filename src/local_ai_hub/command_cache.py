@@ -57,7 +57,7 @@ class CommandCacheMixin:
     def _cache_policy_identity(self) -> dict[str, Any]:
         commands_config = self.config.get("commands", {})
         return {
-            "blocking": self.policy_blocking,
+            "blocking": True,  # Classification denials are unconditional.
             **{
                 name: bool(commands_config.get(name, default))
                 for name, default in (

@@ -557,6 +557,10 @@ def measure(binary: Path, temp: Path, env: dict[str, str], sample_seconds: float
                     raise RuntimeError("Real desktop adapter did not reach isolated Hub readiness")
                 first_ready = time.monotonic() - started
                 _wait_for_initial_view_read(observed_refresh, started)
+                # The server observes the response before the native event loop
+                # applies it. F5 during that first frame can join the pending read.
+                # Keep the independent key-to-response deadline and probe guard.
+                time.sleep(1)
                 _verified_refresh(process, window_id, observed_refresh, started)
                 refresh_verified = True
             monitored = psutil.Process(process.pid)

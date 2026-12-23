@@ -16,8 +16,10 @@ from local_ai_hub.agent_tasks import (
     TaskCheckpoint,
     TaskStore,
 )
+from local_ai_hub.agent_task_models import ConcurrentTaskUpdateError
 from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
+from local_ai_hub.project_identity import repository_snapshot_id
 from local_ai_hub.repo_plan.workspace import (
     RepoPlanWorkspace,
 )
@@ -54,6 +56,8 @@ def isolated_git_repo(tmp_path: Path):
     run_git(repo_dir, "config", "user.name", "Test Committer")
     run_git(repo_dir, "config", "user.email", "committer@example.com")
     run_git(repo_dir, "config", "commit.gpgsign", "false")
+    # Windows Git otherwise cannot remove paths beneath long pytest temp roots.
+    run_git(repo_dir, "config", "core.longpaths", "true")
 
     # Initial file
     (repo_dir / "README.md").write_text("# Project Root\n", encoding="utf-8")
@@ -215,6 +219,11 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
     )
     assert rec_res["success"] is True
     assert new_rev == 2
+    revised_task = task_store.get("agent_task_a1")
+    assert revised_task is not None
+    assert revised_task.checkpoint.state_data["_agent_task_scope"]["snapshot_id"] == (
+        repository_snapshot_id(str(wt_a_dir))
+    )
 
     # Verify plan task updated criteria & clarification
     plan_a_revised = ws_a.get_plan("plan_parser_suite")["plan"]["tasks"]["task_parser"]
@@ -283,14 +292,8 @@ def test_repo_plan_e2e_multi_worktree_workflow(isolated_git_repo):
         blockers=[],
         state_data={"memory_audit": {"not_used_reason": "none", "used_ids": []}},
     )
-    task_store.checkpoint("agent_task_a1", cp_a_done, actor="agent_a")
-    sync_checkpoint_to_plan(
-        ws_a.storage,
-        binding_a,
-        agent_status="in_progress",
-        phase="verification",
-            next_action="Import authentic CommandBroker receipt",
-    )
+    with pytest.raises(ConcurrentTaskUpdateError, match="repository snapshot changed"):
+        task_store.checkpoint("agent_task_a1", cp_a_done, actor="agent_a")
 
     plan_a_final = ws_a.get_plan("plan_parser_suite")["plan"]["tasks"]["task_parser"]
     assert plan_a_final["work_status"] == TaskWorkStatus.IN_PROGRESS.value

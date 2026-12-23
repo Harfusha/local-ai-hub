@@ -54,11 +54,12 @@ def test_git_blob_map_is_reused_for_second_batch(tmp_path, monkeypatch):
     for command in (["git", "init"], ["git", "add", "a.py"]):
         subprocess.run(command, cwd=root, check=True, capture_output=True)
     commands = []
-    real_run = subprocess.run
+    import local_ai_hub.repo_tools as repo_tools_module
+    real_run = repo_tools_module.run_hidden
     def counted(*args, **kwargs):
         commands.append([str(item) for item in args[0]])
         return real_run(*args, **kwargs)
-    monkeypatch.setattr("local_ai_hub.repo_tools.subprocess.run", counted)
+    monkeypatch.setattr(repo_tools_module, "run_hidden", counted)
     tools = RepositoryTools(_config(tmp_path))
 
     first = tools.git_blob_hashes(str(root), ["a.py"])
@@ -107,13 +108,19 @@ def test_telemetry_removes_secret_values(tmp_path):
 def test_telemetry_recent_http_history_is_persistent(tmp_path):
     store = TelemetryStore(tmp_path / "telemetry-state", enabled=True, flush_interval_seconds=0.01)
     try:
-        store.record_http(action="/api/delegate", request_id="req-1", agent="test",  status_code=200, duration_ms=12.5)
+        store.record_http(
+            action="/api/search?api_key=secret-token",
+            route="/api/search?api_key=secret-token",
+            request_id="req-1", agent="test", status_code=200, duration_ms=12.5,
+        )
         store.flush(1.0)
         recent = store.recent_http(10)
     finally:
         store.close()
 
-    assert recent[0]["action"] == "/api/delegate"
+    assert recent[0]["action"] == "/api/search"
+    assert recent[0]["route"] == "/api/search"
+    assert "secret-token" not in json.dumps(recent)
     assert recent[0]["request_id"] == "req-1"
     assert recent[0]["status_code"] == 200
 

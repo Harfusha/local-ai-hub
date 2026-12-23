@@ -115,7 +115,7 @@ class ReviewDiffChunkingTests(unittest.TestCase):
     def test_structured_single_diff_review_grounds_exact_citation(self):
         diff_text = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
         services = self._services(diff_text, estimate_tokens(diff_text), changed_files=['a.py'])
-        report = {'verdict':'fail', 'findings':[{'citation':{'path':'a.py', 'line':1, 'quote':'new'}}]}
+        report = {'verdict':'fail', 'findings':[{'title':'Incorrect value', 'body':'The new value breaks the expected behavior.', 'citation':{'path':'a.py', 'line':1, 'quote':'new'}}]}
         services.delegate = lambda payload: {'success':True, 'text':'SUMMARY: One issue.\n```json\n'+json.dumps(report)+'\n```', 'model':'3b'}
         result = LocalAIServices.review_diff(services, {'root':'.'})
         self.assertTrue(result['review_consistency']['usable'])
@@ -419,3 +419,40 @@ class ReviewDiffChunkingTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_pending_review_text_is_not_a_completed_result():
+    fixture = ReviewDiffChunkingTests()
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+    for flag in ("in_progress", "outcome_unknown", "cleanup_unconfirmed", "partial", "preempted"):
+        services = fixture._services(diff, estimate_tokens(diff))
+        calls = []
+        services.delegate = lambda payload: calls.append(payload) or {
+            "success": True, flag: True, "text": "SUMMARY: No findings.", "output_truncated": True,
+        }
+        result = LocalAIServices.review_diff(services, {"root": "."})
+        assert result["success"] is False
+        assert result[flag] is True
+        assert len(calls) == 1
+
+
+def test_pending_synthesis_preserves_raw_findings():
+    raw = [{"text": "SUMMARY: First."}, {"text": "SUMMARY: Second."}]
+    text, meta = _merge_review_segment_results(
+        raw, label="Review", task_type="review", chunked=True, synthesis_context_budget=4096,
+        synthesis_task="Merge", max_output_tokens=100, complexity="fast",
+        delegate=lambda _: {"success": True, "in_progress": True, "text": "SUMMARY: Premature."},
+    )
+    assert meta["degraded"] is True
+    assert "First." in text and "Second." in text and "Premature." not in text
+
+
+def test_truncated_review_with_valid_header_is_not_complete():
+    fixture = ReviewDiffChunkingTests()
+    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-old\n+new\n"
+    services = fixture._services(diff, estimate_tokens(diff))
+    services.delegate = lambda _: {
+        "success": True, "stop_reason": "length", "text": "SUMMARY: No findings.",
+    }
+    result = LocalAIServices.review_diff(services, {"root": "."})
+    assert result["success"] is False

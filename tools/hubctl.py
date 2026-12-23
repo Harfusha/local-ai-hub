@@ -434,12 +434,8 @@ def main() -> int:
                 parser.error("sequence preview/verification cannot apply")
             if args.sub_arg == "sequence-preview" and args.verification_file:
                 parser.error("sequence-preview does not accept verification commands")
-            if args.sub_arg in {"sequence-verify", "sequence-status"} and not args.verification_file:
-                parser.error("sequence verification/status requires --verification-file")
             if args.sub_arg == "sequence-status" and not args.preview_digest:
                 parser.error("sequence-status requires --preview-digest")
-            if args.sub_arg == "sequence-apply" and not args.verification_file:
-                parser.error("sequence-apply requires --verification-file with exact-tree checks")
             if args.sub_arg == "sequence-apply" and (not args.apply or args.dry_run or not args.preview_digest):
                 parser.error("sequence-apply requires --apply and --preview-digest")
         elif args.sub_arg in {"stage-preview", "stage-apply"}:
@@ -461,10 +457,17 @@ def main() -> int:
             parser.error("commit-reconcile requires --apply")
         requested_mode = None
     elif args.action == "knowledge":
-        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild", "execution-publish"}:
+        if args.sub_arg not in {"catalog", "query", "validate", "audit", "sync-status", "impact", "remediate", "init", "save", "review", "handoff-export", "handoff-resume", "handoff-list", "handoff-preflight", "diff", "batch-preview", "batch-apply", "batch-recover", "projection-rebuild", "execution-publish", "portability-preview", "portability-apply"}:
             parser.error("knowledge requires a supported catalog, query, audit, handoff, batch, projection, or execution-publish subcommand")
         if args.root is None:
             parser.error("knowledge requires an explicit --root")
+        if args.sub_arg == "portability-preview" and args.apply:
+            parser.error("portability-preview is read-only")
+        if args.sub_arg == "portability-apply" and (
+            not args.apply or args.dry_run or args.expected_revision is None
+            or not args.preview_digest or not args.operation_id
+        ):
+            parser.error("portability-apply requires --apply, --expected-revision, --preview-digest and --operation-id")
         if args.sub_arg in {"init", "save", "review"} and (not args.apply or args.dry_run):
             parser.error("knowledge mutations require explicit --apply (review content first)")
         if args.sub_arg in {"batch-preview", "batch-apply", "batch-recover"}:
@@ -686,6 +689,17 @@ def main() -> int:
 
         try:
             store = RepoKnowledgeStore(args.root)
+            if args.sub_arg in {"portability-preview", "portability-apply"}:
+                from local_ai_hub.repo_knowledge_portability import preview_portability, save_portability
+                if args.sub_arg == "portability-preview":
+                    result = preview_portability(store)
+                else:
+                    result = save_portability(
+                        store, expected=args.expected_revision, preview_digest=args.preview_digest,
+                        operation_id=args.operation_id, authorize_write=lambda: args.apply and not args.dry_run,
+                    )
+                print(json.dumps(result, indent=2, ensure_ascii=False))
+                return 0 if result.get("success") is True else 1
             if args.sub_arg == "execution-publish":
                 from types import SimpleNamespace
 
@@ -1653,6 +1667,24 @@ def main() -> int:
         return 0
     if args.action == "stop":
         ok = stop(); print("stopped" if ok else "stop failed"); return 0 if ok else 1
+    if args.action in {"start", "restart"}:
+        # Check before stopping a healthy service. Startup cannot run the
+        # updater's offline migration, even if the supervisor retries.
+        from local_ai_hub.state_lifecycle import CURRENT_STATE_VERSION, STATE_VERSION_FILE, read_state_version
+
+        try:
+            state = Path(load_config(_config_arg())["server"]["state_dir"])
+            version = read_state_version(state)
+            if (state / STATE_VERSION_FILE).exists() and version != CURRENT_STATE_VERSION:
+                print(
+                    f"{args.action}: state version {version} requires migration to {CURRENT_STATE_VERSION}. "
+                    "Run setup/update first. No service changes made.", file=sys.stderr,
+                )
+                return 1
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"{args.action}: state preflight failed ({type(exc).__name__}). No service changes made.",
+                  file=sys.stderr)
+            return 1
     if args.action == "start":
         ok = start(); print("started" if ok else "start failed"); return 0 if ok else 1
     ok = stop()

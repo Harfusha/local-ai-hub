@@ -36,13 +36,13 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
     git_marker = root / ".git"
     if not git_marker.exists() and not git_marker.is_symlink():
         return None
-    from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
+    from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs, run_hidden
 
     try:
-        result = subprocess.run(
+        result = run_hidden(
             ["git", "-C", str(root), "config", "--local", "--get", _GIT_PROJECT_ID_KEY],
-            capture_output=True, text=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
-            env=clean_git_env(), **hidden_run_kwargs(),
+            capture_output=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
+            max_output_bytes=1024, env=clean_git_env(), **hidden_run_kwargs(text=True),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError("Git project identity could not be read") from exc
@@ -50,6 +50,8 @@ def read_git_project_id(repo_root: str | Path) -> str | None:
         return None
     if result.returncode != 0:
         raise ValueError("Git project identity could not be read")
+    if getattr(result, "stdout_truncated", False):
+        raise ValueError("Git project identity is invalid")
     try:
         project_id = result.stdout.strip()
         if str(uuid.UUID(project_id)) != project_id.lower():
@@ -158,9 +160,6 @@ def project_scope_id(repo_root: str | Path, *, reuse_git_config: bool = False) -
     # silently splits one repository into different projects after relocation.
     git_marker = root / ".git"
     if git_marker.exists() or git_marker.is_symlink():
-        project_id = git_project_id_for_root()
-        if project_id is not None:
-            return project_id
         raise ValueError("Git checkout has no migrated stable project_id")
     local_key = str(root).casefold().encode("utf-8")
     return f"local:{hashlib.sha256(local_key).hexdigest()}"
@@ -188,14 +187,62 @@ def unavailable_task_scope(repo_root: str | Path) -> dict[str, str | int]:
     }
 
 
+def _read_small_sources(batch):
+    """Overlap Windows file I/O. Large files and special entries stay streaming."""
+    from .repo_plan.schema_validation import RepoPlanValidationError
+
+    results = []
+    for raw, path in batch:
+        data = None
+        try:
+            before = path.lstat()
+        except FileNotFoundError:
+            before = None
+        if before and stat.S_ISREG(before.st_mode) and before.st_size <= 131072:
+            try:
+                with path.open("rb") as stream:
+                    data = stream.read(before.st_size + 1)
+                after = path.lstat()
+            except OSError as exc:
+                raise RepoPlanValidationError("Cannot verify changed repository source") from exc
+            if len(data) != before.st_size or not _same_source_file(before, after):
+                raise RepoPlanValidationError("Repository source changed during snapshot verification")
+        results.append((raw, path, before, data))
+    return results
+
+
+def _same_source_file(before, after):
+    return (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode) == (
+        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode
+    )
+
+
+def _snapshot_entries(paths):
+    if os.name != "nt" or len(paths) < 256:
+        for raw, path in paths:
+            yield raw, path, None
+        return
+    from concurrent.futures import ThreadPoolExecutor
+
+    # Keep at most 64 small files per wave. Consume in Git path order so the
+    # snapshot stays byte-for-byte identical regardless of completion order.
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix="source-read") as pool:
+        for start in range(0, len(paths), 64):
+            wave = paths[start:start + 64]
+            for batch in pool.map(_read_small_sources, [wave[i:i + 8] for i in range(0, len(wave), 8)]):
+                for raw, path, before, data in batch:
+                    yield raw, path, (before, data) if data is not None else None
+
+
 def repository_snapshot_id(repo_root: str | Path) -> str:
     """Return a local fence identity for HEAD and dirty source content."""
     root = Path(repo_root).expanduser().resolve(strict=True)
     from .repo_knowledge import _git_checkout_generation
+    from .repo_git_identity import cached_git_checkout_generation
     from .process_utils import clean_git_env, hidden_run_kwargs
     from .repo_plan.schema_validation import RepoPlanValidationError
 
-    generation = _git_checkout_generation(root)
+    generation = cached_git_checkout_generation(root, _git_checkout_generation)
     revision = generation[2] if generation is not None else None
     digest = hashlib.sha256(json.dumps(revision, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
     if generation is None:
@@ -232,6 +279,12 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
     }
     if len(dirty_paths) > 100_000:
         raise RepoPlanValidationError("Dirty repository source inventory exceeds its bound")
+    # One scratch buffer for the entire scan. Allocating a MiB for each
+    # short read (and again for EOF) dominates large dirty Windows trees.
+    if not dirty_paths:
+        return digest.hexdigest()
+    buffer = memoryview(bytearray(128 * 1024))
+    paths = []
     for raw_path in sorted(dirty_paths):
         path = Path(root, os.fsdecode(raw_path))
         name = path.name.casefold()
@@ -240,9 +293,17 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
             for ext in (".sqlite", ".sqlite3", ".db")
         ):
             continue  # Local projections and their sidecars are not source snapshots.
+        paths.append((raw_path, path))
+    for raw_path, path, prefetched in _snapshot_entries(paths):
         digest.update(b"\0dirty-path\0")
         digest.update(raw_path)
         digest.update(b"\0")
+        if prefetched is not None:
+            before, data = prefetched
+            digest.update(str(before.st_mode & 0o777).encode("ascii"))
+            digest.update(b"file\0")
+            digest.update(data)
+            continue
         try:
             before = path.lstat()
         except FileNotFoundError:
@@ -256,8 +317,8 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
             elif stat.S_ISREG(before.st_mode):
                 digest.update(b"file\0")
                 with path.open("rb") as source:
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        digest.update(chunk)
+                    while count := source.readinto(buffer):
+                        digest.update(buffer[:count])
             elif stat.S_ISDIR(before.st_mode) and (path / ".git").exists():
                 digest.update(b"submodule\0")
                 digest.update(repository_snapshot_id(path).encode("ascii"))
@@ -266,8 +327,6 @@ def repository_snapshot_id(repo_root: str | Path) -> str:
             after = path.lstat()
         except OSError as exc:
             raise RepoPlanValidationError("Cannot verify changed repository source") from exc
-        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_mode) != (
-            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_mode
-        ):
+        if not _same_source_file(before, after):
             raise RepoPlanValidationError("Repository source changed during snapshot verification")
     return digest.hexdigest()

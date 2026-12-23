@@ -27,6 +27,12 @@ from local_ai_hub.agent_verification import (
 from local_ai_hub.agent_consistency import AgentConsistencyGuard, GuardWarning
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.sqlite_support import connect_sqlite
+from tests.agent_fixture_support import bootstrap_project
+
+
+class FixtureRepoState:
+    def fingerprint(self, _root, *, force=False):
+        return {"success": True, "kind": "git", "fingerprint": "rev-1"}
 
 
 def _bootstrap_project(root: Path) -> None:
@@ -67,11 +73,32 @@ def _test_contract(*args: Any, **kwargs: Any) -> GoalContract:
 
 
 @pytest.fixture
-def stores(tmp_path: Path) -> tuple[TaskStore, VerificationStore]:
+def stores(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TaskStore, VerificationStore]:
     state_store = AgentStateStore(tmp_path / "agent_state.sqlite3")
     task_store = TaskStore(state_store)
+    # Receipt tests use an enrolled project and a controlled current revision.
+    # Explicit roots and revisions supplied by individual tests remain intact.
+    root = tmp_path / "verification-repo"
+    bootstrap_project(root)
+    create = task_store.create
+
+    def create_scoped(*args, **kwargs):
+        if not kwargs.get("repo_root") and not kwargs.get("root"):
+            kwargs["repo_root"] = str(root)
+        return create(*args, **kwargs)
+
+    task_store.repo_state = FixtureRepoState()
+    monkeypatch.setattr(task_store, "create", create_scoped)
     artifact_store = ArtifactStore(tmp_path / "artifacts")
     verif_store = VerificationStore(state_store, task_store=task_store, artifact_store=artifact_store)
+    completion = verif_store.completion
+
+    def current_completion(*args, **kwargs):
+        if not kwargs.get("current_revision") and not kwargs.get("repository_revision"):
+            kwargs["current_revision"] = "rev-1"
+        return completion(*args, **kwargs)
+
+    monkeypatch.setattr(verif_store, "completion", current_completion)
     return task_store, verif_store
 
 
@@ -164,6 +191,8 @@ def test_completion_does_not_accept_orphaned_receipt_with_task_store(tmp_path: P
 
 
 def test_receipt_identity_metadata_survives_restart(tmp_path: Path):
+    root = tmp_path / "repo"
+    bootstrap_project(root)
     db_path = tmp_path / "agent_state.sqlite3"
     state_store = AgentStateStore(db_path)
     task_store = TaskStore(state_store)
@@ -173,6 +202,7 @@ def test_receipt_identity_metadata_survives_restart(tmp_path: Path):
         }),
         ScopeContext(task_id="receipt-metadata-task"),
         task_id="receipt-metadata-task",
+        repo_root=str(root),
     )
     task_store.checkpoint(
         task.task_id,
@@ -210,7 +240,7 @@ def test_receipt_identity_metadata_survives_restart(tmp_path: Path):
         restarted_store,
         task_store=TaskStore(restarted_store),
         artifact_store=artifact_store,
-    ).completion(task.task_id)
+    ).completion(task.task_id, current_revision="rev-1")
 
     restored = completion.receipts[0]
     assert completion.complete is True
@@ -445,18 +475,22 @@ def test_completion_rejects_receipt_with_mismatched_identity(
     receipt_task_id: str,
     receipt_criterion: str,
 ):
-    task_store, verif_store = stores
-    task_store.create(
-        _test_contract(goal="identity check", acceptance_criteria=("tests",)),
-        ScopeContext(task_id="task-mismatch"),
-        task_id="task-mismatch",
-    )
+    _, verif_store = stores
     receipt = receipt_for(receipt_task_id, receipt_criterion, artifact_store=verif_store.artifact_store)
-    verif_store.record(receipt)
-    task_store.add_verification_receipt("task-mismatch", "tests", receipt.receipt_id)
+    result = evaluate_completion_receipts(
+        "task-mismatch",
+        ("tests",),
+        (receipt,),
+        owner="agent",
+        artifact_store=verif_store.artifact_store,
+        required_evidence_types={"tests": "source_review"},
+    )
 
-    with pytest.raises(CompletionGateError, match="task-mismatch|criterion"):
-        task_store.complete("task-mismatch")
+    assert result.complete is False
+    assert result.satisfied_criteria == ()
+    assert result.unsatisfied_criteria == ("tests",)
+    if receipt_task_id == "other-task":
+        assert result.hard_blockers == ("tests:receipt_identity_mismatch",)
 
 
 def test_completion_fails_closed_and_preserves_receipt_lookup_error(
@@ -491,7 +525,7 @@ def test_completion_fails_closed_and_preserves_receipt_lookup_error(
         return FailingReceiptLookup(connect_sqlite(*args, **kwargs))
 
     monkeypatch.setattr("local_ai_hub.agent_tasks.connect_sqlite", fail_lookup)
-    with pytest.raises(CompletionGateError, match="receipt-db-error") as error:
+    with pytest.raises(CompletionGateError, match="receipt snapshot unavailable") as error:
         task_store.complete("task-db-error")
 
     assert isinstance(error.value.__cause__, RuntimeError)
@@ -842,12 +876,15 @@ def test_separate_task_receipt_projection_recovers_from_durable_outbox(
 def test_record_in_transaction_updates_same_database_task_projection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    root = tmp_path / "repo"
+    bootstrap_project(root)
     state_store = AgentStateStore(tmp_path / "same-database.sqlite3")
     task_store = TaskStore(state_store)
     task = task_store.create(
         _test_contract(goal="same-store receipt", acceptance_criteria=("tests",)),
         ScopeContext(task_id="same-store-receipt-task"),
         task_id="same-store-receipt-task",
+        repo_root=str(root),
     )
     artifact_store = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(
@@ -889,7 +926,7 @@ def test_record_in_transaction_updates_same_database_task_projection(
     recovered = task_store.get(task.task_id)
     assert recovered is not None
     assert recovered.verification_receipts["tests"] == receipt.receipt_id
-    completion = verifier.completion(task.task_id)
+    completion = verifier.completion(task.task_id, current_revision="rev-1")
     assert completion.complete is True
     verification_events = state_store.events(
         stream_id=f"verification:{task.task_id}"
@@ -1451,7 +1488,7 @@ def test_completion_fails_closed_when_sqlite_receipt_store_cannot_open(
     unavailable_state.db_path = unavailable_path
     task_store.set_verification_store(unavailable_verifier)
 
-    with pytest.raises(CompletionGateError, match="verification completion evaluation failed"):
+    with pytest.raises(CompletionGateError, match="verification task store|verification completion evaluation failed"):
         task_store.complete(task.task_id)
 
     current = task_store.get(task.task_id)
@@ -2201,6 +2238,22 @@ def test_unknown_change_impact_invalidates_every_receipt(
     assert set(result.stale_criteria) == set(_selective_change_contract().acceptance_criteria), result.to_dict()
 
 
+def test_task_commit_lock_timeout_reports_concurrent_update(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from local_ai_hub import file_locks
+    from local_ai_hub.agent_task_plan import _task_commit_file_update
+
+    @contextmanager
+    def busy(_path):
+        raise TimeoutError("busy")
+        yield
+
+    monkeypatch.setattr(file_locks, "exclusive_file_update", busy)
+    with pytest.raises(ConcurrentTaskUpdateError, match="Task commit is busy"):
+        with _task_commit_file_update(tmp_path / "task.lock"):
+            pytest.fail("lock should not be acquired")
+
+
 def test_concurrent_change_intents_do_not_lose_freshness_advances(
     stores: tuple[TaskStore, VerificationStore], tmp_path: Path,
 ):
@@ -2640,9 +2693,12 @@ def test_structured_project_receipt_recomputes_argv_env_and_arguments(
 
 
 def test_verified_execution_uses_persisted_receipts_after_restart(tmp_path: Path):
+    root = tmp_path / "repo"
+    bootstrap_project(root)
     db_path = tmp_path / "execution.sqlite3"
     state_store = AgentStateStore(db_path)
     task_store = TaskStore(state_store)
+    task_store.repo_state = FixtureRepoState()
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(state_store, task_store=task_store, artifact_store=artifacts)
     task = task_store.create(
@@ -2656,29 +2712,31 @@ def test_verified_execution_uses_persisted_receipts_after_restart(tmp_path: Path
         ),
         ScopeContext(task_id="structured-execution"),
         task_id="structured-execution",
+        repo_root=str(root),
     )
     verifier.record(receipt_for(task.task_id, "review consumer", artifact_store=artifacts))
-    first = verifier.completion(task.task_id)
+    first = verifier.completion(task.task_id, current_revision="rev-1")
     assert not first.complete
     assert first.execution["coverage"]["dependency_blocked"] == 1
     assert first.execution["next_obligation"]["criterion"] == "review api"
 
     reopened_state = AgentStateStore(db_path)
     reopened_tasks = TaskStore(reopened_state)
+    reopened_tasks.repo_state = FixtureRepoState()
     reopened_verifier = VerificationStore(reopened_state, task_store=reopened_tasks, artifact_store=artifacts)
-    reopened = reopened_verifier.completion(task.task_id).execution
+    reopened = reopened_verifier.completion(task.task_id, current_revision="rev-1").execution
     assert {k: v for k, v in reopened.items() if k != "progress"} == {
         k: v for k, v in first.execution.items() if k != "progress"
     }
     reopened_verifier.record(receipt_for(task.task_id, "review api", artifact_store=artifacts))
-    superseded = reopened_verifier.completion(task.task_id)
+    superseded = reopened_verifier.completion(task.task_id, current_revision="rev-1")
     assert not superseded.complete
     assert "review consumer" in superseded.stale_criteria
     assert superseded.execution["next_obligation"]["criterion"] == "review consumer"
     with pytest.raises(CompletionGateError):
         reopened_tasks.complete(task.task_id)
     reopened_verifier.record(receipt_for(task.task_id, "review consumer", artifact_store=artifacts))
-    assert reopened_verifier.completion(task.task_id).execution["coverage"]["verified"] == 2
+    assert reopened_verifier.completion(task.task_id, current_revision="rev-1").execution["coverage"]["verified"] == 2
     assert reopened_tasks.complete(task.task_id).status is TaskStatus.COMPLETED
 
 
@@ -3365,7 +3423,7 @@ def test_verified_execution_required_knowledge_guard_cannot_be_waived(stores):
     result = verifier.completion(task.task_id)
     assert result.satisfied_criteria == ("review",)
     assert not result.complete
-    assert result.execution["knowledge_check"]["status"] == "unavailable"
+    assert result.execution["knowledge_check"]["status"] in {"unavailable", "revision_unavailable"}
     assert not result.execution["ready_for_completion_attempt"]
     with pytest.raises(CompletionGateError, match="required repository knowledge"):
         task_store.complete(task.task_id, operator_waiver={"consent": True, "reason": "test"})

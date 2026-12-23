@@ -192,7 +192,10 @@ def test_opencode_gateway_routes_real_service_request_through_hub_scheduler(live
         )
     })
     monkeypatch.setattr(app.services, "_available_vram_mb", lambda: None)
-    monkeypatch.setattr(app.runtime, "request_interruptible", lambda endpoint, payload, should_stop, **_kwargs: {
+    # ServiceGeneration uses the streaming adapter when the runtime exposes it.
+    # Patch that production call seam so this test continues to exercise the
+    # installed execution scope instead of falling through to a real transport.
+    monkeypatch.setattr(app.runtime, "request_stream", lambda *args, **_kwargs: {
         "done": True, "model": model,
         "message": {"role": "assistant", "content": "scheduled"},
         "prompt_eval_count": 1, "eval_count": 1,
@@ -556,8 +559,7 @@ def test_lean_work_description_lists_continuation_and_response_controls(monkeypa
 
     for control in ("max_output_tokens", "max_response_tokens", "response_profile", "reuse_key"):
         assert control in description
-    assert "Actions: status, wait, get, cancel." in description
-    assert "continue" not in description
+    assert "Actions: submit, status, wait, get, cancel, continue." in description
     assert "return_fields" in description
 
 

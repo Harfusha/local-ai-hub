@@ -386,3 +386,16 @@ fn managed_profile_view_keeps_tiered_verification_and_handoff_failure_visible_wi
         assert!(app.pending.is_none());
     }
 }
+
+#[test]
+fn moe_runner_observation_labels_are_localized_and_unknown_is_explicit() {
+    for (english, czech) in [
+        ("Runner-reported load mode", "Režim načítání nahlášený runnerem"),
+        ("Runner-reported MoE cache", "MoE cache nahlášená runnerem"),
+        ("Effective context", "Efektivní kontext"),
+        ("Runner details are not reported in this snapshot.", "Tento snímek neobsahuje podrobnosti runneru."),
+    ] {
+        assert_eq!(super::translations::text(crate::settings::Locale::Czech, english), czech);
+        assert_eq!(super::translations::text(crate::settings::Locale::English, english), english);
+    }
+}

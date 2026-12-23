@@ -71,10 +71,11 @@ and reviews its actual diff, tests and integration.
 This fixed suite has no vision case. Treat vision quality as NOT_RUN and keep
 that role unqualified until a fixed image fixture and scoring case are added.
 
-These are operator promotion and task-selection rules. The existing runtime
-qualification artifact independently gates read-only tool exploration; it does
-not automatically enforce this separate task-specific implementation scoring.
-Keep unavailable measurements and unverified model identity explicit.
+These are operator promotion and task-selection rules, not runtime prerequisites.
+Read-only tool exploration is bounded by the selected work order, local tool
+allowlist, runtime tool-capability check and its reserved model-call budget; it
+does not require a separate qualification artifact. Keep unavailable
+measurements and unverified model identity explicit in evaluation reports.
 
 Write actual run evidence to a new dated result record with the template in
 `results.md`. Do not modify historical results or claim target-GPU acceptance

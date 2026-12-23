@@ -9,7 +9,7 @@ from local_ai_hub.preprocess import ProjectPreprocessor, initialize_fts_rows, in
 from local_ai_hub.repo_tools import RepositoryTools
 
 
-def test_missing_file_prune_removes_trigrams_and_invalidates_index_cache(tmp_path):
+def test_missing_file_prune_removes_search_rows_and_invalidates_index_cache(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     path = root / "a.py"
@@ -17,7 +17,7 @@ def test_missing_file_prune_removes_trigrams_and_invalidates_index_cache(tmp_pat
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, RepositoryTools({}))
     assert index.update_file(str(root), "a.py")["success"]
     with closing(index._connect()) as con:
-        assert con.execute("SELECT COUNT(*) FROM symbol_trigrams").fetchone()[0] > 0
+        assert con.execute("SELECT COUNT(*) FROM symbol_search").fetchone()[0] > 0
     before = index._cache_generation()
     path.unlink()
 
@@ -47,7 +47,7 @@ def test_missing_file_prune_removes_trigrams_and_invalidates_index_cache(tmp_pat
     pre.code_index, pre.deterministic = index, None
     assert pre._prune_missing_file_refs(str(root)) == 1
     with closing(index._connect()) as con:
-        assert con.execute("SELECT COUNT(*) FROM symbol_trigrams").fetchone()[0] == 0
+        assert con.execute("SELECT COUNT(*) FROM symbol_search").fetchone()[0] == 0
         assert con.execute("SELECT COUNT(*) FROM files").fetchone()[0] == 0
     assert index._cache_generation() > before
     index.close()

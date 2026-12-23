@@ -22,11 +22,12 @@ def test_guide_cards_follow_public_contracts_and_example_requirements():
     assert result["schema_token_reduction_verified"] is False
 
 
-def test_disabled_tools_do_not_have_guide_examples():
+def test_disabled_tools_keep_only_existing_work_management_guide():
     features = SimpleNamespace(status=True, repo=False, commands=False, tasks=False,
                                rag=False, coord=False, artifacts=False, work_orchestrator=False)
     result = operation_guide_cards(features)
-    assert [card["tool"] for card in result["guide_cards"]] == ["local_ai_status"]
+    assert [card["tool"] for card in result["guide_cards"]] == ["local_ai_status", "local_ai_work"]
+    assert result["guide_cards"][1]["example"]["action"] in {"status", "wait", "get", "cancel"}
 
 
 @pytest.mark.parametrize("arguments", [{"detail": "guide"}])

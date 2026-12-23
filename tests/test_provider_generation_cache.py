@@ -162,7 +162,7 @@ def test_claude_same_version_update_requires_real_cached_generation(tmp_path, mo
     assert json.loads(settings.read_text())["custom"] == "keep"
 
 
-def test_canonical_grey_manifest_prevents_default_heavy_role_downloads(tmp_path, monkeypatch):
+def test_model_downloads_require_opt_in_even_without_qualification(tmp_path, monkeypatch):
     cfg = {**config(), "server": {"state_dir": str(tmp_path)},
            "models": {"fast_code": "small:1.5b", "reasoning": "unqualified:14b"},
            "_execution_manifest": resolve_execution_manifest(config(), installed=[], qualifications=[], host_results=[])}
@@ -173,15 +173,40 @@ def test_canonical_grey_manifest_prevents_default_heavy_role_downloads(tmp_path,
     assert setup.configured_ollama_models(cfg) == ["small:1.5b"]
 
 
-def test_setup_uses_qualified_minimal_portfolio_without_all_role_models(tmp_path):
-    cfg = {**config(), "server": {"state_dir": str(tmp_path)},
-           "models": {"fast_code": "small:1.5b", "heavy_code": "unqualified:14b", "reasoning": "unqualified:32b"}}
-    (tmp_path / "model-capability-evidence.json").write_text(json.dumps(evidence()))
-    cfg["_execution_manifest"] = resolve_execution_manifest(cfg, installed=[model()], qualifications=[receipt()], host_results=[perf()])
-    assert setup.configured_ollama_models(cfg) == ["small:1.5b"]
+def test_setup_uses_explicitly_enabled_configured_models_without_qualification(tmp_path):
+    cfg = {
+        "server": {"state_dir": str(tmp_path)},
+        "features": {"pull_models_during_setup": True, "vision": False},
+        "models": {"fast_code": "small:1.5b", "heavy_code": "large:14b"},
+        "ollama_subagents": {"enabled": False},
+        "_execution_manifest": {"schema_version": 2, "tasks": {}},
+    }
+    assert setup.configured_ollama_models(cfg) == ["small:1.5b", "large:14b"]
+    cfg["features"]["pull_models_during_setup"] = False
+    assert setup.configured_ollama_models(cfg) == []
 
 
 @pytest.mark.parametrize("manifest", [None, {}, {"schema_version": 1}, {"schema_version": True}])
-def test_invalid_canonical_manifest_does_not_restore_all_role_downloads(manifest):
+def test_invalid_manifest_does_not_enable_downloads(manifest):
     cfg = {"models": {"fast_code": "tiny", "heavy_code": "large"}, "_execution_manifest": manifest}
     assert setup.configured_ollama_models(cfg) == []
+
+
+def test_explicit_model_selection_authorizes_only_that_download(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    cfg = {
+        "ollama": {"enabled": True},
+        "server": {"auto_start_ollama": True},
+        "llama_cpp": {"fallback_to_ollama": True},
+        "features": {"pull_models_during_setup": True, "vision": False},
+        "models": {"fast_code": "small:1.5b", "heavy_code": "large:14b"},
+        "ollama_subagents": {"enabled": False},
+        "_setup_ollama_models": {"small:1.5b"},
+    }
+    monkeypatch.setattr(setup, "find_ollama_executable", lambda: "ollama")
+    monkeypatch.setattr(setup, "run", lambda args, **_kw: calls.append(args) or SimpleNamespace(returncode=0))
+    result = setup.pull_ollama_models(cfg)
+    assert result["ready"] == ["small:1.5b"]
+    assert calls == [["ollama", "pull", "small:1.5b"]]

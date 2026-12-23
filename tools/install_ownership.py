@@ -715,3 +715,108 @@ def read_install_manifest(install_dir: Path) -> dict[str, Any]:
     if validated is None:
         raise ValueError("ownership marker is missing")
     return validated
+
+
+STATE_OWNER_MANIFEST_NAME = ".local-ai-hub-state-owner.json"
+STATE_OWNER_SCHEMA_VERSION = 1
+
+
+def read_state_owner_manifest(state_dir: Path) -> dict[str, Any] | None:
+    """Read the state directory's owner marker; missing ownership stays unclaimed."""
+    state_root = _canonical(Path(state_dir))
+    if not state_root.is_absolute() or state_root == Path(state_root.anchor):
+        raise ValueError(f"invalid state directory: {state_root}")
+    if _has_link_component(state_root):
+        raise ValueError("state directory must not contain a link or reparse point")
+    if not state_root.exists():
+        return None
+    if not state_root.is_dir():
+        raise ValueError("state directory is not a directory")
+
+    marker_path = state_root / STATE_OWNER_MANIFEST_NAME
+    if _is_link_or_reparse(marker_path):
+        raise ValueError("state owner marker must not be a link or reparse point")
+    if not marker_path.exists():
+        return None
+    try:
+        if not stat.S_ISREG(marker_path.lstat().st_mode):
+            raise ValueError("state owner marker is not a regular file")
+        data = json.loads(marker_path.read_text(encoding="utf-8"))
+    except ValueError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("state owner marker is unreadable or invalid") from exc
+
+    expected_fields = {"schema_version", "product", "state_dir", "install_id", "install_root"}
+    if not isinstance(data, dict) or set(data) != expected_fields:
+        raise ValueError("state owner marker fields are invalid")
+    if (type(data["schema_version"]) is not int
+            or data["schema_version"] != STATE_OWNER_SCHEMA_VERSION
+            or data["product"] != "local-ai-hub"):
+        raise ValueError("state owner marker product or schema is invalid")
+    if not isinstance(data["install_id"], str) or not data["install_id"].strip():
+        raise ValueError("state owner marker install identity is invalid")
+
+    for field in ("state_dir", "install_root"):
+        value = data[field]
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"state owner marker {field} is invalid")
+        path = _canonical(Path(value))
+        if (not path.is_absolute() or path == Path(path.anchor) or str(path) != value
+                or _has_link_component(path)):
+            raise ValueError(f"state owner marker {field} is not a canonical unlinked path")
+    if data["state_dir"] != str(state_root):
+        raise ValueError("state owner marker does not identify this state directory")
+    install_manifest = read_install_manifest(Path(data["install_root"]))
+    if (install_manifest["install_id"] != data["install_id"]
+            or install_manifest["install_root"] != data["install_root"]):
+        raise ValueError("state owner marker does not match the install ownership marker")
+    return data
+
+
+def write_state_owner_manifest(state_dir: Path, install_dir: Path) -> Path:
+    """Claim empty state or rewrite its matching marker; no runtime or concurrency guard."""
+    install_root = _canonical(Path(install_dir))
+    if (not install_root.is_absolute() or install_root == Path(install_root.anchor)
+            or not install_root.is_dir() or _has_link_component(install_root)):
+        raise ValueError(f"invalid install root: {install_root}")
+    install_manifest = read_install_manifest(install_root)
+    if install_manifest["install_root"] != str(install_root):
+        raise ValueError("install ownership marker does not identify this install root")
+
+    state_root = _canonical(Path(state_dir))
+    if not state_root.is_absolute() or state_root == Path(state_root.anchor):
+        raise ValueError(f"invalid state directory: {state_root}")
+    if _has_link_component(state_root):
+        raise ValueError("state directory must not contain a link or reparse point")
+    try:
+        state_root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ValueError("state directory is unavailable") from exc
+    if not state_root.is_dir() or _has_link_component(state_root):
+        raise ValueError("state directory is not a safe directory")
+
+    marker_path = state_root / STATE_OWNER_MANIFEST_NAME
+    if _is_link_or_reparse(marker_path):
+        raise ValueError("state owner marker must not be a link or reparse point")
+    prior = read_state_owner_manifest(state_root)
+    record = {
+        "schema_version": STATE_OWNER_SCHEMA_VERSION,
+        "product": "local-ai-hub",
+        "state_dir": str(state_root),
+        "install_id": install_manifest["install_id"],
+        "install_root": str(install_root),
+    }
+    if prior is None:
+        try:
+            existing = next(state_root.iterdir(), None)
+        except OSError as exc:
+            raise ValueError("state directory contents are unavailable") from exc
+        if existing is not None:
+            raise ValueError("state directory is not empty and has no owner marker")
+    elif (prior["install_id"] != record["install_id"]
+            or prior["install_root"] != record["install_root"]):
+        raise ValueError("state directory is owned by a different installation")
+
+    _atomic_json(marker_path, record)
+    return marker_path

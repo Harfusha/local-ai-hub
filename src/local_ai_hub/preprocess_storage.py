@@ -1,10 +1,51 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 import threading
+import time
 from typing import Any
 
 from .sqlite_support import initialize_index_database
+
+
+def _business_catalog_page(con: sqlite3.Connection, root: str, page: int, deadline: float,
+                           positions: dict[str, int] | None = None) -> tuple[str, int, str | None]:
+    """Hash the canonical catalog without materializing it."""
+    digest = hashlib.sha256()
+    digest.update(b"[" + json.dumps(root, separators=(",", ":")).encode("utf-8") + b",[")
+    cursor = con.execute(
+        "SELECT path,content_hash,card_key,generation FROM file_refs WHERE root=? ORDER BY path", (root,),
+    )
+    total = 0
+    selected = None
+    while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Business catalog scan exceeded its time budget")
+        rows = cursor.fetchmany(256)
+        if not rows:
+            break
+        for row in rows:
+            if total:
+                digest.update(b",")
+            values = [str(row["path"]), str(row["content_hash"]), str(row["card_key"]), int(row["generation"])]
+            digest.update(json.dumps(values, separators=(",", ":")).encode("utf-8"))
+            if total == page:
+                selected = values[0]
+            if positions is not None and values[0] in positions:
+                positions[values[0]] = total
+            total += 1
+    digest.update(b"]]")
+    return digest.hexdigest(), total, selected
+
+
+def _business_search_revision(con: sqlite3.Connection, root: str, terms: set[str]) -> str:
+    """Read the transactional index revision in the same snapshot as the page."""
+    epoch = con.execute("SELECT epoch FROM business_search_identity WHERE singleton=1").fetchone()[0]
+    row = con.execute("SELECT revision FROM business_search_revisions WHERE root=?", (root,)).fetchone()
+    identity = [epoch, root, int(row[0]) if row else 0, sorted(terms)]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
 class PreprocessStorageMixin:
@@ -70,9 +111,13 @@ class PreprocessStorageMixin:
             except services_module.WriteQueueTimeout as actor_exc:
                 if best_effort:
                     raise
+                saturated = isinstance(actor_exc, services_module.WriteQueueSaturated)
                 raise services_module._RetryablePreprocessingError(
-                    "preprocessing write queue is saturated",
-                    retry_after_seconds=30.0,
+                    "preprocessing write queue is at capacity" if saturated else
+                    "preprocessing write did not start before its queue deadline",
+                    retry_after_seconds=actor_exc.retry_after_seconds if saturated else 30.0,
+                    error_code="preprocess_write_queue_saturated" if saturated else
+                    "preprocess_write_queue_deadline",
                 ) from actor_exc
             except Exception as actor_exc:
                 if best_effort or not services_module.is_busy_error(actor_exc):
@@ -110,7 +155,9 @@ class PreprocessStorageMixin:
                 self._step_locks[root] = lock
             return lock
 
-    def _run_project_step(self, row: dict[str, Any], *, exclusive_only: bool = False) -> bool | None:
+    def _run_project_step(
+        self, row: dict[str, Any], *, exclusive_only: bool = False, cpu_index_only: bool = False,
+    ) -> bool | None:
         """Run one durable project step with a single in-process owner.
 
         ``None`` means another loop already owns this project. Callers should simply
@@ -128,6 +175,8 @@ class PreprocessStorageMixin:
             with self._stats_lock:
                 self._stats["project_step_contention"] += 1
             return None
+        cpu_lease = None
+        cpu_owner = None
         try:
             current = self._project_row(root)
             if current is None:
@@ -139,8 +188,33 @@ class PreprocessStorageMixin:
                     or (fresh.get("status") == "complete" and row.get("status") != "complete")
                     or float(fresh.get("retry_after") or 0) > services_module.time.time()):
                 return None
-            return self._step(fresh)
+            if cpu_index_only:
+                if fresh.get("phase") not in self.CPU_INDEX_PHASES:
+                    return None
+                cpu_owner = f"preprocess-index:{services_module.threading.get_ident()}"
+                admission = self.scheduler.acquire_background_cpu(
+                    cpu_owner, self.CPU_INDEX_MEMORY_BYTES, cpu_threads=1,
+                    allow_during_foreground=self._cpu_index_allow_foreground(),
+                )
+                if admission.get("state") != "accepted":
+                    return None
+                cpu_lease = admission["lease_id"]
+                self._cpu_index_step.owner = cpu_owner
+            try:
+                progressed = self._step(fresh)
+                if progressed:
+                    self._mark_step_recovered(root)
+                return progressed
+            except services_module._RetryablePreprocessingError as exc:
+                self._defer_project_step(root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))))
+                return None
+            except Exception as exc:
+                self._record_project_step_failure(root, exc, max(0.2, float(self.cfg.get("poll_seconds", 1.0))))
+                return None
         finally:
+            if cpu_lease is not None:
+                del self._cpu_index_step.owner
+                self.scheduler.release_background_cpu(cpu_lease, cpu_owner)
             lock.release()
 
     def _invalidate_status_cache(self) -> None:
@@ -175,12 +249,12 @@ class PreprocessStorageMixin:
                 cache.pop(root, None)
 
     def _active_code_index_roots(self) -> tuple[str, ...] | None:
-        """Snapshot roots currently owned by preprocessing workers for safe eviction."""
+        """Protect unfinished preprocessing roots across scheduler slot changes."""
         from . import preprocess as services_module
         try:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 roots = [str(row[0]) for row in con.execute(
-                    "SELECT root FROM projects WHERE status='running' ORDER BY root"
+                    "SELECT root FROM projects WHERE status IN ('queued','running','waiting') ORDER BY root"
                 ).fetchall()]
         except services_module.sqlite3.Error:
             return None
@@ -209,6 +283,8 @@ class PreprocessStorageMixin:
                     phase TEXT NOT NULL,
                     generation INTEGER NOT NULL DEFAULT 0,
                     force_refresh INTEGER NOT NULL DEFAULT 0,
+                    inventory_request_generation INTEGER NOT NULL DEFAULT 0,
+                    inventory_completed_generation INTEGER NOT NULL DEFAULT 0,
                     inventory_hash TEXT,
                     structural_hash TEXT,
                     registered_at REAL NOT NULL,
@@ -294,6 +370,23 @@ class PreprocessStorageMixin:
                     card_json TEXT NOT NULL,
                     updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS project_business_logic_pages (
+                    root TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    input_digest TEXT NOT NULL,
+                    draft_json TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(root,path,input_digest)
+                );
+                CREATE TABLE IF NOT EXISTS project_business_logic_terms (
+                    root TEXT NOT NULL,
+                    term TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    input_digest TEXT NOT NULL,
+                    PRIMARY KEY(root,term,path,input_digest)
+                );
+                CREATE INDEX IF NOT EXISTS idx_business_logic_terms_path
+                    ON project_business_logic_terms(root,path);
                 CREATE TABLE IF NOT EXISTS diagnostic_baselines (
                     root TEXT PRIMARY KEY,
                     command TEXT NOT NULL,
@@ -335,11 +428,24 @@ class PreprocessStorageMixin:
             services_module._ensure_file_refs_revision_tracking(
                 con, allow_create=not getattr(self, "_preprocess_db_preexisting", False),
             )
+            project_columns = {
+                row[1] for row in con.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            for name in ("inventory_request_generation", "inventory_completed_generation"):
+                if name not in project_columns:
+                    con.execute(
+                        f"ALTER TABLE projects ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0"
+                    )
+            from .business_search_revision import ensure_business_search_revisions
+            ensure_business_search_revisions(con, allow_create=not getattr(self, "_preprocess_db_preexisting", False))
             enrichment_columns = {
                 row[1] for row in con.execute("PRAGMA table_info(file_card_enrichment)").fetchall()
             }
             if "claim_id" not in enrichment_columns:
                 raise RuntimeError("preprocessing update migration required: missing file-card claim_id")
+            # Move the old persisted phase to the policy-aware optional phase.
+            # Preserve pause, retry and progress state during the migration.
+            con.execute("UPDATE projects SET phase='serena_optional' WHERE phase='serena'")
             con.commit()
 
     def _invalidate_rag_sync_state(self) -> None:
@@ -378,6 +484,8 @@ class PreprocessStorageMixin:
                         self._delete_fts_rows(con, "root=?", (root,))
                         con.execute("DELETE FROM module_cards WHERE root=?", (root,))
                         con.execute("DELETE FROM project_cards WHERE root=?", (root,))
+                        con.execute("DELETE FROM project_business_logic_pages WHERE root=?", (root,))
+                        con.execute("DELETE FROM project_business_logic_terms WHERE root=?", (root,))
                         con.execute("DELETE FROM hot_query_state WHERE root=?", (root,))
                         con.execute("DELETE FROM task_capsules WHERE root=?", (root,))
                         con.execute("DELETE FROM external_index_state WHERE root=?", (root,))
@@ -472,10 +580,14 @@ class PreprocessStorageMixin:
         self._invalidate_status_cache()
 
     def _mark_step_recovered(self, root: str) -> None:
-        """Clear transient failure state after a preprocessing step succeeds or yields."""
+        """Clear transient failure state after a preprocessing step succeeds."""
         from . import preprocess as services_module
         current = self._project_row(root)
         if current is None:
+            return
+        # A step can make progress by persisting an intentional wait. Preserve
+        # its reason and retry deadline instead of immediately clearing them.
+        if "status" in current.keys() and current["status"] in {"waiting", "paused"}:
             return
         try:
             stats = services_module.json.loads(str(current["stats_json"] or "{}"))
@@ -483,6 +595,8 @@ class PreprocessStorageMixin:
             stats = {}
         if not isinstance(stats, dict):
             stats = {}
+        if not current["last_error"] and not current["retry_after"] and "consecutive_errors" not in stats:
+            return
         stats.pop("consecutive_errors", None)
         self._set_project(
             root,
@@ -630,13 +744,345 @@ class PreprocessStorageMixin:
         finally:
             self._db_maintenance_lock.release()
 
+    def search_project_business_logic(self, root: str, query: str, limit: int = 4, *,
+                                      offset: int = 0, expected_revision: str | None = None) -> dict[str, Any]:
+        """Search generated file drafts and recheck each matching source."""
+        from . import preprocess as services_module
+        from .preprocess_cards import (
+            _business_logic_page_digest, _business_logic_query_terms, _business_logic_terms, _project_business_logic_evidence,
+            _refresh_project_business_logic_freshness,
+        )
+
+        terms = _business_logic_query_terms(query)
+        if (not terms or len(terms) > 8 or type(limit) is not int or not 1 <= limit <= 8
+                or type(offset) is not int or not 0 <= offset <= 10_000_000
+                or (offset and not expected_revision)):
+            return {"status": "invalid_query", "matches": [], "truncated": False}
+        resolved = self._root(root)
+        placeholders = ",".join("?" for _ in terms)
+        try:
+            deadline = services_module.time.monotonic() + 1.0
+            positions: dict[str, int] = {}
+            catalog_revision = None
+            with services_module.closing(self._read_connection(
+                deadline=deadline,
+            )) as con:
+                sql = f"""WITH candidates AS (
+                           SELECT path,input_digest FROM project_business_logic_terms
+                           WHERE root=? AND term IN ({placeholders})
+                           GROUP BY path,input_digest HAVING COUNT(*)=?
+                       )
+                       SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model,p.input_digest,p.draft_json
+                       FROM candidates t JOIN project_business_logic_pages p
+                         ON p.root=? AND p.path=t.path AND p.input_digest=t.input_digest
+                       JOIN file_refs f ON f.root=p.root AND f.path=p.path
+                       LEFT JOIN content_cards c ON c.card_key=f.card_key ORDER BY f.path,t.input_digest"""
+                params = (resolved, *sorted(terms), len(terms), resolved)
+                rows = con.execute(sql + " LIMIT 65 OFFSET ?", (*params, offset)).fetchall()
+                state = con.execute("SELECT card_json FROM project_cards WHERE root=?", (resolved,)).fetchone()
+                search_revision = None
+                try:
+                    search_revision = _business_search_revision(con, resolved, terms)
+                except (TypeError, TimeoutError, sqlite3.Error):
+                    pass
+                if expected_revision and search_revision != expected_revision:
+                    return {"status": "search_changed" if search_revision else "search_scan_budget_exceeded",
+                            "matches": [], "truncated": True, "restart_query": f"business logic search {query}"}
+                positions = {str(row["path"]): -1 for row in rows[:64]}
+                if positions:
+                    try:
+                        catalog_revision, _, _ = _business_catalog_page(con, resolved, -1, deadline, positions)
+                    except (TimeoutError, sqlite3.OperationalError):
+                        catalog_revision = None
+            scan_status = "unknown"
+            if state:
+                try:
+                    scan_status = services_module.json.loads(state["card_json"]).get(
+                        "business_logic_page_scan", {},
+                    ).get("status", "unknown")
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            matches = []
+            stale = 0
+            consumed = 0
+            for row in rows[:64]:
+                consumed += 1
+                inventory = _project_business_logic_evidence(
+                    resolved, [row], total_files=1, max_evidence=64, per_file_limit=64,
+                )
+                if _business_logic_page_digest(inventory) != row["input_digest"]:
+                    stale += 1
+                    continue
+                saved = services_module.json.loads(row["draft_json"])
+                fresh = _refresh_project_business_logic_freshness(resolved, saved)
+                if not fresh:
+                    stale += 1
+                    continue
+                path_terms = _business_logic_terms(str(row["path"]))
+                def relevant(text: str) -> bool:
+                    return bool(terms & _business_logic_terms(text)) or terms <= path_terms
+                entities = fresh.get("entities", [])
+                for group in ("rules", "processes", "entities", "relationships"):
+                    fresh[group] = [item for item in fresh.get(group, []) if relevant(
+                        " ".join(str(item.get(key, "")) for key in ("title", "statement", "source_entity", "target_entity")),
+                    )][:8]
+                endpoints = {str(item.get(key, "")).casefold() for item in fresh["relationships"]
+                             for key in ("source_entity", "target_entity")}
+                for entity in entities:
+                    if str(entity.get("title", "")).casefold() in endpoints and entity not in fresh["entities"]:
+                        fresh["entities"].append(entity)
+                if not relevant(str(fresh.get("summary") or "")):
+                    fresh.update(summary="", summary_evidence_ids=[])
+                refs = set(fresh.get("summary_evidence_ids", []))
+                for group in ("rules", "processes", "entities", "relationships"):
+                    for item in fresh[group]:
+                        refs.update(item.get("evidence_ids", []))
+                fresh["evidence"] = [item for item in fresh["evidence"] if item["id"] in refs]
+                if not refs:
+                    continue
+                match = {"path": row["path"], "business_logic": fresh}
+                position = positions.get(str(row["path"]), -1)
+                if catalog_revision and position >= 0:
+                    match["source_query"] = f"business logic source page {position} {catalog_revision}"
+                matches.append(match)
+                if len(matches) >= limit:
+                    break
+            next_offset = offset + consumed
+            more = consumed < len(rows)
+            result = {"status": "available", "matches": matches[:limit], "page_scan_status": scan_status,
+                    "source_navigation": "available" if catalog_revision else "unavailable",
+                    "stale_candidates": stale, "truncated": more,
+                    "pagination_status": "available" if search_revision else "unavailable"}
+            if more and search_revision:
+                result["next_query"] = f"business logic search page {next_offset} {search_revision} {query}"
+            return result
+        except (services_module.sqlite3.Error, ValueError, TypeError, KeyError):
+            return {"status": "store_unavailable", "matches": [], "truncated": True}
+
+    def project_business_logic_source_page(
+        self, root: str, page: int, expected_revision: str | None = None,
+    ) -> dict[str, Any]:
+        """Browse one indexed file at a time beyond the overview evidence sample."""
+        from . import preprocess as services_module
+        from .preprocess_cards import (
+            _business_logic_page_digest, _project_business_logic_evidence, _source_business_logic_candidates,
+        )
+
+        if type(page) is not int or not 0 <= page <= 10_000_000:
+            return {"success": False, "status": "invalid_page", "business_logic": None}
+        if expected_revision is not None and (
+            not isinstance(expected_revision, str) or len(expected_revision) != 64
+            or any(character not in "0123456789abcdef" for character in expected_revision)
+        ):
+            return {"success": False, "status": "invalid_revision", "business_logic": None}
+        resolved = self._root(root)
+        try:
+            with services_module.closing(self._read_connection(
+                deadline=services_module.time.monotonic() + 1.0,
+            )) as con:
+                # The read connection holds one snapshot for the catalog and selected card.
+                revision, total, selected = _business_catalog_page(con, resolved, page, time.monotonic() + 1.0)
+                if expected_revision is not None and revision != expected_revision:
+                    return {"success": True, "status": "catalog_changed", "page": page,
+                            "total_files": total, "catalog_revision": revision,
+                            "restart_query": "business logic source page 0", "business_logic": None}
+                if selected is None:
+                    return {"success": True, "status": "no_page", "page": page, "total_files": total,
+                            "catalog_revision": revision, "restart_query": "business logic source page 0",
+                            "business_logic": None}
+                row = con.execute(
+                    """SELECT f.path,f.content_hash,f.card_key,c.card_json,c.model
+                       FROM file_refs f LEFT JOIN content_cards c ON c.card_key=f.card_key
+                       WHERE f.root=? AND f.path=?""", (resolved, selected),
+                ).fetchone()
+            inventory = _project_business_logic_evidence(
+                resolved, [row], total_files=total, max_evidence=64, per_file_limit=64,
+            )
+            draft = _source_business_logic_candidates(inventory, per_kind_limit=64)
+            if inventory["evidence"]:
+                digest = _business_logic_page_digest(inventory)
+                with services_module.closing(self._read_connection(
+                    deadline=services_module.time.monotonic() + 1.0,
+                )) as con:
+                    cached = con.execute(
+                        "SELECT draft_json FROM project_business_logic_pages WHERE root=? AND path=? AND input_digest=?",
+                        (resolved, row["path"], digest),
+                    ).fetchone()
+                if cached:
+                    saved = services_module.json.loads(cached["draft_json"])
+                    if isinstance(saved, dict) and saved.get("status") in {"generated_draft", "partial_evidence"}:
+                        draft = {**saved, "evidence": inventory["evidence"], "coverage": inventory["coverage"]}
+                    elif isinstance(saved, dict) and saved.get("synthesis_error"):
+                        draft["synthesis_error"] = saved["synthesis_error"]
+            return {"success": True, "status": "source_page", "page": page, "total_files": total,
+                    "path": str(row["path"]), "next_page": page + 1 if page + 1 < total else None,
+                    "catalog_revision": revision,
+                    "restart_query": "business logic source page 0",
+                    "next_query": f"business logic source page {page + 1} {revision}" if page + 1 < total else None,
+                    "previous_query": f"business logic source page {page - 1} {revision}" if page > 0 else None,
+                    "business_logic": draft}
+        except TimeoutError:
+            return {"success": False, "status": "catalog_scan_budget_exceeded", "business_logic": None}
+        except (services_module.sqlite3.Error, ValueError, TypeError):
+            return {"success": False, "status": "store_unavailable", "business_logic": None}
+
+    def project_business_scenario_links(self, root: str, context: dict[str, Any],
+                                        batch: int = 0, offset: int = 0,
+                                        expected_revision: str | None = None) -> dict[str, Any]:
+        """Browse bounded batches of indexed Python and Cucumber step definitions."""
+        from . import preprocess as services_module
+        from .preprocess_cards import _refresh_project_business_logic_freshness
+        from .source_scenario_links import scenario_link_file_batch, scenario_step_links
+
+        if type(batch) is not int or not 0 <= batch <= 1_250_000 or type(offset) is not int or not 0 <= offset <= 1_000_000:
+            return {"status": "invalid_batch", "links": []}
+        if expected_revision is None:
+            expected_revision = context.get("catalog_revision")
+        if expected_revision is not None and (
+            not isinstance(expected_revision, str) or len(expected_revision) != 64
+            or any(character not in "0123456789abcdef" for character in expected_revision)
+        ):
+            return {"status": "invalid_revision", "links": []}
+        draft = context.get("business_logic") or {}
+        evidence = [item for item in draft.get("evidence", []) if item.get("source_kind") == "scenario_expectation"]
+        if not evidence:
+            return {"status": "not_scenario", "links": []}
+        resolved = self._root(root)
+        try:
+            with services_module.closing(self._read_connection(
+                deadline=services_module.time.monotonic() + 1.0,
+            )) as con:
+                revision, _, _ = _business_catalog_page(
+                    con, resolved, -1, services_module.time.monotonic() + 1.0,
+                )
+                if expected_revision is not None and revision != expected_revision:
+                    return {"status": "catalog_changed", "links": [], "restart_query": "business logic source page 0"}
+                rows = scenario_link_file_batch(con, resolved, batch)
+            result = scenario_step_links(resolved, evidence, [(row["path"], row["content_hash"]) for row in rows[:8]], offset)
+            fresh = _refresh_project_business_logic_freshness(resolved, draft)
+            if not fresh or not all(item.get("id") in {e.get("id") for e in fresh.get("evidence", [])} for item in evidence):
+                return {"status": "source_changed", "links": []}
+            next_offset = result.pop("next_offset")
+            next_position = (batch, next_offset) if next_offset is not None else (batch + 1, 0) if len(rows) > 8 else None
+            return {"status": "available", **result, "batch": batch, "scanned_files": min(8, len(rows)),
+                    "next_position": next_position}
+        except (services_module.sqlite3.Error, OSError, TypeError, ValueError, KeyError):
+            return {"status": "index_unavailable", "links": []}
+
+    def project_business_logic_python_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_python_graph import project_python_graph
+
+        deadline = services_module.time.monotonic() + 5.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_python_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_csharp_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_csharp_graph import project_csharp_graph
+
+        deadline = services_module.time.monotonic() + 15.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_csharp_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_rust_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_rust_graph import project_rust_graph
+
+        deadline = services_module.time.monotonic() + 15.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_rust_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_go_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_go_graph import project_go_graph
+
+        deadline = services_module.time.monotonic() + 15.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_go_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_javascript_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_js_graph import project_js_graph
+
+        deadline = services_module.time.monotonic() + 15.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_js_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_sql_graph(self, root: str) -> dict[str, Any]:
+        from . import preprocess as services_module
+        from .business_logic_sql_graph import project_sql_graph
+
+        deadline = services_module.time.monotonic() + 5.0
+        try:
+            with services_module.closing(self._read_connection(deadline=deadline)) as con:
+                return project_sql_graph(con, self._root(root), deadline=deadline)
+        except (services_module.sqlite3.Error, OSError, ValueError, TypeError):
+            return {"status": "store_unavailable", "relationships": [], "evidence": []}
+
+    def project_business_logic_draft(self, root: str) -> dict[str, Any]:
+        """Read only the project draft without loading unrelated context cards."""
+        from . import preprocess as services_module
+
+        resolved = self._root(root)
+        try:
+            with services_module.closing(self._read_connection(
+                deadline=services_module.time.monotonic() + 1.0,
+            )) as con:
+                row = con.execute(
+                    """SELECT length(CAST(card_json AS BLOB)),
+                              CASE WHEN length(CAST(card_json AS BLOB)) <= 1048576
+                                   THEN json_valid(card_json) END,
+                              CASE WHEN length(CAST(card_json AS BLOB)) <= 1048576
+                                   AND json_valid(card_json)
+                                   THEN json_extract(card_json, '$.business_logic') END
+                       FROM project_cards WHERE root=?""", (resolved,),
+                ).fetchone()
+            if row is None:
+                return {"success": True, "status": "no_project_card", "business_logic": None}
+            if row[0] is None or row[0] > 1048576:
+                return {"success": False, "status": "card_too_large", "business_logic": None}
+            if row[1] != 1:
+                return {"success": False, "status": "invalid_card", "business_logic": None}
+            draft = services_module.json.loads(row[2]) if row[2] else None
+            return {"success": True, "status": "available" if isinstance(draft, dict) else "no_draft",
+                    "business_logic": draft if isinstance(draft, dict) else None}
+        except (services_module.sqlite3.Error, ValueError, TypeError):
+            return {"success": False, "status": "store_unavailable", "business_logic": None}
+
     def lookup(
         self, root: str, query: str, limit: int = 5, *, deadline: float | None = None,
     ) -> dict[str, Any]:
         """Return optional context without letting a transient read block its caller."""
         from . import preprocess as services_module
         try:
-            return self._lookup_cards(root, query, limit, deadline=deadline)
+            deadline = deadline if deadline is not None else services_module.time.monotonic() + 1.0
+            result = self._lookup_cards(root, query, limit, deadline=deadline)
+            project = result.get("project")
+            if isinstance(project, dict) and isinstance(project.get("business_logic"), dict):
+                from .preprocess_cards import _refresh_project_business_logic_freshness
+
+                fresh = _refresh_project_business_logic_freshness(self._root(root), project["business_logic"], deadline=deadline)
+                if fresh is None:
+                    project.pop("business_logic", None)
+                else:
+                    project["business_logic"] = fresh
+            return result
         except services_module.sqlite3.Error as exc:
             services_module.logger.debug(
                 "Preprocessing context read unavailable (%s)", type(exc).__name__,

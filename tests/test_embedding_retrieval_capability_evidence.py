@@ -2,13 +2,59 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from capability_evidence_support import config
 from local_ai_hub.model_capability_matrix import (
+    _embedding_retrieval_cell,
     current_embedding_retrieval_route,
     host_fingerprint,
     load_execution_manifest,
 )
 from local_ai_hub.rag_index import RAGIndexMixin
+
+
+@pytest.mark.parametrize("load_state,cold_ms,expected", [
+    ("cold", None, "green"), ("warm", 100, "green"),
+    ("warm", 950, "red"), ("warm", None, "grey"), (None, None, "grey"),
+])
+def test_embedding_qualification_accounts_for_cold_load(load_state, cold_ms, expected):
+    cfg = config()
+    cfg["models"] = {"embedding": "embed-v1", "embedding_backend": "auto", "embedding_device": "auto"}
+    qualifications, hosts = _route_evidence(cfg)
+    for host in hosts:
+        host.update(load_state=load_state, cold_load_p95_ms=cold_ms)
+    assert _embedding_retrieval_cell(cfg, qualifications, hosts)["state"] == expected
+
+
+@pytest.mark.parametrize("change", [
+    {"purpose": "other"}, {"language": "cs"}, {"dataset_hash": "d" * 64},
+    {"measurement_kind": "simulation"}, {"valid_until": "2000-01-01T00:00:00Z"},
+    {"sample_count": True}, {"peak_memory_bytes": float("inf")},
+])
+def test_embedding_host_evidence_must_match_each_qualification(change):
+    cfg = config()
+    cfg["models"] = {"embedding": "embed-v1"}
+    qualifications, hosts = _route_evidence(cfg)
+    for host in hosts:
+        host.update(change)
+    assert _embedding_retrieval_cell(cfg, qualifications, hosts)["state"] == "grey"
+
+
+def test_embedding_host_budget_and_effective_latency_are_reported():
+    cfg = config()
+    cfg["models"] = {"embedding": "embed-v1"}
+    qualifications, hosts = _route_evidence(cfg)
+    for host in hosts:
+        host.update(load_state="warm", cold_load_p95_ms=200)
+    result = _embedding_retrieval_cell(cfg, qualifications, hosts)
+    assert all(route["effective_p95_total_ms"] == 300 for route in result["routes"])
+    for host in hosts:
+        host.update(peak_memory_bytes=1001)
+    assert _embedding_retrieval_cell(cfg, qualifications, hosts)["reason"] == "memory_budget_exceeded"
+    for host in hosts:
+        host.update(valid_until="2000-01-01T00:00:00Z")
+    assert _embedding_retrieval_cell(cfg, qualifications, hosts)["state"] == "grey"
 
 
 def _route_evidence(cfg):
@@ -20,7 +66,7 @@ def _route_evidence(cfg):
         {
             "model": "embed-v1",
             "model_digest": model_digest,
-            "receipt_id": receipt_id,
+            "receipt_id": receipt_id + "-" + purpose,
             "purpose": purpose,
             "language": "en",
             "evaluation_kind": "held_out",
@@ -46,7 +92,10 @@ def _route_evidence(cfg):
     host_results = [{
         "model": "embed-v1",
         "model_digest": model_digest,
-        "qualification_receipt_id": receipt_id,
+        "qualification_receipt_id": qualification["receipt_id"],
+        "purpose": qualification["purpose"],
+        "language": qualification["language"],
+        "dataset_hash": qualification["dataset_hash"],
         "backend": "sentence-transformers",
         "device": "cuda",
         "runtime_fingerprint": runtime_fingerprint,
@@ -54,12 +103,13 @@ def _route_evidence(cfg):
         "measured": True,
         "measurement_kind": "live",
         "sample_count": 20,
+        "load_state": "cold",
         "p95_total_ms": 100,
         "latency_budget_ms": 1000,
         "peak_memory_bytes": 100,
         "memory_budget_bytes": 1000,
         "valid_until": "2099-01-01T00:00:00Z",
-    }]
+    } for qualification in qualifications]
     return qualifications, host_results
 
 

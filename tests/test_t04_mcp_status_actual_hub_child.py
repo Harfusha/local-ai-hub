@@ -110,13 +110,13 @@ client_module.subprocess = SimpleNamespace(
 if os.name == "nt":
     client_module.popen_managed = tracked_popen
 ensure_calls = []
-original_ensure = client.ensure_server
+original_ensure = client._client.ensure_server
 
 def tracked_ensure(timeout=None):
     ensure_calls.append(timeout)
     return original_ensure(timeout=timeout)
 
-client.ensure_server = tracked_ensure
+client._client.ensure_server = tracked_ensure
 started_ids = {id(item) for item in client_module._DETACHED_CHILDREN}
 children = []
 timer = None

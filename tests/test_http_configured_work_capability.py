@@ -24,3 +24,15 @@ def test_work_http_preserves_operator_disable():
     )
     assert result["error_code"] == "bounded_work_disabled"
     assert result["terminal"] and not result["retryable"]
+
+
+def test_work_http_and_schema_allow_command_free_work_without_coordination():
+    from local_ai_hub.generator import generate_mcp_tool_schemas
+
+    config = {"features": {"bounded_local_work": True, "commands": False, "coord": False},
+              "work_orchestrator": {"enabled": True}}
+    assert _http_hardware_capability_error(
+        "/api/work-orders", {"action": "submit", "mode": "bounded"}, config,
+    ) is None
+    actions = generate_mcp_tool_schemas(config)["local_ai_work"]["parameters"]["properties"]["action"]["enum"]
+    assert "submit" in actions and "cancel" in actions

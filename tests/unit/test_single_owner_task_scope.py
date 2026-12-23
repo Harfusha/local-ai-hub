@@ -61,6 +61,7 @@ def test_http_scoped_lookup_does_not_repeat_the_stores_snapshot_check(tmp_path, 
     )
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
     handler = http_server.Handler.__new__(http_server.Handler)
+    handler.command = "POST"
     snapshot_calls = []
 
     def observe_snapshot(root):
@@ -86,18 +87,21 @@ def test_http_scoped_lookup_reports_unavailable_snapshot(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(http_server, "APP", SimpleNamespace(agent_tasks=store))
     handler = http_server.Handler.__new__(http_server.Handler)
+    handler.command = "POST"
     responses = []
     handler._send = lambda status, payload: responses.append((status, payload))
 
     def unavailable_snapshot(_root):
         raise RepoPlanValidationError("Cannot verify repository checkout generation")
 
-    monkeypatch.setattr(agent_task_models, "repository_snapshot_id", unavailable_snapshot)
+    from local_ai_hub import project_identity
+    monkeypatch.setattr(project_identity, "repository_snapshot_id", unavailable_snapshot)
 
     assert handler._request_task(task.task_id, str(tmp_path)) is None
     [(status, payload)] = responses
     assert status == 503
     assert payload["error_code"] == "task_snapshot_unavailable"
+    assert payload["terminal"] is False and payload["retryable"] is True
     assert payload["operation_not_started"] is True
     assert payload["mutation_applied"] is False
 

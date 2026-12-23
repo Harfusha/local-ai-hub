@@ -166,7 +166,7 @@ def test_file_card_cache_hits_share_one_writer_transaction(tmp_path: Path, monke
             items = con.execute("SELECT * FROM file_refs WHERE root=? ORDER BY path", (str(root),)).fetchall()
             con.commit()
 
-        pre._find_next_files = lambda *_args: items
+        pre._find_next_files = lambda *_args, **_kwargs: items
         original_connect = pre._connect
         original_write = pre._write_retry
         connection_count = 0
@@ -189,7 +189,8 @@ def test_file_card_cache_hits_share_one_writer_transaction(tmp_path: Path, monke
             patch.setattr(pre, "_write_retry", counted_write)
             assert pre._step_file_card({"root": str(root), "force_refresh": 0}) is True
 
-        assert connection_count == 0
+        # One read checks for pending hashes before the shared cache write.
+        assert connection_count == 1
         assert transaction_count == 1
         with closing(pre._connect()) as con:
             cards = con.execute(

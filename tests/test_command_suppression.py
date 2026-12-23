@@ -86,7 +86,12 @@ def test_cancel_stops_active_command_and_clears_broker_state(tmp_path):
     while not broker.stats()["active_count"] and time.monotonic() < deadline:
         time.sleep(0.02)
     try:
-        assert broker.stats()["active_count"] == 1
+        stats = broker.stats()
+        assert stats["active_count"] == 1
+        active = stats["active"][0]
+        assert active["name"] == "python.exe"
+        assert active["timeout_seconds"] == 1
+        assert "command" not in active
         cancelled = broker.cancel(command, str(tmp_path))
         assert cancelled["success"] is True
         assert cancelled["cancellation_requested"] is True
@@ -114,12 +119,36 @@ def test_command_stats_include_redacted_recent_execution_history(tmp_path):
     assert len(history) == 1
     entry = history[0]
     assert entry["execution_id"] == result["execution_id"]
+    assert entry["name"] == "python.exe"
     assert entry["outcome"] == "succeeded"
     assert entry["class"]
+    assert entry["cwd"] == str(tmp_path)
     assert entry["duration_ms"] >= 0
     assert entry["age_ms"] >= 0
-    assert not {"command", "cwd", "stdout", "stderr"}.intersection(entry)
+    assert entry["timeout_seconds"] > 0
+    assert entry["exit_code"] == 0
+    assert entry["output_truncated"] is False
+    assert not {"command", "stdout", "stderr"}.intersection(entry)
     assert broker._recent_commands.maxlen == 24
+
+
+def test_command_stats_report_final_output_truncation(tmp_path, monkeypatch):
+    broker = _broker(tmp_path)
+    broker.inline_chars = 16
+    monkeypatch.setattr(
+        broker, "_execute",
+        lambda *_args, **_kwargs: {
+            "success": True, "exit_code": 0, "stdout": "x" * 100, "stderr": "",
+        },
+    )
+
+    result = broker.run(f'"{sys.executable}" -m pytest -q', str(tmp_path))
+
+    assert result["output_truncated"] is True
+    recent = broker.stats()["recent"][0]
+    assert recent["execution_id"] == result["execution_id"]
+    assert recent["exit_code"] == 0
+    assert recent["output_truncated"] is True
 
 
 def test_command_stats_record_failed_execution_outcome(tmp_path):

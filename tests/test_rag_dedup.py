@@ -4,17 +4,62 @@ import hashlib
 import re
 from pathlib import Path
 
+import pytest
+
 from local_ai_hub.rag import RAGStore, _simhash, _fragment_hash
+from local_ai_hub.rag_index import _simhash_band_keys
+from local_ai_hub.rag_chunking import _simhash_shingle_hash
+
+
+def test_simhash_bands_cover_all_near_matches_within_threshold():
+    base = 0x9E3779B97F4A7C15
+    for threshold in (0, 1, 3, 7):
+        base_bands = set(_simhash_band_keys(base, threshold))
+        for distance in range(threshold + 1):
+            flipped_bits = sum(1 << ((index * 11) % 64) for index in range(distance))
+            nearby = base ^ flipped_bits
+            assert base_bands.intersection(_simhash_band_keys(nearby, threshold))
+    assert _simhash_band_keys(base, 64) == ()
+
+
+def test_simhash_vectorized_path_matches_python_reference(monkeypatch):
+    from local_ai_hub import native_kernels
+
+    numpy = pytest.importorskip("numpy")
+    unpackbits = numpy.unpackbits
+    vectorized_calls = 0
+
+    def track_unpackbits(*args, **kwargs):
+        nonlocal vectorized_calls
+        vectorized_calls += 1
+        return unpackbits(*args, **kwargs)
+
+    monkeypatch.setattr(native_kernels, "is_native_enabled", lambda: False)
+    monkeypatch.setattr(numpy, "unpackbits", track_unpackbits)
+    text = "The quick brown fox jumps over the lazy dog. " * 80
+    clean = re.sub(r"\s+", " ", text.lower().strip())
+    shingles = [clean[index : index + 4] for index in range(len(clean) - 3)]
+    votes = [-len(shingles)] * 64
+    for shingle in shingles:
+        value = _simhash_shingle_hash(shingle)
+        while value:
+            bit = value & -value
+            votes[bit.bit_length() - 1] += 2
+            value ^= bit
+    expected = sum(1 << bit for bit, vote in enumerate(votes) if vote > 0)
+    assert _simhash(text) == expected
+    assert vectorized_calls == 1
 
 
 class _Services:
     def __init__(self) -> None:
         self.embedded: list[str] = []
+        self.route: dict[str, object] = {}
 
     def embed(self, texts, **_kwargs):
         batch = list(texts)
         self.embedded.extend(batch)
-        return {"success": True, "embeddings": [[1.0, 0.0] for _ in batch]}
+        return {"success": True, "embeddings": [[1.0, 0.0] for _ in batch], **self.route}
 
 
 class _Reranker:
@@ -118,6 +163,12 @@ def test_rag_index_skips_near_duplicate_chunks(tmp_path: Path):
         services,
         _Reranker(),
     )
+    route = store._embedding_retrieval_route("document", language="und")
+    assert route is not None
+    services.route = {
+        key: route.get(key)
+        for key in ("model", "backend", "device", "model_digest", "model_revision")
+    }
 
     res = store.index(str(root))
     assert res["success"] is True

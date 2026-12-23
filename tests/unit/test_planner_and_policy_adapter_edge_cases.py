@@ -96,9 +96,7 @@ def test_adaptive_planner_plan_edge_cases():
     assert planner.is_heavy({"complexity": "fast", "complexity_score": 1}) is False
     assert planner.is_heavy(None) is False
 
-    assert planner.should_use_critic(4) is True
-    assert planner.should_use_critic(1, "review") is True
-    assert planner.should_use_critic(1, "general") is False
+    assert planner.plan({"task_type": "review"}, 4, {}, 0, mode="quality")["critic"] is False
 
 
 def test_project_policy_adapter_edge_cases():

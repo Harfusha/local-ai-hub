@@ -1,6 +1,57 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any
+
+
+def _shorter_business_pages(draft: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Reduce an already paged HTTP draft without rebasing its absolute cursor."""
+    page = draft.get("claim_page")
+    groups = ("rules", "processes", "entities", "relationships")
+    if (not isinstance(page, dict) or not page.get("revision")
+            or type(page.get("offset")) is not int
+            or not all(isinstance(draft.get(key), list) for key in (*groups, "evidence"))):
+        return
+
+    def next_query(offset: int) -> str:
+        if type(page.get("source_page")) is int and isinstance(page.get("catalog_revision"), str):
+            return (f"business logic source claims {page['source_page']} {offset} "
+                    f"{page['catalog_revision']} {page['revision']}")
+        return f"business logic draft page {offset} {page['revision']}"
+
+    if page.get("kind") == "observations" and not any(draft[key] for key in groups):
+        evidence = draft["evidence"]
+        if len(evidence) == page.get("count"):
+            for count in range(len(evidence) - 1, 0, -1):
+                omitted = dict(draft.get("omitted_counts", {}))
+                omitted["evidence"] = omitted.get("evidence", 0) + len(evidence) - count
+                yield {**draft, "evidence": evidence[:count], "response_truncated": True,
+                       "omitted_counts": omitted, "claim_page": {**page, "count": count},
+                       "next_query": next_query(page['offset'] + count)}
+        return
+    claims = [(group, item) for group in groups for item in draft[group]]
+    if not claims or len(claims) != page.get("count") or any(
+        not isinstance(item, dict) or not isinstance(item.get("evidence_ids"), list)
+        for _, item in claims
+    ):
+        return
+    reduced = {**draft, "response_truncated": True}
+    omitted = dict(draft.get("omitted_counts", {}))
+    for count in range(len(claims), 0, -1):
+        if count == len(claims):
+            if not (draft.get("summary") or draft.get("summary_evidence_ids")):
+                continue
+            reduced.update(summary="", summary_omitted=True, summary_evidence_ids=[])
+        else:
+            group = claims[count][0]
+            reduced[group] = reduced[group][:-1]
+            omitted[group] = omitted.get(group, 0) + 1
+            reduced["omitted_counts"] = omitted.copy()
+            reduced["claim_page"] = {**page, "count": count}
+            reduced["next_query"] = next_query(page['offset'] + count)
+        ids = {ref for _, item in claims[:count] for ref in item["evidence_ids"] if isinstance(ref, str)}
+        reduced["evidence"] = [item for item in draft["evidence"] if isinstance(item, dict) and item.get("id") in ids]
+        yield reduced.copy()
 
 
 def _compact(
@@ -14,6 +65,14 @@ def _compact(
     if extra_fields is None:
         extra_fields = services_module._CURRENT_EXTRA_FIELDS.get()
     options = services_module._CURRENT_RESPONSE_OPTIONS.get()
+    if options.get("tool") == "local_ai_repo" and options.get("action") == "generate_mocks":
+        extra_fields = list(dict.fromkeys([*(extra_fields or ()), "mock_code", "fixture_code", "kind", "language", "methods"]))
+    if options.get("tool") == "local_ai_repo" and options.get("action") == "generate_tests_for_diff":
+        extra_fields = list(dict.fromkeys([*(extra_fields or ()), "test_skeleton", "framework",
+                                           "complete", "requires_review", "source_truncated", "test_code_format"]))
+    if options.get("tool") == "local_ai_repo" and options.get("action") == "generate_tests":
+        extra_fields = list(dict.fromkeys([*(extra_fields or ()), "test_code", "framework",
+                                           "complete", "requires_review", "method"]))
     if task_kind == "command":
         extra_fields = list(dict.fromkeys([
             *(extra_fields or ()), "cache_hit", "coalesced", "output_recovery",
@@ -60,6 +119,14 @@ def _compact(
         services_module._restore_checkpoint_projection_fields(value, projected_memory)
         return services_module._normalize_task_memory_response(projected_memory)
     raw_value = value
+    tool, action = options.get("tool"), options.get("action")
+    if tool == "local_ai_task" and action == "vision" and isinstance(raw_value, dict):
+        # HTTP vision normalizes its own error envelope, but MCP can be hosted
+        # against another compatible server. Keep optional detail from turning
+        # a successful result into an output-contract failure at this boundary.
+        from .vision_contracts import normalize_vision_error_envelope
+        raw_value = normalize_vision_error_envelope(raw_value)
+        value = raw_value
     # Some successful HTTP handlers encode an empty optional error field as
     # JSON null. The public MCP envelope makes `error` optional and string-only;
     # omit that empty success field instead of rejecting an otherwise valid
@@ -69,7 +136,6 @@ def _compact(
         raw_value = {key: item for key, item in raw_value.items() if key != "error"}
         value = raw_value
     # Reject malformed envelopes before compaction can discard correlation data.
-    tool, action = options.get("tool"), options.get("action")
     if tool == "local_ai_repo" and action == "code_index" and isinstance(raw_value, dict):
         error = services_module.validate_operation_output(tool, action, raw_value)
         if error is not None:
@@ -154,6 +220,13 @@ def _compact(
     if task_kind == "status":
         compact_extra_fields = list(dict.fromkeys([*(extra_fields or ()), "job_id"]))
     compact_max_items = 50
+    security_limit = (
+        options.get("arguments", {}).get("limit")
+        if task_kind == "security" and isinstance(options.get("arguments"), dict)
+        else None
+    )
+    if type(security_limit) is int and 1 <= security_limit <= services_module.MAX_PAGE_SIZE:
+        compact_max_items = security_limit
     if (
         task_kind == "coord"
         and options.get("action") == "plan_board_view"
@@ -191,6 +264,36 @@ def _compact(
         extra_fields=compact_extra_fields,
     )
     compacted = services_module._preserve_contract_state(raw_value, compacted)
+    if (
+        tool == "local_ai_rag"
+        and action == "list"
+        and isinstance(raw_value, dict)
+        and isinstance(raw_value.get("workspaces"), list)
+        and not raw_value["workspaces"]
+        and isinstance(compacted, dict)
+    ):
+        # An empty workspace page is still a page. Keep the list and cursor
+        # fields so callers can distinguish an empty page from a missing
+        # projection while retaining the authoritative total.
+        compacted["workspaces"] = []
+        for key in ("limit", "offset", "total"):
+            if key in raw_value:
+                compacted[key] = raw_value[key]
+    # Business claims and their citations form one evidence graph. Generic list
+    # compaction can otherwise drop a cited source while retaining its claim.
+    business_payloads = (
+        {key: services_module.copy.deepcopy(raw_value[key])
+         for key in ("business_logic_draft", "business_logic_search", "business_logic_source_page", "business_logic_record_page")
+         if isinstance(raw_value.get(key), dict)}
+        if isinstance(raw_value, dict) and isinstance(compacted, dict) else {}
+    )
+    if (isinstance(raw_value, dict) and ("business_logic_record_page" in business_payloads
+            or raw_value.get("query_mode") == "business_logic_record_page")
+            and isinstance(raw_value.get("records"), list) and isinstance(compacted, dict)):
+        # A clipped record page would advance the cursor past omitted records.
+        business_payloads["records"] = services_module.copy.deepcopy(raw_value["records"])
+    if business_payloads:
+        compacted.update(business_payloads)
     pubsub_messages = (
         services_module.copy.deepcopy(raw_value["messages"])
         if options.get("action") == "pubsub_poll" and isinstance(raw_value, dict)
@@ -207,6 +310,15 @@ def _compact(
         for key in ("message", "event"):
             if key in wait_event:
                 compacted[key] = services_module.copy.deepcopy(wait_event[key])
+    if (options.get("action") == "context_budget" and isinstance(raw_value, dict)
+            and raw_value.get("success") is True and isinstance(compacted, dict)):
+        # Budget totals and file breakdown are the result, not optional diagnostics.
+        for key in ("max_tokens", "total_files", "total_tokens", "token_count_provenance",
+                    "omitted_files", "complete", "budget_exceeded", "file_breakdown",
+                    "slice_recommendations_estimated", "recommended_slices",
+                    "compressible_regions", "compression_achievable_ratio"):
+            if key in raw_value:
+                compacted[key] = services_module.copy.deepcopy(raw_value[key])
     if task_kind == "status" and isinstance(projected, dict) and isinstance(compacted, dict):
         for key in ("modified", "staged", "untracked", "deleted", "unmerged", "changed_paths", "files"):
             original, shown = projected.get(key), compacted.get(key)
@@ -227,6 +339,17 @@ def _compact(
             compacted["test_summary"] = raw_value["test_summary"]
     if task_kind == "security" and isinstance(raw_value, dict) and isinstance(compacted, dict):
         compacted.update({key: raw_value[key] for key in services_module._SECURITY_PROTECTED_KEYS if key in raw_value})
+        raw_findings = raw_value.get("findings")
+        compact_findings = compacted.get("findings")
+        if isinstance(raw_findings, list):
+            if not isinstance(compact_findings, list):
+                compact_findings = []
+                compacted["findings"] = compact_findings
+            compacted["findings_returned"] = min(len(raw_findings), len(compact_findings))
+            compacted["findings_truncated"] = (
+                raw_value.get("findings_truncated") is True
+                or len(compact_findings) < len(raw_findings)
+            )
     if task_kind == "complexity" and isinstance(raw_value, dict) and isinstance(compacted, dict):
         compacted.update({key: raw_value[key] for key in services_module._COMPLEXITY_PROTECTED_KEYS if key in raw_value})
     if task_kind == "topology" and isinstance(raw_value, dict) and isinstance(compacted, dict):
@@ -279,6 +402,8 @@ def _compact(
                 compacted["checkpoint_sync"] = raw_value["checkpoint_sync"]
         protected_keys = tuple(dict.fromkeys((
             *services_module._RELIABILITY_PROTECTED_KEYS,
+            *business_payloads,
+            *(("query_mode", "answer_status") if business_payloads else ()),
             "cursor", "next_cursor", "continuation_token", "continuation_state",
             "has_more", "next_offset", "partial", "truncated", "complete",
             "budget_limited", "next_action",
@@ -306,6 +431,7 @@ def _compact(
             *(("message", "event") if wait_event is not None else ()),
             *(services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if task_kind == "hardware_benchmark" else ()),
             *(services_module._VERIFY_PROTECTED_KEYS if task_kind == "verify" else ()),
+            *(('coverage',) if task_kind == "architecture" and options.get("action") == "test_matrix" else ()),
         )))
         pubsub_source = (
             services_module.copy.deepcopy(compacted)
@@ -321,6 +447,10 @@ def _compact(
             )
             or compacted.get("has_more") is True
         )
+        draft_source = compacted.copy() if (
+            "business_logic_draft" in business_payloads and isinstance(compacted, dict)
+            and "business_logic_draft" in compacted and compacted.get("success") is True
+        ) else None
         compacted = services_module.budget_response(
             compacted,
             max_tokens=requested,
@@ -332,6 +462,29 @@ def _compact(
             protected_keys=protected_keys,
             token_metadata=services_module.efficiency_metadata(),
         )
+        if task_kind == "security" and isinstance(raw_value, dict) and isinstance(compacted, dict):
+            raw_findings = raw_value.get("findings")
+            compact_findings = compacted.get("findings")
+            if isinstance(raw_findings, list):
+                if not isinstance(compact_findings, list):
+                    compact_findings = []
+                    compacted["findings"] = compact_findings
+                compacted["findings_returned"] = min(len(raw_findings), len(compact_findings))
+                compacted["findings_truncated"] = (
+                    raw_value.get("findings_truncated") is True
+                    or len(compact_findings) < len(raw_findings)
+                )
+        if draft_source and compacted.get("business_logic_draft") != business_payloads["business_logic_draft"]:
+            for draft in _shorter_business_pages(business_payloads["business_logic_draft"]):
+                candidate = services_module.budget_response(
+                    {**draft_source, "business_logic_draft": draft, "truncated": True, "partial": True,
+                     "complete": False}, max_tokens=requested, profile=profile, reuse_key=reuse_key,
+                    protected_keys=protected_keys, token_metadata=services_module.efficiency_metadata(),
+                )
+                if candidate.get("success") is True and candidate.get("business_logic_draft") == draft:
+                    business_payloads["business_logic_draft"] = draft
+                    compacted = candidate
+                    break
         if pubsub_messages is not None and (
             not isinstance(compacted, dict)
             or services_module.json.dumps(compacted.get("messages"), sort_keys=True, separators=(",", ":"))
@@ -654,6 +807,39 @@ def _compact(
                 }
             else:
                 compacted = fitted
+    if (options.get("tool") == "local_ai_task" and options.get("action") == "compress"
+            and isinstance(raw_value, dict) and raw_value.get("success") is True
+            and isinstance(raw_value.get("text"), str) and isinstance(compacted, dict)):
+        # The compressed text is the product, not a preview. The wire boundary
+        # checks whether the complete text fits the requested envelope.
+        compacted["text"] = raw_value["text"]
+    code_field = {"complete_code": "completion", "scaffold": "code", "speculative_draft": "draft",
+                  "generate_tests": "test_code", "generate_tests_for_diff": "test_skeleton"}.get(options.get("action"))
+    code_fields = ("mock_code", "fixture_code") if options.get("tool") == "local_ai_repo" and options.get("action") == "generate_mocks" else ((code_field,) if code_field else ())
+    if isinstance(raw_value, dict) and raw_value.get("test_code_format") == "fenced_multiple_languages":
+        code_fields = (*code_fields, "test_code_format")
+    if (
+        code_fields and isinstance(raw_value, dict) and raw_value.get("success") is True
+        and any(isinstance(raw_value.get(field), str) and
+                (not isinstance(compacted, dict) or compacted.get(field) != raw_value[field]) for field in code_fields)
+    ):
+        # An insertion cannot be applied safely after projection changes or
+        # removes its text. The model already ran; report the delivery failure.
+        return {
+            "success": False, "status_code": 413, "terminal": True, "retryable": False,
+            "error_code": "response_budget_exceeded", "response_truncated": True,
+            "operation_completed": True,
+            "error": "Operation completed, but the output exceeds the MCP response envelope.",
+            "next_action": "Use a larger max_response_tokens for future completions.",
+        }
+    if business_payloads and (not isinstance(compacted, dict) or any(
+        compacted.get(key) != payload for key, payload in business_payloads.items()
+    )):
+        compacted = {
+            "success": False, "status_code": 413, "terminal": True, "retryable": False,
+            "error": "Business logic and its citations exceed the response budget. "
+                     "Use a smaller knowledge query limit or a narrower source page.",
+        }
     if profile == "dense" and isinstance(compacted, dict) and compacted.get("success") is True:
         for key in ("path_hint_usage", "token_efficiency", "workspace_cache", "engine", "scanned_files", "terms"):
             compacted.pop(key, None)

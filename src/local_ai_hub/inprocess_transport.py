@@ -42,7 +42,7 @@ class _AdmissionState:
     """Reuse the installation's bounded HTTP limiter without binding a socket."""
 
     def __init__(self, security: Mapping[str, Any]):
-        self._rate_limit_requests = max(1, int(security.get("rate_limit_requests", 600)))
+        self._rate_limit_requests = max(0, int(security.get("rate_limit_requests", 600)))
         self._rate_limit_window = max(1.0, float(security.get("rate_limit_window_seconds", 60.0)))
         self._rate_window: deque[float] = deque()
         self._rate_lock = threading.Lock()
@@ -57,7 +57,7 @@ class InProcessTransport:
     """Run the existing HTTP handler dispatch in this process using memory streams."""
 
     def __init__(self, config_path: str | None = None):
-        self.config = load_config(config_path)
+        self.config = load_config(config_path, include_capability_evidence=False)
         self.config_path = str(self.config.get("_config_path", config_path or ""))
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)

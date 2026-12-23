@@ -185,7 +185,7 @@ def memory_file_path(repo_root: Path | str, record_id: str) -> Path:
 
 def load_project_memory(repo_root: Path | str, record_id: str) -> dict[str, Any]:
     """Read bounded canonical memory with project and filesystem identity checks."""
-    return RepoKnowledgeStore(repo_root).get("memory", record_id, verify_sources=False)["record"]
+    return RepoKnowledgeStore(repo_root, read_only=True).get("memory", record_id, verify_sources=False)["record"]
 
 
 def _project_memory_files(repo_root: Path | str) -> list[Path]:

@@ -137,7 +137,9 @@ def test_daemon_status_closes_log_after_natural_exit():
 
 
 
-def test_process_utils_git_worktree_lifecycle(tmp_path: Path):
+def test_process_utils_git_worktree_lifecycle(tmp_path: Path, monkeypatch):
+    import tempfile
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
     repo = tmp_path / "git_repo"
     repo.mkdir()
     subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
@@ -330,15 +332,23 @@ def test_incident_webhooks(tmp_path: Path):
     assert "http://127.0.0.1:9999/hook" not in incidents.webhook_urls
 
 
-def test_audio_transcription_service_requires_language_before_cli(tmp_path: Path, monkeypatch):
+def test_audio_transcription_service_allows_automatic_language_detection(tmp_path: Path, monkeypatch):
     from unittest.mock import MagicMock
+    import wave
 
     dummy_audio = tmp_path / "voice.wav"
-    dummy_audio.write_bytes(b"RIFFdummywaveheader12345678")
-    monkeypatch.setattr(
-        "local_ai_hub.services.shutil.which",
-        lambda _name: pytest.fail("installed unqualified route must not reach CLI lookup"),
-    )
+    with wave.open(str(dummy_audio), "wb") as stream:
+        stream.setnchannels(1)
+        stream.setsampwidth(2)
+        stream.setframerate(16000)
+        stream.writeframes(b"\x00\x00" * 16000)
+    calls = []
+
+    def fake_transcribe_bounded(services, args, path, model, language, cancel_event):
+        calls.append((services, args, path, model, language, cancel_event))
+        return {"success": True, "text": "recognized speech", "language": "cs"}
+
+    monkeypatch.setattr("local_ai_hub.whisper_execution.transcribe_bounded", fake_transcribe_bounded)
     srv = LocalAIServices(
         config={
             "server": {"state_dir": str(tmp_path / "state")},
@@ -354,71 +364,47 @@ def test_audio_transcription_service_requires_language_before_cli(tmp_path: Path
         deterministic=None,
     )
 
-    res = srv.transcribe({"audio_path": str(dummy_audio)})
+    res = srv.transcribe({"audio_path": str(dummy_audio), "language": "auto"})
 
-    assert res["success"] is False
-    assert res["error_code"] == "transcription_language_required"
-    assert res["reason"] == "language_required"
-    assert res["operation_not_started"] is True
-    assert not res.get("text")
-
-
-def test_portable_audio_transcription_service_without_whisper_is_not_false_success(
-    tmp_path: Path, monkeypatch,
-):
-    dummy_audio = tmp_path / "voice.wav"
-    dummy_audio.write_bytes(b"RIFFdummywaveheader12345678")
-    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: None)
-
-    # This fixture intentionally tests the portable CLI adapter. Constructing
-    # LocalAIServices normally resolves an installed manifest and therefore
-    # exercises only its fail-closed qualified path.
-    srv = object.__new__(LocalAIServices)
-    srv.config = {"transcription": {"enabled": True}}
-    res = srv.transcribe({"audio_path": str(dummy_audio)})
-    assert res["success"] is False
-    assert res["reason"] == "cli_missing"
-    assert res["degraded"] is True
-    assert not res.get("text")
+    assert res["success"] is True
+    assert res["text"] == "recognized speech"
+    assert res["language"] == "cs"
+    assert len(calls) == 1
+    assert calls[0][2] == dummy_audio.resolve()
+    assert calls[0][3:5] == ("base", "")
 
 
-def test_portable_audio_transcription_service_parses_cli_output(tmp_path: Path, monkeypatch):
+def test_transcription_missing_local_model_is_not_false_success(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
-    import wave
     from local_ai_hub.whisper_policy import WhisperModelPolicy
 
-    dummy_audio = tmp_path / "voice.wav"
-    with wave.open(str(dummy_audio), "wb") as audio:
-        audio.setnchannels(1)
-        audio.setsampwidth(2)
-        audio.setframerate(16000)
-        audio.writeframes(b"\x00\x00" * 160)
-    checkpoint = tmp_path / "base.pt"
-    checkpoint.write_bytes(b"unit checkpoint")
-    monkeypatch.setattr(
-        "local_ai_hub.service_transcription.prepare_whisper_model",
-        lambda *_args, **_kwargs: WhisperModelPolicy(
-            ok=True, model="base", model_dir=str(tmp_path), cached_model=str(checkpoint),
-        ),
-    )
-    monkeypatch.setattr("local_ai_hub.services.shutil.which", lambda _name: "whisper")
-    monkeypatch.setattr(
-        "local_ai_hub.process_utils.run_hidden",
-        lambda *_args, **_kwargs: SimpleNamespace(
-            returncode=0,
-            stdout='{"text":"transcribed audio"}',
-            stderr="",
-        ),
-    )
-
-    # Bypass only constructor-installed qualification metadata; this exercises
-    # the documented portable CLI adapter with mocked CLI/model-cache edges.
+    audio = tmp_path / "voice.wav"
+    audio.write_bytes(b"audio fixture")
+    monkeypatch.setattr("local_ai_hub.whisper_execution.current_execution_budget",
+                        lambda: SimpleNamespace(deadline=SimpleNamespace(deadline=100.0)))
+    monkeypatch.setattr("local_ai_hub.whisper_execution.check_auxiliary_budget", lambda *_args: None)
+    monkeypatch.setattr("local_ai_hub.whisper_execution.locate_whisper_model_for_worker",
+        lambda *_args, **_kwargs: WhisperModelPolicy(ok=False, model="base", model_dir=str(tmp_path),
+                                                     reason="model_missing", error="Local model missing"))
     srv = object.__new__(LocalAIServices)
-    srv.config = {
-        "models": {"general": "qwen2.5-coder:7b"},
-        "transcription": {"enabled": True, "allow_model_downloads": False, "device": "cpu"},
-    }
-    res = srv.transcribe({"audio_path": str(dummy_audio), "language": "en"})
-    assert res["success"] is True, res
-    assert "audio_path" in res
+    srv.config = {"transcription": {"enabled": True, "allow_model_downloads": False}}
+    res = srv.transcribe({"audio_path": str(audio)})
+    assert res["success"] is False
+    assert res["reason"] == "model_missing"
+    assert res["request_not_sent"] is True
+    assert not res.get("text")
+
+
+def test_transcription_forwards_validated_path_and_language_to_worker(tmp_path: Path, monkeypatch):
+    audio = tmp_path / "voice.wav"
+    audio.write_bytes(b"audio fixture")
+    def worker(services, args, path, model, language, cancel_event):
+        assert path == audio.resolve()
+        assert model == "base" and language == "en"
+        return {"success": True, "audio_path": str(path), "text": "transcribed audio"}
+    monkeypatch.setattr("local_ai_hub.whisper_execution.transcribe_bounded", worker)
+    srv = object.__new__(LocalAIServices)
+    srv.config = {"transcription": {"enabled": True, "allow_model_downloads": False}}
+    res = srv.transcribe({"audio_path": str(audio), "language": "en"})
+    assert res["success"] is True
     assert res["text"] == "transcribed audio"

@@ -60,7 +60,9 @@ def test_git_snapshot_metadata_batches_worktree_paths(tmp_path):
 
     metadata = _git_snapshot_metadata(git, tmp_path)
 
-    assert len(calls) == 3
+    assert len(calls) == 5
+    assert calls[2][-1] == "--ita-visible-in-index"
+    assert calls[3][-1] == "--ita-invisible-in-index"
     assert ("rev-parse", "--git-common-dir", "--git-dir", "--verify", "--end-of-options", "HEAD^{commit}") in calls
     assert metadata["head"] == _git(tmp_path, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
     assert metadata["branch"] == _git(tmp_path, "branch", "--show-current").decode().strip()
@@ -519,7 +521,7 @@ def test_malformed_persistent_cache_is_recomputed(tmp_path):
             return {"schema": 2, "rows": [[1, 1, 1, 1, "invalid"]], "count": 1}
 
         def set(self, key, value):
-            assert value.get("schema") == 2 or value.get("method") == "python_ast_v2"
+            assert value.get("schema") == 2 or value.get("method") == "python_ast_v3"
 
     _repo(tmp_path)
     (tmp_path / "payment.py").write_text("different\n", encoding="utf-8")
@@ -571,7 +573,7 @@ def test_staged_python_ast_summary_reports_exact_symbols_and_ranges(tmp_path):
     semantic = result["clusters"][0]["changes"][0]["atoms"][0]["semantic"]
 
     assert semantic["status"] == "observed"
-    assert semantic["method"] == "python_ast_v2"
+    assert semantic["method"] == "python_ast_v3"
     assert semantic["symbols"] == [
         {
             "symbol": "Billing.charge",
@@ -613,7 +615,7 @@ def test_polyglot_source_fact_summary_reuses_only_valid_cache_entries(tmp_path):
             return {"status": "observed", "method": "source_fact_delta_v5"}
 
         def set(self, key, value):
-            assert value["method"] == "source_fact_delta_v6"
+                assert value["method"] == "source_fact_delta_v6"
 
     calls = []
 
@@ -708,9 +710,62 @@ def test_source_patch_reconstructs_postimage_from_verified_patch():
     result = summarize_source_patch(patch, git, path="pay.py", key="one-call-per-blob")
 
     assert result["status"] == "observed"
-    assert calls == [
-        ("cat-file", "-s", old_oid), ("cat-file", "blob", old_oid),
-    ]
+    assert calls == [("cat-file", "blob", old_oid)]
+
+
+def test_source_patch_fetch_preserves_budget_and_integrity_failures():
+    import hashlib
+    from local_ai_hub.change_semantics import summarize_source_patch
+
+    before = b"def pay():\n    return 1\n"
+    after = b"def pay():\n    return 2\n"
+
+    def blob_oid(content):
+        return hashlib.sha1(b"blob " + str(len(content)).encode() + b"\0" + content).hexdigest()
+
+    old_oid, new_oid = blob_oid(before), blob_oid(after)
+    patch = (
+        f"diff --git a/pay.py b/pay.py\nindex {old_oid}..{new_oid} 100644\n"
+        "--- a/pay.py\n+++ b/pay.py\n@@ -1,2 +1,2 @@\n"
+        " def pay():\n-    return 1\n+    return 2\n"
+    ).encode()
+
+    oversized = b"x" * (256 * 1024 + 1)
+    result = summarize_source_patch(
+        patch, lambda *args: oversized, path="pay.py", key="oversized-blob",
+    )
+    assert result == {"status": "unavailable", "reason": "source_budget"}
+
+    def failed_blob_read(*args):
+        if args == ("cat-file", "blob", old_oid):
+            raise ValueError("bounded Git output")
+        if args == ("cat-file", "-t", old_oid):
+            return b"blob"
+        if args == ("cat-file", "-s", old_oid):
+            return b"262145"
+        raise AssertionError(args)
+
+    result = summarize_source_patch(
+        patch, failed_blob_read, path="pay.py", key="oversized-fallback",
+    )
+    assert result == {"status": "unavailable", "reason": "source_budget"}
+
+    def non_blob(*args):
+        if args == ("cat-file", "blob", old_oid):
+            raise ValueError("not a blob")
+        if args == ("cat-file", "-t", old_oid):
+            return b"tree"
+        raise AssertionError(args)
+
+    result = summarize_source_patch(
+        patch, non_blob, path="pay.py", key="non-blob",
+    )
+    assert result == {"status": "unavailable", "reason": "not_blob"}
+
+    result = summarize_source_patch(
+        patch, lambda *args: b"tampered", path="pay.py", key="hash-mismatch",
+    )
+    assert result == {"status": "unavailable", "reason": "blob_hash_mismatch"}
 
 
 def test_committed_comparison_ignores_dirty_worktree(tmp_path):
@@ -782,7 +837,7 @@ def test_compact_dependency_graph_bounds_large_cycle_details():
             "group_key": f"group-{index:02}", "files": [path], "risks": [],
             "changes": [{"path": path, "status": " M", "atoms": [{
                 "scope": "unstaged", "atom_id": f"atom-{index:02}", "hunks": [],
-                "semantic": {"status": "observed", "method": "python_ast_v2",
+                "semantic": {"status": "observed", "method": "python_ast_v3",
                              "imports_after": [target], "imports_before": [],
                              "imports_truncated": False, "imports_before_truncated": False},
             }]}],
@@ -1048,7 +1103,7 @@ def test_complete_python_ast_unique_import_is_a_hard_dependency():
          "changes": [{"path": "pkg/cache.py", "status": "M", "atoms": []}]},
         {"group_key": "consumer", "files": ["pkg/payment.py"], "risks": [],
          "changes": [{"path": "pkg/payment.py", "status": "M", "atoms": [{
-             "semantic": {"status": "observed", "method": "python_ast_v2",
+             "semantic": {"status": "observed", "method": "python_ast_v3",
                           "imports_after": ["pkg.cache"], "imports_truncated": False}
          }]}]},
     ]
@@ -1317,7 +1372,7 @@ def test_dependency_unit_preflight_refuses_partial_cycle_but_accepts_joint_selec
     groups = [
         {"group_key": name, "files": [name + ".py"], "risks": [],
          "changes": [{"path": name + ".py", "status": " M", "atoms": [
-             {"semantic": {"status": "observed", "method": "python_ast_v2",
+             {"semantic": {"status": "observed", "method": "python_ast_v3",
                           "imports_after": [dependency], "imports_truncated": False,
                           "imports_before_truncated": False}}
          ]}]}
@@ -1330,7 +1385,8 @@ def test_dependency_unit_preflight_refuses_partial_cycle_but_accepts_joint_selec
             "observed_change_set_id": "1" * 64,
             "git_visible_observation_complete": True}
     partial = commit_preflight(plan, ["a.py"], "1" * 64)
-    assert "partial_dependency_component" in partial["blockers"]
+    assert "partial_dependency_component" in partial["dependency_advisories"]
+    assert partial["staging_preview_available"]
     joint = commit_preflight(plan, ["a.py", "b.py"], "1" * 64)
     assert joint["staging_preview_available"], joint
     assert not joint["commit_ready"]
@@ -1367,7 +1423,7 @@ def test_complete_python_ast_import_removal_is_reported_as_hard_ordering():
         {"group_key": "consumer", "files": ["pkg/consumer.py"], "risks": [],
          "changes": [{"path": "pkg/consumer.py", "status": "M", "atoms": [{
              "semantic": {
-                 "status": "observed", "method": "python_ast_v2",
+                 "status": "observed", "method": "python_ast_v3",
                  "imports_before": ["pkg.provider"], "imports_after": [],
                  "imports_before_truncated": False, "imports_truncated": False,
              }
@@ -1432,7 +1488,7 @@ def test_dependency_edge_lists_are_bounded_and_report_omissions():
             {"group_key": f"consumer-{index:02}", "files": [consumer], "risks": [],
              "changes": [{"path": consumer, "status": "M", "atoms": [{
                  "semantic": {
-                     "status": "observed", "method": "python_ast_v2",
+                     "status": "observed", "method": "python_ast_v3",
                      "imports_before": [f"pkg.provider_{index}"], "imports_after": [],
                      "imports_before_truncated": False, "imports_truncated": False,
                  }
@@ -1501,8 +1557,10 @@ def test_dependency_graph_rejects_unknown_input_scope():
 def test_paired_benchmark_keeps_quality_regression_visible():
     from tools.benchmark_git_change_evaluation import evaluate
 
+    identity = {"case_id": "review-1", "task_digest": "a" * 64, "revision": "b" * 40,
+                "provider_model": "provider/model", "provider_settings_digest": "c" * 64}
     def run(input_tokens, findings, *, completed=True):
-        return {"input_tokens": input_tokens, "output_tokens": 100, "cached_input_tokens": 0,
+        return {"identity": identity.copy(), "input_tokens": input_tokens, "output_tokens": 100, "cached_input_tokens": 0,
                 "calls": 2, "retry_calls": 0, "retry_input_tokens": 0, "retry_output_tokens": 0,
                 "detail_followup_calls": 0, "tool_schema_input_tokens_est": 0, "elapsed_ms": 0,
                 "local_cpu_ms": 0, "peak_memory_bytes": 0, "finding_ids": findings,
@@ -1515,20 +1573,24 @@ def test_paired_benchmark_keeps_quality_regression_visible():
             "expected_commit_groups": [["src/a.py"]],
             "raw": run(1000, ["bug-a", "bug-b"]),
             "compact": run(500, ["bug-a", "false-positive"], completed=False)}
-    result = evaluate({"schema": 2, "cases": [case]})
+    result = evaluate({"schema": 3, "cases": [case]})
     assert result["input_token_difference"] == 500
     assert result["aggregate"]["raw"]["recall"] == 1
     assert result["aggregate"]["compact"]["recall"] == 0.5
     assert result["aggregate"]["compact"]["precision"] == 0.5
     assert not result["compact_no_additional_missed_findings_per_case"]
     assert not result["all_pairs_completed"]
+    case["compact"]["input_tokens"] = 1200
+    assert evaluate({"schema": 3, "cases": [case]})["input_token_difference"] == -200
 
 
 def test_paired_benchmark_refuses_estimated_or_inconsistent_usage():
     import pytest
     from tools.benchmark_git_change_evaluation import evaluate
 
-    run = {"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 101,
+    identity = {"case_id": "review-1", "task_digest": "a" * 64, "revision": "b" * 40,
+                "provider_model": "provider/model", "provider_settings_digest": "c" * 64}
+    run = {"identity": identity.copy(), "input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 101,
            "calls": 1, "retry_calls": 0, "retry_input_tokens": 0, "retry_output_tokens": 0,
            "detail_followup_calls": 0, "tool_schema_input_tokens_est": 0, "elapsed_ms": 0,
            "local_cpu_ms": 0, "peak_memory_bytes": 0, "completed": True,
@@ -1540,11 +1602,15 @@ def test_paired_benchmark_refuses_estimated_or_inconsistent_usage():
             "expected_commit_groups": [["src/a.py"]],
             "raw": run, "compact": run}
     with pytest.raises(ValueError, match="Inconsistent provider usage"):
-        evaluate({"schema": 2, "cases": [case]})
+        evaluate({"schema": 3, "cases": [case]})
     run["cached_input_tokens"] = 0
     run["usage_source"] = "estimated"
     with pytest.raises(ValueError, match="Provider-reported"):
-        evaluate({"schema": 2, "cases": [case]})
+        evaluate({"schema": 3, "cases": [case]})
+    run["usage_source"] = "provider_reported"
+    case["compact"] = {**run, "identity": {**identity, "provider_model": "different/model"}}
+    with pytest.raises(ValueError, match="compact run identity"):
+        evaluate({"schema": 3, "cases": [case]})
 
 
 def test_php_deleted_provider_orders_removed_import_and_reports_retained_import():

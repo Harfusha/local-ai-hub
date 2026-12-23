@@ -2,24 +2,41 @@ from __future__ import annotations
 
 import logging
 
+from .execution_admission import request_budgeted
+
 logger = logging.getLogger(__name__)
 
-from .services import (
-    AgentStateStore as AgentStateStore,
-    Any as Any,
-    ConsistencyRequest as ConsistencyRequest,
-    ContextCompiler as ContextCompiler,
-    ContextRequest as ContextRequest,
-    GuardWarning as GuardWarning,
-    Path as Path,
-    configured_state_dir as configured_state_dir,
-    hashlib as hashlib,
-    json as json,
-    re as re,
-    reject_retired_tenancy_fields as reject_retired_tenancy_fields,
-    stable_hash as stable_hash,
-    threading as threading,
-    time as time,
+import hashlib
+import json
+import re
+import threading
+import time
+from .agent_consistency import (
+    ConsistencyRequest,
+    GuardWarning,
+)
+from .agent_context import (
+    ContextCompiler,
+    ContextRequest,
+)
+from .agent_events import (
+    AgentStateStore,
+)
+from .cache import (
+    _completed_cache_result,
+    stable_hash,
+)
+from .repository_scope import (
+    reject_retired_tenancy_fields,
+)
+from .state_paths import (
+    configured_state_dir,
+)
+from pathlib import (
+    Path,
+)
+from typing import (
+    Any,
 )
 from .command_redaction import redact_secrets
 
@@ -160,6 +177,12 @@ class ServiceContextMixin:
                 "evidence": structured,
                 "limits": {"max_selected_evidence": 12, "max_claims": 16, "max_gaps": 16, "max_wording_chars": 1200},
             }
+            models = getattr(self, "config", {}).get("models", {})
+            models = models if isinstance(models, dict) else {}
+            model = (getattr(self, "config", {}).get("context_relevance_model")
+                     or models.get("context_relevance_model") or models.get("fast_code") or models.get("general"))
+            if not isinstance(model, str) or not model.strip():
+                return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": []}
             params = {
                 "repository_revision": str(revision)[:200],
                 "task_id": request.task_id,
@@ -179,6 +202,7 @@ class ServiceContextMixin:
                     "external_tools": getattr(self, "config", {}).get("external_tools", {}),
                     "code_intelligence": getattr(self, "config", {}).get("code_intelligence", {}),
                 }),
+                "model": model,
                 "evidence_ids": tuple(str(item["evidence_id"])[:200] for item in structured),
             }
 
@@ -196,11 +220,6 @@ class ServiceContextMixin:
                     pending_count = getattr(getattr(self, "scheduler", None), "pending_count", None)
                     if callable(pending_count) and pending_count() > 0:
                         return {"success": False, "degraded": True, "degraded_reason": "backend_busy", "warnings": []}
-                    models = getattr(self, "config", {}).get("models", {})
-                    model = getattr(self, "config", {}).get("context_relevance_model") or models.get("context_relevance_model") or models.get("fast_code") or models.get("general") or "context-relevance"
-                    active_model = getattr(getattr(self, "scheduler", None), "active_model", None)
-                    if callable(active_model) and str(active_model() or "") != str(model):
-                        return {"success": False, "degraded": True, "degraded_reason": "backend_model_mismatch", "warnings": []}
                     generated = self._generate(
                         str(model),
                         json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
@@ -218,7 +237,7 @@ class ServiceContextMixin:
                     )
                 except Exception:
                     return {"success": False, "degraded": True, "degraded_reason": "model_error", "warnings": []}
-                if not isinstance(generated, dict) or not generated.get("success"):
+                if not isinstance(generated, dict) or not _completed_cache_result(generated):
                     is_result = isinstance(generated, dict)
                     error_type = str(generated.get("error_type") or "") if is_result else ""
                     error_code = str(generated.get("error_code") or "") if is_result else ""
@@ -239,6 +258,8 @@ class ServiceContextMixin:
                             )
                             queue_state["reason"] = "backend_timeout"
                         degraded_reason = "backend_timeout"
+                    elif is_result and generated.get("success") is True:
+                        degraded_reason = "incomplete_model_output"
                     elif error_code == "local_backend_transport":
                         degraded_reason = "backend_transport"
                     else:
@@ -296,6 +317,9 @@ class ServiceContextMixin:
             return {"success": False, "degraded_reason": "guard_unavailable", "warnings": ()}
         if str(request.phase).casefold() != "review":
             return {"success": False, "skipped": True, "degraded_reason": "not_review_phase", "warnings": ()}
+        model = self.config.get("models", {}).get("semantic_critic_model")
+        if not model:
+            return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": ()}
         projector = getattr(guard, "structured_evidence", None)
         processor = getattr(guard, "postprocess_model_claims", None)
         if not callable(projector) or not callable(processor):
@@ -335,10 +359,6 @@ class ServiceContextMixin:
                     })
             if len(sources) < 2:
                 return {"success": False, "degraded_reason": "no_paired_source_evidence", "warnings": ()}
-            models = self.config.get("models", {})
-            model = models.get("semantic_critic_model")
-            if not model:
-                return {"success": False, "degraded_reason": "model_unconfigured", "warnings": ()}
             digest_reader = getattr(getattr(self, "runtime", None), "model_digest", None)
             try:
                 configured_digest = digest_reader(str(model)) if callable(digest_reader) else None
@@ -414,7 +434,9 @@ class ServiceContextMixin:
                     request_timeout_seconds=12.0,
                     allow_model_fallback=False,
                 )
-                actual_model = generated.get("model") if isinstance(generated, dict) else None
+                if not isinstance(generated, dict) or not _completed_cache_result(generated):
+                    return {"success": False, "degraded_reason": "incomplete_model_output", "warnings": ()}
+                actual_model = generated.get("model")
                 actual_digest = None
                 if (generated.get("success") is True and actual_model == str(model)
                         and generated.get("_lah_provider") == "ollama"
@@ -512,7 +534,7 @@ class ServiceContextMixin:
         """Optional prediction; reuse only the normal adaptive cache and its fences."""
         if not isinstance(root, str) or not root or not (task.contract.acceptance_criteria or changed_paths):
             return False
-        if not bool(self.config.get("preprocessing", {}).get("task_context_warmup", True)):
+        if not bool(self.config.get("preprocessing", {}).get("task_context_warmup", False)):
             return False
         if not Path(root).is_absolute() or not Path(root).is_dir() or len(root) > 400:
             return False
@@ -610,6 +632,7 @@ class ServiceContextMixin:
         from .service_hybrid_context import _hybrid_context_uncached as _impl_uncached
         return _impl_uncached(self, *args, **kwargs)
 
+    @request_budgeted
     def delegate_repo(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         if cancel_event is None:
@@ -627,6 +650,8 @@ class ServiceContextMixin:
         requested_context_tokens = int(args.get("context_tokens", 0) or 0)
         if requested_context_tokens > 0:
             max_context_tokens = requested_context_tokens
+        elif args.get("evidence_gaps") is not None:
+            max_context_tokens = 0  # Named source ranges need no broad context selection.
         else:
             initial_route = self.router.classify(
                 task, "", str(args.get("task_type", "auto")), str(args.get("complexity", "auto"))
@@ -636,7 +661,36 @@ class ServiceContextMixin:
                 max_context_tokens = int(workflow.get("heavy_repo_context_tokens", 4200))
             else:
                 max_context_tokens = int(workflow.get("fast_repo_context_tokens", 2200))
-        packed = self._hybrid_context(root, task, workspace=args.get("workspace"), max_tokens=max_context_tokens)
+        named = None
+        products = []
+        if args.get("publish_task_products") is not None and type(args["publish_task_products"]) is not bool:
+            return {"success": False, "error": "publish_task_products must be a boolean", "terminal": True, "retryable": False}
+        if args.get("evidence_gaps") is not None:
+            from .repository_scope import RepositoryScopeError, authorized_repository_root
+            from .task_products import lookup_named_gaps, publish_named_source_products
+
+            try:
+                root = authorized_repository_root(self.config, root)
+            except RepositoryScopeError as error:
+                return {"success": False, "error": str(error), "error_code": error.code, "terminal": True, "retryable": False}
+            named = lookup_named_gaps(self.repo_tools, root=root, gaps=args["evidence_gaps"],
+                evidence_store=getattr(self, "evidence_store", None) if args.get("publish_task_products") is True else None,
+                cancel_event=cancel_event)
+            if args.get("publish_task_products") is True:
+                products = publish_named_source_products(named, getattr(getattr(self, "pipeline", None), "task_products", None))
+            if named.get("complete") is not True:
+                return {"success": False, "complete": False, "incomplete": True, "result_kind": "partial_evidence",
+                        "error_code": named.get("error_code") or "named_evidence_incomplete",
+                        "error": named.get("error") or "The explicitly required evidence could not be read completely.",
+                        "canonical": {"task": task, **({"task_products": products} if products else {})},
+                        "repo_context": {"root": root, "evidence": named.get("evidence", []),
+                                         "semantic_used": False, "context_source": "named_evidence"},
+                        "coverage": {"complete": False, "unresolved": named.get("unresolved", [])},
+                        "terminal": True, "retryable": False, "operation_not_started": True}
+            packed = {"success": True, "root": root, "context": named["context"],
+                      "evidence": named["evidence"], "context_source": "named_evidence"}
+        else:
+            packed = self._hybrid_context(root, task, workspace=args.get("workspace"), max_tokens=max_context_tokens)
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "reason": "cancelled"}
         if not packed.get("success"):
@@ -658,7 +712,13 @@ class ServiceContextMixin:
         verified_laya_evidence_ids: list[str] = []
         evidence_store = getattr(self, "evidence_store", None)
         get_many = getattr(evidence_store, "get_many", None)
-        if packed_evidence_ids and callable(get_many):
+        explicit_model = args.get("model")
+        laya_ready = bool(
+            named is None and packed_evidence_ids
+            and not (isinstance(explicit_model, str) and explicit_model.strip())
+            and self.laya_advisory_available()
+        )
+        if laya_ready and callable(get_many):
             try:
                 canonical_root = str(Path(root).resolve(strict=True))
                 rows = get_many(packed_evidence_ids, verify=True, root=canonical_root)
@@ -687,11 +747,10 @@ class ServiceContextMixin:
             # Packed local context is a diagnostic, not proof of cloud-side input
             # avoided: the agent may have used RG or another narrower tool.
         }
-        explicit_model = args.get("model")
         if isinstance(explicit_model, str) and explicit_model.strip():
             payload["model"] = explicit_model
         laya_model_route: str | None = None
-        if verified_laya_evidence_ids and not str(args.get("model", "")).strip():
+        if verified_laya_evidence_ids and laya_ready:
             available_routes = getattr(self, "_available_laya_model_route_options", None)
             evaluate_laya = getattr(self, "evaluate_laya_advisory", None)
             if callable(available_routes) and callable(evaluate_laya):
@@ -714,13 +773,7 @@ class ServiceContextMixin:
                         "fast_code": "fast", "heavy_code": "smart",
                         "reasoning": "smart", "general": "generic",
                     }[current_role]
-                    allowed_low_tier = (
-                        task_type in {"code", "review"} and complexity == "fast"
-                    )
-                    route_baseline_matches = not (
-                        task_type == "reasoning" and complexity != "heavy"
-                    )
-                    if len(options) >= 2 and baseline_suggestion in options and route_baseline_matches:
+                    if len(options) >= 2 and baseline_suggestion in options:
                         laya_model_route = evaluate_laya(
                             {
                                 "action": "evaluate_decision",
@@ -752,11 +805,7 @@ class ServiceContextMixin:
                             "smart": current_role if current_role in {"heavy_code", "reasoning"} else "heavy_code",
                             "generic": "general",
                         }.get(laya_model_route)
-                        if (
-                            target_role is not None and laya_model_route in options
-                            and (laya_model_route != "fast" or allowed_low_tier)
-                            and (laya_model_route != "generic" or task_type == "general")
-                        ):
+                        if target_role is not None and laya_model_route in options:
                             selected_model = self.router.model_for_role(target_role)
                             if project_settings is not None:
                                 selected_model, _ = self.model_policy.apply_project_settings(
@@ -764,8 +813,6 @@ class ServiceContextMixin:
                                     settings=project_settings, role=target_role,
                                 )
                             payload["model"] = selected_model
-                            if laya_model_route == "smart":
-                                payload["complexity"] = "heavy"
                         else:
                             laya_model_route = None
                 except Exception as exc:
@@ -782,9 +829,16 @@ class ServiceContextMixin:
             "root": packed.get("root", root), "evidence": packed.get("evidence", []),
             "local_context_tokens": packed.get("estimated_tokens", 0), "semantic_used": bool(packed.get("semantic_used", False)),
             "scanned_files": packed.get("scanned_files", 0),
+            **({"context_source": "named_evidence"} if named is not None else {}),
+            **({"business_logic_context": packed["business_logic_context"]}
+               if isinstance(packed.get("business_logic_context"), dict) else {}),
         }
+        if products:
+            canonical = result.get("canonical")
+            result["canonical"] = {**(canonical if isinstance(canonical, dict) else {}), "task_products": products}
         return result
 
+    @request_budgeted
     def solve_repo(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         if cancel_event is not None and cancel_event.is_set():
@@ -801,10 +855,14 @@ class ServiceContextMixin:
             CURRENT_REQUEST_CANCEL_EVENT.reset(token)
 
     def _available_laya_model_route_options(
-        self, current_role: str, *, project_settings: Any = None, use_cache: bool = True,
+        self, current_role: str, *, project_settings: Any = None,
     ) -> frozenset[str]:
-        """Expose only distinct model routes whose exact installed digest is verified."""
-        from .laya_decisions import filter_verified_model_route_options
+        """Expose distinct configured routes present in the runtime inventory."""
+        # Advisory routing is optional. Do not query model inventory or digests
+        # when the advisory runtime cannot be used.
+        if not self.laya_advisory_available():
+            return frozenset()
+        from .laya_decisions import filter_installed_model_route_options
 
         router = getattr(self, "router", None)
         model_for_role = getattr(router, "model_for_role", None)
@@ -818,13 +876,7 @@ class ServiceContextMixin:
             return frozenset()
 
         models_by_role: dict[str, str] = {}
-        installed_digests: dict[str, str] = {}
         roles = ("fast_code", "heavy_code", "reasoning", "general")
-        now = time.monotonic()
-        digest_cache = getattr(self, "_laya_digest_cache", None)
-        if not isinstance(digest_cache, dict):
-            digest_cache = {}
-            self._laya_digest_cache = digest_cache
 
         for role in roles:
             try:
@@ -844,25 +896,13 @@ class ServiceContextMixin:
                     continue
             model = str(model or "").strip()
             models_by_role[role] = model
-            if not model or model in installed_digests:
-                continue
-            cached_entry = digest_cache.get(model) if use_cache else None
-            if cached_entry is not None and (now - cached_entry[0]) < 60.0:
-                digest = cached_entry[1]
-            else:
-                try:
-                    digest = runtime.model_digest(model)
-                except Exception:
-                    digest = None
-                digest_cache[model] = (now, digest)
-            if isinstance(digest, str):
-                installed_digests[model] = digest
+        try:
+            installed = runtime.installed_models()
+        except Exception:
+            return frozenset()
+        return filter_installed_model_route_options(models_by_role, installed, current_role)
 
-        verified = filter_verified_model_route_options(
-            models_by_role, installed_digests, current_role,
-        )
-        return verified
-
+    @request_budgeted
     def route_context(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         if cancel_event is not None and cancel_event.is_set():

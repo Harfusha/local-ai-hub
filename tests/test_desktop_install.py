@@ -34,6 +34,29 @@ def test_install_verifies_and_places_native_binary(files):
         assert os.access(target, os.X_OK)
 
 
+def test_consume_build_preserves_existing_installation_settings(files, monkeypatch):
+    from tools import install_desktop
+
+    root, binary = files
+    build = root / "desktop" / "target" / "release" / binary.name
+    build.parent.mkdir(parents=True)
+    binary.replace(build)
+    target = root / "bin" / "desktop" / "8.2.1" / binary.name
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"old desktop")
+    settings = root / "settings.json"
+    settings.write_text("unchanged", encoding="utf-8")
+    monkeypatch.setattr(install_desktop.tempfile, "mkstemp", lambda **kw: pytest.fail("unexpected copy"))
+    digest = hashlib.sha256(build.read_bytes()).hexdigest()
+
+    with pytest.raises(ValueError, match="SHA-256"):
+        install(build, root, "0" * 64, version="8.2.1", consume_built_binary=True)
+    assert build.is_file() and target.read_bytes() == b"old desktop"
+    assert install(build, root, digest, version="8.2.1", consume_built_binary=True) == target
+    assert not build.exists() and target.read_bytes() == b"desktop artifact"
+    assert settings.read_text(encoding="utf-8") == "unchanged"
+
+
 def test_managed_desktop_installs_tray_login_item_and_keeps_later_opt_out(files, monkeypatch, tmp_path):
     from tools import desktop_autostart, install_desktop
     from tools.install_ownership import write_install_manifest

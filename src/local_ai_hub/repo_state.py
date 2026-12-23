@@ -46,6 +46,7 @@ class RepoStateTracker:
         self.cache = MemoryLRUCache(int(cfg.get("fingerprint_l1_entries", 128)), self.ttl)
         self._lock = threading.RLock()
         self._flight_lock = threading.Lock()
+        self._generations: dict[str, object] = {}
         self._flights: dict[str, tuple[threading.Lock, int]] = {}
         self._last_good: dict[str, dict[str, Any]] = {}
         self._slow_until: dict[str, float] = {}
@@ -71,12 +72,13 @@ class RepoStateTracker:
         finally:
             if acquired:
                 lock.release()
-            with self._flight_lock:
+            with self._lock, self._flight_lock:
                 current = self._flights.get(cache_key)
                 if current is not None and current[0] is lock:
                     refs = current[1] - 1
                     if refs <= 0:
                         self._flights.pop(cache_key, None)
+                        self._generations.pop(cache_key, None)
                     else:
                         self._flights[cache_key] = (lock, refs)
 
@@ -264,10 +266,8 @@ class RepoStateTracker:
         return result
 
     def _degraded_result(self, root_path: Path, cache_key: str, reason: str) -> dict[str, Any]:
-        now = time.monotonic()
-        self._slow_until[cache_key] = now + self.slow_git_cooldown
-        self._bump("degraded")
-        previous = self._last_good.get(cache_key)
+        with self._lock:
+            previous = self._last_good.get(cache_key)
         if previous:
             result = dict(previous)
             result.update({
@@ -276,8 +276,7 @@ class RepoStateTracker:
             })
         else:
             result = self._filesystem_result(root_path, limit=self.degraded_max_files, degraded_reason=reason)
-        self.cache.set(cache_key, result)
-        return dict(result)
+        return result
 
     def fingerprint(self, root: str, force: bool = False) -> dict[str, Any]:
         canon = canonical_root(root)
@@ -285,89 +284,101 @@ class RepoStateTracker:
         if not root_path.is_dir():
             raise ValueError(f"root directory does not exist: {root_path}")
         cache_key = canonical_path(canon)
-        if not force:
-            cached = self.cache.get(cache_key)
-            if isinstance(cached, dict):
-                self._bump("cache_hits")
-                return dict(cached)
-            if time.monotonic() < self._slow_until.get(cache_key, 0.0):
-                previous = self._last_good.get(cache_key)
-                if previous:
-                    result = dict(previous)
-                    result.update({"created_at": time.time(), "degraded": True, "stale": True, "degraded_reason": "git slow-path cooldown", "kind": f"{previous.get('kind', 'git')}-stale"})
-                    self.cache.set(cache_key, result)
-                    self._bump("degraded")
-                    return result
-
-        # Coalesce only callers for the same repository. Independent worktrees must
-        # never queue behind another root's slow Git/filesystem probe.
-        with self._root_flight(cache_key):
-            # Re-check after waiting for an in-flight fingerprint owner. A timed-out
-            # waiter can still observe a just-completed result before doing duplicate work.
+        with self._lock:
             if not force:
                 cached = self.cache.get(cache_key)
                 if isinstance(cached, dict):
                     self._bump("cache_hits")
                     return dict(cached)
-            try:
-                status_proc = self._run_git(
-                    # Explicit files keep an untracked manifest's identity stable
-                    # when sibling progress files are added to the Git index.
-                    root_path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--branch",
-                    "--", ".", *CANONICAL_PROGRESS_GIT_EXCLUSIONS,
-                    timeout=self.git_status_timeout,
-                )
-            except subprocess.TimeoutExpired:
-                self._bump("git_timeouts")
-                return self._degraded_result(root_path, cache_key, "git status timed out")
-            except OSError as exc:
-                return self._degraded_result(root_path, cache_key, f"git unavailable: {type(exc).__name__}")
+                if time.monotonic() < self._slow_until.get(cache_key, 0.0):
+                    previous = self._last_good.get(cache_key)
+                    if previous:
+                        result = dict(previous)
+                        result.update({"created_at": time.time(), "degraded": True, "stale": True, "degraded_reason": "git slow-path cooldown", "kind": f"{previous.get('kind', 'git')}-stale"})
+                        self.cache.set(cache_key, result)
+                        self._bump("degraded")
+                        return result
 
-            if status_proc.returncode != 0:
-                try:
-                    probe = self._run_git(root_path, "rev-parse", "--is-inside-work-tree", timeout=self.git_probe_timeout)
-                except subprocess.TimeoutExpired:
-                    self._bump("git_timeouts")
-                    return self._degraded_result(root_path, cache_key, "git repository probe timed out")
-                except OSError:
-                    probe = None
-                if probe is None or probe.returncode != 0 or probe.stdout.strip() != b"true":
-                    result = self._filesystem_result(root_path, limit=self.non_git_max_files)
-                    self._last_good[cache_key] = dict(result)
-                    self._bump("filesystem")
+        # Coalesce only callers for the same repository. Independent worktrees must
+        # never queue behind another root's slow Git/filesystem probe.
+        with self._root_flight(cache_key):
+            # Never publish a probe that crossed a root or global invalidation.
+            # Retry once without holding the shared lock during filesystem work.
+            for _ in range(2):
+                with self._lock:
+                    if not force:
+                        cached = self.cache.get(cache_key)
+                        if isinstance(cached, dict):
+                            self._bump("cache_hits")
+                            return dict(cached)
+                    generation = self._generations.setdefault(cache_key, object())
+                result = self._probe(root_path, cache_key)
+                with self._lock:
+                    if self._generations.get(cache_key) is not generation:
+                        continue
+                    if result.get("degraded"):
+                        self._slow_until[cache_key] = time.monotonic() + self.slow_git_cooldown
+                        self._bump("degraded")
+                    else:
+                        self._last_good[cache_key] = dict(result)
+                        self._slow_until.pop(cache_key, None)
+                        self._bump(result["kind"])
                     self.cache.set(cache_key, result)
                     return dict(result)
-                return self._degraded_result(root_path, cache_key, f"git status exited {status_proc.returncode}")
+            raise RuntimeError("repository repeatedly invalidated during fingerprint")
 
-            head, status_raw, changed_names = self._parse_porcelain_v2(status_proc.stdout)
-            if not head and b"# branch.oid (initial)\0" not in status_proc.stdout:
-                return self._degraded_result(root_path, cache_key, "git status omitted branch identity")
-            signatures = [(rel, self._path_signature(root_path, rel)) for rel in changed_names[: self.max_changed_paths]]
-            changed_truncated = len(changed_names) > self.max_changed_paths
-            inventory_truncated = changed_truncated or any(
-                isinstance(signature, dict) and signature.get("truncated") is True
-                for _, signature in signatures
+    def _probe(self, root_path: Path, cache_key: str) -> dict[str, Any]:
+        try:
+            status_proc = self._run_git(
+                # Explicit files keep an untracked manifest's identity stable
+                # when sibling progress files are added to the Git index.
+                root_path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--branch",
+                "--", ".", *CANONICAL_PROGRESS_GIT_EXCLUSIONS,
+                timeout=self.git_status_timeout,
             )
-            digest = stable_hash({
-                "head": head,
-                "status": status_raw.hex(),
-                "changed": signatures,
-                "changed_truncated": changed_truncated,
-                "volatile_bucket": int(time.time() / max(1.0, self.ttl)) if changed_truncated else None,
-            })
-            result = {
-                "success": True, "root": str(root_path), "kind": "git", "head": head,
-                "dirty": bool(status_raw), "changed_files": len(changed_names),
-                "changed_paths": changed_names[: self.max_changed_paths], "fingerprint": digest,
-                "created_at": time.time(), "degraded": False, "stale": False,
-                "truncated": inventory_truncated,
-            }
-            self._last_good[cache_key] = dict(result)
-            self._slow_until.pop(cache_key, None)
-            self._bump("git")
+        except subprocess.TimeoutExpired:
+            self._bump("git_timeouts")
+            return self._degraded_result(root_path, cache_key, "git status timed out")
+        except OSError as exc:
+            return self._degraded_result(root_path, cache_key, f"git unavailable: {type(exc).__name__}")
 
-            self.cache.set(cache_key, result)
-            return dict(result)
+        if status_proc.returncode != 0:
+            try:
+                probe = self._run_git(root_path, "rev-parse", "--is-inside-work-tree", timeout=self.git_probe_timeout)
+            except subprocess.TimeoutExpired:
+                self._bump("git_timeouts")
+                return self._degraded_result(root_path, cache_key, "git repository probe timed out")
+            except OSError:
+                probe = None
+            if probe is None or probe.returncode != 0 or probe.stdout.strip() != b"true":
+                result = self._filesystem_result(root_path, limit=self.non_git_max_files)
+                return dict(result)
+            return self._degraded_result(root_path, cache_key, f"git status exited {status_proc.returncode}")
+
+        head, status_raw, changed_names = self._parse_porcelain_v2(status_proc.stdout)
+        if not head and b"# branch.oid (initial)\0" not in status_proc.stdout:
+            return self._degraded_result(root_path, cache_key, "git status omitted branch identity")
+        signatures = [(rel, self._path_signature(root_path, rel)) for rel in changed_names[: self.max_changed_paths]]
+        changed_truncated = len(changed_names) > self.max_changed_paths
+        inventory_truncated = changed_truncated or any(
+            isinstance(signature, dict) and signature.get("truncated") is True
+            for _, signature in signatures
+        )
+        digest = stable_hash({
+            "head": head,
+            "status": status_raw.hex(),
+            "changed": signatures,
+            "changed_truncated": changed_truncated,
+            "volatile_bucket": int(time.time() / max(1.0, self.ttl)) if changed_truncated else None,
+        })
+        result = {
+            "success": True, "root": str(root_path), "kind": "git", "head": head,
+            "dirty": bool(status_raw), "changed_files": len(changed_names),
+            "changed_paths": changed_names[: self.max_changed_paths], "fingerprint": digest,
+            "created_at": time.time(), "degraded": False, "stale": False,
+            "truncated": inventory_truncated,
+        }
+        return result
 
     def invalidate(self, root: str | None = None) -> None:
         """Explicitly invalidate fingerprint cache for a root or all roots."""
@@ -375,10 +386,12 @@ class RepoStateTracker:
             if root:
                 canon = canonical_root(root)
                 cache_key = canonical_path(canon)
+                self._generations.pop(cache_key, None)
                 self.cache.delete(cache_key)
                 self._last_good.pop(cache_key, None)
                 self._slow_until.pop(cache_key, None)
             else:
+                self._generations.clear()
                 self.cache.clear()
                 self._last_good.clear()
                 self._slow_until.clear()

@@ -22,6 +22,7 @@ def _run(count: int = 20, *, groups: int = 2, measurement_kind: str = "live"):
         },
         "requested_case_count": count,
         "complete": True,
+        "identity_recheck": "matched",
         "cases": [
             {
                 "id": f"case-{index}",
@@ -60,6 +61,18 @@ def test_qualified_live_reviewed_run_has_no_ineligibility_reasons():
     assert result["quality_eligible"] is True
     assert result["qualification"]["passed"] is True
     assert result["ineligibility_reasons"] == []
+
+
+def test_missing_or_changed_identity_recheck_is_not_qualified():
+    for recheck in (None, "unavailable", "changed"):
+        run = _run()
+        if recheck is None:
+            run.pop("identity_recheck")
+        else:
+            run["identity_recheck"] = recheck
+        result = evaluate_task_qualification(run, reviewed=True)
+        assert result["quality_eligible"] is False
+        assert "execution_identity_not_reconfirmed" in result["ineligibility_reasons"]
 
 
 def test_review_and_measurement_reasons_do_not_claim_runtime_or_permission_failure():

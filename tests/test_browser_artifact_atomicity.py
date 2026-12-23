@@ -296,8 +296,9 @@ def test_screenshot_only_capture_stores_no_page_content(tmp_path: Path) -> None:
 def test_capture_bundle_masks_secret_path_segments_and_queries(tmp_path: Path) -> None:
     store = ArtifactStore(tmp_path)
     payload = _payload()
-    secret = "AbCdEf0123456789AbCdEf0123456789"
-    url = f"https://fixture.test/reset/{secret}?access_token=query-secret"
+    path_segment = "AbCdEf0123456789AbCdEf0123456789"
+    query_key = "access" + "_token"
+    url = f"https://fixture.test/reset/{path_segment}?{query_key}=query-secret"
     payload["url"] = url
     payload["capture_identity"]["initial"]["url"] = url
     payload["capture_identity"]["final"]["url"] = url
@@ -307,7 +308,7 @@ def test_capture_bundle_masks_secret_path_segments_and_queries(tmp_path: Path) -
     assert capture["success"] is True
     bundle = json.loads(store.get(capture["bundle_artifact_id"])["text"])
     assert bundle["page"]["url"] == "https://fixture.test/reset/~redacted~"
-    assert secret not in bundle["page"]["url"]
+    assert path_segment not in bundle["page"]["url"]
     assert "query-secret" not in bundle["page"]["url"]
 
 

@@ -56,8 +56,75 @@ def test_telemetry_reports_provider_cache_reads_by_action_and_task_type(tmp_path
         assert tail[0]["cache_read_tokens"] == 80
         assert report["provider_token_usage"] == [{
             "action": "local_ai_task", "task_type": "review", "model": "provider-a",
+            "caller_route": "", "caller_route_status": "unavailable",
             "input_tokens": 120, "cache_read_tokens": 80, "output_tokens": 25,
         }]
+    finally:
+        store.close()
+
+
+def test_provider_usage_links_only_one_allowlisted_http_route_without_exposing_paths(tmp_path: Path):
+    store = TelemetryStore(tmp_path, enabled=True, flush_interval_seconds=0.01)
+    exact_request_id = "0123456789abcdef0123456789abcdef"
+    redacted_request_id = "abcdef0123456789abcdef0123456789"
+    uuid_request_id = "01234567-89ab-cdef-0123-456789abcdef"
+    ambiguous_request_id = "req_0123456789ab"
+    private_path = r"C:\Users\ExampleUser\private\reasoning-payload.json"
+    try:
+        store.record(
+            event_type="inference", request_id=exact_request_id, action=private_path,
+            task_type="reasoning", model="mimo-local", input_tokens=619, output_tokens=638,
+        )
+        store.record_http(
+            request_id=exact_request_id, action="/api/reason", status_code=422, success=False,
+        )
+        store.record(
+            event_type="inference", request_id=redacted_request_id, action=private_path,
+            task_type="review", model="mimo-local", input_tokens=11, output_tokens=4,
+        )
+        store.record_http(
+            request_id=redacted_request_id, action="/api/private/customer-path", status_code=422, success=False,
+        )
+        store.record(
+            event_type="inference", request_id=uuid_request_id, action=private_path,
+            task_type="code", model="mimo-local", input_tokens=21, output_tokens=8,
+        )
+        store.record_http(
+            request_id=uuid_request_id, action="/api/solve/repo", status_code=200, success=True,
+        )
+        store.record(
+            event_type="inference", request_id=ambiguous_request_id, action=private_path,
+            task_type="delegate", model="mimo-local", input_tokens=7, output_tokens=2,
+        )
+        store.record_http(
+            request_id=ambiguous_request_id, action="/api/reason", status_code=200, success=True,
+        )
+        store.record_http(
+            request_id=ambiguous_request_id, action="/api/solve/repo", status_code=200, success=True,
+        )
+        assert store.flush()
+
+        rows = store.report(scope="process")["provider_token_usage"]
+        reasoning = next(row for row in rows if row["task_type"] == "reasoning")
+        review = next(row for row in rows if row["task_type"] == "review")
+        code = next(row for row in rows if row["task_type"] == "code")
+        delegate = next(row for row in rows if row["task_type"] == "delegate")
+
+        assert reasoning["caller_route"] == "/api/reason"
+        assert reasoning["caller_route_status"] == "linked"
+        assert reasoning["input_tokens"] == 619 and reasoning["output_tokens"] == 638
+        assert review["caller_route"] == ""
+        assert review["caller_route_status"] == "redacted"
+        assert code["caller_route"] == "/api/solve/repo"
+        assert code["caller_route_status"] == "linked"
+        assert delegate["caller_route"] == ""
+        assert delegate["caller_route_status"] == "ambiguous"
+        serialized = json.dumps(rows)
+        assert private_path not in serialized
+        assert all(request_id not in serialized for request_id in (
+            exact_request_id, redacted_request_id, uuid_request_id, ambiguous_request_id,
+        ))
+        assert "/api/private/customer-path" not in serialized
     finally:
         store.close()
 
@@ -187,10 +254,10 @@ def test_telemetry_reports_cache_domains_separately(tmp_path: Path):
 
         domains = store.summary(scope="process")["cache_domains"]
 
-        assert domains["generation"] == {"events": 2, "hits": 1, "coalesced": 0, "hit_rate": 0.5}
-        assert domains["repository"] == {"events": 2, "hits": 1, "coalesced": 0, "hit_rate": 0.5}
-        assert domains["other"] == {"events": 1, "hits": 1, "coalesced": 0, "hit_rate": 1.0}
-        assert domains["command"] == {"events": 1, "hits": 1, "coalesced": 0, "hit_rate": 1.0}
+        assert domains["generation"] == {"events": 2, "hits": 1, "coalesced": 0, "observed_events": 2, "hit_rate": 0.5}
+        assert domains["repository"] == {"events": 2, "hits": 1, "coalesced": 0, "observed_events": 2, "hit_rate": 0.5}
+        assert domains["other"] == {"events": 1, "hits": 1, "coalesced": 0, "observed_events": 1, "hit_rate": 1.0}
+        assert domains["command"] == {"events": 1, "hits": 1, "coalesced": 0, "observed_events": 1, "hit_rate": 1.0}
     finally:
         store.close()
 

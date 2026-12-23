@@ -39,6 +39,8 @@ def test_nvidia_incomplete_csv_cannot_prove_free_memory(monkeypatch):
 
 def test_gpu_telemetry_lock_contention_fails_closed_without_waiting(monkeypatch):
     monkeypatch.setattr(gpu_monitor, "_GPU_LOCK_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(gpu_monitor, "_GPU_CACHE", {})
+    monkeypatch.setattr(gpu_monitor, "_GPU_CACHE_TIME", 0)
     assert gpu_monitor._GPU_LOCK.acquire(blocking=False)
     try:
         result = gpu_monitor.get_gpu_telemetry()

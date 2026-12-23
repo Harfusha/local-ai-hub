@@ -44,6 +44,8 @@ def test_decision_grade_combines_scalar_metrics_without_changing_values(tmp_path
         "terminal_count": 2,
         "retryable_count": 1,
         "receipt_count": 1,
+        "outcomes_observed": 0,
+        "outcomes_unknown": 4,
     }
     assert summary["outcomes"] == {
         "terminal": 2,
@@ -52,7 +54,9 @@ def test_decision_grade_combines_scalar_metrics_without_changing_values(tmp_path
         "retryable_known": 2,
     }
     assert summary["receipts"] == {"events": 2, "total": 1, "max_per_event": 2}
-    assert summary["errors"] == {"failures": 2}
+    assert summary["errors"] == {
+        "failures": 0, "outcomes_observed": 0, "outcomes_unknown": 4,
+    }
     assert summary["cache"] == [
         {"layer": "uncategorized", "events": 4, "hits": 2, "coalesced": 2, "hit_rate": 0.5}
     ]
@@ -87,6 +91,8 @@ def test_decision_grade_empty_database_returns_zero_aggregates(tmp_path):
         "terminal_count": 0,
         "retryable_count": 0,
         "receipt_count": 0,
+        "outcomes_observed": 0,
+        "outcomes_unknown": 0,
     }
     assert summary["outcomes"] == {
         "terminal": 0,
@@ -95,7 +101,9 @@ def test_decision_grade_empty_database_returns_zero_aggregates(tmp_path):
         "retryable_known": 0,
     }
     assert summary["receipts"] == {"events": 0, "total": 0, "max_per_event": 0}
-    assert summary["errors"] == {"failures": 0}
+    assert summary["errors"] == {
+        "failures": 0, "outcomes_observed": 0, "outcomes_unknown": 0,
+    }
     assert summary["routes"] == []
     assert summary["cache"] == []
     assert summary["bypass"] == []
@@ -110,3 +118,19 @@ def test_decision_grade_empty_database_returns_zero_aggregates(tmp_path):
             and "success" in statement
         ]
     ) == 1
+
+
+def test_decision_grade_excludes_events_without_cache_evidence_from_cache_rate(tmp_path):
+    cutoff = 1_000.0
+    events = [
+        (cutoff, 1, 0, 0, 0, 0, "", 1),  # ordinary event, no cache signal
+        (cutoff + 1, 0, 0, 0, 1, 0, "", 1),  # cache hit
+        (cutoff + 2, 0, 0, 0, 0, 1, "", 1),  # coalesced cache result
+    ]
+
+    summary, _ = _decision_grade(tmp_path, cutoff, events)
+
+    assert summary["counts"]["events"] == 3
+    assert summary["cache"] == [
+        {"layer": "uncategorized", "events": 2, "hits": 1, "coalesced": 1, "hit_rate": 0.5}
+    ]

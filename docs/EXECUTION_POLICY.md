@@ -1,43 +1,51 @@
-# Qualified execution, budgets and shared work
+# Execution budgets, resource admission and optional quality evaluation
 
 [Documentation index](README.md) · [Model capabilities](MODEL_CAPABILITIES.md) · [Configuration](CONFIGURATION.md)
 
-The installed Hub resolves one evidence-derived capability manifest before
-advertising semantic actions. Configuration expresses operator intent; a role
-name, parameter count, enabled feature, quick response or installed GPU does not
-establish task competence. Exact repository evidence and existing-job recovery
-remain available when a semantic route is unavailable.
+Configured actions do not require a model-quality qualification receipt for
+ordinary execution. The request checks the selected configured provider and
+model, request shape and budget, current context/resource fit, and the result
+contract. Quality evaluations and host comparisons are useful for explicit
+model evaluation or promotion; they are not a prerequisite for normal dispatch.
+An enabled feature or model name still does not prove that the provider is
+reachable, that weights are installed, or that a request fits current resources.
 
-## Capability evidence
+Routine local writes are permitted by default. Explicit capability denials,
+expired grants and protected actions still apply. Read-only inspection remains
+available after a task budget is exhausted or its budget store is unavailable.
+Tracked mutations and process execution still require the applicable budget
+and policy. Exhausting external calls alone leaves local edits and local
+processes available while token and compute budgets remain. External dispatch
+continues to require its own reservation.
+Light status can report a loaded capability snapshot; full status refreshes
+evaluation evidence. The response identifies the evidence source.
 
-`model_capability_matrix.py` owns the schema2 reader and resolver. The local
-state file is `model-capability-evidence.json`; it contains installed identities,
-reviewed task qualifications and compatible live host measurements. A legacy,
-malformed, missing, revoked or incompatible record cannot silently become green.
+## Optional model-evaluation evidence
 
-The identity binds model bytes, provider, quantization, tokenizer, template,
-prompt contract, recipe, stop contract and final execution settings. Qualification
-also binds task kind, purpose, language, domain and modality. Host observations
-bind the physical host, stable hardware inventory, device, runtime version,
-context and memory envelope. The hardware fingerprint covers OS, architecture,
-CPU, GPU, NPU and total RAM. A route requires a current measurement with the
-same fingerprint.
-Labels, fields, images, audio duration and auxiliary batch sizes are checked
-against their applicable limits. Changing output format, tool definitions or
-material sampling settings requires matching evidence.
+`model_capability_matrix.py` stores and summarizes explicit evaluation evidence
+in `model-capability-evidence.json`. The evidence can bind model bytes, provider,
+quantization, tokenizer, template, prompt contract, recipe, stop contract,
+execution settings, task kind, purpose, language, domain and modality. Host
+observations can record the physical host, runtime, device and measured resource
+envelope. These records describe evaluation coverage; missing or stale records
+do not disable an otherwise configured ordinary request.
+
+Evaluation evidence can compare these identities and envelopes across runs.
+Runtime admission independently checks current request limits and actual
+provider/model/resource state. Input fields, image/audio size, context, output
+tokens and auxiliary batch sizes remain bounded by the operation contract.
 
 | State | Meaning |
 | --- | --- |
-| `green` | Reviewed task evidence and a compatible measured host envelope exist. Every request still needs current permission, budget and resource admission. |
-| `amber` | Task evidence exists, but a compatible measured host envelope is missing. |
-| `red` | Configuration, installation or a qualification withdrawal blocks this route. |
-| `grey` | The evidence needed to establish the task capability is missing or invalid. |
+| `green` | Evaluation evidence and a compatible measured host observation exist. |
+| `amber` | Evaluation evidence exists, but a compatible measured host observation is missing. |
+| `red` | An explicit evaluation failed or was withdrawn. This does not block ordinary configured dispatch. |
+| `grey` | Evaluation evidence is missing or incomplete. This does not mean the runtime route is unavailable. |
 
-`generation_id` describes the effective stable capability decision. Queue length,
-model residency and new timing samples do not regenerate instructions. Requests
-read current evidence again; a stale MCP catalog or cached answer cannot grant a
-revoked capability. Status and the desktop Capabilities view distinguish
-configuration switches from these task states and display the actual generation.
+Evaluation generation IDs identify the evidence snapshot used for reporting.
+They do not authorize or disable ordinary requests. Runtime checks actual
+configuration and resources when work is dispatched; status may show evaluation
+coverage separately from provider readiness.
 
 The finite input/context/output limits are ceilings, not permission to truncate
 the requested evidence. Preflight token estimates include the complete packed
@@ -57,22 +65,43 @@ Unknown or interrupted usage keeps a conservative charge.
 
 Automatic interactive defaults use the **effective** hardware profile:
 
-| Profile | Seconds | Model calls | Input tokens per call | Total output tokens |
-| --- | ---: | ---: | ---: | ---: |
-| `cpu` | 15 | 1 | 2,048 | 256 |
-| `integrated` | 15 | 1 | 2,048 | 384 |
-| `low` | 20 | 1 | 4,096 | 512 |
-| `balanced` | 30 | 2 | 8,192 | 1,024 |
-| `medium` | 45 | 2 | 8,192 | 1,536 |
-| `high` | 60 | 3 | 16,384 | 2,048 |
-| `max` | 60 | 3 | 16,384 | 3,072 |
+| Profile | Seconds | Model calls | Total output tokens |
+| --- | ---: | ---: | ---: |
+| `cpu` | 15 | 1 | 256 |
+| `integrated` | 15 | 1 | 384 |
+| `low` | 20 | 1 | 512 |
+| `balanced` | 30 | 2 | 1,024 |
+| `medium` | 45 | 2 | 1,536 |
+| `high` | 60 | 3 | 2,048 |
+| `max` | 60 | 3 | 3,072 |
+
+Input limits use the operator's configured ceilings. The selected model's
+actual context and resource constraints determine whether the packed input fits.
 
 These provisional defaults do not prove that any model fits a host. An explicit
 longer request may use a larger allowance within `[execution_budget.limits]` and
 the server timeout. Boolean, negative, non-finite and unknown limit values are
 rejected. Choosing async delivery does not enlarge the default allowance.
 
-For example, a caller of a currently qualified bounded action may supply:
+An explicit `max_tokens` and the defaults for delegate, reason, review,
+second opinion and vision raise the automatic output ceiling up to the operator
+limit. Synchronous text workflows allow configured model fallbacks within
+server limits. Durable jobs retain their persisted attempt budget. Additional
+attempts remain bounded by the request's call budget.
+These workflows and vision use the server deadline for cold loading and inference,
+subject to shorter stage timeouts and any explicit execution budget.
+`review_diff` uses its bounded segment and recovery workflow
+to size the default call, input, output and deadline ceilings. Explicit
+`execution_budget` limits and server limits still take precedence. Actual
+model context and resource admission remain enforced at dispatch.
+
+Rooted advisory profiles use the configured local tool-loop step limit and
+profile output size to budget their model calls. The tool loop caps steps at
+three. Explicit execution limits and server ceilings still take precedence.
+The manual model benchmark budgets one short call per distinct configured
+model. A hardware benchmark uses its requested output length and one call.
+
+For example, a caller may bound one request explicitly:
 
 ```json
 {
@@ -102,38 +131,54 @@ solve, batch or durable job when one aggregate model allowance is required.
 Exact evidence that satisfies the requested output takes the zero-inference
 path in every profile and mode, including `quality`. A high evidence count or
 confidence score alone does not establish semantic completion. Bounded assist
-and direct qualified analysis are distinct task contracts. A stronger profile
-does not add mandatory scouting, a critic or same-model refinement.
+has a fixed supplied-text contract; repository reasoning uses its configured
+route. A stronger profile does not add mandatory scouting, a critic or
+same-model refinement.
 
-The planner selects from eligible routes that fit the remaining measured
-envelope. Unsupported input, revoked qualification, exhausted allowance and
-uncertain backend outcomes stop further inference. Repository solve returns its
-usable exact evidence and the unresolved requirement. Generated suggestions
-remain advisory; they cannot replace tests, mutation permission or authentic
-verification receipts. Extraction additionally checks that a returned value is
-represented by its exact quoted source span.
+The planner selects a configured route that fits the remaining request and
+resource envelope. Unsupported input, exhausted allowance and uncertain
+backend outcomes stop further inference. Repository solve returns its usable
+exact evidence and the unresolved requirement. Generated suggestions remain
+advisory; they cannot replace tests or mutation permission. Extraction checks
+that a returned value is represented by its exact quoted source span.
 
-Automatic preprocessing uses its dedicated qualified prep variants and keeps
-deterministic cards when enrichment cannot run. It does not escalate to a
-foreground reasoning model after a prep failure. CPU overlap needs measured
-working-set/thread capacity; unknown cleanup retains ownership until termination
-is established. A configured NPU with only lexical scoring is reported as a
-heuristic fallback.
+Automatic preprocessing uses its configured local route and keeps deterministic
+cards when enrichment cannot run. It does not escalate to a foreground reasoning
+model after a prep failure. CPU overlap checks working-set/thread capacity;
+unknown cleanup retains ownership until termination is established. A
+configured NPU with only lexical scoring is reported as a heuristic fallback.
 
-## Qualified CPU execution
+## GPU and adaptive MoE admission
 
-A CPU route requires the exact current provider, model identity, task receipt,
-execution settings and measured RAM/thread envelope. The scheduler reserves CPU
-capacity from fresh host measurements and keeps the model's RAM reservation
-while it remains resident. A CPU profile or small model name does not authorize
-a GPU-to-CPU fallback.
+GPU capacity stays `unknown` when current device telemetry is missing or stale;
+the scheduler does not turn that state into measured free VRAM. A foreground
+cold load may nevertheless use an explicitly configured managed CUDA MoE
+`moe_cache_fit` route on the pinned b13584 runtime when no external GPU lease
+store is active and fresh host RAM headroom is observed (on Windows, fresh
+available commit is required too). Admission is marked `adaptive` with
+`vram_capacity_state="unknown"`; the runner must still choose placement from
+its own live device and host headroom, and startup can fail if its preset cannot
+apply the requested fit. This does not claim that a model loaded or fits.
+Background work, external GPU lease accounting, and routes without explicit
+runner fit keep requiring their normal resource evidence. Current resident
+placement is credited only from measured runtime inventory with sufficient
+effective context.
+
+## CPU resource admission
+
+A CPU route checks the selected provider and model identity, final execution
+settings, and current RAM/thread/context fit. The scheduler reserves CPU
+capacity from host measurements and keeps the model's RAM reservation while it
+remains resident. A CPU profile or small model name does not authorize a
+GPU-to-CPU fallback; ordinary execution does not need a model qualification
+receipt.
 
 Ollama preparation sends an empty prompt with `num_predict=0`, explicit
 `num_gpu=0`, and the admitted request's context and thread settings. It verifies
 the resulting CPU placement and exact context before dispatch. Existing GPU or
 mixed placement is rejected without relocation. The tiered runtime carries the
 same CPU intent through preparation and dispatch without unloading peer GPU
-models; stale qualification or changed settings require fresh preparation.
+models; changed provider, model or execution settings require fresh preparation.
 
 Native llama.cpp CPU execution verifies the actual local server process, GGUF
 bytes, tokenizer, template, runtime and sampler settings. A cold load requires
@@ -143,31 +188,39 @@ even when a request uses a smaller logical context. Verification and loading
 share the request deadline and cancellation. Unknown preparation or drain keeps
 the reservation until confirmed backend termination or absence.
 
+Ordinary guaranteed-CPU generation does not require a model qualification
+receipt. Before queueing, it estimates weights from the selected local GGUF
+file size and an fp16 upper bound for K/V cache from that file's architecture
+metadata, then checks current host RAM and repeats the check before dispatch.
+This estimate is a resource check; it does not certify output quality. An
+already resident model is not counted twice.
+
 ## Bounded transcription
 
 The installed transcription path uses
 [`whisper_execution.py`](../src/local_ai_hub/whisper_execution.py) and its owned
 [`whisper_worker.py`](../src/local_ai_hub/whisper_worker.py) process. Its recipe is
-`whisper-bounded-v1`, task kind `transcription`, purpose `transcribe`, modality
+`whisper-bounded-v2`, task kind `transcription`, purpose `transcribe`, modality
 `audio`, provider `whisper`, and model variant `whisper:<official-model-name>`.
-It requires a current reviewed receipt and live CPU/RAM measurements for the
-actual checkpoint, tokenizer, package version, explicit language and decoding
-settings. The generic classify/extract/summarize qualification runner does not
-establish this speech-recognition qualification. Fixture tests establish the
+Evaluation receipts and latency benchmarks are informational, not execution
+requirements. Runtime verifies the official local checkpoint and tokenizer,
+reserves CPU memory from checkpoint size, and applies the ordinary request
+deadline, cancellation, and model-call/token budget. Fixture tests establish
 boundary behavior, not transcription quality on a real language corpus.
 
-The request supplies an audio path, an installed official model name and an
-explicit language code, for example `{"audio":"/ABS/speech.wav","model":"base","language":"en","max_tokens":224}`.
+The request supplies an audio path and an installed official model name, for
+example `{"audio":"/ABS/speech.wav","model":"base","language":"en","max_tokens":224}`.
 `max_tokens` is a positive integer through 444 and is a per-chunk ceiling; the
 remaining aggregate output allowance can reduce it. Missing language or `auto`
-does not start an implicit language-detection pass. The installed path requires
-verified local weights even if the portable CLI adapter's download switch is set.
+uses Whisper's built-in language detection; a language code can be supplied when
+known. The installed path requires verified local weights and never downloads
+missing weights, regardless of the portable CLI adapter's download switch.
 
 Audio is read as bounded 16 kHz mono PCM WAV, or converted by an owned ffmpeg
-process when available. Actual decoded duration must fit the qualification and
-the 300-second implementation ceiling. The service checks the complete number of
-chunks, their aggregate token allowance and their measured cold decoding cost
-against the remaining request budget before starting inference.
+process when available. Actual decoded duration must fit the 300-second
+implementation ceiling. The service checks the complete number of chunks and
+aggregate token allowance against the remaining request budget before starting
+inference; each chunk then shares the same deadline.
 Each chunk is at most 30 seconds and receives part of the remaining output-token
 allowance. The worker uses explicit `DecodingOptions.sample_len`, temperature zero,
 no beam search, no best-of sampling and no previous-chunk prompt. It performs one
@@ -175,7 +228,8 @@ encoder/decoder pass per chunk without a model or temperature fallback sweep.
 
 Weight hashing, audio conversion, model setup and decoding share the original
 deadline and cancellation. The worker checks the actual decoder context and
-revalidates qualification after loading, immediately before inference. Reaching
+revalidates the decode settings and local model identity after loading,
+immediately before inference. Reaching
 the sampled-token ceiling yields `transcription_output_limit` with an incomplete
 transcript. CPU capacity is released after confirmed process completion or drain;
 unknown termination retains ownership. No quality or performance claim follows
@@ -216,10 +270,10 @@ capability generation. Provider payloads have their own content markers.
 
 Publication means `published_pending_provider_reload`. Setup/handshake checks
 read actual provider cache bytes. The same package version can need refresh when
-qualification or generated content changes. A successful refresh command or
-version-only running process is not proof of activation. Existing supported
-provider CLI refresh operations are followed by hash verification; foreign/newer
-installations are preserved and an unverified generation is reported explicitly.
+generated content changes. A successful refresh command or version-only running
+process is not proof of activation. Existing supported provider CLI refresh
+operations are followed by hash verification; foreign/newer installations are
+preserved and an unverified generation is reported explicitly.
 
 Portable repository snapshots remain reproducible from shipped defaults. Actual
 installed instructions project the installation's manifest. Regenerate portable
@@ -250,6 +304,13 @@ separate residency condition. Backend RSS measurements require verified listener
 process ownership; unavailable memory telemetry cannot be replaced with process-
 wide or guessed numbers.
 
+Each case records `transport_dispatches` separately from its logical outcome:
+`{"status":"observed","count":N}` comes from the runtime's HTTP dispatch
+callback and includes retries/redirects. A runtime without that callback records
+`{"status":"unknown","count":null}`; missing instrumentation is not zero.
+These are internal qualification measurements, not user adoption or service
+telemetry aggregates.
+
 A suite can specify `scope.latency_budget_ms` as a finite, positive per-request
 target. A measured host observation qualifies only when its p95 fits that target.
 `--timeout-seconds` bounds the complete benchmark run.
@@ -260,12 +321,11 @@ Use `python -m tools.qualify_embedding_retrieval` with an operator-attested
 held-out corpus and an existing snapshot on a local Windows fixed drive. The
 snapshot path and its contents must be free of symlinks and other reparse
 points. The candidate report binds the corpus, evaluator, embedding source,
-snapshot digest, runtime and the same host and hardware fingerprint used for
-live admission. A reviewer supplies per-language
-quality thresholds and latency and memory limits. Route activation requires
-separate admitted capability evidence and compatible host measurements.
-Before retrieval, the Hub checks the recorded runtime fingerprint against the
-current backend, device, Python and runtime package versions.
+snapshot digest, runtime and the observed host. A reviewer supplies per-language
+quality thresholds and latency and memory limits. This report is for explicit
+model comparison or promotion; it does not activate or disable ordinary
+retrieval. At runtime, retrieval checks the configured route, loaded
+provider/model identity, vector dimension and current resource availability.
 
 ### Native CPU qualification
 
@@ -349,6 +409,15 @@ observations and eight Hub variants per observation. Manifest input is limited
 to 4 MiB. Duplicate JSON keys, non-finite numbers and unknown record fields fail
 validation.
 
+For local integrity checks, pass `--evidence-root /ABS/receipts`. Each
+`raw_evidence.ref` must then be a relative, non-linked path under that root.
+Each file contains a JSON object with `schema` set to
+`local-ai-hub.caller-run-receipt.v1` and `record` containing the corresponding
+record fields except `raw_evidence`. The evaluator checks the file SHA-256 and
+exact field values, with a 1 MiB per-file and 64 MiB total limit. This checks
+local receipt integrity and consistency. Provider origin and review authenticity
+still require independent evidence.
+
 The input document has `schema: "local-ai-hub.caller-outcome-records.v1"` and a
 `records` array. Each record has the following fields. The identifiers and
 measurements must come from the actual runs; the evaluator does not generate
@@ -361,7 +430,7 @@ baseline results or turn test fixtures into observations.
 | `preference` | The requested `adaptive`, `fast`, `quality` or `exact` mode. Results are separated by preference. |
 | `measurement_kind` | `live`. Simulated or estimated runs are rejected. This is a source declaration, not independent authentication by the report. |
 | `scope` | Exact comparison identities described below; all must match within a pair. |
-| `raw_evidence` | `ref` and lower-case `sha256` identifying the raw run record. References are retained for reviewer inspection and never dereferenced. |
+| `raw_evidence` | `ref` and lower-case `sha256` identifying the run record. References are retained for review. The optional evidence-root mode checks local normalized receipts. |
 | `review` | `method` is `independent_review`, `deterministic_oracle` or `unreviewed`. Known correctness/coverage requires `reviewer_ref` and `evidence_ref` for the independent review or explicit oracle. |
 | `outcome` | Nullable `final_correctness` (boolean), `coverage` (0–1), `interventions`, `wall_time_ms`, `downstream_corrections` and `failures`. Counts are nonnegative integers; time is finite and nonnegative. |
 | `cloud_usage` | Provider-reported measurements or an explicit unavailable source, as described below. |
@@ -426,3 +495,11 @@ superiority. Every report states `inference_performed: false`,
 `qualification_created: false`, `automatic_promotion: false` and
 `timing_is_quality_evidence: false`; it makes no automatic winner or activation
 decision. Review the referenced raw records before making an outcome claim.
+
+Direct HTTP embedding and reranking requests may supply an optional execution_budget. Cold loading observes the same request deadline as inference. A timed-out worker whose cleanup is unconfirmed is reported as an unknown outcome and must not be blindly retried. HTTP reports dependency deadline failures as 504.
+
+Direct embedding and reranking requests also honor the existing X-LocalAI-Cancel-On-Disconnect opt-in. The server signals cancellation to the worker; an unconfirmed cleanup remains an unknown outcome.
+
+## Work-order validation
+
+Ordinary execute orders do not run commands discovered by a model or repository scan. Supply `approved_commands` to run a specific permitted check. Bounded orders also run only their approved commands. Explicit verified-execution contracts can request test or benchmark evidence; they still require approved_commands to execute checks. An ordinary task with criteria may finish its work order with verification marked unverified; its task is not automatically accepted. Formal test, benchmark and source-review obligations use their own evidence checks without a separate whole-task model verdict.

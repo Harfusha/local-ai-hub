@@ -32,7 +32,6 @@ def test_online_dry_run_reads_orphans_without_mutating_sqlite(tmp_path, monkeypa
     index = CodeIndex(config, RepositoryTools(config))
     database = index.db_path
     writer = index._connect()
-    columns = [row["name"] for row in writer.execute("PRAGMA table_info(symbol_trigrams)")]
     values = {
         "root": str(tmp_path / "removed-worktree"),
         "path": "src/removed.py",
@@ -40,11 +39,13 @@ def test_online_dry_run_reads_orphans_without_mutating_sqlite(tmp_path, monkeypa
         "field": "name",
         "gram": "rem",
     }
-    insert_columns = [name for name in columns if name in values]
+    path_id = writer.execute(
+        "INSERT INTO symbol_trigram_paths(root,path) VALUES(?,?)",
+        (values["root"], values["path"]),
+    ).lastrowid
     writer.execute(
-        f"INSERT INTO symbol_trigrams ({','.join(insert_columns)}) "
-        f"VALUES ({','.join('?' for _ in insert_columns)})",
-        [values[name] for name in insert_columns],
+        "INSERT INTO symbol_trigram_postings(path_id,symbol_rowid,field,gram) VALUES(?,?,?,?)",
+        (path_id, values["symbol_rowid"], values["field"], values["gram"]),
     )
     writer.execute(
         "INSERT INTO files(root,path,size_bytes) VALUES(?,?,?)",

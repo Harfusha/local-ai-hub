@@ -5,6 +5,16 @@ It does not delete source files, projects or worktrees. For admission and the
 512 MiB default budget, see [code-index coverage](CODE_INDEX.md); for physical
 page reclamation, see [compaction](CODE_INDEX_MAINTENANCE.md).
 
+New parse payloads are compressed. Symbol substring search uses SQLite FTS5
+with the trigram tokenizer and Unicode-lowercased fields. The canonical symbol
+rows and tool registration evidence remain separate. Under storage pressure,
+bounded migrations convert old posting rows to FTS before removing them.
+Partially migrated roots use the complete symbol scan until conversion finishes.
+Search retains the original symbol metadata and scoring.
+Migration may leave fragmented pages. Bounded compaction checks available disk
+space before reclaiming them. Oversized path batches retain their original
+representation. The configured index budget remains in force.
+
 ## Inspect before applying
 
 The [cleanup command](../tools/cleanup_code_index.py) defaults to a read-only dry
@@ -56,6 +66,18 @@ Do not remove the SQLite database or its WAL by hand to force a smaller number.
 Use the supported command and retain its actual success/failure report. These
 maintenance paths do not establish that the whole installation or every state
 store is disposable.
+
+## Search storage and deferred graph indexing
+
+Symbol text uses SQLite FTS5 trigram search when available. Older posting
+lists migrate in bounded batches. Mixed indexes use the complete fallback
+search until migration finishes. Call-graph point lookups retain their
+dedicated indexes.
+
+When graph storage is full, preprocessing continues independent deterministic,
+text and retrieval stages. The project remains incomplete and retries the
+graph after the saved delay. A successful retry marks it complete. The storage
+limit and protected-root rules still apply.
 
 ## Earlier evidence
 

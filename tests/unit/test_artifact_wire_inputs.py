@@ -167,3 +167,26 @@ def test_artifact_contract_exposes_only_canonical_action_fields() -> None:
     assert validate_operation_arguments(
         "local_ai_artifact", "source", {"path": "src/file.py", "slices": [{"path": "x"}]},
     ) is not None
+
+def test_source_over_mcp_protocol_preserves_scope(tmp_path, monkeypatch, mcp_diagnostics_enabled):
+    import asyncio
+    from mcp.shared.memory import create_connected_server_and_client_session
+
+    (tmp_path / "example.py").write_text("first = 1\nsecond = 2\n", encoding="utf-8")
+    monkeypatch.setattr(mcp_server, "_record_tool_accounting", lambda **kwargs: None)
+
+    async def exercise():
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            arguments = {"action": "source", "root": str(tmp_path), "path": "example.py",
+                         "line_start": 2, "line_end": 2}
+            result = await session.call_tool("local_ai_artifact", arguments)
+            assert result.structuredContent["success"] is True
+            assert "second = 2" in str(result.structuredContent)
+            assert "first = 1" not in str(result.structuredContent)
+            rejected = await session.call_tool("local_ai_artifact", {
+                **arguments, "artifact_id": "unrelated",
+            })
+            assert rejected.structuredContent["success"] is False
+            assert "artifact_id" in rejected.structuredContent["error"]
+
+    asyncio.run(exercise())

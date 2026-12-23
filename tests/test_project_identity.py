@@ -48,10 +48,40 @@ def test_git_identity_checks_allow_slow_local_metadata_reads(monkeypatch, tmp_pa
 
     monkeypatch.setattr(subprocess, "run", fake_git)
 
+    import local_ai_hub.process_utils as process_utils
+
+    def fake_run_hidden(command, *, timeout, max_output_bytes, **_kwargs):
+        assert max_output_bytes == 1024
+        result = fake_git(command, timeout=timeout)
+        result.stdout_truncated = False
+        return result
+
+    monkeypatch.setattr(process_utils, "run_hidden", fake_run_hidden)
+
     assert read_git_project_id(tmp_path) == project_id
     expected_revision = "unborn" if unborn else revision
     assert _git_checkout_generation(tmp_path) == (root, ".git", expected_revision, "main")
     assert get_git_context(tmp_path) == ("main", expected_revision)
+
+
+def test_git_identity_rejects_truncated_config_output(monkeypatch, tmp_path):
+    import local_ai_hub.process_utils as process_utils
+
+    (tmp_path / ".git").mkdir()
+    calls = []
+
+    def truncated_git(command, *, timeout, max_output_bytes, **_kwargs):
+        calls.append((timeout, max_output_bytes))
+        result = subprocess.CompletedProcess(command, 0, stdout=str(uuid4()))
+        result.stdout_truncated = True
+        return result
+
+    monkeypatch.setattr(process_utils, "run_hidden", truncated_git)
+
+    with pytest.raises(ValueError, match="Git project identity is invalid"):
+        read_git_project_id(tmp_path)
+
+    assert calls == [(5.0, 1024)]
 
 
 def test_checkout_generation_reports_timed_out_probe_without_command_paths(monkeypatch, tmp_path):
@@ -70,6 +100,22 @@ def test_checkout_generation_reports_timed_out_probe_without_command_paths(monke
 
     assert str(tmp_path) not in str(error.value)
     assert isinstance(error.value.__cause__, subprocess.TimeoutExpired)
+
+
+def test_snapshot_streams_exact_bytes_across_files_and_short_final_reads(tmp_path):
+    from local_ai_hub.project_identity import repository_snapshot_id
+
+    _git(tmp_path, "init", "-q", "-b", "main")
+    generation = _git_checkout_generation(tmp_path)
+    assert generation is not None
+    expected = hashlib.sha256(json.dumps(generation[2]).encode())
+    for name, data in [("a.bin", b"x" * (256 * 1024) + b"tail"), ("b.bin", b""), ("c.bin", b"z")]:
+        path = tmp_path / name
+        path.write_bytes(data)
+        expected.update(b"\0dirty-path\0" + name.encode() + b"\0")
+        expected.update(str(path.lstat().st_mode & 0o777).encode("ascii"))
+        expected.update(b"file\0" + data)
+    assert repository_snapshot_id(tmp_path) == expected.hexdigest()
 
 
 @pytest.mark.parametrize("cancel_case", ["staged_edit_then_restore", "staged_delete_then_restore"])
@@ -250,10 +296,11 @@ def test_git_checkout_requires_update_migrated_project_manifest(tmp_path: Path):
     checkout.mkdir()
     _git(checkout, "init")
 
+    project_id = str(uuid4())
+    _git(checkout, "config", "--local", "local-ai-hub.project-id", project_id)
     with pytest.raises(ValueError, match="stable project_id"):
         project_scope_id(checkout)
 
-    project_id = str(uuid4())
     manifest = checkout / ".local-ai-hub" / "project.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(
@@ -271,6 +318,11 @@ def test_history_reuses_git_lookup_until_the_config_bytes_change(tmp_path: Path,
     _git(tmp_path, "init")
     project_id, replacement = str(uuid4()), str(uuid4())
     _git(tmp_path, "config", "--local", "local-ai-hub.project-id", project_id)
+    manifest = tmp_path / ".local-ai-hub" / "project.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(
+        json.dumps({"schema_version": 1, "project_id": project_id}), encoding="utf-8"
+    )
     read = project_identity.read_git_project_id
     lookups = []
 
@@ -283,7 +335,8 @@ def test_history_reuses_git_lookup_until_the_config_bytes_change(tmp_path: Path,
     assert project_scope_id(tmp_path, reuse_git_config=True) == project_id
     assert len(lookups) == 1
     _git(tmp_path, "config", "--local", "local-ai-hub.project-id", replacement)
-    assert project_scope_id(tmp_path, reuse_git_config=True) == replacement
+    with pytest.raises(ValueError, match="conflicts with project manifest"):
+        project_scope_id(tmp_path, reuse_git_config=True)
     assert len(lookups) == 2
 
 from local_ai_hub.preprocess import _project_git_identity

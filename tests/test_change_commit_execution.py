@@ -183,7 +183,7 @@ def test_commit_sequence_supports_sha256_git_repositories(tmp_path):
     assert _git(tmp_path, "rev-parse", "HEAD") == result["commit_oids"][0]
 
 
-def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
+def test_dependency_context_does_not_invalidate_exact_tree_receipts(tmp_path):
     import sys
 
     from local_ai_hub.change_commit_journal import CommitJournal
@@ -199,8 +199,7 @@ def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
         expected_tree=tree, sequence=[{"paths": ["a"], "message": "chore: reviewed"}],
         approved=False, preview_only=True,
     )
-    assert not missing_coverage["success"]
-    assert "coverage metadata" in missing_coverage["error"]
+    assert missing_coverage["success"], missing_coverage
     plan["dependency_plan"] = coverage
     plan["clusters"].extend({
         "group_key": f"unselected-{index}", "files": [f"unselected/{index}"],
@@ -233,7 +232,8 @@ def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
     assert coverage_changed["dependency_context_digest"] != first["dependency_context_digest"]
     coverage_invalidated = verify_sequence(str(tmp_path.resolve()), coverage_changed, manifest, journal)
     assert coverage_invalidated["success"], coverage_invalidated
-    assert coverage_invalidated["executed_step_count"] == 1
+    assert coverage_invalidated["executed_step_count"] == 0
+    assert coverage_invalidated["reused_step_count"] == 1
 
     plan["clusters"][0]["dependency_group_candidates"] = ["a"]
     second = execute_staged_commit({}, engine, leases, **common)
@@ -241,14 +241,14 @@ def test_dependency_context_invalidates_preview_and_tree_receipts(tmp_path):
     assert first["success"], first
     assert second["success"], second
     assert first["dependency_context_digest"] != second["dependency_context_digest"]
-    assert first["preview_digest"] != second["preview_digest"]
+    assert first["preview_digest"] == second["preview_digest"]
     invalidated = verify_sequence(str(tmp_path.resolve()), second, manifest, journal)
     assert invalidated["success"], invalidated
-    assert invalidated["executed_step_count"] == 1
-    assert invalidated["verified_steps"][0]["reused"] is False
+    assert invalidated["executed_step_count"] == 0
+    assert invalidated["verified_steps"][0]["reused"] is True
 
 
-def test_transitive_dependency_chain_is_bound_to_commit_sequence_identity(tmp_path):
+def test_transitive_dependency_chain_is_diagnostic_for_commit_sequence(tmp_path):
     from local_ai_hub.change_commit_sequence import plan_sequence
 
     _git(tmp_path, "init")
@@ -287,7 +287,7 @@ def test_transitive_dependency_chain_is_bound_to_commit_sequence_identity(tmp_pa
     changed_transitive_edge = preview()
 
     assert changed_transitive_edge["dependency_context_digest"] != first["dependency_context_digest"]
-    assert changed_transitive_edge["preview_digest"] != first["preview_digest"]
+    assert changed_transitive_edge["preview_digest"] == first["preview_digest"]
 
     revision = "e" * 64
     changed_observation = preview()
@@ -327,24 +327,6 @@ def test_commit_sequence_is_the_only_publish_surface():
         assert "commit_staged" not in source
 
 
-def test_commit_sequence_rejects_legacy_dependency_scope_metadata():
-    import pytest
-
-    from local_ai_hub.change_commit_sequence import plan_sequence
-
-    with pytest.raises(ValueError, match="Dependency graph coverage metadata is required"):
-        plan_sequence(
-            b"", b"", "", "", [{"paths": ["a"], "message": "fix: reviewed"}], [], "",
-            dependency_coverage={
-                "complete": False,
-                "scope": "git_visible_changes",
-                "observed_edge_classes": [],
-                "candidate_only_edge_classes": [],
-                "unmodeled_edge_classes": [],
-            },
-        )
-
-
 def test_publication_requires_a_previewed_commit_sequence(tmp_path):
     engine, leases, parent, tree = _fixture(tmp_path)
 
@@ -361,10 +343,9 @@ def test_publication_requires_a_previewed_commit_sequence(tmp_path):
                   expected_tree=tree, sequence=[{"paths": ["a"], "message": "chore: reviewed"}])
     preview = execute_staged_commit({}, engine, leases, **kwargs, approved=False, preview_only=True)
     assert preview["success"], preview
-    refused = execute_staged_commit({}, engine, leases, **kwargs, approved=True,
-                                    preview_digest=preview["preview_digest"])
+    refused = execute_staged_commit({}, engine, leases, **kwargs, approved=True)
     assert refused["success"] is False
-    assert "verification manifest" in refused["error"].lower()
+    assert "approved preview" in refused["error"].lower()
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
 
 
@@ -992,21 +973,52 @@ def test_exact_tree_receipts_bind_sequence_and_environment(tmp_path):
     assert len(applied["tree_check_receipt_ids"]) == 2
 
 
+def _tree_check_fixture():
+    from local_ai_hub.change_tree_receipt import command_fingerprint, tree_commands_digest
+
+    config = "d" * 64
+    command = command_fingerprint(["test-python", "-m", "pytest"])
+    checks = [{"command_sha256": command, "exit_code": 0, "output_complete": True,
+               "stdout_sha256": "e" * 64, "stderr_sha256": "f" * 64}]
+    return tree_commands_digest([command], config), config, checks
+
+
+def test_tree_receipt_requires_every_ordered_command_and_current_policy(tmp_path):
+    import pytest
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_tree_receipt import command_fingerprint, tree_commands_digest
+
+    _, config, checks = _tree_check_fixture()
+    second = {**checks[0], "command_sha256": command_fingerprint(["test-python", "-m", "compileall"])}
+    command = tree_commands_digest([checks[0]["command_sha256"], second["command_sha256"]], config)
+    journal = CommitJournal(tmp_path)
+    scope = dict(root=str(tmp_path), tree="a" * 40, command_id=command, environment_id="c" * 64)
+    attempt = journal.begin_tree_checks(**scope)
+    for incomplete, policy in ((checks, config), ([second, checks[0]], config),
+                               ([checks[0], second], "0" * 64),
+                               ([{**checks[0], "stdout_sha256": "missing"}, second], config)):
+        with pytest.raises(ValueError, match="Invalid exact-tree"):
+            journal.record_tree_checks(**scope, checks=incomplete, config_digest=policy, ttl=60, attempt=attempt)
+        assert journal.current_tree_checks(**scope) is None
+    receipt = journal.record_tree_checks(**scope, checks=[*checks, second], config_digest=config, ttl=60, attempt=attempt)
+    assert journal.current_tree_checks(**scope) == receipt
+
+
 def test_new_verification_attempt_revokes_old_success(tmp_path):
     import pytest
     from local_ai_hub.change_commit_journal import CommitJournal
 
     journal = CommitJournal(tmp_path / "state")
-    scope = dict(root=str(tmp_path), tree="1" * 40, command_id="2" * 64, environment_id="3" * 64)
-    checks = [{"exit_code": 0, "output_complete": True}]
+    command, config, checks = _tree_check_fixture()
+    scope = dict(root=str(tmp_path), tree="1" * 40, command_id=command, environment_id="3" * 64)
     attempt = journal.begin_tree_checks(**scope)
-    receipt = journal.record_tree_checks(**scope, checks=checks, ttl=60, attempt=attempt)
+    receipt = journal.record_tree_checks(**scope, checks=checks, config_digest=config, ttl=60, attempt=attempt)
     assert journal.current_tree_checks(**scope) == receipt
     newer = journal.begin_tree_checks(**scope)
     assert journal.current_tree_checks(**scope) is None
     with pytest.raises(ValueError, match="superseded"):
-        journal.record_tree_checks(**scope, checks=checks, ttl=60, attempt=attempt)
-    assert journal.record_tree_checks(**scope, checks=checks, ttl=60, attempt=newer)
+        journal.record_tree_checks(**scope, checks=checks, config_digest=config, ttl=60, attempt=attempt)
+    assert journal.record_tree_checks(**scope, checks=checks, config_digest=config, ttl=60, attempt=newer)
 
 
 def test_commit_list_is_root_scoped(tmp_path):
@@ -1039,20 +1051,18 @@ def test_shared_project_commit_policy_requires_exact_manifest_and_receipts(tmp_p
     assert policy["required"] is True
     assert policy["command_aliases"] == ["check"]
     template = verification_manifest_template(root)
-    assert template["success"] and template["requires_explicit_environment_id"]
-    assert template["verification_manifest"] == {"commands": [argv], "environment_id": ""}
+    assert template["success"] and not template["requires_explicit_environment_id"]
+    assert template["verification_manifest"] == {"commands": [argv]}
     assert not template["commands_executed"] and not template["commit_ready"]
-    with pytest.raises(ValueError, match="environment capsule"):
-        verification_identity(template["verification_manifest"], config_digest=policy["config_digest"],
-                              dependency_digest="d" * 64)
-    manifest = {"environment_id": "b" * 64, "commands": [argv]}
-    identity = verification_identity(manifest, config_digest=policy["config_digest"], dependency_digest="d" * 64)
-    changed_config_identity = verification_identity(manifest, config_digest="c" * 64,
-                                                    dependency_digest="d" * 64)
-    changed_dependency_identity = verification_identity(manifest, config_digest=policy["config_digest"],
-                                                        dependency_digest="e" * 64)
+    with pytest.raises(ValueError, match="Explicit environment_id"):
+        verification_identity({"commands": [argv], "environment_id": "invalid"}, config_digest=policy["config_digest"])
+    manifest = template["verification_manifest"]
+    explicit = {**manifest, "environment_id": "b" * 64}
+    assert verification_identity(explicit, config_digest=policy["config_digest"])[1] != verification_identity(
+        manifest, config_digest=policy["config_digest"])[1]
+    identity = verification_identity(manifest, config_digest=policy["config_digest"])
+    changed_config_identity = verification_identity(manifest, config_digest="c" * 64)
     assert identity[0] != changed_config_identity[0]
-    assert identity[0] != changed_dependency_identity[0]
     assert identity[1] == changed_config_identity[1]
     assert commit_policy(root, manifest, require_manifest=True) == policy
     with pytest.raises(ValueError, match="exactly match"):
@@ -1069,6 +1079,17 @@ def test_shared_project_commit_policy_requires_exact_manifest_and_receipts(tmp_p
                                    preview_digest=preview["preview_digest"])
     assert not refused["success"]
     assert _git(tmp_path, "rev-parse", "HEAD") == parent
+
+    from local_ai_hub.change_commit_journal import CommitJournal
+    from local_ai_hub.change_tree_verification import verify_sequence
+
+    journal = CommitJournal(tmp_path / ".git" / "hub-state")
+    verified = verify_sequence(root, preview, None, journal)
+    assert verified["success"] and verified["executed_step_count"] == 1, verified
+    applied = execute_staged_commit({}, engine, leases, **kwargs, sequence=sequence,
+                                    preview_digest=preview["preview_digest"], journal=journal)
+    assert applied["success"], applied
+    assert _git(tmp_path, "rev-parse", "HEAD^{tree}") == tree
 
 
 def test_historical_context_benchmark_measures_real_commit_without_mutation(tmp_path):
@@ -1117,6 +1138,7 @@ def test_historical_context_benchmark_pages_large_patch_payload_without_mutation
 
 
 def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
+    from local_ai_hub.change_commit_preflight import commit_preflight
     from local_ai_hub.change_commit_sequence import suggest_sequence
 
     engine, leases, parent, tree = _fixture(tmp_path)
@@ -1162,8 +1184,8 @@ def test_sequence_suggestion_is_editable_and_requires_exact_preview(tmp_path):
     assert not suggest_sequence(plan, "b" * 64)["success"]
     plan["clusters"][0]["hard_dependency_group_candidates"] = ["b"]
     blocked = suggest_sequence(plan)
-    assert not blocked["success"]
-    assert "unselected_dependency_candidates" in blocked["blockers"]
+    assert blocked["success"]
+    assert "unselected_dependency_candidates" in commit_preflight(plan, proposal["selected_paths"], proposal["observed_change_set_id"])["dependency_advisories"]
 
 
 def test_atom_accounting_budget_fails_closed():
@@ -1182,7 +1204,8 @@ def test_tree_check_failures_are_fenced_and_never_authorize_publication(tmp_path
     from local_ai_hub.change_commit_journal import CommitJournal
 
     journal = CommitJournal(tmp_path)
-    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id="b" * 64, environment_id="c" * 64)
+    command, config, checks = _tree_check_fixture()
+    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id=command, environment_id="c" * 64)
     assert journal.tree_check_observation(**scope)["status"] == "missing"
     old = journal.begin_tree_checks(**scope)
     assert journal.tree_check_observation(**scope)["status"] == "in_progress_or_interrupted"
@@ -1195,8 +1218,7 @@ def test_tree_check_failures_are_fenced_and_never_authorize_publication(tmp_path
     fresh = journal.begin_tree_checks(**scope)
     assert not journal.record_tree_check_failure(**scope, attempt=attempt, reason="verification_interrupted")
     assert journal.tree_check_observation(**scope)["status"] == "in_progress_or_interrupted"
-    receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
-                                         ttl=60, attempt=fresh)
+    receipt = journal.record_tree_checks(**scope, checks=checks, config_digest=config, ttl=60, attempt=fresh)
     assert journal.tree_check_observation(**scope) == {"status": "current", "receipt_id": receipt}
 
 
@@ -1207,10 +1229,10 @@ def test_tree_check_receipt_is_bound_to_persisted_attempt(tmp_path):
     from local_ai_hub.change_commit_journal import CommitJournal
 
     journal = CommitJournal(tmp_path)
-    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id="b" * 64, environment_id="c" * 64)
+    command, config, checks = _tree_check_fixture()
+    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id=command, environment_id="c" * 64)
     attempt = journal.begin_tree_checks(**scope)
-    receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
-                                         ttl=60, attempt=attempt)
+    receipt = journal.record_tree_checks(**scope, checks=checks, config_digest=config, ttl=60, attempt=attempt)
 
     with closing(sqlite3.connect(journal.path)) as db, db:
         stored_attempt = db.execute("SELECT attempt FROM git_tree_checks_v1 WHERE id=?", (receipt,)).fetchone()[0]
@@ -1266,10 +1288,10 @@ def test_publication_guard_excludes_receipt_revocation(tmp_path, monkeypatch):
         return db
 
     monkeypatch.setattr(journal, "_connect", fast_connect)
-    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id="b" * 64, environment_id="c" * 64)
+    command, config, checks = _tree_check_fixture()
+    scope = dict(root=str(tmp_path.resolve()), tree="a" * 40, command_id=command, environment_id="c" * 64)
     attempt = journal.begin_tree_checks(**scope)
-    receipt = journal.record_tree_checks(**scope, checks=[{"exit_code": 0, "output_complete": True}],
-                                         ttl=60, attempt=attempt)
+    receipt = journal.record_tree_checks(**scope, checks=checks, config_digest=config, ttl=60, attempt=attempt)
     with journal.publication_guard():
         assert journal.current_tree_checks(**scope) == receipt
         with pytest.raises(sqlite3.OperationalError):
@@ -1277,3 +1299,70 @@ def test_publication_guard_excludes_receipt_revocation(tmp_path, monkeypatch):
         assert journal.current_tree_checks(**scope) == receipt
     journal.begin_tree_checks(**scope)
     assert journal.current_tree_checks(**scope) is None
+
+
+def test_local_commit_sequence_needs_no_verification_when_not_configured(tmp_path):
+    from local_ai_hub.change_tree_verification import require_sequence_receipts, sequence_receipt_status
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    root = str(tmp_path.resolve())
+    common = dict(root=root, paths=["a"], expected_revision="a" * 64, expected_tree=tree,
+                  sequence=[{"paths": ["a"], "message": "fix: local change"}])
+    preview = execute_staged_commit({}, engine, leases, **common, approved=False, preview_only=True)
+    assert preview["success"], preview
+    status = sequence_receipt_status(root, preview, None, None)
+    assert status["verification_status"] == "not_required"
+    assert status["all_receipts_current"] is None
+    assert require_sequence_receipts(root, preview, None, None) == []
+    result = execute_staged_commit({}, engine, leases, **common, approved=True,
+                                   preview_digest=preview["preview_digest"])
+    assert result["success"], result
+    assert result["verification_status"] == "not_assessed"
+    assert _git(tmp_path, "rev-parse", "HEAD") != parent
+    assert _git(tmp_path, "rev-parse", "HEAD^{tree}") == tree
+    assert (tmp_path / "b").read_text() == "unrelated"
+def test_missing_dependency_graph_does_not_block_exact_staged_preview(tmp_path):
+    from local_ai_hub.change_commit_sequence import suggest_sequence
+
+    engine, leases, parent, tree = _fixture(tmp_path)
+    plan = engine.split_changes.return_value
+    plan["inventory_scope"] = "git_visible_changes"
+    del plan["dependency_plan"]
+    plan["clusters"][0]["files"].append("b")
+    proposal = suggest_sequence(plan)
+    assert proposal["success"], proposal
+    assert proposal["sequence"][0]["paths"] == ["a"]
+    preview = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a"],
+        expected_revision="a" * 64, expected_tree=tree,
+        sequence=proposal["sequence"], approved=False, preview_only=True,
+    )
+    assert preview["success"], preview
+    assert _git(tmp_path, "rev-parse", "HEAD") == parent
+    assert (tmp_path / "b").read_text() == "unrelated"
+
+def test_candidate_order_does_not_override_explicit_exact_tree_sequence(tmp_path):
+    engine, leases, parent, _ = _fixture(tmp_path)
+    _git(tmp_path, "add", "b")
+    tree = _git(tmp_path, "write-tree")
+    plan = engine.split_changes.return_value
+    plan["git_snapshot_metadata"]["index_tree_oid"] = tree
+    plan["clusters"][1]["changes"][0]["status"] = "M "
+    plan["clusters"][1]["changes"][0]["atoms"][0]["scope"] = "staged"
+    plan["clusters"][1]["dependency_group_candidates"] = ["a"]
+    preview = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a", "b"],
+        expected_revision="a" * 64, expected_tree=tree, approved=False, preview_only=True,
+        sequence=[{"paths": ["b"], "message": "fix: b"}, {"paths": ["a"], "message": "fix: a"}],
+    )
+    assert preview["success"], preview
+    plan["clusters"][1]["hard_dependency_group_candidates"] = [{"invalid": True}]
+    plan["clusters"][1]["dependency_group_candidates"] = [{"invalid": True}] + ["a"] * 300
+    noisy = execute_staged_commit(
+        {}, engine, leases, root=str(tmp_path.resolve()), paths=["a", "b"],
+        expected_revision="a" * 64, expected_tree=tree, approved=False, preview_only=True,
+        sequence=[{"paths": ["b"], "message": "fix: b"}, {"paths": ["a"], "message": "fix: a"}],
+    )
+    assert noisy["success"] and noisy["preview_digest"] == preview["preview_digest"]
+    assert "dependency_context_incomplete" in noisy["dependency_advisories"]
+    assert _git(tmp_path, "rev-parse", "HEAD") == parent

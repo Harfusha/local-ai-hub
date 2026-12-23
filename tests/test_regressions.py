@@ -29,7 +29,7 @@ def test_command_broker_rejects_ripgrep_preprocessor(tmp_path):
     assert result["allowed"] is False
 
 
-def test_embedding_auto_backend_requires_qualified_cache(tmp_path):
+def test_embedding_auto_backend_rejects_malformed_cached_vector(tmp_path):
     class UnqualifiedCache:
         def __init__(self):
             self.get_calls = 0
@@ -49,12 +49,13 @@ def test_embedding_auto_backend_requires_qualified_cache(tmp_path):
     model = EmbeddingModel(_config(tmp_path))
     cache = UnqualifiedCache()
     model.cache = cache
-    model._encode_ollama = lambda texts: [[1.0, 2.0] for _ in texts]
+    model._encode_ollama = lambda texts, **_kwargs: [[1.0, 2.0] for _ in texts]
+    model._auxiliary_ollama_runtime = type("Runtime", (), {"model_digest": lambda *_a, **_k: "a" * 64})()
 
     result = model.encode(["same text"])
 
     assert result["embeddings"] == [[1.0, 2.0]]
-    assert cache.get_calls == 0
+    assert cache.get_calls >= 1
     assert cache.writes
 
 

@@ -30,6 +30,7 @@ choosing an action.
 | HTTP and Python integration | [HTTP API](HTTP_API.md) · [Python SDK](PYTHON_SDK.md) |
 | Registered actions and route evidence | [API registry](API_REGISTRY.md) · [Generated inventory](API_COVERAGE.md) |
 | Durable execution and completion evidence | [Verified execution](VERIFIED_EXECUTION.md) |
+| Business logic and cited cross-file evidence | [Business logic](BUSINESS_LOGIC.md) |
 | Change review, staging and commit plans | [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md) |
 | Repository indexing | [Code index](CODE_INDEX.md) · [Storage](CODE_INDEX_STORAGE.md) · [Maintenance](CODE_INDEX_MAINTENANCE.md) |
 | Model routes and installation | [Model capabilities](MODEL_CAPABILITIES.md) · [Qualified execution](EXECUTION_POLICY.md) · [Distribution](MODEL_DISTRIBUTION.md) · [Capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) |
@@ -76,8 +77,8 @@ revision using its [CI checks](https://github.com/Harfusha/local-ai-hub/actions/
 | [Specifications](superpowers/specs/) and [implementation plans](superpowers/plans/) | Design intent and acceptance criteria. A proposed feature is not proof of runtime support. |
 | [Profile-aware execution strategy](superpowers/specs/2026-12-01-profile-aware-execution-policy.md) | Design and acceptance criteria; implementation under review in draft PR #17. Model/task/host qualification and hardware results remain unverified. |
 | [Reports](superpowers/reports/) and [handoffs](handoffs/) | Historical results and next actions; not current agent instructions. |
-| [Completion and acceptance](FINAL_COMPLETION_PLAN.md) | Current acceptance boundaries and immutable historical navigation; the supported plan API remains the task authority. |
-| [Remaining work — 2026-12-07](REMAINING_WORK.md) | Current local-master checkpoint, unfinished acceptance, and exact next actions; no release or runtime claim. |
+| [Completion and acceptance](FINAL_COMPLETION_PLAN.md) | Historical 11 December acceptance snapshot; does not describe the current working tree. |
+| [Remaining work — historical handoffs](REMAINING_WORK.md) | Preserved checkpoints through 13 December; not the current work queue or runtime status. |
 | [Tracked project plans](../.local-ai-hub/plans/) | Durable project work state, maintained through the supported planner interface. |
 
 Do not copy a historical install command, model setting, dashboard route or

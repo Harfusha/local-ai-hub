@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
 from . import __version__
-from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, retry_busy, quick_sanity_check
+from .sqlite_support import connect_sqlite, initialize_wal, is_busy_error, is_corruption_error, retry_busy, quick_sanity_check
 
 
 _SQLITE_RECOVERY_LOCK = threading.RLock()
@@ -605,8 +605,11 @@ class SQLiteCache:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._init_db()
 
-    def _connect(self) -> sqlite3.Connection:
-        con = connect_sqlite(self.path, timeout_seconds=self.busy_timeout_seconds)
+    def _connect(self, *, foreground: bool = False) -> sqlite3.Connection:
+        # Only schema initialization needs to enable WAL. Optional work
+        # on the request path should yield quickly to an existing writer.
+        timeout = min(self.busy_timeout_seconds, 0.05) if foreground else self.busy_timeout_seconds
+        con = connect_sqlite(self.path, timeout_seconds=timeout, wal=False)
         try:
             con.execute("PRAGMA cache_size=-65536")
             con.execute("PRAGMA mmap_size=536870912")
@@ -642,13 +645,15 @@ class SQLiteCache:
         try:
             if self.path.exists():
                 with closing(connect_sqlite(self.path, timeout_seconds=5.0)) as con:
-                    healthy = quick_sanity_check(con)
+                    # Preserve SQLite's error code instead of swallowing storage
+                    # failures in the best-effort sanity helper.
+                    healthy = con.execute("PRAGMA schema_version").fetchone() is not None
                 if healthy:
                     self._create_schema()
                     return
-        except Exception as exc:
-            if is_busy_error(exc):
-                self._create_schema()
+                return
+        except (sqlite3.DatabaseError, OSError) as exc:
+            if not is_corruption_error(exc):
                 return
 
         stamp = f"{int(time.time())}-{os.getpid()}-{threading.get_ident()}"
@@ -681,19 +686,25 @@ class SQLiteCache:
                         if not quick_sanity_check(con):
                             raise sqlite3.DatabaseError("quick_check failed")
                 except sqlite3.DatabaseError as exc:
-                    if is_busy_error(exc):
+                    if not is_corruption_error(exc):
+                        if getattr(exc, "sqlite_errorcode", None) is None and not is_busy_error(exc):
+                            # An untyped failure is not proof of corruption.
+                            # Probe the file independently before any quarantine.
+                            self._recover_locked()
+                            raise
                         return
                     self._recover_locked()
             _SQLITE_INITIALIZED_PATHS.add(identity)
 
-    def _safe(self, operation: Callable[[], Any], fallback: Any) -> Any:
+    def _safe(self, operation: Callable[[], Any], fallback: Any, *, foreground: bool = False) -> Any:
         try:
-            return retry_busy(operation, retries=self.busy_retries)
+            return operation() if foreground else retry_busy(operation, retries=self.busy_retries)
         except sqlite3.DatabaseError as exc:
             # A busy WAL writer is not corruption. Degrade to a cache miss/write drop
             # instead of quarantining a healthy shared database.
-            if is_busy_error(exc):
-                self.busy_fallbacks += 1
+            if not is_corruption_error(exc):
+                if is_busy_error(exc):
+                    self.busy_fallbacks += 1
                 return fallback
             try:
                 self._recover()
@@ -714,7 +725,7 @@ class SQLiteCache:
         # Unusable timestamps cannot establish freshness, even without a TTL.
         timestamp = self._finite_timestamp(created_at)
         return timestamp is None or bool(
-            self.ttl_seconds and now - timestamp > self.ttl_seconds
+            self.ttl_seconds and now - timestamp >= self.ttl_seconds
         )
 
     def get_with_expiry(self, key: str) -> tuple[Any, float | None] | None:
@@ -722,58 +733,13 @@ class SQLiteCache:
         if not isinstance(key, str) or not key or "\x00" in key:
             return None
 
-        def op() -> tuple[Any, float | None] | None:
-            with self._lock, closing(self._connect()) as con:
-                row = con.execute(
-                    "SELECT value_json, created_at FROM cache_entries WHERE namespace=? AND cache_key=?",
-                    (self.namespace, key),
-                ).fetchone()
-                if not row:
-                    return None
-                now = time.time()
-                now_monotonic = time.monotonic()
-                if self._expired_or_invalid_timestamp(row[1], now):
-                    con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
-                    con.commit()
-                    return None
-                created_at = self._finite_timestamp(row[1])
-                if created_at is None:
-                    con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
-                    con.commit()
-                    return None
-                try:
-                    value = json.loads(row[0])
-                except json.JSONDecodeError:
-                    # Corrupt derived entries are self-healing misses. Remove them so
-                    # every later request does not pay the same decode failure.
-                    con.execute("DELETE FROM cache_entries WHERE namespace=? AND cache_key=?", (self.namespace, key))
-                    con.commit()
-                    return None
-                # Persist recency at most once per key per process. TieredCache promotes
-                # an L2 hit to L1 immediately, so writing on every direct L2 read only
-                # creates WAL contention without improving eviction quality.
-                if key not in self._touched_keys:
-                    con.execute(
-                        "UPDATE cache_entries SET accessed_at=?, hits=hits+1 WHERE namespace=? AND cache_key=?",
-                        (now, self.namespace, key),
-                    )
-                    con.commit()
-                    self._touched_keys.add(key)
-                    if len(self._touched_keys) > min(self.max_entries, 8192):
-                        self._touched_keys.clear()
-                        self._touched_keys.add(key)
-                expires_at = (
-                    None if self.ttl_seconds <= 0
-                    else now_monotonic + max(0.0, min(self.ttl_seconds, self.ttl_seconds - (now - created_at)))
-                )
-                return value, expires_at
-        return self._safe(op, None)
+        return self.get_many_with_expiry([key], _single=True).get(key)
 
     def get(self, key: str) -> Any | None:
         result = self.get_with_expiry(key)
         return result[0] if result is not None else None
 
-    def get_many_with_expiry(self, keys: list[str]) -> dict[str, tuple[Any, float | None]]:
+    def get_many_with_expiry(self, keys: list[str], *, _single: bool = False) -> dict[str, tuple[Any, float | None]]:
         """Look up multiple values and absolute monotonic expiries in chunks."""
         if not keys:
             return {}
@@ -782,14 +748,26 @@ class SQLiteCache:
             results: dict[str, tuple[Any, float | None]] = {}
             keys_to_touch: list[str] = []
             keys_to_delete: list[str] = []
-            with self._lock, closing(self._connect()) as con:
+            with self._lock, closing(self._connect(foreground=True)) as con:
+                # Keep cleanup tied to the snapshot we actually decoded. If
+                # another writer commits meanwhile, SQLite rejects the upgrade
+                # instead of deleting a fresh replacement for an invalid row.
+                con.execute("BEGIN")
                 for i in range(0, len(unique_keys), 400):
                     chunk = unique_keys[i:i + 400]
                     placeholders = ",".join("?" for _ in chunk)
-                    rows = con.execute(
-                        f"SELECT cache_key, value_json, created_at FROM cache_entries WHERE namespace=? AND cache_key IN ({placeholders})",
-                        (self.namespace, *chunk),
-                    ).fetchall()
+                    if _single and len(chunk) == 1:
+                        rows = [
+                            (chunk[0], *row) for row in con.execute(
+                                "SELECT value_json, created_at FROM cache_entries WHERE namespace=? AND cache_key=?",
+                                (self.namespace, chunk[0]),
+                            ).fetchall()
+                        ]
+                    else:
+                        rows = con.execute(
+                            f"SELECT cache_key, value_json, created_at FROM cache_entries WHERE namespace=? AND cache_key IN ({placeholders})",
+                            (self.namespace, *chunk),
+                        ).fetchall()
                     for r in rows:
                         k = str(r[0])
                         now = time.time()
@@ -812,42 +790,48 @@ class SQLiteCache:
                                 keys_to_touch.append(k)
                         except Exception:
                             keys_to_delete.append(k)
-                if keys_to_delete:
-                    for i in range(0, len(keys_to_delete), 400):
-                        del_chunk = keys_to_delete[i:i + 400]
-                        del_placeholders = ",".join("?" for _ in del_chunk)
-                        con.execute(
-                            f"DELETE FROM cache_entries WHERE namespace=? AND cache_key IN ({del_placeholders})",
-                            (self.namespace, *del_chunk),
-                        )
-                    con.commit()
-                if keys_to_touch:
-                    for i in range(0, len(keys_to_touch), 400):
-                        touch_chunk = keys_to_touch[i:i + 400]
-                        touch_placeholders = ",".join("?" for _ in touch_chunk)
-                        con.execute(
-                            f"UPDATE cache_entries SET accessed_at=?, hits=hits+1 WHERE namespace=? AND cache_key IN ({touch_placeholders})",
-                            (now, self.namespace, *touch_chunk),
-                        )
-                    con.commit()
+                if not keys_to_delete and not keys_to_touch:
+                    return results
+                try:
+                    with con:
+                        for i in range(0, len(keys_to_delete), 400):
+                            chunk = keys_to_delete[i:i + 400]
+                            placeholders = ",".join("?" for _ in chunk)
+                            con.execute(
+                                f"DELETE FROM cache_entries WHERE namespace=? AND cache_key IN ({placeholders})",
+                                (self.namespace, *chunk),
+                            )
+                        for i in range(0, len(keys_to_touch), 400):
+                            chunk = keys_to_touch[i:i + 400]
+                            placeholders = ",".join("?" for _ in chunk)
+                            con.execute(
+                                f"UPDATE cache_entries SET accessed_at=?, hits=hits+1 WHERE namespace=? AND cache_key IN ({placeholders})",
+                                (now, self.namespace, *chunk),
+                            )
+                except sqlite3.OperationalError as exc:
+                    if not is_busy_error(exc):
+                        raise
+                    self.busy_fallbacks += 1
+                else:
                     self._touched_keys.update(keys_to_touch)
                     if len(self._touched_keys) > min(self.max_entries, 8192):
                         self._touched_keys.clear()
             return results
-        return self._safe(op, {})
+        return self._safe(op, {}, foreground=True)
 
     def get_many(self, keys: list[str]) -> dict[str, Any]:
         """Look up multiple keys with chunked SQLite queries."""
         return {key: value for key, (value, _expires_at) in self.get_many_with_expiry(keys).items()}
 
-    def set(self, key: str, value: Any) -> None:
+    def set(self, key: str, value: Any) -> frozenset[str] | bool:
         if not isinstance(key, str) or not key or "\x00" in key:
-            return
+            return False
         payload = json_dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
-        def op() -> None:
+        def op() -> frozenset[str]:
             now = time.time()
-            with self._lock, closing(self._connect()) as con:
+            evicted = frozenset()
+            with self._lock, closing(self._connect(foreground=True)) as con:
                 con.execute(
                     """INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits)
                        VALUES(?,?,?,?,?,0)
@@ -862,18 +846,19 @@ class SQLiteCache:
                     count = con.execute("SELECT COUNT(*) FROM cache_entries WHERE namespace=?", (self.namespace,)).fetchone()[0]
                     extra = int(count) - self.max_entries
                     if extra > 0:
-                        con.execute(
-                            "DELETE FROM cache_entries WHERE rowid IN (SELECT rowid FROM cache_entries WHERE namespace=? ORDER BY accessed_at ASC, rowid ASC LIMIT ?)",
+                        evicted = frozenset(row[0] for row in con.execute(
+                            "DELETE FROM cache_entries WHERE rowid IN (SELECT rowid FROM cache_entries WHERE namespace=? ORDER BY accessed_at ASC, rowid ASC LIMIT ?) RETURNING cache_key",
                             (self.namespace, extra),
-                        )
+                        ))
                     self._writes_since_prune = 0
                 con.commit()
-        self._safe(op, None)
+                return evicted
+        return self._safe(op, False, foreground=True)
 
-    def set_many(self, items: Mapping[str, Any]) -> None:
+    def set_many(self, items: Mapping[str, Any]) -> frozenset[str] | bool:
         """Store multiple entries atomically in one SQLite transaction."""
         if not items:
-            return
+            return False
         now = time.time()
         rows = [
             (
@@ -886,8 +871,9 @@ class SQLiteCache:
             for key, value in items.items()
         ]
 
-        def op() -> None:
-            with self._lock, closing(self._connect()) as con:
+        def op() -> frozenset[str]:
+            evicted = frozenset()
+            with self._lock, closing(self._connect(foreground=True)) as con:
                 con.executemany(
                     """INSERT INTO cache_entries(namespace, cache_key, value_json, created_at, accessed_at, hits)
                        VALUES(?,?,?,?,?,0)
@@ -909,19 +895,20 @@ class SQLiteCache:
                     ).fetchone()[0]
                     extra = int(count) - self.max_entries
                     if extra > 0:
-                        con.execute(
+                        evicted = frozenset(row[0] for row in con.execute(
                             "DELETE FROM cache_entries WHERE rowid IN "
                             "(SELECT rowid FROM cache_entries WHERE namespace=? "
-                            "ORDER BY accessed_at ASC, rowid ASC LIMIT ?)",
+                            "ORDER BY accessed_at ASC, rowid ASC LIMIT ?) RETURNING cache_key",
                             (self.namespace, extra),
-                        )
+                        ))
                     con.commit()
                     self._writes_since_prune = 0
                 else:
                     con.commit()
                     self._writes_since_prune = writes_since_prune
 
-        self._safe(op, None)
+            return evicted
+        return self._safe(op, False, foreground=True)
 
     def delete(self, key: str) -> bool:
         def op() -> bool:
@@ -947,12 +934,8 @@ class SQLiteCache:
         return int(retry_busy(op, retries=self.busy_retries))
 
     def clear(self) -> int:
-        def op() -> int:
-            with self._lock, closing(self._connect()) as con:
-                cur = con.execute("DELETE FROM cache_entries WHERE namespace=?", (self.namespace,))
-                con.commit()
-                return int(cur.rowcount or 0)
-        return int(self._safe(op, 0))
+        # Explicit invalidation must report failure if persistent entries remain.
+        return self._clear_strict()
 
     def prune(self) -> int:
         if not self.ttl_seconds:
@@ -1003,7 +986,7 @@ class SQLiteCache:
         fallback = (
             dict(cached[1])
             if cached is not None
-            else {"namespace": self.namespace, "entries": 0, "hits": 0}
+            else {"namespace": self.namespace, "entries": None, "hits": None}
         )
         fallback.update({
             "busy_fallbacks": self.busy_fallbacks,
@@ -1170,26 +1153,37 @@ class TieredCache:
             self.misses += len(keys)
             return {}
 
+    def _write_through(self, items: Mapping[str, Any], persist: Callable[[], Any]) -> None:
+        def write() -> None:
+            # Include time spent persisting in the lifetime of the RAM copy.
+            ttl = getattr(self.l2, "ttl_seconds", None)
+            expiry = time.monotonic() + ttl if isinstance(ttl, (int, float)) and ttl > 0 else None
+            # A busy SQLite cache can drop a write. Never promote that value.
+            result = persist()
+            if result is False:
+                return
+            evicted = result if isinstance(result, frozenset) else frozenset()
+            for key in evicted:
+                self.l1.delete(key)
+            self.l1.set_many_until({key: (value, expiry) for key, value in items.items() if key not in evicted})
+
+        if self._coordinator is None:
+            with self._l2_access_lock:
+                write()
+            return
+        try:
+            with self._coordinator.locked():
+                generation, poisoned = self._coordinator.read_locked()
+                self._sync_l1_generation(generation)
+                if poisoned and self._recover_poisoned_namespace(generation) is None:
+                    return
+                write()
+        except Exception:
+            self.l1.clear()
+            self._l1_generation = None
+
     def set(self, key: str, value: Any) -> None:
-        if self._coordinator is not None:
-            try:
-                with self._coordinator.locked():
-                    generation, poisoned = self._coordinator.read_locked()
-                    self._sync_l1_generation(generation)
-                    if poisoned:
-                        recovered = self._recover_poisoned_namespace(generation)
-                        if recovered is None:
-                            return
-                    self.l2.set(key, value)
-                    self.l1.set(key, value)
-                return
-            except Exception:
-                self.l1.clear()
-                self._l1_generation = None
-                return
-        with self._l2_access_lock:
-            self.l2.set(key, value)
-            self.l1.set(key, value)
+        self._write_through({key: value}, lambda: self.l2.set(key, value))
 
     def set_many(self, items: Mapping[str, Any]) -> None:
         """Store multiple entries while preserving coordinator failure handling."""
@@ -1198,25 +1192,7 @@ class TieredCache:
         batch_write = self.l2.set_many
         if not callable(batch_write):
             raise TypeError("L2 cache set_many must be callable")
-        if self._coordinator is not None:
-            try:
-                with self._coordinator.locked():
-                    generation, poisoned = self._coordinator.read_locked()
-                    self._sync_l1_generation(generation)
-                    if poisoned:
-                        recovered = self._recover_poisoned_namespace(generation)
-                        if recovered is None:
-                            return
-                    batch_write(items)
-                    self.l1.set_many(items)
-                return
-            except Exception:
-                self.l1.clear()
-                self._l1_generation = None
-                return
-        with self._l2_access_lock:
-            batch_write(items)
-            self.l1.set_many(items)
+        self._write_through(items, lambda: batch_write(items))
 
     def delete(self, key: str) -> bool:
         self.l1.delete(key)
@@ -1283,11 +1259,18 @@ def _completed_cache_result(result: Mapping[str, Any]) -> bool:
     return bool(
         result.get("success", "error" not in result)
         and not result.get("error")
+        and result.get("done") is not False
         and result.get("terminal") is not False
         and result.get("final_response_produced") is not False
+        and result.get("complete") is not False
+        and result.get("final_response_status") not in ("empty", "truncated", "incomplete")
+        and result.get("output_truncated") is not True
+        and result.get("stop_reason") != "length"
+        and result.get("done_reason") not in ("length", "truncated")
         and not any(result.get(key) for key in (
             "in_progress", "outcome_unknown", "cleanup_unconfirmed", "cancelled",
-            "timed_out", "preempted", "_lah_partial_response", "_lah_repetition_loop_detected",
+            "timed_out", "preempted", "partial", "incomplete", "operation_not_started",
+            "_lah_partial_response", "_lah_repetition_loop_detected",
         ))
     )
 
@@ -1357,6 +1340,7 @@ class _SharedCacheFlight:
         self.admission_ready = threading.Event()
         self.admitted = threading.Event()
         self.result: dict[str, Any] | None = None
+        self.interrupt: BaseException | None = None
         self.cache_hit = False
         self.subscribers = 0
         self.pending_subscribers = 1
@@ -1460,6 +1444,21 @@ class SingleFlightCache:
         wait_timeout_seconds: float | None = None,
         cancel_event: Any | None = None,
     ) -> tuple[dict[str, Any], bool, bool]:
+        def lookup() -> Any:
+            try:
+                return self.cache.get(key)
+            except Exception:
+                # Cache storage is derived. A failed read must not stop work.
+                return None
+
+        def cancelled() -> tuple[dict[str, Any], bool, bool]:
+            return {
+                "success": False, "cancelled": True, "terminal": True,
+                "retryable": False, "error": "computation was cancelled before dispatch",
+            }, False, False
+
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled()
         if not self.enabled:
             self._misses[0] += 1
             try:
@@ -1467,8 +1466,11 @@ class SingleFlightCache:
             except Exception as exc:
                 return {"success": False, "error": str(exc), "error_type": type(exc).__name__}, False, False
 
-        cached = self.cache.get(key)
-        if isinstance(cached, dict):
+        cached = lookup()
+        if isinstance(cached, dict) and _unresolved_cache_result(cached):
+            # Preserve uncertain execution without claiming a completed cache hit.
+            return dict(cached), False, False
+        if isinstance(cached, dict) and _completed_cache_result(cached):
             idx = self._shard(key)
             self._hits[idx] += 1
             return cached, True, False
@@ -1520,8 +1522,7 @@ class SingleFlightCache:
                 return {
                     "success": False,
                     "in_progress": True,
-                    "retryable": True,
-                    "retry_after_seconds": 1,
+                    "retryable": False,
                     "owner_age_seconds": round(max(0.0, time.monotonic() - started), 3),
                     "error": "identical work is still running; do not start a duplicate",
                 }, False, True
@@ -1537,12 +1538,19 @@ class SingleFlightCache:
             # A prior owner can publish between the first lookup and admission.
             # Recheck after claiming this key, without holding a shard lock
             # across persistent cache I/O for unrelated keys.
-            cached = self.cache.get(key)
-            if isinstance(cached, dict):
+            cached = lookup()
+            if isinstance(cached, dict) and _unresolved_cache_result(cached):
+                event.result = dict(cached)
+                return dict(cached), False, False
+            if isinstance(cached, dict) and _completed_cache_result(cached):
                 event.result = dict(cached)
                 event.cache_hit = True
                 self._hits[idx] += 1
                 return dict(cached), True, False
+            if cancel_event is not None and cancel_event.is_set():
+                result, _, _ = cancelled()
+                event.result = dict(result)
+                return result, False, False
             self._misses[idx] += 1
             result = compute()
             if isinstance(result, dict):
@@ -1591,14 +1599,26 @@ class SingleFlightCache:
         # A caller may trim or enrich nested fields. No subscriber owns another
         # subscriber's result projection, or the value retained in derived storage.
         projected = copy.deepcopy(dict(result))
+        callback_started = bool(owner and flight is not None and flight.compute_started)
+        # Budget reservations can precede a rejected dispatch. Only the
+        # backend's observed attempt callbacks establish physical execution.
+        calls = result.get("_lah_observed_attempts")
+        if not callback_started or cache_hit:
+            physical_execution = False
+        elif type(calls) is int and calls >= 0:
+            physical_execution = calls > 0
+        elif result.get("_lah_cache_origin") == "semantic":
+            physical_execution = False
+        else:
+            physical_execution = None
         projected["shared_work"] = {
             "work_id": flight.work.work_id if flight is not None else "",
             "role": "cache" if cache_hit else ("owner" if owner else "subscriber"),
             "state": flight.state() if flight is not None else ("completed" if cache_hit else "not_started"),
-            # This identifies the owner of the compute callback. The inference
-            # adapter still distinguishes a backend execution from an inner cache
-            # read and records physical model observations in that callback once.
-            "physical_execution": bool(owner and flight is not None and flight.compute_started),
+            "compute_callback_started": callback_started,
+            # A callback may return an inner cache hit or fail before dispatch.
+            # Missing provider accounting leaves physical execution unknown.
+            "physical_execution": physical_execution,
         }
         return projected
 
@@ -1707,8 +1727,8 @@ class SingleFlightCache:
     ) -> tuple[dict[str, Any], bool, bool]:
         """Share exact pure work with independent, bounded subscriptions.
 
-        Every caller must already pass its own permission, task qualification and
-        logical budget admission. The key must include the complete input, source,
+        Every caller must pass its own permission and logical budget admission.
+        The key must include the complete input, source,
         purpose/output contract, execution identity and compatible access scope.
         This method does not authorize or coalesce mutable tool sessions or side
         effects. ``share=False`` also bypasses completed-result reuse, for an
@@ -1922,6 +1942,8 @@ class SingleFlightCache:
                     self._coalesced_timeouts[idx] += 1
                 return self._shared_pending_result(timed_out=True), False
             if flight.done.is_set():
+                if flight.interrupt is not None:
+                    raise flight.interrupt
                 return dict(flight.result or {"success": False, "error": "shared computation failed"}), flight.cache_hit
             if now >= flight.work.deadline:
                 flight.work.cancel_event.set()
@@ -2016,6 +2038,9 @@ class SingleFlightCache:
                     pass
         except Exception as exc:
             result = {"success": False, "error": str(exc), "error_type": type(exc).__name__}
+        except BaseException as exc:
+            # Propagate interrupts to subscribers after releasing worker state.
+            flight.interrupt = exc
         finally:
             with self._locks[idx]:
                 flight.result = result

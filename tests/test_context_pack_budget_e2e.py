@@ -12,6 +12,7 @@ from local_ai_hub import http_server, mcp_instrumentation, mcp_server
 from local_ai_hub.agent_context import CompiledContext, ContextElement
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.operational_mode import OperationalModeSnapshot
+from local_ai_hub.request_budget import current_execution_budget
 from local_ai_hub.token_accounting import json_tokens
 
 
@@ -53,9 +54,12 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     previous_app = http_server.APP
     monkeypatch.setattr(http_server, "APP", app)
     calls = []
+    observed_budgets = []
 
     def adaptive_context_pack(request, *, mode, since_hash):
         calls.append((request, mode, since_hash))
+        budget = current_execution_budget()
+        observed_budgets.append(budget.snapshot() if budget is not None else None)
         evidence = {
             "evidence_id": "E-T14-1",
             "path": "src/routes.py",
@@ -121,6 +125,7 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
             "task_id": "context-pack-budget-e2e",
             "mode": "adaptive", "guarded": True, "phase": "review",
             "focus": ["route contract"], "token_budget": 512,
+            "execution_budget": {"max_model_calls": 1, "timeout_seconds": 30},
             "max_response_tokens": 8192, "response_profile": "compact",
             "extra_fields": ["response_budget"], "reuse_key": "t14-context-pack-e2e",
         }))
@@ -145,6 +150,8 @@ def test_mcp_adaptive_context_pack_crosses_http_with_bounded_provenance(
     assert payload["max_tokens"] == payload["token_budget"] == 512
     assert len(calls) == 1
     assert calls[0][1:] == ("adaptive", "")
+    assert observed_budgets[0]["limits"]["max_model_calls"] == 1
+    assert observed_budgets[0]["limits"]["timeout_seconds"] == 30
     assert result["success"] is False
     assert result["complete"] is False
     assert result["next_action"] == "read_task_context_artifact"

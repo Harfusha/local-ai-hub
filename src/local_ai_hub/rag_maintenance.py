@@ -24,6 +24,8 @@ from .rag_constants import (
     _RAGSourceChangedBeforePublish,
 )
 from .rag_text import decode_rag_text, source_override_matches
+from .rag_outcomes import unconfirmed_embedding_result
+from .request_budget import BudgetExceededError
 from .scheduler import QueueFullError
 from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
@@ -73,13 +75,38 @@ class RAGMaintenanceMixin:
                     self._delete_rag_path_rows(con, workspace, rel)
             if deleted:
                 self._bump_workspace_index_generation(con, workspace)
+                self._finish_file_chunker_migration(con, workspace)
             con.commit()
         return policy_removed + len(deleted)
 
     def _delete_rag_path_rows(self, con: sqlite3.Connection, workspace: str, path: str) -> None:
         con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, path))
         con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, path))
+        con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?", (workspace, path))
         self._delete_chunk_fts_paths(con, workspace, [path])
+
+    def _finish_file_chunker_migration(self, con: sqlite3.Connection, workspace: str) -> None:
+        """Promote only when every remaining file has a matching published version."""
+        if self._workspace_chunker_index_is_current(con, workspace):
+            return
+        remaining = con.execute(
+            """SELECT 1 FROM files f LEFT JOIN rag_file_chunker_versions v
+               ON v.workspace=f.workspace AND v.path=f.path
+               WHERE f.workspace=? AND
+                 (v.version IS NOT ? OR v.source_hash IS NOT f.source_hash)
+               LIMIT 1""",
+            (workspace, RAG_CHUNKER_VERSION),
+        ).fetchone()
+        if remaining is not None:
+            return
+        orphan = con.execute(
+            """SELECT 1 FROM chunks c LEFT JOIN files f
+               ON f.workspace=c.workspace AND f.path=c.path
+               WHERE c.workspace=? AND f.path IS NULL LIMIT 1""", (workspace,),
+        ).fetchone()
+        if orphan is None:
+            self._store_workspace_chunker_version(con, workspace)
+            con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=?", (workspace,))
 
     def remove_project(
         self, root: str, *, workspace: str, preserve_paths: set[str] | None = None
@@ -108,6 +135,7 @@ class RAGMaintenanceMixin:
                     removed += int(con.total_changes > before)
             if removed:
                 self._bump_workspace_index_generation(con, workspace)
+                self._finish_file_chunker_migration(con, workspace)
             con.commit()
         return removed
 
@@ -130,6 +158,7 @@ class RAGMaintenanceMixin:
                 ).fetchone()
                 con.execute("DELETE FROM chunks WHERE workspace=? AND path=?", (workspace, rel))
                 con.execute("DELETE FROM files WHERE workspace=? AND path=?", (workspace, rel))
+                con.execute("DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?", (workspace, rel))
                 self._delete_chunk_fts_paths(con, workspace, [rel])
                 con.execute(
                     "DELETE FROM project_file_owners WHERE workspace=? AND path=?",
@@ -138,6 +167,7 @@ class RAGMaintenanceMixin:
                 removed += int(row is not None)
             if con.total_changes > changes_before:
                 self._bump_workspace_index_generation(con, workspace)
+                self._finish_file_chunker_migration(con, workspace)
             con.commit()
         return removed
 
@@ -308,7 +338,12 @@ class RAGMaintenanceMixin:
         processed_paths: list[str] = []
         embedded_chunks = 0
         reused_chunks = 0
-        with self._get_workspace_lock(workspace):
+        from .rag_index_wait import RAGIndexStopped, RAGIndexWait
+
+        waits = RAGIndexWait(should_yield, self._index_wait_timeout_seconds)
+        with waits.workspace_lock(self._get_workspace_lock(workspace)) as stopped:
+            if stopped is not None:
+                return stopped
             try:
                 self._sync_workspace_project_policy_identity(
                     root_path, workspace, project_context
@@ -574,6 +609,79 @@ class RAGMaintenanceMixin:
                         if embedding_space and row_space == embedding_space:
                             old_chunks[(str(r[0]), int(r[1]), str(r[2]))] = (r[3], row_space)
 
+            # A cold non-BGE sentence-transformers route has no trustworthy
+            # tokenizer limit until its selected model is loaded. Load only
+            # when this workspace has a cache miss, then chunk with that exact
+            # tokenizer before embedding admission.
+            runtime = getattr(self.services, "embeddings", None)
+            runtime_model = getattr(runtime, "model_name", None)
+            runtime_backend = str(getattr(runtime, "backend", "")).casefold()
+            prepare_contract = getattr(runtime, "prepare_document_chunking", None)
+            route_models = {
+                str(item["route"].get("model", "")).casefold()
+                for item in file_data if isinstance(item.get("route"), dict)
+            }
+            cold_known_bge = route_models == {"harfusha/local-ai-hub-bge-small-en-v1-5-code"}
+            has_pending_cache_miss = any(
+                old_chunks.get((item["rel"], chunk_no, stable_hash({
+                    "chunk_hash": _fragment_hash(chunk),
+                    "language": item["language"],
+                    "route_id": item["route_id"],
+                }))) is None
+                for item in file_data if item["route"] is not None
+                for chunk_no, chunk in enumerate(item["chunks"])
+            )
+            uses_sentence_transformers = (
+                runtime_backend not in {"", "ollama", "auto"}
+                or (runtime_backend == "auto" and isinstance(runtime_model, str) and "/" in runtime_model)
+            )
+            if (
+                has_pending_cache_miss
+                and runtime is not None
+                and getattr(runtime, "_model", None) is None
+                and callable(prepare_contract)
+                and uses_sentence_transformers
+                and isinstance(runtime_model, str)
+                and route_models == {runtime_model.casefold()}
+                and not cold_known_bge
+            ):
+                prepared = prepare_contract()
+                if not isinstance(prepared, dict) or prepared.get("success") is not True:
+                    failure = dict(prepared) if isinstance(prepared, dict) else {}
+                    failure.update({"workspace": workspace, "processed_paths": []})
+                    return failure
+                loaded_model = getattr(runtime, "_model", None)
+                loaded_name = getattr(runtime, "_loaded_model_name", None)
+                if loaded_model is None or not isinstance(loaded_name, str):
+                    return {
+                        "success": False, "workspace": workspace, "processed_paths": [],
+                        "error_code": "embedding_chunk_limit_unavailable",
+                        "error": "The selected embedding model did not expose its loaded input limit.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False,
+                    }
+                if loaded_name.casefold() != runtime_model.casefold():
+                    return {
+                        "success": False, "workspace": workspace, "processed_paths": [],
+                        "error_code": "embedding_route_identity_changed",
+                        "error": "The loaded embedding model differs from the selected route.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False,
+                    }
+                max_length = getattr(loaded_model, "max_seq_length", None)
+                if type(max_length) is not int or max_length <= 0:
+                    return {
+                        "success": False, "workspace": workspace, "processed_paths": [],
+                        "error_code": "embedding_chunk_limit_unavailable",
+                        "error": "The selected embedding model did not expose its loaded input limit.",
+                        "operation_not_started": True, "request_not_sent": True,
+                        "terminal": True, "retryable": False,
+                    }
+                for item in file_data:
+                    route = item["route"]
+                    if route is not None and str(route.get("model", "")).casefold() == loaded_name.casefold():
+                        item["chunks"] = self._embedding_safe_chunks(item["chunks"], route)
+
             # 3. Build records and identify missing embeddings
             all_missing_texts: list[str] = []
             missing_pointers: list[tuple[int, int]] = []  # (file_idx, record_idx)
@@ -717,17 +825,45 @@ class RAGMaintenanceMixin:
                         batch_pointers = [row[1] for row in batch]
                         try:
                             vectors_result = self.services.embed(
-                                batch_texts, priority=0, query=False, background=True,
+                                batch_texts, priority=0 if callable(should_yield) else 2,
+                                query=False, background=callable(should_yield),
                                 _embedding_operation="document", language=language,
                             )
-                        except (TimeoutError, QueueFullError) as exc:
+                        except QueueFullError as exc:
+                            retryable = bool(exc.retryable)
                             return {
-                                "success": True, "workspace": workspace, "preempted": True,
-                                "processed_paths": processed_paths, "embedded_chunks": embedded_chunks,
-                                "reused_chunks": reused_chunks, "note": f"embedder busy or timed out: {exc}",
+                                "success": False, "workspace": workspace,
+                                "error_code": str(exc.reason or "embedding_admission_rejected"),
+                                "error": "background document embedding admission deferred",
+                                "status_code": 503, "operation_not_started": True,
+                                "request_not_sent": True, "terminal": not retryable,
+                                "retryable": retryable,
+                                "retry_after_seconds": 5 if retryable else 0,
+                                "processed_paths": [], "embedded_chunks": embedded_chunks,
+                                "reused_chunks": reused_chunks,
                             }
-                        if not isinstance(vectors_result, dict) or not vectors_result.get("success"):
-                            return vectors_result if isinstance(vectors_result, dict) else {"success": False, "error": "embed failed"}
+                        except TimeoutError as exc:
+                            return {
+                                "success": False, "workspace": workspace,
+                                "error_code": "embedding_timeout",
+                                "error": "background document embedding timed out",
+                                "status_code": 503, "failure_kind": type(exc).__name__[:64],
+                                "outcome_unknown": True, "terminal": True, "retryable": False,
+                                "timed_out": True, "processed_paths": [], "embedded_chunks": embedded_chunks,
+                                "reused_chunks": reused_chunks,
+                            }
+                        except BudgetExceededError as exc:
+                            return exc.result()
+                        except Exception as exc:
+                            return {"success": False, "workspace": workspace,
+                                    "error_code": "document_embedding_outcome_unknown",
+                                    "failure_kind": type(exc).__name__[:64],
+                                    "outcome_unknown": True, "terminal": True, "retryable": False}
+                        unconfirmed = unconfirmed_embedding_result(vectors_result)
+                        if unconfirmed is not None:
+                            return unconfirmed
+                        if not vectors_result.get("success"):
+                            return vectors_result
                         if not self._embedding_route_matches(route, vectors_result):
                             return {"success": False, "workspace": workspace, "degraded": True,
                                     "error_code": "embedding_route_identity_changed", "request_not_sent": False,
@@ -982,6 +1118,20 @@ class RAGMaintenanceMixin:
                         )
                     if initialize_chunker_version:
                         self._store_workspace_chunker_version(con, workspace)
+                    elif not self._workspace_chunker_index_is_current(con, workspace):
+                        # Record only files whose new chunks were published in
+                        # this transaction. Never promote a mixed workspace.
+                        con.executemany(
+                            """INSERT OR REPLACE INTO rag_file_chunker_versions
+                               (workspace,path,source_hash,version) VALUES(?,?,?,?)""",
+                            [(workspace, item["rel"], item["file_hash"], RAG_CHUNKER_VERSION)
+                             for item in file_data],
+                        )
+                        con.executemany(
+                            "DELETE FROM rag_file_chunker_versions WHERE workspace=? AND path=?",
+                            [(workspace, rel) for rel in deleted_unique],
+                        )
+                        self._finish_file_chunker_migration(con, workspace)
                     uncertainty_changed = self._update_workspace_read_uncertainty(
                         con, workspace,
                         uncertain_paths=read_uncertain_paths,
@@ -1001,6 +1151,8 @@ class RAGMaintenanceMixin:
                     retries=self._sqlite_write_retries,
                     base_delay_seconds=min(0.25, max(0.01, self._sqlite_busy_seconds / 10.0)),
                 )
+            except RAGIndexStopped as exc:
+                return dict(exc.result, workspace=workspace, processed_paths=[])
             except _RAGSourceChangedBeforePublish as exc:
                 stale = set(exc.paths)
                 self._publish_workspace_read_uncertainty(workspace, stale)
@@ -1012,10 +1164,10 @@ class RAGMaintenanceMixin:
                 }
             except _RAGLanguageProvenanceChanged as exc:
                 return {
-                    "success": False, "workspace": workspace,
+                    "success": False, "workspace": workspace, "status_code": 409,
                     "error_code": "language_provenance_changed_before_publish",
                     "error": str(exc), "stale_language_paths": exc.paths,
-                    "retryable": True, "terminal": False,
+                    "retryable": False, "terminal": True,
                 }
             except _RAGDeletedPathChanged as exc:
                 return {
@@ -1025,9 +1177,18 @@ class RAGMaintenanceMixin:
                     "retryable": True, "terminal": False,
                 }
             except Exception as exc:
+                timed_out = isinstance(exc, TimeoutError)
+                retryable = is_busy_error(exc) or timed_out
                 result = {
                     "success": False, "workspace": workspace,
-                    "error": "publish_failed", "retryable": is_busy_error(exc),
+                    "error": "publish_failed",
+                    "error_code": ("rag_publish_timeout" if timed_out else
+                                   "rag_workspace_busy" if retryable else "publish_failed"),
+                    "status_code": 503 if retryable else 500,
+                    "terminal": not retryable,
+                    "retryable": retryable,
+                    "failure_kind": type(exc).__name__[:64],
+                    **({"retry_after_seconds": 5} if retryable else {}),
                 }
                 if isinstance(exc, TimeoutError):
                     # The next scheduled step rechecks persistent source identity.
@@ -1042,6 +1203,9 @@ class RAGMaintenanceMixin:
             item["rel"] for item in file_data
             if item["route"] is None and any(not record["embedding"] for record in item["records"])
         })
+        if chunker_reindex_required:
+            with closing(self._connect()) as con:
+                chunker_reindex_required = not self._workspace_chunker_index_is_current(con, workspace)
         return {
             "success": True, "workspace": workspace, "preempted": False,
             "embedding_space_id": embedding_space,

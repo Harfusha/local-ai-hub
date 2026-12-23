@@ -1,0 +1,73 @@
+from tools.check_package_artifacts import (
+    _check_console_scripts,
+    _check_import_closure,
+    _check_script_modules,
+    _compare_contents,
+)
+
+
+def test_archive_rejects_stale_runtime_modules_and_assets():
+    contents = {"local_ai_hub/current.py": b"current", "local_ai_hub/retired.py": b"old",
+                "local_ai_hub/data/retired.json": b"old", "dist-info/METADATA": b"metadata"}
+    errors = _compare_contents(contents, contents.__getitem__, {"local_ai_hub/current.py": b"current"}, "wheel")
+    assert errors == ["wheel: unexpected runtime file: local_ai_hub/retired.py",
+                      "wheel: unexpected runtime file: local_ai_hub/data/retired.json"]
+
+
+def test_source_archive_rejects_stale_python_modules():
+    contents = {"src/local_ai_hub/current.py": b"current", "src/local_ai_hub/retired.py": b"old"}
+    assert _compare_contents(contents, contents.__getitem__, {"src/local_ai_hub/current.py": b"current"}, "sdist") == [
+        "sdist: unexpected runtime file: src/local_ai_hub/retired.py"]
+
+
+def test_console_scripts_match_project_manifest():
+    entries = {"hub.dist-info/entry_points.txt": b"[console_scripts]\nlocal-ai-hub = hub:main\n"}
+    assert _check_console_scripts(entries, entries.__getitem__, {"local-ai-hub": "hub:main"}, "wheel") == []
+    assert _check_console_scripts(entries, entries.__getitem__, {"local-ai-hub": "other:main"}, "wheel")
+    assert _check_console_scripts([], entries.__getitem__, {"local-ai-hub": "hub:main"}, "wheel")
+
+
+def test_console_script_modules_must_exist_in_wheel():
+    read = {"hub/main.py": b"def main(): pass\n"}.__getitem__
+    assert _check_script_modules(["hub/main.py"], {"hub": "hub.main:main"}, "wheel", read) == []
+    assert _check_script_modules(["hub/main.py"], {"hub": "hub.missing:main"}, "wheel", read)
+
+
+def test_import_closure_follows_nested_and_constant_dynamic_imports():
+    contents = {
+        "hub/__init__.py": b"",
+        "hub/main.py": (
+            b"import importlib as runtime_importlib\n"
+            b"from importlib import import_module as load_module\n"
+            b"_DYNAMIC_MODULE = 'hub.configured'\n"
+            b"def main():\n"
+            b"    import hub.nested\n"
+            b"    load_module('.relative', package=__package__)\n"
+            b"    runtime_importlib.import_module(_DYNAMIC_MODULE)\n"
+        ),
+        "hub/nested.py": b"value = 1\n",
+        "hub/relative.py": b"value = 2\n",
+        "hub/configured.py": b"value = 3\n",
+    }
+    read = contents.__getitem__
+
+    assert _check_import_closure(
+        contents, {"hub": "hub.main:main"}, "wheel", read,
+    ) == []
+
+
+def test_import_closure_reports_missing_constant_dynamic_import():
+    contents = {
+        "hub/__init__.py": b"",
+        "hub/main.py": (
+            b"from importlib import import_module\n"
+            b"_DYNAMIC_MODULE = '.missing'\n"
+            b"def main():\n"
+            b"    import_module(_DYNAMIC_MODULE, package=__package__)\n"
+        ),
+    }
+    read = contents.__getitem__
+
+    assert _check_import_closure(
+        contents, {"hub": "hub.main:main"}, "wheel", read,
+    ) == ["wheel: missing or ambiguous internal module: hub.missing"]

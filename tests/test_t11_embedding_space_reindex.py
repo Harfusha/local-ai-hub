@@ -226,6 +226,8 @@ def test_due_preprocessor_reindexes_unchanged_project(tmp_path: Path, monkeypatc
         monkeypatch.setattr(preprocessor, "_watcher_active", watcher_active)
         monkeypatch.setattr(preprocessor, "_yield", lambda: False)
         preprocessor.register(str(root))
+        if watcher_active:
+            preprocessor._watched_roots = {str(root)}
         project = preprocessor._project_row(str(root))
         workspace = project["workspace"]
         assert preprocessor._step_inventory(dict(project))

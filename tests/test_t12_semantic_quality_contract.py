@@ -1,34 +1,83 @@
 from __future__ import annotations
 
 from local_ai_hub.mcp_server import _quality_check_semantic_result
-from local_ai_hub.services import LocalAIServices
 
 
-def _assert_unverified_advisory(result: dict) -> None:
-    assert result["success"] is True
-    assert result["advisory_only"] is True
-    assert result["semantic_quality"]["usable"] is False
-    assert result["bypass_reason"] == "unrelated_output"
-    assert "requires verification" in result["quality_warning"]
-    assert result.get("verified") is not True
+def test_mcp_does_not_assess_ordinary_answers_by_path_overlap(monkeypatch) -> None:
+    from local_ai_hub import mcp_server
 
+    def unexpected_assessment(*args):
+        raise AssertionError("ordinary answers do not need a quality gate")
 
-def test_service_keeps_unrelated_model_output_advisory_even_when_call_succeeded() -> None:
-    result = LocalAIServices._apply_semantic_quality(
-        {"success": True, "text": "Fix src/Calculator.java"},
-        task="diagnose src/auth.py",
-        evidence_paths=["src/auth.py"],
-    )
-
-    _assert_unverified_advisory(result)
-
-
-def test_mcp_boundary_keeps_unrelated_model_output_advisory_even_when_call_succeeded() -> None:
+    monkeypatch.setattr(mcp_server, "assess_semantic_result", unexpected_assessment)
     result = _quality_check_semantic_result(
         {"success": True, "text": "Fix src/Calculator.java"},
-        task="diagnose src/auth.py",
-        context="src/auth.py",
-        changed_paths=["src/auth.py"],
+        task="diagnose src/auth.py", context="src/auth.py", changed_paths=["src/auth.py"],
     )
+    assert result == {"success": True, "text": "Fix src/Calculator.java"}
+    assert "semantic_quality" not in result and "quality_warning" not in result
 
-    _assert_unverified_advisory(result)
+
+def test_plain_reasoning_without_source_paths_needs_no_source_assessment():
+    result = _quality_check_semantic_result(
+        {"success": True, "text": "26"}, task="What is seven plus nineteen?", context="",
+    )
+    assert result == {"success": True, "text": "26"}
+    assert "semantic_quality" not in result
+
+
+def test_mcp_reuses_service_assessment_without_repeating_it(monkeypatch):
+    from local_ai_hub import mcp_server
+
+    def unexpected_assessment(*_args):
+        raise AssertionError("assessment repeated")
+
+    monkeypatch.setattr(mcp_server, "assess_semantic_result", unexpected_assessment)
+    prior = {"usable": False, "reason": "unrelated_output"}
+    result = _quality_check_semantic_result(
+        {"success": True, "text": "Other source", "semantic_quality": prior},
+        task="Review source", context="src/auth.py", changed_paths=["src/auth.py"],
+    )
+    assert result["success"] is True
+    assert result["semantic_quality"]["reason"] == "unrelated_output"
+
+
+def test_semantic_partial_results_are_not_completed():
+    for flags in (
+        {"output_truncated": True}, {"stop_reason": "length"}, {"partial": True},
+        {"outcome_unknown": True}, {"cleanup_unconfirmed": True},
+        {"complete": False}, {"incomplete": True}, {"operation_not_started": True},
+        {"job_id": "job-1", "state": "running"}, {"final_response_produced": False},
+    ):
+        result = _quality_check_semantic_result(
+            {"success": True, "text": "partial answer", **flags}, task="answer", context="",
+        )
+        assert result["success"] is False
+        assert result["incomplete"] is True
+        assert result["retryable"] is False
+        assert all(result[key] == value for key, value in flags.items())
+
+
+def test_queued_semantic_acknowledgement_is_preserved():
+    result = _quality_check_semantic_result(
+        {"success": True, "job_id": "job-1", "state": "queued"}, task="answer", context="",
+    )
+    assert result["success"] is True
+    assert result["job_id"] == "job-1"
+    assert result["advisory_only"] is True
+
+
+def test_mcp_reason_preserves_incomplete_backend_outcome(mcp_diagnostics_enabled):
+    import asyncio
+    from unittest.mock import patch
+    from local_ai_hub import mcp_server
+
+    with patch.object(mcp_server.CLIENT, "post", return_value={
+        "success": True, "text": "partial answer", "outcome_unknown": True,
+    }):
+        response = asyncio.run(mcp_server.mcp.call_tool(
+            "local_ai_task", {"action": "reason", "problem": "Explain the example"},
+        ))[1]
+    assert response["success"] is False
+    assert response["outcome_unknown"] is True
+    assert response["retryable"] is False

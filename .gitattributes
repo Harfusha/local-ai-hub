@@ -13,3 +13,6 @@
 # Canonical project identity and knowledge retain their byte revisions across checkouts.
 /.local-ai-hub/project.json text eol=lf
 /.local-ai-hub/knowledge/** text eol=lf
+
+# POSIX installer must retain LF on Windows checkouts.
+/install.sh text eol=lf

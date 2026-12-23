@@ -1859,6 +1859,7 @@ mod tests {
 
     fn app() -> Desktop {
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Service health").unwrap();
         let value = response(

@@ -108,13 +108,14 @@ def test_git_snapshot_reuses_cached_index_probe(tmp_path: Path, monkeypatch):
     repo = make_git_repo(tmp_path)
     tools = make_tools()
     calls: list[list[str]] = []
-    real_run = subprocess.run
+    import local_ai_hub.repo_tools as repo_tools_module
+    real_run = repo_tools_module.run_hidden
 
     def counted(args, *extra, **kwargs):
         calls.append([str(item) for item in args])
         return real_run(args, *extra, **kwargs)
 
-    monkeypatch.setattr("local_ai_hub.repo_tools.subprocess.run", counted)
+    monkeypatch.setattr(repo_tools_module, "run_hidden", counted)
     first = tools.git_snapshot(str(repo))
     second = tools.git_snapshot(str(repo))
 

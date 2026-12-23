@@ -73,6 +73,31 @@ def test_explicit_ollama_embedding_backend_keeps_ollama_path() -> None:
     assert len(scheduler.calls) == 1
 
 
+def test_ollama_embedding_preserves_scheduler_context() -> None:
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    for device in ("auto", "cpu"):
+        service, _, runtime, _ = _service("ollama")
+        service.config["models"]["embedding_device"] = device
+        service.embed(["indexed source"], priority=1)
+        endpoint, payload = runtime.requests[0]
+        assert endpoint == "/api/embed"
+        assert payload["options"]["num_ctx"] == ModelExecutionPolicy(service.config).profile(
+            service.config["models"]["embedding"]
+        ).num_ctx
+        assert (payload["options"].get("num_gpu") == 0) is (device == "cpu")
+
+
+def test_auto_ollama_tag_uses_scheduler_admission() -> None:
+    service, embeddings, runtime, scheduler = _service("auto")
+    service.config["models"].update({"embedding": "qwen3-embedding:0.6b", "embedding_device": "auto"})
+    service.embed(["indexed source"], priority=1)
+    assert embeddings.calls == []
+    assert runtime.requests[0][0] == "/api/embed"
+    assert runtime.requests[0][1]["options"]["num_ctx"] > 0
+    assert len(scheduler.calls) == 1
+
+
 def test_auto_huggingface_model_skips_ollama_before_device_candidates(tmp_path, monkeypatch) -> None:
     model = EmbeddingModel({
         "server": {"state_dir": str(tmp_path)},

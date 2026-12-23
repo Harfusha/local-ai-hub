@@ -728,7 +728,7 @@ class IncidentStore:
         from .repo_knowledge import RepoKnowledgeStore
         from .repo_project_incidents import canonical_project_operation_class, list_project_incidents
 
-        manifest, _ = RepoKnowledgeStore(project_root).manifest()
+        manifest, _ = RepoKnowledgeStore(project_root, read_only=True).manifest()
         if manifest.get("mode") != "shared":
             raise ValueError("project incidents require shared Git-backed Agent OS storage")
         operation_class = (
@@ -1288,7 +1288,7 @@ class IncidentStore:
                 from .repo_knowledge import RepoKnowledgeStore
                 from .repo_agent_state import rebuild_agent_state_projection
 
-                manifest, _ = RepoKnowledgeStore(project_root).manifest()
+                manifest, _ = RepoKnowledgeStore(project_root, read_only=True).manifest()
                 if manifest.get("mode") != "shared":
                     raise ValueError("project incidents require shared Git-backed Agent OS storage")
                 rebuilt = rebuild_agent_state_projection(project_root, self.state_store.db_path.parent)

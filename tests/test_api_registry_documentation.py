@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import ast
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from local_ai_hub.http_route_registry import POST_ROUTE_REGISTRY, select_http_routes
 from local_ai_hub.operation_contracts import OPERATION_CONTRACTS, operation_metadata
-from tools.surface_inventory import _path_condition_match
+from tools.surface_inventory import _path_condition_match, collect_inventory, render_coverage_artifact
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
+@lru_cache(maxsize=1)
 def _coverage_rows() -> list[dict]:
-    payload = json.loads((ROOT / "docs/API_COVERAGE.json").read_text(encoding="utf-8"))
+    payload = json.loads(render_coverage_artifact(collect_inventory(ROOT)))
     return payload["coverage_rows"]
 
 
@@ -45,7 +47,11 @@ def test_generated_catalog_matches_all_public_mcp_tools_and_action_contracts():
         for row in rows
         if row.get("surface", "").startswith("MCP action schema gap ")
     ]
-    assert schema_gaps
+    # A fully covered action catalog may legitimately have no schema gaps.
+    # Automation is declared and must not be reported as missing.
+    assert ("local_ai_task", "automation") in source_actions
+    assert not any(row["surface"] == "MCP action schema gap local_ai_task"
+                   and row["name"] == "automation" for row in schema_gaps)
     assert all("absent from the generated action enum" in row["condition"] for row in schema_gaps)
 
     for tool, action in action_rows:
@@ -152,7 +158,12 @@ def test_http_post_route_dispatch_uses_route_ids_and_named_boundaries():
     assert "_handle_post_artifact_get" in artifact_dispatch["handler_boundaries"]
 
     telemetry_dispatch = rows["/api/telemetry/tool-accounting"]["contract"]["route_dispatch"]
-    assert "APP.telemetry.record_tool_accounting" in telemetry_dispatch["targets"]
+    # This route uses the canonical do_POST branch outside the named registry.
+    assert telemetry_dispatch["handler_boundaries"] == []
+    dispatch_source = (ROOT / "src/local_ai_hub/http_routes_post.py").read_text(encoding="utf-8")
+    assert "self._handle_telemetry_post(path, payload)" in dispatch_source
+    handler_source = (ROOT / "src/local_ai_hub/http_admin.py").read_text(encoding="utf-8")
+    assert '"/api/telemetry/tool-accounting"' in handler_source
 
 
 def test_scope_path_matcher_ignores_negated_path_guards():

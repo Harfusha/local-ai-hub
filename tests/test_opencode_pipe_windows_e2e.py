@@ -845,11 +845,11 @@ def test_managed_session_rejects_stage_path_replacement_before_launch():
 
     powershell = shutil.which("powershell")
     assert powershell
-    with tempfile.TemporaryDirectory(prefix="lah-opencode-stage-swap-") as temp_root:
+    session = ManagedAppContainerProcessSession.create()
+    with tempfile.TemporaryDirectory(prefix="lah-opencode-stage-swap-", dir=session.stage.parent) as temp_root:
         root = Path(temp_root)
         target = root / "external"
         target.mkdir()
-        session = ManagedAppContainerProcessSession.create()
         stage = session.stage
         try:
             moved = root / "workspace-original"
@@ -934,6 +934,8 @@ def test_managed_session_bridge_and_opencode_profile_boundary(monkeypatch, tmp_p
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.close_connection = True
             self.end_headers()
             self.wfile.write(body)
 

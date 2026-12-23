@@ -17,6 +17,7 @@ import functools
 import hashlib  # noqa: F401
 import inspect
 import json  # noqa: F401
+import logging
 import math
 import ntpath
 import os
@@ -214,6 +215,8 @@ def _classify_mcp_operation(tool_name: str, arguments: dict[str, Any]) -> tuple[
         action = arguments.get("action", tool_name)
     if not isinstance(action, str):
         action = ""
+    if tool_name == "local_ai_task" and action in {"status", "wait", "result", "cancel"}:
+        return f"async_job_{action}", False
     lightweight_read = (
         tool_name == "local_ai_artifact"
         or (tool_name == "local_ai_status" and action == "brief")
@@ -267,8 +270,22 @@ try:
     )
     _mcp_state_dir = configured_state_dir(CFG)
     ensure_state_version(_mcp_state_dir)
-    ADOPTION_METRICS = AdoptionMetricsStore(_mcp_state_dir)
-    ENDPOINT_STATS = EndpointStatsStore(_mcp_state_dir)
+    # These stores are observability only. Storage failures must not stop tools
+    # or turn a completed request into a failed MCP response.
+    try:
+        ADOPTION_METRICS = AdoptionMetricsStore(_mcp_state_dir)
+    except Exception as metrics_exc:
+        logging.getLogger("local_ai_hub.mcp_server").warning(
+            "adoption metrics unavailable: %s", metrics_exc,
+        )
+        ADOPTION_METRICS = None
+    try:
+        ENDPOINT_STATS = EndpointStatsStore(_mcp_state_dir)
+    except Exception as stats_exc:
+        logging.getLogger("local_ai_hub.mcp_server").warning(
+            "endpoint statistics unavailable: %s", stats_exc,
+        )
+        ENDPOINT_STATS = None
 except Exception as _init_exc:  # pragma: no cover
     import logging
     import sys
@@ -277,8 +294,19 @@ except Exception as _init_exc:  # pragma: no cover
     raise SystemExit(1) from _init_exc
 
 
+def _close_endpoint_stats() -> None:
+    """Close the MCP process-owned endpoint writer before interpreter teardown."""
+    store = ENDPOINT_STATS
+    close = getattr(store, "close", None)
+    if callable(close):
+        close()
+
+
+atexit.register(_close_endpoint_stats)
+
+
 def _timeout(kind: str) -> float:
-    defaults = {"quick": 180.0, "context": 600.0, "model": 600.0, "long": 600.0}
+    defaults = {"quick": 180.0, "job_control": 15.0, "state_control": 15.0, "job_submit": 30.0, "context": 600.0, "model": 600.0, "long": 600.0}
     return max(1.0, float(MCP_CFG.get(f"{kind}_timeout_seconds", defaults[kind])))
 
 
@@ -392,7 +420,7 @@ def _live_input_schema(tool_name: str, features: FeatureSet) -> dict[str, Any]:
     return schema
 
 
-def _refresh_assist_capability_projection(*, probe_host: bool = False) -> bool:
+def _refresh_assist_capability_projection(*, probe_host: bool = False, refresh_evidence: bool = True) -> bool:
     """Refresh live MCP task contracts when reviewed evidence changes.
 
     FastMCP captures schemas at registration time, while the bounded-assist
@@ -405,14 +433,14 @@ def _refresh_assist_capability_projection(*, probe_host: bool = False) -> bool:
         from .config import refresh_mcp_host_snapshot
 
         refreshed_host = refresh_mcp_host_snapshot(CFG)
-    if CFG.get("_assist_evidence_path") and not refreshed_host:
+    if refresh_evidence and CFG.get("_assist_evidence_path") and not refreshed_host:
         from .model_capability_matrix import load_capability_projections
 
         CFG["_execution_manifest"], CFG["_assist_manifest"] = load_capability_projections(CFG)
     old_manifest = getattr(FEATURES, "assist_manifest", None)
     if not isinstance(old_manifest, dict):
         return False
-    fresh = FeatureSet.from_config(CFG)
+    fresh = FeatureSet.from_config(CFG) if refresh_evidence else FeatureSet(CFG)
     new_manifest = getattr(fresh, "assist_manifest", None)
     if not isinstance(new_manifest, dict):
         return False
@@ -524,7 +552,7 @@ _REPO_ACTIONS = (
     "deterministic", "context", "route", "delegate", "solve", "review_diff", "impact",
     "refactor_impact", "resolve_imports", "generate_tests", "validate_patch",
     "audit_dependencies", "ast_outline", "test_matrix", "security_audit", "git_status", "repo_state",
-    "verify", "preprocess", "preprocess_status", "preprocess_refresh",
+    "verify", "preprocess", "preprocess_status", "preprocess_refresh", "preprocess_business_logic_refresh",
     "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister",
     "context_compile", "verify_receipt", "verify_completion",
     "cross_project_graph", "cross_project_symbols", "cross_project_impact",
@@ -640,7 +668,9 @@ _SECURITY_PROTECTED_KEYS = (
     "scanned_git_history", "git_history_status", "coverage",
     "is_clean", "findings_present", "release_blocking_findings", "triage_complete",
     "scan_complete", "limit_reached", "findings_count", "scanned_files", "eligible_files",
-    "eligible_files_total", "skipped_files", "scanned_bytes", "coverage_scope", "stop_reason",
+    "eligible_files_total", "skipped_files", "unsupported_files", "unsupported_file_types",
+    "scanned_bytes", "coverage_scope", "stop_reason",
+    "findings_returned", "findings_truncated",
 )
 
 _RELIABILITY_PROTECTED_KEYS = (
@@ -650,7 +680,7 @@ _RELIABILITY_PROTECTED_KEYS = (
     "fallback_used", "evidence", "evidence_ids", "cancelled", "cancel_requested", "cancel_reason",
     "mutation_applied", "operation_not_started",
     "retry_after_seconds",
-    "semantic_quality", "review_consistency", "advisory_only", "quality_warning", "bypass_reason",
+    "semantic_quality", "review_consistency", "review_status", "advisory_only", "quality_warning", "bypass_reason",
     "review_scope_complete", "untracked_inventory_complete", "untracked_files_excluded", "review_source_sha256",
 )
 _COORD_PROTECTED_KEYS = (
@@ -658,7 +688,7 @@ _COORD_PROTECTED_KEYS = (
     "receipts", "missing_criteria", "unverified_criteria", "total_count",
     "active_count", "offset", "limit", "has_more", "next_offset",
     "board", "columns", "summary", "checkpoint_sync",
-    "plan", "plans", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
+    "plan", "plans", "plan_summary", "file_revision", "plan_id", "rel_path", "git_branch", "git_head",
     "project_root", "counts", "total_items", "plan_filter", "plan_task_id",
     "reason_code", "reaped",
     "client_id", "display_name", "hook_support", "hook_events", "instruction_targets",
@@ -771,6 +801,7 @@ atexit.register(_ACCOUNTING_REPORTER.close)
 from local_ai_hub.mcp_instrumentation import (
     _agent_output as _agent_output,  # noqa: F401
     _instrumented_tool as _instrumented_tool,  # noqa: F401
+    _operation_outcome,
     _preserve_contract_state as _preserve_contract_state,  # noqa: F401
     _record_tool_accounting as _record_tool_accounting,  # noqa: F401
     _sanitize_telemetry_payload as _sanitize_telemetry_payload,  # noqa: F401
@@ -819,16 +850,23 @@ def _adoption_target(arguments: dict[str, Any]) -> tuple[str, str] | None:
     return tool, action
 
 
-def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "") -> None:
+def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration_ms: float, *, failed: bool = False, recommended: bool = False, event_id: str = "", attempts: int = 0, retries: int = 0) -> None:
     """Best-effort aggregate telemetry; never retain request/response values."""
     try:
+        if not detailed_diagnostics_enabled(CFG):
+            return
+        # A rejected action may contain arbitrary user input. Never persist it.
         action = str(arguments.get("action") or "default").lower()
+        if action != "default" and action not in _ADOPTION_ACTIONS.get(tool, ()):
+            action = "invalid"
         called_tool, called_action = tool, action
         target = _adoption_target(arguments)
         if target is not None:
             tool, action = target
         intent = {"local_ai_repo": "repository", "local_ai_coord": "coordination"}.get(tool, "hub")
         payload = result if isinstance(result, dict) else {}
+        outcome = "failed" if failed else _operation_outcome(payload)
+        succeeded = outcome in {"used", "fallback_used"}
         if target is not None:
             outcome, reason = "bypassed", "explicit_client_signal"
         elif failed:
@@ -839,21 +877,26 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
                 else "policy" if isinstance(result, PermissionError)
                 else "other"
             )
-        elif payload.get("fallback_used") is True:
-            outcome, reason = "fallback_used", _adoption_reason(payload.get("error"))
-        elif payload.get("success") is True:
-            outcome, reason = "used", None
-        elif payload.get("blocked") is True or payload.get("unsupported") is True:
-            outcome, reason = "blocked", _adoption_reason(payload.get("error"))
         else:
-            outcome, reason = "failed", _adoption_reason(payload.get("error"))
+            reason = None if outcome in {"used", "outcome_unknown", "in_progress"} else _adoption_reason(payload.get("error"))
         # Do not serialize payloads merely to measure them: they can contain source,
         # prompts, paths, or secrets.  A bounded structural estimate is enough for a
         # coarse output-size bucket and never reads any value.
         output_size = min(4096, len(payload) * 64)
-        ADOPTION_METRICS.record(tool, action, intent, outcome, fallback_reason=reason, duration_ms=duration_ms, output_size=output_size)
-        if recommended:
-            ADOPTION_METRICS.record(tool, action, intent, "recommended", duration_ms=duration_ms, output_size=output_size)
+        if ADOPTION_METRICS is not None:
+            try:
+                ADOPTION_METRICS.record(tool, action, intent, outcome, fallback_reason=reason,
+                                        duration_ms=duration_ms, output_size=output_size,
+                                        attempts=attempts, retries=retries,
+                                        client=getattr(_client_adapter, "client_id", "unknown"),
+                                        profile=getattr(FEATURES, "hardware_profile", "unknown"))
+                if recommended:
+                    ADOPTION_METRICS.record(tool, action, intent, "recommended",
+                                            duration_ms=duration_ms, output_size=output_size)
+            except Exception as metrics_exc:
+                logging.getLogger("local_ai_hub.mcp_server").debug(
+                    "adoption metrics write failed: %s", metrics_exc,
+                )
         if ENDPOINT_STATS is not None:
             mcp_name = f"{called_tool}:{called_action}" if called_action and called_action != "default" else called_tool
             raw_root = arguments.get("root", "")
@@ -862,7 +905,7 @@ def _record_adoption(tool: str, arguments: dict[str, Any], result: Any, duration
                 item_type="mcp",
                 item_name=mcp_name,
                 duration_ms=duration_ms,
-                success=not failed and payload.get("success") is True,
+                success=None if outcome in {"in_progress", "outcome_unknown"} else succeeded,
                 root=mcp_root,
                 **({"event_id": event_id} if event_id else {}),
             )
@@ -980,8 +1023,11 @@ def _effective_mcp_capabilities(
         remote = effective.get(name)
         if (isinstance(local, dict) and local.get("available") is False
                 and isinstance(remote, dict) and remote.get("available") is True):
-            remote.update(available=False, state=local.get("state", "disabled"),
+            remote.update(available=False, operational_state="feature_disabled",
                           reason="disabled_in_mcp_adapter")
+            for key in ("eligible_actions", "eligible_kinds"):
+                if key in remote:
+                    remote[key] = []
     return effective
 
 
@@ -1195,14 +1241,23 @@ if hasattr(mcp, "_tool_manager") and hasattr(mcp, "_mcp_server") and mcp_types i
     mcp.call_tool = _compact_mcp_call_tool
     mcp._mcp_server.call_tool(validate_input=False)(_compact_mcp_call_tool)
 
-    # Refresh task capability evidence before FastMCP serializes its captured
-    # tool schemas, so connected clients see generation changes without restart.
+    # Reconcile configured actions before serializing schemas. Historical
+    # evaluation evidence is not needed to list available operations.
     _list_tools_handler = mcp._mcp_server.request_handlers.get(mcp_types.ListToolsRequest)
     if _list_tools_handler is not None and not getattr(_list_tools_handler, "_assist_refresh_wrapped", False):
         def _refresh_before_tools_list(handler: Any) -> Any:
             @functools.wraps(handler)
             async def _wrapped(request: Any) -> Any:
-                _refresh_assist_capability_projection()
+                changed = _refresh_assist_capability_projection(refresh_evidence=False)
+                if changed:
+                    try:
+                        session = mcp._mcp_server.request_context.session
+                        notify = getattr(session, "send_tool_list_changed", None)
+                        if callable(notify):
+                            await notify()
+                    except Exception:
+                        # Direct callers may not have an MCP session.
+                        pass
                 return await handler(request)
             _wrapped._assist_refresh_wrapped = True
             return _wrapped

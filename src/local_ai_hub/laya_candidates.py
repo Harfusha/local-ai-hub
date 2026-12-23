@@ -22,6 +22,7 @@ from typing import Any, Callable, Mapping
 from .agent_tasks import _canonical_repository_root, _task_matches_scope
 from .evidence import is_evidence_id
 from .json_utils import dumps as json_dumps
+from .laya_evaluation_policy import assess_evaluation_policy, validate_evaluation_policy
 from .laya_decisions import (
     ContextSourceEvidence,
     DecisionCategory,
@@ -44,6 +45,19 @@ _MAX_CANDIDATE_BYTES = 64 * 1024
 _MAX_CANDIDATE_LIST_PAGE_SIZE = 1000
 _MAX_RUNTIME_OUTPUT_HISTORY_PAGE_SIZE = 10
 _RUNTIME_CAPTURE_TOKEN = object()
+
+
+def _runtime_evaluation_identity(runtime: Mapping[str, Any]) -> dict[str, str] | None:
+    """Identify the measured checkpoint and execution route for comparisons."""
+    fields = ("model_id", "revision", "model_digest", "tokenizer_digest", "provider",
+              "runtime_version", "device", "device_class", "parameter_device", "execution_verification")
+    values = {field: runtime.get(field) for field in fields}
+    if any(type(value) is not str or not value or len(value) > 160
+           or any(ord(char) < 32 for char in value) for value in values.values()):
+        return None
+    if any(re.fullmatch(r"[0-9a-f]{64}", values[field]) is None for field in ("model_digest", "tokenizer_digest")):
+        return None
+    return values
 _RUNTIME_BASELINE_METHODS = {
     DecisionCategory.MODEL_ROUTE: "model_router_classify",
     DecisionCategory.CONTEXT_BUDGET: "repo_context_token_budget",
@@ -162,12 +176,29 @@ def _export_label_provenance(candidate: Mapping[str, Any], targets: Mapping[str,
     if provenance.get("rubric_version") != _LABEL_RUBRIC_VERSION:
         raise ValueError("verified Laya candidate has no current label rubric version")
     canonical_targets = json.dumps(targets, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    target_hash = hashlib.sha256(canonical_targets.encode("utf-8")).hexdigest()
+    if provenance.get("target_sha256") != target_hash:
+        raise ValueError("verified Laya label no longer matches its confirmation")
     return {
         "status": "verified",
         "method": "local_operator_confirmation",
         "rubric_version": _LABEL_RUBRIC_VERSION,
-        "target_sha256": hashlib.sha256(canonical_targets.encode("utf-8")).hexdigest(),
+        "target_sha256": target_hash,
     }
+
+
+def _human_label_locked(candidate: Mapping[str, Any], status: str) -> bool:
+    if status not in {"verified", "exported"}:
+        return False
+    category = candidate.get("category")
+    targets = candidate.get("targets")
+    if not isinstance(category, str) or not isinstance(targets, Mapping) or category not in targets:
+        return False
+    try:
+        _export_label_provenance(candidate, {category: targets[category]})
+    except (ValueError, TypeError):
+        return False
+    return True
 
 
 def _state_text(candidate: Mapping[str, Any]) -> str:
@@ -337,6 +368,8 @@ class LayaCandidateStore:
             );
             CREATE INDEX IF NOT EXISTS idx_laya_candidate_events_scope_time
                 ON laya_candidate_events(repository_scope, created_at);
+            CREATE INDEX IF NOT EXISTS idx_laya_candidate_runtime_event
+                ON laya_candidate_events(repository_scope, candidate_id, task_id, action, created_at DESC, event_id DESC);
             CREATE TABLE IF NOT EXISTS laya_dataset_snapshots (
                 snapshot_id TEXT PRIMARY KEY,
                 repository_scope TEXT NOT NULL,
@@ -356,6 +389,25 @@ class LayaCandidateStore:
             );
             CREATE INDEX IF NOT EXISTS idx_laya_dataset_assignments_candidate
                 ON laya_dataset_assignments(candidate_id, snapshot_id);
+            CREATE TABLE IF NOT EXISTS laya_snapshot_runtime_bindings (
+                snapshot_id TEXT NOT NULL,
+                candidate_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                metadata_sha256 TEXT NOT NULL,
+                PRIMARY KEY(snapshot_id, candidate_id)
+            );
+            CREATE TABLE IF NOT EXISTS laya_evaluation_policies (
+                policy_id TEXT PRIMARY KEY,
+                repository_scope TEXT NOT NULL,
+                policy_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS laya_evaluation_order (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL CHECK(kind IN ('policy','runtime_output')),
+                reference TEXT NOT NULL,
+                UNIQUE(kind, reference)
+            );
             """
                     )
                     stat = path.stat()
@@ -851,13 +903,15 @@ class LayaCandidateStore:
             candidate_id = _identity(op["candidate_id"], "candidate_id")
             with self._lock, closing(self._connect(task_store)) as con:
                 row = con.execute(
-                    "SELECT task_id,candidate_json FROM laya_candidates WHERE repository_scope=? AND candidate_id=?",
+                    "SELECT task_id,status,candidate_json FROM laya_candidates WHERE repository_scope=? AND candidate_id=?",
                     (scope, candidate_id),
                 ).fetchone()
             if row is None:
                 raise ValueError("candidate not found in authorized repository scope")
             self._find_task(task_store, canonical_root, row["task_id"])
             candidate = json.loads(row["candidate_json"])
+            if not _human_label_locked(candidate, row["status"]):
+                return {"success": True, "candidate_id": candidate_id, "model_reviews": [], "blinded": True}
             model_reviews = candidate.get("model_reviews", [])
             if type(model_reviews) is not list:
                 raise ValueError("stored model review history is invalid")
@@ -876,7 +930,7 @@ class LayaCandidateStore:
                 raise ValueError("runtime output history limit invalid")
             with self._lock, closing(self._connect(task_store)) as con:
                 candidate_row = con.execute(
-                    "SELECT task_id,session_id,content_hash,candidate_json FROM laya_candidates "
+                    "SELECT task_id,session_id,content_hash,status,candidate_json FROM laya_candidates "
                     "WHERE repository_scope=? AND candidate_id=?",
                     (scope, candidate_id),
                 ).fetchone()
@@ -890,6 +944,8 @@ class LayaCandidateStore:
                     str(candidate_row["session_id"]), candidate_row["candidate_json"],
                 ):
                     raise ValueError("candidate content hash mismatch")
+                candidate = json.loads(candidate_row["candidate_json"])
+                blinded = not _human_label_locked(candidate, candidate_row["status"])
                 cursor = None
                 if after_event_id is not None:
                     cursor = con.execute(
@@ -926,6 +982,8 @@ class LayaCandidateStore:
                     raise ValueError("runtime output history event is invalid") from exc
                 if type(metadata) is not dict:
                     raise ValueError("runtime output history event is invalid")
+                if blinded and row["action"] == "runtime_output":
+                    metadata = {"redacted": True, "reason": "human_label_required"}
                 events.append({
                     "event_id": event_id,
                     "event_type": str(row["action"]),
@@ -993,6 +1051,17 @@ class LayaCandidateStore:
             raise ValueError("reviewer verification is retired; use local operator label")
         if action in {"model_review", "label", "reject", "delete"}:
             return self._transition(operation, action=action, scope=scope, root=canonical_root, task_store=task_store)
+        if action == "declare_evaluation_policy":
+            op = _strict_object(operation, {"action", "evaluation_policy"}, action)
+            policy = validate_evaluation_policy(op["evaluation_policy"])
+            with self._lock, closing(self._connect(task_store)) as con:
+                with write_transaction(con, max_duration_seconds=5.0, rollback_label="Laya policy declaration"):
+                    created_at = time.time()
+                    policy_id = self._evaluation_policy_id(scope, policy, created_at)
+                    con.execute("INSERT INTO laya_evaluation_policies VALUES(?,?,?,?)",
+                                (policy_id, scope, _canonical_json(policy), created_at))
+                    con.execute("INSERT INTO laya_evaluation_order(kind,reference) VALUES('policy',?)", (policy_id,))
+            return {"success": True, "evaluation_policy_id": policy_id, "created_at": created_at}
         if action == "prepare_splits":
             return self._prepare_splits(operation, scope=scope, task_store=task_store)
         if action == "evaluate_snapshot":
@@ -1275,6 +1344,8 @@ class LayaCandidateStore:
             "runtime": {
                 "model_id": runtime.model_id,
                 "revision": runtime.revision,
+                "model_digest": getattr(runtime, "model_digest", None),
+                "tokenizer_digest": getattr(runtime, "tokenizer_digest", None),
                 "provider": runtime.provider,
                 "runtime_version": runtime.runtime_version,
                 "device": runtime.device,
@@ -1475,10 +1546,59 @@ class LayaCandidateStore:
                     )
             return payload
 
+    @staticmethod
+    def _evaluation_policy_id(scope: str, policy: Mapping[str, Any], created_at: float) -> str:
+        material = _canonical_json({"scope": scope, "policy": policy, "created_at": created_at})
+        return "laya_policy_" + hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def _load_evaluation_policy(cls, con: sqlite3.Connection, scope: str, policy_id: str) -> tuple[dict[str, Any], int]:
+        row = con.execute(
+            "SELECT policy_json,created_at FROM laya_evaluation_policies WHERE policy_id=? AND repository_scope=?",
+            (policy_id, scope),
+        ).fetchone()
+        if row is None:
+            raise ValueError("evaluation policy is outside the authorized repository scope")
+        policy = validate_evaluation_policy(json.loads(row["policy_json"]))
+        created_at = row["created_at"]
+        if not math.isfinite(created_at) or cls._evaluation_policy_id(scope, policy, created_at) != policy_id:
+            raise ValueError("evaluation policy fingerprint does not match")
+        order = con.execute(
+            "SELECT sequence FROM laya_evaluation_order WHERE kind='policy' AND reference=?", (policy_id,),
+        ).fetchone()
+        if order is None:
+            raise ValueError("evaluation policy order is unavailable")
+        return policy, int(order["sequence"])
+
+    @staticmethod
+    def _require_policy_before_observation(con: sqlite3.Connection, scope: str, candidate_id: str,
+                                           task_id: str, policy_order: int) -> None:
+        counts = con.execute(
+            "SELECT COUNT(*) AS total, COUNT(o.sequence) AS ordered, MIN(o.sequence) AS first "
+            "FROM laya_candidate_events e LEFT JOIN laya_evaluation_order o "
+            "ON o.kind='runtime_output' AND o.reference=e.event_id WHERE e.repository_scope=? "
+            "AND e.candidate_id=? AND e.task_id=? AND e.action='runtime_output'",
+            (scope, candidate_id, task_id),
+        ).fetchone()
+        if counts["total"] != counts["ordered"] or (counts["first"] is not None and counts["first"] <= policy_order):
+            raise ValueError("evaluation policy must precede the first recorded test observation")
+        if counts["first"] is not None:
+            active = con.execute(
+                "SELECT MAX(o.sequence) FROM laya_evaluation_policies p JOIN laya_evaluation_order o "
+                "ON o.kind='policy' AND o.reference=p.policy_id WHERE p.repository_scope=? AND o.sequence<?",
+                (scope, counts["first"]),
+            ).fetchone()[0]
+            if active != policy_order:
+                raise ValueError("evaluation policy was superseded before the test observation")
+
     def _prepare_splits(self, operation: dict[str, Any], *, scope: str, task_store: Any) -> dict[str, Any]:
-        _strict_object(operation, {"action"}, "prepare_splits")
+        fields = {"action", "evaluation_policy_id"} if "evaluation_policy_id" in operation else {"action"}
+        _strict_object(operation, fields, "prepare_splits")
         with self._lock, closing(self._connect(task_store)) as con:
             con.execute("BEGIN")
+            policy_id = (_identity(operation["evaluation_policy_id"], "evaluation_policy_id")
+                         if "evaluation_policy_id" in operation else None)
+            policy, policy_order = self._load_evaluation_policy(con, scope, policy_id) if policy_id else (None, None)
             status_counts = {
                 row["status"]: row["count"]
                 for row in con.execute(
@@ -1514,6 +1634,7 @@ class LayaCandidateStore:
             label_distributions: dict[str, dict[str, dict[str, int]]] = {}
             assignment_rows = []
             manifest_entries = []
+            runtime_bindings = []
             for row in rows:
                 candidate = json.loads(row["candidate_json"])
                 group_root = group_roots[row["group_id"]]
@@ -1521,6 +1642,19 @@ class LayaCandidateStore:
                 record_hash = hashlib.sha256(row["candidate_json"].encode("utf-8")).hexdigest()
                 assignment_rows.append((row["candidate_id"], record_hash, group_root, split_name))
                 manifest_entries.append((row["candidate_id"], record_hash, row["group_id"], group_root, split_name))
+                if split_name == "test":
+                    if policy_order is not None:
+                        self._require_policy_before_observation(con, scope, row["candidate_id"], row["task_id"], policy_order)
+                    event = con.execute(
+                        "SELECT e.event_id,e.metadata_json FROM laya_candidate_events e "
+                        "LEFT JOIN laya_evaluation_order o ON o.kind='runtime_output' AND o.reference=e.event_id "
+                        "WHERE e.repository_scope=? AND e.candidate_id=? AND e.task_id=? AND e.action='runtime_output' "
+                        "ORDER BY o.sequence DESC,e.created_at DESC,e.event_id DESC LIMIT 1",
+                        (scope, row["candidate_id"], row["task_id"]),
+                    ).fetchone()
+                    if event is not None:
+                        runtime_bindings.append((row["candidate_id"], event["event_id"],
+                            hashlib.sha256(event["metadata_json"].encode("utf-8")).hexdigest()))
                 split_counts[split_name] += 1
                 group_counts[split_name].add(group_root)
                 category = candidate["category"]
@@ -1564,7 +1698,15 @@ class LayaCandidateStore:
                 "schema_version": _SCHEMA_VERSION,
                 "split_policy": manifest["split_policy"],
                 "entries": sorted(manifest_entries),
+                "runtime_bindings": sorted(runtime_bindings),
             }
+            if policy is not None:
+                manifest["evaluation_policy"] = policy
+                manifest["evaluation_policy_id"] = policy_id
+                snapshot_material["evaluation_policy"] = policy
+                snapshot_material["evaluation_policy_id"] = policy_id
+            manifest["runtime_binding_count"] = len(runtime_bindings)
+            manifest["runtime_bindings_version"] = 1
             snapshot_hash = hashlib.sha256(_canonical_json(snapshot_material).encode("utf-8")).hexdigest()
             snapshot_id = "laya_snapshot_" + snapshot_hash[:32]
             existing = con.execute(
@@ -1611,6 +1753,10 @@ class LayaCandidateStore:
                 con.execute(
                     "INSERT INTO laya_dataset_snapshots VALUES(?,?,?,?,?,?)",
                     (snapshot_id, scope, snapshot_hash, "prepared", _canonical_json(manifest), now),
+                )
+                con.executemany(
+                    "INSERT INTO laya_snapshot_runtime_bindings VALUES(?,?,?,?)",
+                    [(snapshot_id, *binding) for binding in runtime_bindings],
                 )
                 con.executemany(
                     "INSERT INTO laya_dataset_assignments(snapshot_id,candidate_id,group_id,split_name,content_hash) "
@@ -1665,17 +1811,8 @@ class LayaCandidateStore:
                 (snapshot_id, scope),
             ).fetchall()
             if not assignments:
-                con.commit()
-                return {
-                    "success": True,
-                    "snapshot_status": snapshot["status"],
-                    "evaluation_status": "INSUFFICIENT DATA",
-                    "promotion_status": "NOT_EVALUATED",
-                    "threshold_status": "NOT_PREDECLARED",
-                    "test_rows": 0,
-                    "paired_rows": 0,
-                    "categories": {},
-                }
+                # prepare_splits never persists an empty snapshot.
+                raise ValueError("dataset snapshot assignments are missing")
             split_counts = {name: 0 for name in ("train", "calibration", "test")}
             for row in assignments:
                 split_name = str(row["split_name"])
@@ -1687,6 +1824,16 @@ class LayaCandidateStore:
                 or manifest.get("split_counts") != split_counts
             ):
                 raise ValueError("dataset snapshot assignments do not match its manifest")
+            if manifest.get("runtime_bindings_version") != 1:
+                raise ValueError("snapshot lacks frozen runtime bindings; prepare a new snapshot")
+            bindings = con.execute(
+                "SELECT candidate_id,event_id,metadata_sha256 FROM laya_snapshot_runtime_bindings "
+                "WHERE snapshot_id=? ORDER BY candidate_id", (snapshot_id,),
+            ).fetchall()
+            runtime_bindings = [(row["candidate_id"], row["event_id"], row["metadata_sha256"]) for row in bindings]
+            if manifest.get("runtime_binding_count") != len(runtime_bindings):
+                raise ValueError("snapshot runtime bindings do not match its manifest")
+            bound_events = {candidate_id: (event_id, digest) for candidate_id, event_id, digest in runtime_bindings}
             snapshot_material = {
                 "schema_version": _SCHEMA_VERSION,
                 "split_policy": manifest.get("split_policy"),
@@ -1700,7 +1847,18 @@ class LayaCandidateStore:
                     )
                     for row in assignments
                 ),
+                "runtime_bindings": sorted(runtime_bindings),
             }
+            policy = None
+            policy_order = None
+            if "evaluation_policy" in manifest:
+                policy = validate_evaluation_policy(manifest["evaluation_policy"])
+                snapshot_material["evaluation_policy"] = policy
+                policy_id = _identity(manifest.get("evaluation_policy_id"), "evaluation_policy_id")
+                stored_policy, policy_order = self._load_evaluation_policy(con, scope, policy_id)
+                if policy != stored_policy:
+                    raise ValueError("snapshot evaluation policy does not match its declaration")
+                snapshot_material["evaluation_policy_id"] = policy_id
             recomputed_snapshot_hash = hashlib.sha256(_canonical_json(snapshot_material).encode("utf-8")).hexdigest()
             if (
                 recomputed_snapshot_hash != snapshot["snapshot_hash"]
@@ -1715,10 +1873,16 @@ class LayaCandidateStore:
                 raise ValueError("snapshot group leakage detected")
 
             category_rows: dict[str, list[dict[str, Any]]] = {}
+            category_tests: dict[str, int] = {}
+            language_tests: dict[str, dict[str, int]] = {}
+            language_abstentions: dict[str, dict[str, int]] = {}
+            excluded_reasons: dict[str, int] = {}
             test_count = 0
             for row in assignments:
                 if row["split_name"] != "test":
                     continue
+                if policy_order is not None:
+                    self._require_policy_before_observation(con, scope, row["candidate_id"], row["task_id"], policy_order)
                 test_count += 1
                 if row["status"] not in {"verified", "exported"}:
                     raise ValueError("test candidate is no longer locally verified")
@@ -1734,6 +1898,14 @@ class LayaCandidateStore:
                 category = candidate.get("category")
                 if type(category) is not str or type(candidate.get("targets")) is not dict:
                     raise ValueError("test candidate label is malformed")
+                category_tests[category] = category_tests.get(category, 0) + 1
+                language = candidate.get("language")
+                if type(language) is not str or not _LANG.fullmatch(language):
+                    language = "und"
+                else:
+                    language = language.lower()
+                counts = language_tests.setdefault(category, {})
+                counts[language] = counts.get(language, 0) + 1
                 target = candidate["targets"].get(category)
                 if (
                     candidate.get("label_status") != "verified"
@@ -1755,18 +1927,26 @@ class LayaCandidateStore:
                         task_id=task_id,
                         session_id=session_id,
                     )
-                event = con.execute(
-                    "SELECT metadata_json FROM laya_candidate_events WHERE candidate_id=? "
-                    "AND repository_scope=? AND task_id=? AND action='runtime_output' "
-                    "ORDER BY created_at DESC,event_id DESC LIMIT 1",
-                    (row["candidate_id"], scope, task_id),
-                ).fetchone()
-                if event is None:
+                binding = bound_events.get(row["candidate_id"])
+                if binding is None:
+                    excluded_reasons["missing_runtime_output"] = excluded_reasons.get("missing_runtime_output", 0) + 1
                     continue
+                event = con.execute(
+                    "SELECT metadata_json FROM laya_candidate_events WHERE event_id=? AND candidate_id=? "
+                    "AND repository_scope=? AND task_id=? AND action='runtime_output'",
+                    (binding[0], row["candidate_id"], scope, task_id),
+                ).fetchone()
+                if event is None or hashlib.sha256(event["metadata_json"].encode("utf-8")).hexdigest() != binding[1]:
+                    raise ValueError("frozen runtime output is missing or changed")
                 output = json.loads(event["metadata_json"])
                 baseline = output.get("baseline")
                 runtime = output.get("runtime")
                 suggestion = output.get("suggestion")
+                if suggestion == "abstain":
+                    counts = language_abstentions.setdefault(category, {})
+                    counts[language] = counts.get(language, 0) + 1
+                    excluded_reasons["runtime_abstained"] = excluded_reasons.get("runtime_abstained", 0) + 1
+                    continue
                 question = candidate.get("questions", {}).get(category, {})
                 options = list(question.get("criteria", {})) if type(question) is dict and type(question.get("criteria")) is dict else []
                 baseline_suggestion = baseline.get("suggestion") if type(baseline) is dict else None
@@ -1800,9 +1980,11 @@ class LayaCandidateStore:
                     or baseline_evidence_id not in candidate.get("evidence_ids", [])
                     or type(runtime) is not dict
                 ):
+                    excluded_reasons["invalid_or_missing_pair"] = excluded_reasons.get("invalid_or_missing_pair", 0) + 1
                     continue
                 category_rows.setdefault(category, []).append({
                     "target": target,
+                    "language": language,
                     "laya": suggestion,
                     "baseline": baseline_suggestion,
                     "group_id": str(row["group_id"]),
@@ -1812,11 +1994,31 @@ class LayaCandidateStore:
                     "input_tokens": runtime.get("input_tokens"),
                     "output_tokens": runtime.get("output_tokens"),
                     "device_class": runtime.get("device_class"),
+                    "runtime_identity": _runtime_evaluation_identity(runtime),
                 })
             con.commit()
 
         def accuracy(rows: list[dict[str, Any]], field: str) -> float:
             return sum(item[field] == item["target"] for item in rows) / len(rows)
+
+        def paired_correctness(rows: list[dict[str, Any]]) -> dict[str, int]:
+            counts = dict.fromkeys(("both_correct", "laya_only_correct",
+                                    "baseline_only_correct", "neither_correct"), 0)
+            for item in rows:
+                laya_correct = item["laya"] == item["target"]
+                baseline_correct = item["baseline"] == item["target"]
+                key = ("both_correct" if laya_correct and baseline_correct else
+                       "laya_only_correct" if laya_correct else
+                       "baseline_only_correct" if baseline_correct else "neither_correct")
+                counts[key] += 1
+            return counts
+
+        def confusion(rows: list[dict[str, Any]], field: str) -> dict[str, dict[str, int]]:
+            counts: dict[str, dict[str, int]] = {}
+            for item in rows:
+                predictions = counts.setdefault(item["target"], {})
+                predictions[item[field]] = predictions.get(item[field], 0) + 1
+            return counts
 
         categories: dict[str, Any] = {}
         for category, rows in sorted(category_rows.items()):
@@ -1834,31 +2036,88 @@ class LayaCandidateStore:
             end_to_end_latencies = measurements("latency_ms")
             adapter_queue_waits = measurements("adapter_queue_wait_ms")
             inference_latencies = measurements("inference_latency_ms")
+            input_counts = [v for item in rows if type(v := item["input_tokens"]) is int and v >= 0]
+            output_counts = [v for item in rows if type(v := item["output_tokens"]) is int and v >= 0]
+            correctness = paired_correctness(rows)
             categories[category] = {
                 "paired_rows": len(rows),
                 "test_groups": len({item["group_id"] for item in rows}),
                 "laya_accuracy": accuracy(rows, "laya"),
                 "deterministic_accuracy": accuracy(rows, "baseline"),
                 "accuracy_delta": accuracy(rows, "laya") - accuracy(rows, "baseline"),
+                "paired_correctness": correctness,
+                "confusion": {"laya": confusion(rows, "laya"), "deterministic": confusion(rows, "baseline")},
+                "measurement_counts": {"latency": len(end_to_end_latencies),
+                    "adapter_queue_wait": len(adapter_queue_waits), "inference_latency": len(inference_latencies),
+                    "input_tokens": len(input_counts), "output_tokens": len(output_counts)},
                 "laya_latency_ms_p50": percentile(end_to_end_latencies, 0.50),
                 "laya_latency_ms_p95": percentile(end_to_end_latencies, 0.95),
                 "laya_adapter_queue_wait_ms_p50": percentile(adapter_queue_waits, 0.50),
                 "laya_adapter_queue_wait_ms_p95": percentile(adapter_queue_waits, 0.95),
                 "laya_inference_latency_ms_p50": percentile(inference_latencies, 0.50),
                 "laya_inference_latency_ms_p95": percentile(inference_latencies, 0.95),
-                "input_tokens_total": sum(v for item in rows if type(v := item["input_tokens"]) is int and v >= 0),
-                "output_tokens_total": sum(v for item in rows if type(v := item["output_tokens"]) is int and v >= 0),
+                "input_tokens_total": sum(input_counts) if input_counts else None,
+                "output_tokens_total": sum(output_counts) if output_counts else None,
                 "device_classes": sorted({item["device_class"] for item in rows if type(item["device_class"]) is str}),
             }
+            by_identity: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for item in rows:
+                if item["runtime_identity"] is not None:
+                    by_identity[_canonical_json(item["runtime_identity"])].append(item)
+            identity_groups = []
+            for identity, group in sorted(by_identity.items())[:32]:
+                latencies = sorted(float(item["latency_ms"]) for item in group
+                                   if type(item["latency_ms"]) in (int, float)
+                                   and math.isfinite(item["latency_ms"]) and item["latency_ms"] >= 0)
+                identity_groups.append({
+                    "identity": json.loads(identity), "paired_rows": len(group),
+                    "test_groups": len({item["group_id"] for item in group}),
+                    "laya_accuracy": accuracy(group, "laya"), "deterministic_accuracy": accuracy(group, "baseline"),
+                    "paired_correctness": paired_correctness(group),
+                    "latency_measurements": len(latencies), "latency_ms_p50": percentile(latencies, .50),
+                    "latency_ms_p95": percentile(latencies, .95),
+                })
+            categories[category]["runtime_identity_coverage"] = {
+                "identified_rows": sum(map(len, by_identity.values())),
+                "unidentified_rows": sum(item["runtime_identity"] is None for item in rows),
+                "identity_count": len(by_identity), "omitted_identity_groups": max(0, len(by_identity) - 32),
+                "groups": identity_groups,
+                "aggregate_scope": "all_paired_rows_descriptive_only",
+            }
+        language_coverage = {}
+        for category, languages in sorted(language_tests.items()):
+            language_coverage[category] = {}
+            for language, total in sorted(languages.items()):
+                rows = [item for item in category_rows.get(category, []) if item["language"] == language]
+                language_coverage[category][language] = {
+                    "test_rows": total, "paired_rows": len(rows),
+                    "abstentions": language_abstentions.get(category, {}).get(language, 0),
+                    "test_groups": len({item["group_id"] for item in rows}),
+                    "laya_accuracy": accuracy(rows, "laya") if rows else None,
+                    "deterministic_accuracy": accuracy(rows, "baseline") if rows else None,
+                    "paired_correctness": paired_correctness(rows),
+                    "confusion": {"laya": confusion(rows, "laya"), "deterministic": confusion(rows, "baseline")},
+                }
         paired_count = sum(item["paired_rows"] for item in categories.values())
+        assessment = assess_evaluation_policy(policy, language_coverage, category_rows) if policy is not None else None
         return {
             "success": True,
             "snapshot_status": snapshot["status"],
             "evaluation_status": "DESCRIPTIVE_ONLY" if paired_count else "INSUFFICIENT DATA",
             "promotion_status": "NOT_EVALUATED",
-            "threshold_status": "NOT_PREDECLARED",
+            "threshold_status": assessment["status"] if assessment else "NOT_PREDECLARED",
+            **({"threshold_assessment": assessment} if assessment else {}),
             "test_rows": test_count,
             "paired_rows": paired_count,
+            "unpaired_rows": test_count - paired_count,
+            "pair_coverage": paired_count / test_count if test_count else None,
+            "excluded_reasons": excluded_reasons,
+            "category_coverage": {
+                category: {"test_rows": count, "paired_rows": len(category_rows.get(category, [])),
+                           "pair_coverage": len(category_rows.get(category, [])) / count}
+                for category, count in sorted(category_tests.items())
+            },
+            "language_coverage": language_coverage,
             "categories": categories,
         }
 
@@ -2108,7 +2367,12 @@ class LayaCandidateStore:
                         "WHERE snapshot_id IN (SELECT snapshot_id FROM laya_dataset_assignments WHERE candidate_id=?)",
                         (candidate_id,),
                     )
+                    con.execute(
+                        "DELETE FROM laya_evaluation_order WHERE kind='runtime_output' AND reference IN "
+                        "(SELECT event_id FROM laya_candidate_events WHERE candidate_id=?)", (candidate_id,),
+                    )
                     con.execute("DELETE FROM laya_candidate_events WHERE candidate_id=?", (candidate_id,))
+                    con.execute("DELETE FROM laya_snapshot_runtime_bindings WHERE candidate_id=?", (candidate_id,))
                     self._event(con, candidate_id, scope, row["task_id"], "deleted", {"status": "deleted"}, now)
                     con.execute("DELETE FROM laya_candidates WHERE candidate_id=?", (candidate_id,))
                     new_status = "deleted"
@@ -2142,7 +2406,10 @@ class LayaCandidateStore:
 
     @staticmethod
     def _event(con: sqlite3.Connection, candidate_id: str, scope: str, task_id: str, action: str, metadata: Mapping[str, Any], now: float) -> None:
+        event_id = "evt_" + uuid.uuid4().hex
         con.execute(
             "INSERT INTO laya_candidate_events VALUES(?,?,?,?,?,?,?)",
-            ("evt_" + uuid.uuid4().hex, candidate_id, scope, task_id, action, _canonical_json(metadata), now),
+            (event_id, candidate_id, scope, task_id, action, _canonical_json(metadata), now),
         )
+        if action == "runtime_output":
+            con.execute("INSERT INTO laya_evaluation_order(kind,reference) VALUES('runtime_output',?)", (event_id,))

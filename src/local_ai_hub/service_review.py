@@ -1,30 +1,51 @@
 from __future__ import annotations
 
-from .services import (
-    Any as Any,
-    _MAX_REVIEW_DIFF_CHUNKS as _MAX_REVIEW_DIFF_CHUNKS,
-    _REVIEW_DIFF_CONTEXT_FRACTION as _REVIEW_DIFF_CONTEXT_FRACTION,
-    _REVIEW_DIFF_MIN_CHUNK_TOKENS as _REVIEW_DIFF_MIN_CHUNK_TOKENS,
-    _REVIEW_SYNTHESIS_CONTEXT_TOKENS as _REVIEW_SYNTHESIS_CONTEXT_TOKENS,
-    _merge_review_segment_results as _merge_review_segment_results,
-    _review_failure_details as _review_failure_details,
-    _review_model_identity as _review_model_identity,
-    _review_text_error as _review_text_error,
-    _split_review_diff as _split_review_diff,
-    estimate_tokens as estimate_tokens,
-    fit_text as fit_text,
-    json_dumps as json_dumps,
-    re as re,
-    reject_retired_tenancy_fields as reject_retired_tenancy_fields,
-    review_diff_complexity as review_diff_complexity,
-    stable_hash as stable_hash,
-    threading as threading,
+from .execution_admission import request_budgeted
+from .model_policy import resource_device_for_model
+
+import re
+import threading
+from .budget import (
+    estimate_tokens,
+    fit_text,
+)
+from .cache import (
+    stable_hash,
+)
+from .json_utils import (
+    dumps as json_dumps,
+)
+from .repository_scope import (
+    reject_retired_tenancy_fields,
+)
+from .router import (
+    review_diff_complexity,
+)
+from .service_review_diff import (
+    _MAX_REVIEW_DIFF_CHUNKS,
+    _REVIEW_DIFF_CONTEXT_FRACTION,
+    _REVIEW_DIFF_MIN_CHUNK_TOKENS,
+    _REVIEW_SYNTHESIS_CONTEXT_TOKENS,
+    _merge_review_segment_results,
+    _review_failure_details,
+    _review_result_pending,
+    _review_result_truncated,
+    _review_model_identity,
+    _review_text_error,
+    _split_review_diff,
+)
+from typing import (
+    Any,
 )
 
 
 class ServiceReviewMixin:
+    @request_budgeted
     def review_diff(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
+        if args.get("consensus") is not None and type(args["consensus"]) is not bool:
+            return {"success": False, "error_code": "invalid_request", "error": "consensus must be a boolean",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         def cancelled() -> bool:
             return cancel_event is not None and cancel_event.is_set()
         def cancelled_result() -> dict[str, Any]:
@@ -196,6 +217,11 @@ class ServiceReviewMixin:
                 "summary": f"AST Diff Summary: {len(diff.get('changed_files', []))} files, {det_diff['additions']} additions, {det_diff['deletions']} deletions across {det_diff['hunks']} hunks. {len(det_diff.get('breaking_changes', []))} potential breaking changes.",
             }
 
+        max_output_tokens = int(args.get("max_tokens", 1800))
+        if max_output_tokens < 1:
+            return {"success": False, "error_code": "invalid_output_budget",
+                    "error": "The output budget must be positive.",
+                    "operation_not_started": True, "terminal": True, "retryable": False}
         # Keep non-diff prompt material bounded too; metadata descriptions and custom
         # instructions can otherwise undo the per-segment input limit.
         instructions = fit_text(instructions, 600).text
@@ -212,6 +238,8 @@ class ServiceReviewMixin:
             laya_evidence_ids = []
         project_context = ""
         review_root = args.get("root")
+        if cancelled():
+            return cancelled_result()
         if not laya_evidence_ids and isinstance(review_root, str) and review_root.strip():
             pack_context = getattr(self, "_hybrid_context", None)
             if callable(pack_context):
@@ -239,6 +267,8 @@ class ServiceReviewMixin:
                     ))[:64] if isinstance(evidence, list) else []
                 except Exception:
                     laya_evidence_ids = []
+        if cancelled():
+            return cancelled_result()
         if project_context:
             det_hint = fit_text(
                 det_hint + "\nPROJECT CONTEXT (advisory; verify against changed code and current sources):\n"
@@ -251,29 +281,45 @@ class ServiceReviewMixin:
         )
         full_route = self._resident_optimize(full_route, "review", complexity_hint)
         review_model = str(full_route.get("model", ""))
-        selected_tier = self.model_policy.tier_for(review_model)
-        complexity = (
-            "heavy" if selected_tier == "smart"
-            else "fast" if selected_tier in {"fast", "background"}
-            else str(full_route.get("complexity", "fast"))
-        )
-        max_output_tokens = max(64, int(args.get("max_tokens", 1800)))
+        complexity = str(full_route.get("complexity", "fast")).strip().lower()
+        if complexity not in {"fast", "heavy"}:
+            complexity = "fast"
+        task_strategy = "smart" if complexity == "heavy" else "fast"
         vram_free_mb = None
         try:
             if getattr(self, "vram_balancer", None):
-                vram_status = self.vram_balancer.status(force=True)
+                vram_status = self.vram_balancer.status(force=False)
                 if vram_status.get("available", "vram_available_mb" in vram_status):
                     vram_free_mb = vram_status.get("vram_available_mb")
         except Exception:
             vram_free_mb = None
-        profile = self.model_policy.profile(
-            review_model,
-            role="review",
-            input_tokens=estimate_tokens(instructions + det_hint + diff_text),
-            output_tokens=max_output_tokens,
-            vram_free_mb=vram_free_mb,
-            context_budget_factor=self._battery_context_budget_factor(),
-        )
+        review_input_tokens = estimate_tokens(instructions + det_hint + diff_text)
+        context_budget_factor = self._battery_context_budget_factor()
+        while True:
+            try:
+                profile = self.model_policy.profile(
+                    review_model,
+                    role="review",
+                    task_strategy=task_strategy,
+                    input_tokens=review_input_tokens,
+                    output_tokens=max_output_tokens,
+                    vram_free_mb=vram_free_mb,
+                    context_budget_factor=context_budget_factor,
+                    resource_device=resource_device_for_model(getattr(self, "runtime", None), review_model),
+                )
+                break
+            except ValueError as exc:
+                if "context cannot fit requested output" not in str(exc) or max_output_tokens <= 64:
+                    return {
+                        "success": False,
+                        "error": "The selected model context cannot fit this review request.",
+                        "error_code": "review_context_budget_too_small",
+                        "status_code": 422,
+                        "terminal": True,
+                        "retryable": False,
+                        "changed_files": diff.get("changed_files", []),
+                    }
+                max_output_tokens = max(64, max_output_tokens // 2)
         configured_input_budget = max(
             _REVIEW_DIFF_MIN_CHUNK_TOKENS,
             int(self.config.get("token_saving", {}).get("max_local_input_tokens", 56000)),
@@ -412,6 +458,35 @@ class ServiceReviewMixin:
                 **({"evidence_ids": laya_evidence_ids} if laya_evidence_ids else {}),
                 "changed_paths": diff.get("changed_files", []),
                 "static_facts": det_hint,
+                "format": {
+                    "type": "object",
+                    "properties": {
+                        "verdict": {"type": "string", "enum": ["pass", "fail"]},
+                        "findings": {
+                            "type": "array", "minItems": 0, "maxItems": 32,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": {"type": "string", "minLength": 1, "maxLength": 140},
+                                    "body": {"type": "string", "minLength": 1, "maxLength": 800},
+                                    "citation": {
+                                        "type": "object",
+                                        "properties": {
+                                            "path": {"type": "string"}, "line": {"type": "integer"},
+                                            "quote": {"type": "string"},
+                                        },
+                                        "required": ["path", "line", "quote"],
+                                        "additionalProperties": False,
+                                    },
+                                },
+                                "required": ["title", "body", "citation"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    "required": ["verdict", "findings"],
+                    "additionalProperties": False,
+                },
                 "complexity": complexity,
                 "max_tokens": per_chunk_output_tokens,
                 "priority": int(args.get("priority", 5)),
@@ -420,8 +495,9 @@ class ServiceReviewMixin:
             response = delegate_review(review_payload)
             if cancelled():
                 return cancelled_result()
-            if not isinstance(response, dict) or response.get("success") is False:
-                if isinstance(response, dict) and response.get("output_truncated") is True:
+            if (not isinstance(response, dict) or response.get("success") is not True
+                    or _review_result_pending(response) or _review_result_truncated(response)):
+                if _review_result_truncated(response) and not _review_result_pending(response):
                     split_budget = max(_REVIEW_DIFF_MIN_CHUNK_TOKENS, estimate_tokens(review_code) // 2)
                     smaller_chunks = _split_review_diff(review_code, split_budget)
                     if (
@@ -434,7 +510,10 @@ class ServiceReviewMixin:
                         chunked = True
                         continue
                 if len(review_chunks) == 1 and isinstance(response, dict):
-                    return response
+                    if response.get("success") is False:
+                        return response
+                    return {**response, "success": False, "complete": False,
+                            "error": response.get("error") or "Review result is not complete."}
                 failure = {
                     "success": False,
                     "error": f"Review segment {index + 1}/{segment_count} failed.",
@@ -504,7 +583,8 @@ class ServiceReviewMixin:
                     return cancelled_result()
                 retry_error = (
                     _review_text_error(retry_response.get("text"))
-                    if isinstance(retry_response, dict) and retry_response.get("success") is not False
+                    if isinstance(retry_response, dict) and retry_response.get("success") is True
+                    and not _review_result_pending(retry_response) and not _review_result_truncated(retry_response)
                     else "fallback model did not return a successful review"
                 )
                 if retry_error:
@@ -553,11 +633,10 @@ class ServiceReviewMixin:
         if result["review_synthesis"].get("model"):
             result["model"] = result["review_synthesis"]["model"]
 
-        # Multi-model consensus review for high-risk breaking changes or when explicitly requested
-        consensus_requested = bool(args.get("consensus", False))
-        auto_consensus = args.get("consensus") is None and bool(det_diff.get("breaking_changes"))
+        # A second model pass is optional work. Run it only when requested.
+        consensus_requested = args.get("consensus") is True
 
-        if consensus_requested or auto_consensus:
+        if consensus_requested:
             try:
                 secondary_results = []
                 for review_payload in review_payloads:
@@ -591,7 +670,7 @@ class ServiceReviewMixin:
                     )
                     result["consensus"] = {
                         "enabled": True,
-                        "triggered_by": "explicit" if consensus_requested else "breaking_changes",
+                        "triggered_by": "explicit",
                         "primary_model": result.get("model", "primary"),
                         "secondary_model": secondary_results[0].get("model", "secondary"),
                         "secondary_review": secondary_text,
@@ -625,8 +704,8 @@ class ServiceReviewMixin:
         result["review_scope_complete"] = scope_complete
         if "review_source_sha256" in diff:
             result["review_source_sha256"] = diff["review_source_sha256"]
-        from .semantic_quality import assess_review_consistency, constrain_semantic_quality
-        quality = assess_review_consistency(result, diff.get("changed_files", ()), source_diff=diff_text)
+        from .semantic_quality import assess_review_consistency, constrain_semantic_quality, optional_advisory_assessment
+        quality = optional_advisory_assessment(assess_review_consistency, result, diff.get("changed_files", ()), source_diff=diff_text)
         result["advisory_only"] = True
         result["review_consistency"] = quality
         result["semantic_quality"] = constrain_semantic_quality(quality, result)
@@ -636,10 +715,12 @@ class ServiceReviewMixin:
             result.setdefault("bypass_reason", quality["reason"])
         return result
 
+    @request_budgeted
     def compress(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         from .service_code_assist import compress
         return compress(self, args, cancel_event=cancel_event)
 
+    @request_budgeted
     def complete_code(self, args: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         from .service_code_assist import complete_code
         return complete_code(self, args, cancel_event=cancel_event)
@@ -697,6 +778,7 @@ class ServiceReviewMixin:
             self._query_expansion_l1.set(cache_key, result)
         return result
 
+    @request_budgeted
     def generate_tests(self, payload: dict[str, Any], *, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         from .service_code_assist import generate_tests
         return generate_tests(self, payload, cancel_event=cancel_event)
@@ -708,7 +790,7 @@ class ServiceReviewMixin:
     def preprocess(self, args: dict[str, Any]) -> dict[str, Any]:
         action = str(args.get("action", "status")).strip().lower().replace("-", "_")
         root = str(args.get("root", "."))
-        if action in {"start", "register", "preprocess", "refresh", "force_refresh", "resume"}:
+        if action in {"start", "register", "preprocess", "refresh", "force_refresh", "resume", "refresh_business_logic"}:
             from .operational_mode import load_operational_mode, operational_mode_gate_error
 
             state_dir = self.config.get("server", {}).get("state_dir")
@@ -727,6 +809,13 @@ class ServiceReviewMixin:
             )
         if action in {"refresh", "force_refresh"}:
             return self.preprocessor.refresh(root)
+        if action == "refresh_business_logic":
+            from .repository_scope import authorized_repository_root
+
+            if not args.get("root"):
+                return {"success": False, "error": "root is required", "terminal": True, "retryable": False}
+            authorized_root = authorized_repository_root(self.config, args["root"])
+            return self.preprocessor.refresh_business_logic(authorized_root)
         if action == "pause":
             return self.preprocessor.pause(root if args.get("root") else None)
         if action == "resume":
@@ -734,7 +823,7 @@ class ServiceReviewMixin:
         if action in {"cancel", "stop"}:
             return self.preprocessor.cancel(root)
         if action in {"unregister", "remove", "delete"}:
-            return self.preprocessor.unregister(root, purge_data=bool(args.get("purge_data", False)))
+            return self.preprocessor.unregister(root, purge_data=args.get("purge_data", False))
         if action in {"prune", "cleanup_deleted", "cleanup"}:
             return self.preprocessor.cleanup_deleted_projects()
         if action in {"cleanup_orphans", "cleanup_orphaned_indexes"}:

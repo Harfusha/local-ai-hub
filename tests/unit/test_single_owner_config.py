@@ -43,10 +43,10 @@ def test_non_loopback_server_bind_is_rejected():
     with pytest.raises(ConfigError, match="server.bind.*127.0.0.1"):
         validate_config(_versioned_config(server={"bind": "0.0.0.0"}))
 
-def test_knowledge_auto_publish_roots_requires_bounded_absolute_paths(tmp_path):
+def test_repository_roots_remain_bounded_absolute_paths(tmp_path):
     root = str(tmp_path.resolve())
-    validate_config(_versioned_config(security={"knowledge_auto_publish_roots": [root]}))
-    with pytest.raises(ConfigError, match="security.knowledge_auto_publish_roots.*list"):
-        validate_config(_versioned_config(security={"knowledge_auto_publish_roots": "*"}))
+    validate_config(_versioned_config(security={"allowed_roots": [root]}))
+    with pytest.raises(ConfigError, match="security.allowed_roots.*list"):
+        validate_config(_versioned_config(security={"allowed_roots": "*"}))
     with pytest.raises(ConfigError, match="entries must be absolute"):
-        validate_config(_versioned_config(security={"knowledge_auto_publish_roots": ["relative"]}))
+        validate_config(_versioned_config(security={"allowed_roots": ["relative"]}))

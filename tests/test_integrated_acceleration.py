@@ -227,6 +227,7 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
     class FakeSentenceTransformer:
         prompts: dict[str, str] = {}
         max_seq_length = 512
+        digest = "a" * 64
 
         def __init__(self, _model: str, **kwargs):
             self.device = kwargs.get("device")
@@ -242,6 +243,12 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
     fake = types.ModuleType("sentence_transformers")
     fake.SentenceTransformer = FakeSentenceTransformer
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake)
+    monkeypatch.setattr("local_ai_hub.embeddings.embedding_runtime_identity",
+                        lambda backend, device: {"backend": backend, "device": device, "test": True})
+    import importlib.metadata
+    installed_version = importlib.metadata.version
+    monkeypatch.setattr(importlib.metadata, "version",
+                        lambda name: "test-version" if name == "openvino" else installed_version(name))
     monkeypatch.setattr("local_ai_hub.embeddings.openvino_device_candidates", lambda *_args, **_kwargs: ["NPU", "GPU.0", "CPU"])
     monkeypatch.setattr("local_ai_hub.embeddings.openvino_cache_dir", lambda _cfg: None)
 
@@ -253,7 +260,7 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
         "features": {"rag": True},
     })
     result = model.encode(["a", "b"])
-    assert result["success"] is True
+    assert result["success"] is True, result
     assert result["backend"] == "openvino"
     assert result["device"] == "GPU.0"
     # The SentenceTransformers wrapper stays on CPU; Optimum/OpenVINO receives
@@ -261,7 +268,10 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
     assert attempts[:2] == [("openvino", "cpu", "npu"), ("openvino", "cpu", "gpu.0")]
 
 
-def test_reranker_openvino_npu_failure_does_not_load_unqualified_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_reranker_openvino_npu_failure_attempts_configured_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs: {})
+    from contextlib import nullcontext
+    monkeypatch.setattr("local_ai_hub.reranker.auxiliary_call", lambda **_kwargs: nullcontext())
     attempts: list[str] = []
     reranker = Reranker({
         "server": {"state_dir": str(tmp_path)},
@@ -288,7 +298,7 @@ def test_reranker_openvino_npu_failure_does_not_load_unqualified_gpu(monkeypatch
     result = reranker.rerank("q", ["a", "longer"], qualification=qualification)
     assert result["success"] is False
     assert attempts == ["NPU"]
-    assert loads == ["NPU"]
+    assert loads == ["NPU", "GPU.0"]
 
 
 @pytest.mark.parametrize("allow_downloads", [False, True])
@@ -470,7 +480,10 @@ def test_embedding_openvino_npu_accepts_mapping_preprocess_features() -> None:
     assert torch.allclose(torch.linalg.vector_norm(torch.from_numpy(encoded), dim=1), torch.ones(1))
 
 
-def test_reranker_device_switch_to_unqualified_gpu_fails_before_cache_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_reranker_device_switch_caches_only_actual_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs: {})
+    from contextlib import nullcontext
+    monkeypatch.setattr("local_ai_hub.reranker.auxiliary_call", lambda **_kwargs: nullcontext())
     class SwitchingModel:
         config = type("Config", (), {"_commit_hash": "d" * 40})()
 
@@ -524,9 +537,9 @@ def test_reranker_device_switch_to_unqualified_gpu_fails_before_cache_write(monk
         {"identity": reranker._cache_identity(allow_cpu_fallback=False), "q": "q", "d": "doc"}
     )
     assert reranker.cache.get(npu_key) is None
-    assert reranker.cache.get(gpu_key) is None
-    assert result["success"] is False
-    assert loads == ["NPU", "NPU"]
+    assert reranker.cache.get(gpu_key) == 2.0
+    assert result["success"] is True
+    assert loads == ["NPU", "GPU.0"]
 
 
 def test_automatic_embedding_candidates_order_mixed_hardware_and_gate_directml(

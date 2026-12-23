@@ -9,6 +9,8 @@ import subprocess
 import uuid
 from pathlib import Path
 
+from .process_utils import hidden_run_kwargs, run_hidden
+
 
 _DOMAIN = b"local-ai-hub:host-identity:v1\0"
 
@@ -32,11 +34,13 @@ def _read_machine_id() -> str:
                 value = identity_file.read(129).strip()
             return value.lower() if re.fullmatch(r"[0-9a-fA-F]{32}", value) and value.lower() != "0" * 32 else ""
         if system == "Darwin":
-            result = subprocess.run(
+            result = run_hidden(
                 ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
                 capture_output=True, text=True, timeout=2, check=False,
+                max_output_bytes=8_000, **hidden_run_kwargs(),
             )
-            if result.returncode == 0:
+            if (result.returncode == 0 and not getattr(result, "stdout_truncated", False)
+                    and not getattr(result, "stderr_truncated", False)):
                 match = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', result.stdout)
                 return _normalize_uuid(match.group(1)) if match else ""
     except (OSError, ValueError, TypeError, ImportError, subprocess.SubprocessError):

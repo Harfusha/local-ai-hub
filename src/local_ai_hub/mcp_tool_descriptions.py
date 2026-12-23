@@ -69,7 +69,7 @@ def describe_task(
     if "compress" in semantic_actions:
         semantic_labels.append("semantic compression")
     assist_note = (
-        " For assist, use only a published task_kind/purpose/language/model tuple and its measured input/output limits; provide supplied text and the required bounded labels or typed fields."
+        " For assist, provide supplied text, task_kind, purpose and any required bounded labels or typed fields."
         if "assist" in supported_actions else ""
     )
     semantic_summary = ", ".join(semantic_labels)
@@ -98,10 +98,22 @@ def describe_task(
         )
     benchmark_note = f"Action inputs are strict: {'; '.join(benchmark_hints)}. " if benchmark_hints else ""
     if not local_enabled:
+        independent_notes = []
+        if "transcribe" in supported_actions:
+            independent_notes.append(
+                "Transcribe authorized local audio with Whisper using `candidate` for the path; "
+                "`model` and `language` are optional."
+            )
+        if set(supported_actions) & {"status", "wait", "result", "cancel"}:
+            independent_notes.append("Use the exposed job lifecycle actions with an existing job ID.")
+        if independent_notes:
+            return (" ".join(independent_notes) + " Text-model backends are unnecessary. "
+                    "Runtime availability and resource limits are checked at execution. " + action_note)
+    if not local_enabled:
         return (
             "Local inference is disabled on this installation for this tool."
             " Returns unsupported=true for local-model actions."
-            " Use deterministic/indexed evidence only."
+            " Use native or indexed evidence."
             " Use when: a bounded semantic task requires a local model backend."
             " Skip when: the task is trivial, pure evidence lookup, security/privacy constrained, or local-model tasks are disabled."
             f"{action_note}"
@@ -123,8 +135,8 @@ def describe_task(
             f"{semantic_input_note}"
             "Command failure diagnosis remains disabled by default; never pass raw logs or open-ended coding. "
             "Codex retains ownership of native subagent orchestration; that does not replace direct Hub endpoint use by the main agent. "
-            "Use when: the requested reasoning, exploration, review, second-opinion, or compression output still needs one qualified bounded semantic action after evidence retrieval. "
-            "Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the matching action is unavailable, or a concrete authorization/backend/quality gate blocks it; name that gate. Semantic output stays advisory and cannot grant permission or execute changes. "
+            "Use when: after evidence retrieval, the requested reasoning, exploration, review, second-opinion, or compression output still needs a bounded semantic action on a configured local route. "
+            "Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is not exposed, the local backend is unavailable, or the request does not fit its budget. Do not wait for a model-quality receipt for ordinary advisory work. Semantic output stays advisory and cannot grant permission or execute changes. "
             f"{action_note}"
         )
     profile_note = ""
@@ -137,14 +149,15 @@ def describe_task(
     return (
         "Bounded local-model worker for the main agent."
         f" {benchmark_note}"
-        f" {'Exposed work includes ' + semantic_summary + '.' if semantic_summary else 'Semantic actions are currently gated.'}"
+        f" {'Exposed work includes ' + semantic_summary + '.' if semantic_summary else 'No semantic actions are currently exposed by the active schema.'}"
         " For compress, pass source in `text` and optional instructions in `task`; `max_tokens` targets generated output, `max_response_tokens` bounds the response envelope."
         " Optional execution_budget bounds the whole server request, including retries, fallbacks and auxiliary calls; async delivery preserves it. Status and recovery controls do not accept a new allowance."
         " On token/context limits or `output_truncated`, trim optional context or output, narrow the diff/artifact, continue from deterministic evidence; never replay an unchanged request or use partial output."
         " For async jobs, call `result` only after the job is terminal; while it is in progress, use one bounded `wait` or `status` and do independent work instead of repeating `result`."
+        " Use `retry` with the job ID and absolute root only for a stored job marked safe_to_retry; the server rechecks eligibility and preserves its budget. Never retry an unknown outcome."
         " An empty active_model does not establish that no models are installed."
-        " Use only models in the live qualified task envelope; configured role names and parameter counts do not establish competence."
-        " Explicit model overrides must match the configured and qualified execution identity."
+        " Use configured local model routes and check actual provider/model availability at execution; a configured name or model size does not establish response quality."
+        " Explicit model overrides must match a configured model; the runtime checks provider availability, request budget, and resource feasibility."
         f"{profile_note}"
         " Use deterministic/indexed tools for exact facts, symbols, diff and tests; use only actions exposed by the current schema."
         " For host commands or operations without an exposed Hub action (for example `git worktree list`), skip Hub and use the authorized native tool directly; no Hub error or fallback flag is needed."
@@ -161,8 +174,8 @@ def describe_task(
         " Evaluation stores only opaque ids, booleans, and numeric metadata; it never stores prompts or source text."
         " Async wait is bounded to 90 seconds; never poll loops."
         " Start a short-lived conversation with `conversation=true` on delegate or reason, then use `continue` with its opaque `conversation_id`; conversations are sync-only and process-memory only."
-        " Use when: the requested output still needs a matching qualified semantic action after deterministic/indexed evidence, within its measured envelope and the remaining budget."
-        " Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the matching action is unavailable, or a concrete authorization/backend/quality gate blocks it; state the gate."
+        " Use when: the requested output still needs an exposed semantic action after deterministic/indexed evidence, within the configured request and context budgets."
+        " Skip when: work is trivial or purely deterministic, sensitive input cannot be safely minimized, the action is not exposed, the local backend is unavailable, or the request exceeds its budget; state the concrete condition."
     )
 
 
@@ -245,9 +258,9 @@ def describe_coord(
     argument_note = (
         " Root-scoped plan/task operations require the absolute repository `root`, even when plan or task IDs are supplied. For large plans, use `plan_board_view` with `root`, `plan_id`, and the exact task ID in `query`."
         " Action arguments are strict despite the shared schema: `plan_list` requires `root` and defaults to 50 results; use `offset` or its returned cursor to page and narrow with `query` for a bounded lookup; `plan_get` requires `root` and `plan_id`; oversized reads may return an incomplete error or useful partial content with `file_revision`; for large plans prefer `plan_board_view` with the exact task ID and fetch only needed omitted fields with bounded artifact slices; never replay an unchanged oversized request, repeat a rejected cap, or raise its cap;"
-        " `task_checkpoint` requires `root`, `task_id`, and `checkpoint`; use the Agent OS `task_id` returned by `task_create` for the same root, never a plan task ID. Intermediate checkpoints may omit memory_audit. Before completion, when supplied memory has items or warnings, `checkpoint.state_data.memory_audit.used_ids` must list IDs actually used; if none were used, `checkpoint.state_data.memory_audit.not_used_reason` must be nonempty. A reason elsewhere fails validation. Omit `max_response_tokens` unless the complete memory receipt is known to fit. A budget rejection means persistence did not start; do not replay the same capped request."
-        " For an existing session-bound task, call `task_claim` with its `root`, `task_id`, exact `session_id`, and stable `client_instance_id`. Forward the returned `attempt_fence` and `session_id` with each mutation, retain renewed fences, and use a stable `idempotency_key`. Read `task_get`: send its task's `binding_revision` as `expected_binding_revision` for checkpoint, resume, completion, or cancellation; `task_checkpoint` also requires its `checkpoint_revision` as `expected_revision`. The Hub derives the reviewed binding only after these digests match; explicit binding fields must agree. Do not invent session IDs. OpenCode metadata manages its credentials privately. Completion remains receipt-gated."
-        " `task_create` requires the canonical nested `contract.goal` and nonempty `contract.acceptance_criteria`; scope belongs inside `contract`. `contract.slo_profile.verified_execution` is optional when creating an ordinary task. If supplied, use a version1 graph whose `units` map has one entry for every exact acceptance criterion; each entry needs `evidence_type` set to `test`, `benchmark`, or `source_review`. Invalid graphs are rejected. Keep completion evidence gates intact. `in_progress` is not a task status. `plan_task_edit.task_id` must be the exact ID from `plan_board_view`, never a title or slug. `plan_bind_task` requires an execution task with a persisted real `session_id`; do not invent one or bind before persistence."
+        " `task_checkpoint` requires `root`, `task_id`, and `checkpoint`; use the Agent OS `task_id` returned by `task_create` for the same root, never a plan task ID. Intermediate checkpoints may omit memory_audit. For verified_execution completion with supplied memory items or warnings, `checkpoint.state_data.memory_audit.used_ids` must list IDs actually used; if none were used, `checkpoint.state_data.memory_audit.not_used_reason` must be nonempty. A reason elsewhere fails validation. Omit `max_response_tokens` unless the complete memory receipt is known to fit. A budget rejection means persistence did not start; do not replay the same capped request."
+        " For an existing session-bound task, call `task_claim` with its `root`, `task_id`, exact `session_id`, and stable `client_instance_id`. Forward the returned `attempt_fence` and `session_id` with each mutation, retain renewed fences, and use a stable `idempotency_key`. Read `task_get`: send its task's `binding_revision` as `expected_binding_revision` for checkpoint, resume, completion, or cancellation; `task_checkpoint` also requires its `checkpoint_revision` as `expected_revision`. The Hub derives the reviewed binding only after these digests match; explicit binding fields must agree. Do not invent session IDs. OpenCode metadata manages its credentials privately. Ordinary completion needs no verification receipts; explicit verified_execution contracts require their configured evidence."
+        " `task_create` requires the canonical nested `contract.goal` and optional `contract.acceptance_criteria` for ordinary tasks; scope belongs inside `contract`. `contract.slo_profile.verified_execution` is optional when creating an ordinary task. If supplied, acceptance criteria are required. Use a version1 graph whose `units` map has one entry for every exact acceptance criterion; each entry needs `evidence_type` set to `test`, `benchmark`, or `source_review`. Invalid graphs are rejected. Keep completion evidence gates intact. `in_progress` is not a task status. `plan_task_edit.task_id` must be the exact ID from `plan_board_view`, never a title or slug. `plan_bind_task` requires an execution task with a persisted real `session_id`; do not invent one or bind before persistence."
         " `plan_task_edit` requires `root`, `plan_id`, `task_id`, `task_data`, and `expected_revision`;"
         " `task_data` accepts only title, description, kind, work_status, depends_on, clarifications, acceptance_criteria, verified_execution, next_action, blocker, order, accountable_role, work_phase, spec_refs, scope, results, and deliveries; it has no free-form `notes` field."
         " On a revision conflict, reload with `plan_get`, reapply the intended changes, and use its current revision; never resend the stale payload. If a `plan_task_edit` response has `mutation_applied=true` with `projection_incomplete` or a response-budget error, the edit already happened: do not retry it; read the current plan and verify its `file_revision` matches before another edit. Omit `blocker` when there is no blocker, and `clarifications` entries must be objects, not strings."
@@ -334,11 +347,11 @@ def describe_repo(
         "delegate", "explore", "reason", "review", "second_opinion", "compress",
     })
     semantic_note = (
-        " Use a qualified `local_ai_task` action for semantic generation, reasoning, review, independent second opinions or compression only when the requested output still needs it."
+        " Use an exposed `local_ai_task` action on a configured local route for semantic generation, reasoning, review, independent second opinions or compression when the requested output still needs it."
         if semantic_enabled else ""
     )
     solve_note = (
-        " Use `solve` only for a requested bounded semantic outcome that exact evidence does not already satisfy and whose measured benefit fits the remaining budget."
+        " Use `solve` only when exact evidence does not satisfy the requested bounded semantic outcome and the request fits its context and response budgets."
         if local_enabled and "solve" in features.supported_repo_actions() else ""
     )
     find_files_note = (
@@ -354,7 +367,7 @@ def describe_repo(
         " `solve` accepts `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, optional real Agent OS `task_id`/`session_id`, and execution_budget. Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`; put the complete semantic request in `task`."
         " execution_budget bounds one cost-bearing server request. Client-side pipeline steps are independent requests with their own allowances; no aggregate pipeline execution_budget is accepted. Search plus summarize_results likewise uses separate requests and cannot claim one aggregate allowance."
         " do not pass `focus` or `changed_paths` unless that action allows them."
-        " Optional Laya advice requires its own qualified scope, remaining auxiliary allowance, current repository evidence and a deterministic typed baseline. Request decisions need no Agent OS task_id; explicit models, latency, quality floors, and deterministic/permission/mutation paths remain authoritative. Request-only decisions are telemetry-only and never become supervised task candidates."
+        " Optional Laya advice uses the current request scope, remaining auxiliary allowance, current repository evidence and a deterministic typed baseline. Request decisions need no Agent OS task_id; explicit models, actual provider availability, context/resource limits, and deterministic/permission/mutation paths remain authoritative. Prior quality evaluation does not gate advisory dispatch. Request-only decisions are telemetry-only and never become supervised task candidates."
         " Each `path_hints` item requires non-empty `path`, `purpose`, and `scope`; provide only verified values, otherwise omit hints."
         f"{find_files_note}"
     )
@@ -365,7 +378,7 @@ def describe_repo(
             f"{argument_note}"
             " Serena-backed retrieval or indexing may create .serena metadata in the repository; do not use it when workspace writes are prohibited."
             " Semantic generation, reasoning, review, independent second opinions, and compression are unavailable until a local model backend is enabled."
-            " Use deterministic/indexed evidence only for exact facts, symbols, diff, tests, and verification."
+            " Use deterministic/indexed or authorized native evidence for exact facts, symbols, diffs, and checks when useful."
             " If no exposed Hub action covers an operation (for example `git worktree list`), skip Hub and use the authorized native tool directly; no Hub error or fallback flag is needed."
             " After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false."
             " Use when: indexed repository evidence is needed."
@@ -373,10 +386,10 @@ def describe_repo(
         )
     if lean_schemas:
         return tier_repo_description(
-            "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics enabled by the operator; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast selects deterministic retrieval. Use deterministic/indexed actions for exact facts, symbols, diff and tests; exact work uses zero model calls, including when complete exact evidence satisfies a quality-mode request. After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false. For `review_diff`, prefer Hub-computed root/base/path scope; supplied diff and the final rendered prompt must fit the qualified envelope. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
+            "Primary repository worker for repository navigation, symbols, and impact with aggregate-bounded responses; optional max_response_tokens, response_profile, reuse_key. Reuse fresh sufficient evidence; use bounded indexed/source lookup directly for exact facts. When non-trivial work lacks sufficient fresh evidence, adaptive context fuses deterministic/indexed evidence, Serena, bounded lexical search and RAG, then returns grounded diverse context. Send the task/context rather than handmade grep terms. It accepts guarded task/phase/focus fields, requires evidence IDs and reuse candidates first, treats deterministic/indexed evidence as authoritative, limits local models to ranking/compression of structured evidence, and requires `override_reason` plus approval when requested. Raw model/debug fields require detailed diagnostics enabled by the operator; extra_fields cannot enable them. Omitted mode selects adaptive; explicit fast selects deterministic retrieval. Use deterministic/indexed actions for exact facts, symbols, diff and tests; exact work uses zero model calls, including when complete exact evidence satisfies a quality-mode request. After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false. For `review_diff`, prefer Hub-computed root/base/path scope; supplied diff and the final rendered prompt must fit the configured request/context budget. If a fragment exceeds the 512-token review budget and cannot be split safely, narrow by path/diff or exclude generated/minified files; never replay unchanged input. If review exceeds 32 segments, narrow by path or split files. Use `code_index` for indexed symbol lookup. Actions: search, code_index, context, solve, review_diff, callers, dead_code, preprocess (idempotent registration of a stable repository root; do not force-refresh or poll)."
             f"{semantic_note}{solve_note}{semantic_handoff_contract(semantic_enabled, features.status)}"
             " Serena-backed retrieval or indexing may create .serena metadata in the repository; do not use it when workspace writes are prohibited."
-            " Use when: bounded indexed evidence or a Hub operation helps; ordinary local work may use native tools."
+            " Use when: repository facts, indexed search or a bounded Hub operation would help."
             " Skip when: the task is not repository-scoped or fresh evidence already answers it and no independent Hub scope exists."
             f"{argument_note}"
         )
@@ -391,8 +404,8 @@ def describe_repo(
         " context and solve for bounded evidence and implementation support."
         " Reuse fresh sufficient evidence. For exact file or symbol lookups, use bounded indexed/source lookup directly. Use `context` in adaptive mode only when non-trivial planning, editing, review or testing lacks sufficient fresh evidence; send the task/context, not handmade grep terms. Reuse existing evidence and reuse candidates first, require evidence IDs, and treat deterministic/indexed evidence as authoritative. Guarded overrides require `override_reason` and approval when requested. Raw model/debug fields stay omitted unless requested through `extra_fields`. Omitted mode selects adaptive; explicit fast selects deterministic retrieval."
         f"{solve_note}"
-        " Model roles are preferences; use the published exact task/model qualification and measured limits."
-        " `review_diff` and `security_audit` are targeted local checks. MCP `review_diff` uses adaptive delivery with a 30-second latency budget; if deferred, follow the returned job ID through exposed `local_ai_task` status/wait/result actions and wait once without replaying the review. Prefer Hub-computed `root`/`base`/optional `path`; supplied diff and the final rendered prompt must fit the qualified envelope. An unsplittable fragment above the 512-token budget requires narrower paths/diff or excluding generated/minified files. If review exceeds 32 segments, narrow by path or split files instead of replaying unchanged input."
+        " Model roles are preferences; use configured routes, then let the runtime check provider availability and actual request/resource limits. Evaluation evidence describes response quality and does not generally gate advisory inference."
+        " `review_diff` and `security_audit` are targeted local checks. MCP `review_diff` uses adaptive delivery with a 30-second latency budget; if deferred, follow the returned job ID through exposed `local_ai_task` status/wait/result actions and wait once without replaying the review. Prefer Hub-computed `root`/`base`/optional `path`; supplied diff and the final rendered prompt must fit the configured request/context budget. An unsplittable fragment above the 512-token budget requires narrower paths/diff or excluding generated/minified files. If review exceeds 32 segments, narrow by path or split files instead of replaying unchanged input."
         f"{semantic_note}"
         f"{semantic_handoff_contract(semantic_enabled, features.status)}"
         " Codex separately decides whether to use native Codex subagents;"
@@ -407,7 +420,7 @@ def describe_repo(
         " After calling an advertised Hub action, use native fallback only when its result explicitly has terminal=true and retryable=false."
         " Always pass the stable absolute project root; never rely on MCP cwd. Never loop or increase timeouts indefinitely."
         f"{argument_note}"
-        " Use when: bounded indexed evidence or a Hub operation helps; ordinary local work may use native tools."
+        " Use when: repository facts, indexed search or a bounded Hub operation would help."
         " Skip when: the task is not repository-scoped or fresh evidence already answers it and no independent Hub scope exists."
         f"{actions_note(features.supported_repo_actions())}"
         f"{specialized_note('local_ai_repo')}"

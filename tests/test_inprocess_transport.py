@@ -381,6 +381,16 @@ def test_inprocess_transport_keeps_http_rate_limit_across_requests(inprocess_cli
     assert second["retryable"] is True
 
 
+def test_inprocess_transport_honors_disabled_rate_limit():
+    from local_ai_hub.inprocess_transport import _AdmissionState
+
+    admission = _AdmissionState({"rate_limit_requests": 0})
+
+    assert admission._rate_limit_requests == 0
+    assert all(admission.check_rate_limit() for _ in range(5))
+    assert list(admission._rate_window) == []
+
+
 def test_inprocess_transport_preserves_operational_mode_and_payload_validation(inprocess_client):
     client, _transport, _app, _state_dir = inprocess_client
     from local_ai_hub.operational_mode import set_operational_mode

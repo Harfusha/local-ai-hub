@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from .rag_outcomes import unconfirmed_embedding_result
+
 
 class PreprocessRAGMixin:
-    def _audit_rag_sync_batch(self, root: str, workspace: str, limit: int = 128) -> None:
+    def _audit_rag_sync_batch(self, root: str, workspace: str, limit: int = 128) -> bool:
+        """Audit one page and report whether another page may remain."""
         from . import preprocess as services_module
         with self._db_lock:
             cursors = getattr(self, "_rag_sync_audit_cursors", None)
@@ -19,21 +22,13 @@ class PreprocessRAGMixin:
                        ORDER BY path LIMIT ?""",
                     (root, cursor, limit),
                 ).fetchall()
-                if not rows and cursor:
-                    cursor = ""
-                    rows = con.execute(
-                        """SELECT path,content_hash FROM file_refs
-                           WHERE root=? AND needs_hash=0 AND content_hash<>''
-                             AND rag_hash=content_hash
-                           ORDER BY path LIMIT ?""",
-                        (root, limit),
-                    ).fetchall()
-            if rows:
+            more = len(rows) == limit
+            if more:
                 cursors[root] = str(rows[-1]["path"])
             else:
                 cursors.pop(root, None)
         if not rows:
-            return
+            return False
 
         semantic_paths = [str(item["path"]) for item in rows]
         if self.deterministic is not None and bool(self.cfg.get("skip_rag_for_deterministic_declarative", True)):
@@ -41,7 +36,7 @@ class PreprocessRAGMixin:
                 path for path in semantic_paths if self.deterministic.semantic_needed(root, path)
             ]
         if not semantic_paths:
-            return
+            return more
         indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
         if not isinstance(indexed_paths, set):
             raise RuntimeError("RAG indexed-path check returned an invalid result")
@@ -57,7 +52,7 @@ class PreprocessRAGMixin:
             and str(item["path"]) not in lexical_paths
         ]
         if not missing:
-            return
+            return more
         now = services_module.time.time()
         with self._db_lock, services_module.closing(self._connect()) as con:
             con.executemany(
@@ -67,6 +62,7 @@ class PreprocessRAGMixin:
                  for item in rows if str(item["path"]) in missing],
             )
             con.commit()
+        return more
 
     def _step_rag(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
@@ -76,6 +72,9 @@ class PreprocessRAGMixin:
                 getattr(self, "_rag_batch_successes", {}).pop(root, None)
             return False
         workspace = str(row["workspace"])
+        # Audit even when every reference is marked complete. The RAG store
+        # may have lost rows independently of the preprocessing database.
+        audit_more = self._audit_rag_sync_batch(root, workspace)
         configured_limit = max(1, int(self.cfg.get("rag_files_per_step", 128)))
         # A preempted RAG step publishes no partial vector batch. Shrink the
         # next step for this root so recurring foreground work cannot repeatedly
@@ -125,10 +124,11 @@ class PreprocessRAGMixin:
                 ).fetchall()
                 seen = {str(item["path"]) for item in preferred}
                 pending = (list(preferred) + [item for item in pending if str(item["path"]) not in seen])[:limit]
-        if pending:
-            self._audit_rag_sync_batch(root, workspace)
         reindex_paths = self._rag_reindex_paths(root, workspace, limit=128)
         if reindex_paths:
+            # Rechunking can expand a single source into many embedding
+            # batches. Keep migration steps small and resumable.
+            reindex_paths = reindex_paths[:min(limit, 8)]
             already_pending = {str(item["path"]) for item in pending}
             reindex_paths = [path for path in reindex_paths if path not in already_pending][:limit]
             if reindex_paths:
@@ -143,6 +143,10 @@ class PreprocessRAGMixin:
                 reindex_pending = [rows_by_path[path] for path in reindex_paths if path in rows_by_path]
                 pending = (reindex_pending + list(pending))[:limit]
         if not pending:
+            if audit_more:
+                # Keep the RAG phase scheduled until the bounded audit has
+                # visited every completed reference.
+                return True
             with self._db_lock, services_module.closing(self._connect()) as con:
                 pending_hash = con.execute(
                     "SELECT 1 FROM file_refs WHERE root=? AND needs_hash=1 LIMIT 1",
@@ -392,24 +396,56 @@ class PreprocessRAGMixin:
                     item = self.ingest_cache.get(p, root=root, content_hash=expected_h)
                     if item is not None and item.content_hash == expected_h:
                         content_overrides[p] = item.text
-        result = self.rag.index_paths_step(
-            root, workspace=workspace, paths=paths,
-            should_yield=self._yield,
-            content_overrides=content_overrides or None,
-        )
-        with self._stats_lock:
-            self._stats["rag_steps"] += 1
-        if result.get("preempted"):
+        def reduce_batch() -> None:
             with self._db_lock:
                 batch_limits[root] = min(batch_limits.get(root, configured_limit), max(1, limit // 2))
                 batch_successes.pop(root, None)
+
+        try:
+            result = self.rag.index_paths_step(
+                root, workspace=workspace, paths=paths,
+                should_yield=self._yield,
+                content_overrides=content_overrides or None,
+            )
+        except TimeoutError:
+            reduce_batch()
+            raise
+        with self._stats_lock:
+            self._stats["rag_steps"] += 1
+        unconfirmed = unconfirmed_embedding_result(result)
+        if result.get("preempted") and (unconfirmed is None or unconfirmed.get("error_code") == "document_embedding_incomplete"):
+            reduce_batch()
             return False
+        if unconfirmed is not None:
+            # Do not publish processed hashes from incomplete or uncertain work.
+            incomplete = unconfirmed.get("error_code") == "document_embedding_incomplete"
+            raise services_module._NonRetryablePreprocessingError(
+                "RAG embedding output was incomplete." if incomplete else
+                "RAG embedding outcome is unconfirmed; inspect before resuming.",
+                error_code="rag_embedding_incomplete" if incomplete else "rag_outcome_unknown",
+            )
         if not result.get("success"):
             message = str(result.get("error", "RAG preprocessing failed"))
             error_code = result.get("error_code")
             error_code = error_code if isinstance(error_code, str) else ""
+            gpu_reason = result.get("gpu_admission_reason")
+            if (error_code == "gpu_reserved" and isinstance(gpu_reason, str)
+                    and gpu_reason.isascii() and gpu_reason.replace("_", "").isalnum()
+                    and len(gpu_reason) <= 80):
+                message = f"{message} ({gpu_reason})"
             if result.get("retryable") is True:
-                retry_after = result.get("retry_after_seconds", 60.0)
+                # processed_paths can be populated before the RAG publication
+                # transaction commits. Keep all hashes pending on failure.
+                if result.get("timed_out") is True or "timeout" in error_code.lower():
+                    reduce_batch()
+                # A rejected GPU claim has not sent inference. Recheck short
+                # contention sooner than an unavailable dependency.
+                default_delay = (
+                    10.0 if error_code == "gpu_reserved"
+                    and result.get("operation_not_started") is True
+                    and gpu_reason in {"gpu_reservation_busy", "gpu_capacity_lease_blocked"} else 60.0
+                )
+                retry_after = result.get("retry_after_seconds", default_delay)
                 try:
                     retry_after = float(retry_after)
                 except (TypeError, ValueError):
@@ -436,6 +472,14 @@ class PreprocessRAGMixin:
             self._stats["rag_embedded_chunks"] = self._stats.get("rag_embedded_chunks", 0) + embedded_chunks
             self._stats["rag_reused_chunks"] = self._stats.get("rag_reused_chunks", 0) + reused_chunks
         processed = set(str(x) for x in result.get("processed_paths", []))
+        read_uncertain_paths = result.get("read_uncertain_paths", [])
+        if (
+            not isinstance(read_uncertain_paths, list)
+            or any(type(path) is not str or path not in pending_hashes for path in read_uncertain_paths)
+        ):
+            raise RuntimeError("RAG uncertain-path result returned an invalid result")
+        if processed.intersection(read_uncertain_paths):
+            raise RuntimeError("RAG path cannot be both processed and read-uncertain")
         policy_deleted_paths = result.get("policy_deleted_paths", [])
         if (
             not isinstance(policy_deleted_paths, list)
@@ -447,19 +491,53 @@ class PreprocessRAGMixin:
         # disappeared. RAG intentionally ignores missing paths, so without this
         # cleanup the same pending path is selected forever and the phase spins.
         missing = []
-        uncertain = []
+        uncertain = set(read_uncertain_paths)
+        relexical = []
+        lexical_requeue: list[str] = []
         for rel in paths:
             classification = services_module.checked_relative_source(root, rel)
             if classification in ("missing", "escaped", "directory"):
                 missing.append(rel)
             elif classification == "inaccessible":
-                uncertain.append(rel)
+                uncertain.add(rel)
+            elif rel in uncertain:
+                relexical.append(rel)
         if uncertain:
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.executemany(
                     "UPDATE file_refs SET needs_hash=1,rag_hash=NULL WHERE root=? AND path=? AND content_hash=?",
-                    [(root, rel, pending_hashes[rel]) for rel in uncertain],
+                    [(root, rel, pending_hashes[rel]) for rel in sorted(uncertain - set(relexical))],
                 )
+                con.commit()
+        if relexical:
+            base = services_module.Path(root)
+            for rel in relexical:
+                ingest_cache = getattr(self, "ingest_cache", None)
+                if ingest_cache is not None:
+                    ingest_cache.invalidate(rel, root=root)
+                invalidate_snapshot = getattr(getattr(self, "repo_tools", None), "invalidate_snapshot", None)
+                if callable(invalidate_snapshot):
+                    invalidate_snapshot((base / rel).resolve(strict=False))
+            with self._db_lock, services_module.closing(self._connect()) as con:
+                with services_module.write_transaction(
+                    con, max_duration_seconds=5.0, rollback_label="RAG uncertain lexical cache invalidation",
+                ):
+                    current = {
+                        str(item["path"]): (str(item["content_hash"]), int(item["needs_hash"]))
+                        for item in con.execute(
+                            f"SELECT path,content_hash,needs_hash FROM file_refs WHERE root=? AND path IN ({','.join('?' for _ in relexical)})",
+                            (root, *relexical),
+                        )
+                    }
+                    accepted = [rel for rel in relexical if current.get(rel) == (pending_hashes[rel], 0)]
+                    if accepted:
+                        lexical_requeue = accepted
+                        placeholders = ",".join("?" for _ in accepted)
+                        con.executemany(
+                            "DELETE FROM source_index WHERE root=? AND path=? AND content_hash=?",
+                            [(root, rel, pending_hashes[rel]) for rel in accepted],
+                        )
+                        self._delete_fts_rows(con, f"root=? AND path IN ({placeholders})", (root, *accepted))
                 con.commit()
         if missing:
             if callable(getattr(self.rag, "remove_paths", None)):
@@ -489,5 +567,7 @@ class PreprocessRAGMixin:
                         batch_successes.pop(root, None)
                     else:
                         batch_successes[root] = successes
+        if lexical_requeue:
+            self._set_project(root, phase="lexical")
         return True
 

@@ -51,6 +51,18 @@ def test_exact_cache_persists_across_processes_without_optional_numpy(tmp_path: 
     assert read_result.returncode == 0, read_result.stderr or read_result.stdout
 
 
+def test_process_replacement_is_visible_to_warm_reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from local_ai_hub import semantic_cache
+
+    monkeypatch.setattr(semantic_cache, "_load_numpy", lambda: None)
+    cache = semantic_cache.SemanticGenerationCache({"server": {"state_dir": str(tmp_path)}}, None)
+    cache.set("scope", "reusable exact query", {"answer": "original"})
+    assert cache.get_with_reason("scope", "reusable exact query")[2] == "exact_l1_hit"
+    written = _run_without_numpy(Path(__file__).resolve().parents[2], tmp_path, "write")
+    assert written.returncode == 0, written.stderr or written.stdout
+    assert cache.get("scope", "reusable exact query") == ({"answer": "cached"}, 1.0)
+
+
 def test_vector_similarity_uses_lazily_loaded_numpy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     numpy = pytest.importorskip("numpy")
     from local_ai_hub import semantic_cache

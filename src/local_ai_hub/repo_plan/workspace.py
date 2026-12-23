@@ -226,10 +226,20 @@ class RepoPlanWorkspace:
             existing_paths.append(".local-ai-hub/README.md")
 
         gitignore_file = workspace_dir / ".gitignore"
+        if gitignore_file.is_symlink() or getattr(gitignore_file, "is_junction", lambda: False)():
+            raise RepoPlanValidationError("Project workspace .gitignore must not be a link or junction")
+        if gitignore_file.exists() and not gitignore_file.is_file():
+            raise RepoPlanValidationError("Project workspace .gitignore must be a regular file")
         if not gitignore_file.exists() or force:
             gitignore_file.write_text(DEFAULT_GITIGNORE_CONTENT, encoding="utf-8")
             created_paths.append(".local-ai-hub/.gitignore")
         else:
+            gitignore_content = gitignore_file.read_text(encoding="utf-8")
+            if "local/" not in {line.strip() for line in gitignore_content.splitlines()}:
+                with gitignore_file.open("a", encoding="utf-8", newline="") as stream:
+                    if gitignore_content and not gitignore_content.endswith(("\n", "\r")):
+                        stream.write("\n")
+                    stream.write("local/\n")
             existing_paths.append(".local-ai-hub/.gitignore")
 
         manifest_path = workspace_dir / "project.json"
@@ -779,6 +789,11 @@ class RepoPlanWorkspace:
                         raise RepoPlanValidationError(f"Cannot load plan {rel!r} for board: {exc}") from exc
 
         query_clean = (query or "").strip().lower()
+        exact_task_id = bool(query_clean) and any(
+            str(tid).lower() == query_clean
+            for _, _, pdata, _ in plans_to_inspect
+            for tid in pdata.get("tasks", {})
+        )
         counts: dict[str, int] = {k: 0 for k in columns}
         matched = 0
 
@@ -790,9 +805,13 @@ class RepoPlanWorkspace:
                 title = tdata.get("title", "")
                 desc = tdata.get("description", "")
                 if query_clean:
-                    searchable = f"{tid} {title} {desc} {plan_title}".lower()
-                    if query_clean not in searchable:
-                        continue
+                    if exact_task_id:
+                        if str(tid).lower() != query_clean:
+                            continue
+                    else:
+                        searchable = f"{tid} {title} {desc} {plan_title}".lower()
+                        if query_clean not in searchable:
+                            continue
 
                 work_status = tdata.get("work_status", "planned").lower()
                 target_col = "done" if work_status in {"completed", "done"} else (work_status if work_status in columns else "planned")

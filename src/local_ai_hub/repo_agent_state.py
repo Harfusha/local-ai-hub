@@ -6,11 +6,15 @@ deterministically rebuild project projections.
 """
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
+import os
 import sqlite3
+import sys
+import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -19,13 +23,161 @@ from .agent_incidents import _incident_scope_key
 from .agent_task_models import GoalContract, TaskCheckpoint
 from .repo_project_tasks import competing_project_task_attempts, task_file_path
 from .repo_knowledge import RepoKnowledgeStore, _git_checkout_generation
+from .repo_git_identity import cached_git_checkout_generation
 from .repo_plan.schema_validation import RepoPlanError, RepoPlanValidationError
 from .project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from .json_utils import dumps as json_dumps
 
 AGENT_OS_SUBDIRS = ("tasks", "memory", "incidents", "questions", "handoffs", "verification")
 _MAX_PROJECT_RECORD_FILES = 10000
+
+
+class _RebuildGate:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.revision = 0
+
+
+_REBUILD_GATES = tuple(_RebuildGate() for _ in range(64))
 _PROJECTION_GENERATION_VERSION = 6
+_MAX_PROJECTION_WATCHERS = 64
+_PROJECTION_WATCHERS_LOCK = threading.Lock()
+_PROJECTION_WATCHERS: dict[str, "_ProjectionGenerationWatch"] = {}
+
+
+class _ProjectionGenerationWatch:
+    """Cache a canonical generation while a native watcher proves no record changed."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.metadata_root = root / ".local-ai-hub"
+        self.lock = threading.Lock()
+        self.scan_lock = threading.Lock()
+        self.version = 0
+        self.cached_version = -1
+        self.checkout: tuple[Any, ...] | None = None
+        self.generation: tuple[Any, ...] | None = None
+        self.failed = False
+        metadata_stat = self.metadata_root.lstat()
+        self.metadata_identity = (metadata_stat.st_dev, metadata_stat.st_ino)
+        self.watcher = _create_projection_watcher(self.metadata_root, self._on_event)
+
+    def _on_event(self, event) -> None:
+        action = str(getattr(event, "action", ""))
+        if action == "watcher_rearmed":
+            with self.lock:
+                self.version += 1
+                self.generation = None
+                self.failed = False
+            return
+        if action in {"rescan_required", "watcher_error"}:
+            with self.lock:
+                self.version += 1
+                self.generation = None
+                if action == "watcher_error":
+                    self.failed = True
+            return
+        try:
+            path = Path(os.path.abspath(event.path))
+            relative = path.relative_to(self.metadata_root)
+        except (AttributeError, OSError, ValueError):
+            return
+        parts = tuple(part.casefold() for part in relative.parts)
+        if parts == ("project.json",) or parts[:1] == ("agent-os",):
+            with self.lock:
+                self.version += 1
+                self.generation = None
+
+    def get_generation(
+        self, checkout: tuple[Any, ...] | None, scan: Callable[[], tuple[Any, ...]],
+    ) -> tuple[Any, ...]:
+        with self.scan_lock:
+            for _ in range(2):
+                with self.lock:
+                    failed = self.failed
+                    if (self.generation is not None and self.checkout == checkout
+                            and self.cached_version == self.version and not failed):
+                        return self.generation
+                    version = self.version
+                if failed:
+                    return scan()
+                generation = scan()
+                with self.lock:
+                    if self.failed:
+                        return generation
+                    if version == self.version:
+                        self.checkout = checkout
+                        self.generation = generation
+                        self.cached_version = version
+                        return generation
+            return generation
+
+
+def _projection_watching_supported() -> bool:
+    return sys.platform == "win32"
+
+
+def _create_projection_watcher(metadata_root: Path, callback: Callable[[Any], None]):
+    if (metadata_root.is_symlink()
+            or getattr(metadata_root, "is_junction", lambda: False)()
+            or not metadata_root.is_dir()):
+        return None
+    try:
+        from .iocp_file_watcher import IOCPFileWatcher
+
+        watcher = IOCPFileWatcher(
+            directory=metadata_root, recursive=True, debounce_ms=0.0, callback=callback,
+        )
+        watcher.start()
+        return watcher
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _projection_generation_watch(root: Path) -> _ProjectionGenerationWatch | None:
+    if not _projection_watching_supported():
+        return None
+    key = str(root.resolve(strict=False)).casefold()
+    metadata_root = root / ".local-ai-hub"
+    if (metadata_root.is_symlink()
+            or getattr(metadata_root, "is_junction", lambda: False)()
+            or not metadata_root.is_dir()):
+        return None
+    with _PROJECTION_WATCHERS_LOCK:
+        existing = _PROJECTION_WATCHERS.get(key)
+        if existing is not None:
+            try:
+                metadata_stat = existing.metadata_root.lstat()
+                current_identity = (metadata_stat.st_dev, metadata_stat.st_ino)
+            except OSError:
+                current_identity = None
+            if current_identity != existing.metadata_identity:
+                with existing.lock:
+                    existing.failed = True
+                    existing.generation = None
+            return existing if existing.watcher is not None else None
+        if len(_PROJECTION_WATCHERS) >= _MAX_PROJECTION_WATCHERS:
+            return None
+        try:
+            state = _ProjectionGenerationWatch(root.resolve(strict=False))
+        except OSError:
+            return None
+        if state.watcher is None or not all(state.metadata_identity):
+            return None
+        _PROJECTION_WATCHERS[key] = state
+        return state
+
+
+def _stop_projection_generation_watchers() -> None:
+    with _PROJECTION_WATCHERS_LOCK:
+        states = tuple(_PROJECTION_WATCHERS.values())
+        _PROJECTION_WATCHERS.clear()
+    for state in states:
+        if state.watcher is not None:
+            state.watcher.stop()
+
+
+atexit.register(_stop_projection_generation_watchers)
 
 
 def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str, Any]) -> bool:
@@ -40,6 +192,26 @@ def _same_portable_task_checkpoint(existing: dict[str, Any], canonical: dict[str
         and all(isinstance(path, str) for path in paths)
         and sorted(set(paths)) == canonical.get("affected_paths", [])
     )
+
+
+def _existing_task_snapshot(existing, root, project_id, worktree_id, contract, checkpoint):
+    """Keep the original evidence fence when redisplaying an unchanged task."""
+    if not existing:
+        return None
+    try:
+        saved = json.loads(existing[0])
+        scope = saved["state_data"]["_agent_task_scope"]
+        pin = scope["snapshot_id"]
+        if (scope["version"] == 4 and scope["repo_root"] == str(root)
+                and scope["project_id"] == project_id and scope["worktree_id"] == worktree_id
+                and isinstance(pin, str) and len(pin) == 64
+                and all(c in "0123456789abcdef" for c in pin)
+                and json.loads(existing[2]) == contract
+                and _same_portable_task_checkpoint(saved, checkpoint)):
+            return pin
+    except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+        pass
+    return None
 
 
 def _projection_file_identity(path: Path) -> tuple[int, int, int, int, int]:
@@ -134,10 +306,17 @@ def _read_projection_records(
 
 def _projection_generation(root: Path) -> tuple[Any, ...]:
     """Fence projections on both Git checkout identity and current record files."""
-    checkout = _git_checkout_generation(root)
+    checkout = cached_git_checkout_generation(root, _git_checkout_generation)
     digest = hashlib.sha256()
     count = 0
-    manifest = root / ".local-ai-hub" / "project.json"
+    metadata_root = root / ".local-ai-hub"
+    if (metadata_root.is_symlink()
+            or getattr(metadata_root, "is_junction", lambda: False)()):
+        raise ValueError("Agent OS metadata directory is a link")
+    agent_root = metadata_root / "agent-os"
+    if agent_root.is_symlink() or getattr(agent_root, "is_junction", lambda: False)():
+        raise ValueError("Agent OS canonical record directory is a link: agent-os")
+    manifest = metadata_root / "project.json"
     candidates = [manifest] if manifest.is_file() else []
     for name in AGENT_OS_SUBDIRS:
         directory = root / ".local-ai-hub" / "agent-os" / name
@@ -161,6 +340,14 @@ def _projection_generation(root: Path) -> tuple[Any, ...]:
     )
 
 
+def _projection_generation_for_projection(root: Path) -> tuple[Any, ...]:
+    checkout = cached_git_checkout_generation(root, _git_checkout_generation)
+    watcher = _projection_generation_watch(root)
+    if watcher is None:
+        return _projection_generation(root)
+    return watcher.get_generation(checkout, lambda: _projection_generation(root))
+
+
 def _projection_generation_checkout(generation: tuple[Any, ...]) -> tuple[str, str, str, str] | None:
     if len(generation) < 2:
         raise ValueError("Invalid projection generation")
@@ -176,6 +363,23 @@ def _projection_cache_key(
 ) -> str:
     coverage = hashlib.sha256(json_dumps(sorted(records)).encode("utf-8")).hexdigest()
     return json_dumps((generation, coverage))
+
+
+def _retained_snapshot(con: sqlite3.Connection, key: str, task_ids: list[str]) -> str | None:
+    """Pin the runtime rows we deliberately left to a different worktree.
+
+    Never add these to this checkout's owned inventory. Deletion, reassignment
+    or a changed checkpoint must go through the full collision checks again.
+    """
+    digest = hashlib.sha256()
+    for task_id in task_ids:
+        row = con.execute(
+            "SELECT owner, checkpoint FROM agent_tasks_projection WHERE task_id=?", (task_id,)
+        ).fetchone()
+        if not row or row[0] == "canonical-git":
+            return None
+        digest.update(json_dumps([task_id, *row]).encode("utf-8"))
+    return json_dumps({"key": key, "retained": task_ids, "identity": digest.hexdigest()})
 
 
 def ensure_agent_os_layout(repo_root: Path | str) -> None:
@@ -227,7 +431,8 @@ def _rebuild_agent_state_projection(
         try:
             if (
                 store.root != root
-                or store._checkout_identity != _projection_generation_checkout(checkout_generation)
+                or (not store._read_only
+                    and store._checkout_identity != _projection_generation_checkout(checkout_generation))
             ):
                 return {"success": False, "error": "Projection rebuild preflight identity is invalid"}
             store.require_read_epoch(publication_epoch)
@@ -235,13 +440,20 @@ def _rebuild_agent_state_projection(
             return {"success": False, "error": f"Canonical records changed before projection rebuild: {exc}"}
     try:
         manifest, _ = store.manifest()
-        project_id = project_scope_id(root)
+        project_id = project_scope_id(root, reuse_git_config=True)
         worktree_id = worktree_scope_id(root)
         if manifest["project_id"] != project_id:
             raise RepoPlanValidationError("Project identity changed during projection rebuild")
         records, task_identities = _read_projection_records(store, project_id)
         try:
-            task_source_snapshot = repository_snapshot_id(root) if records["tasks"] else ""
+            needs_task_snapshot = any(
+                "verified_execution" in record.get("payload", {}).get("contract", {}).get("slo_profile", {})
+                for record in records["tasks"]
+            )
+            # Explicit restore and cold bootstrap still bind imports before
+            # opening a write transaction. Refreshes can reuse existing pins.
+            bootstrap = preflight is None or not (Path(state_dir) / "agent_state.sqlite").is_file()
+            task_source_snapshot = repository_snapshot_id(root) if needs_task_snapshot and bootstrap else None
         except (OSError, RepoPlanValidationError) as exc:
             return {
                 "success": False,
@@ -277,6 +489,21 @@ def _rebuild_agent_state_projection(
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA synchronous=NORMAL")
         _ensure_projection_schema(con)
+        # A checkout change requires new pins even if the portable record
+        # is byte-identical (e.g. the first commit publishing a planned task).
+        reuse_pins = False
+        if preflight is not None:
+            previous = con.execute(
+                "SELECT generation FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),)
+            ).fetchone()
+            if previous:
+                try:
+                    prior = json.loads(previous[0])
+                    if isinstance(prior, dict):
+                        prior = json.loads(prior["key"])
+                    reuse_pins = prior[0][:-2] == list(checkout_generation[:-2])
+                except (KeyError, TypeError, IndexError, ValueError, RecursionError):
+                    pass
         # An attempted rebuild must not leave a previous success cached when
         # validation of the replacement rows fails or a runtime collision occurs.
         con.execute("DELETE FROM agent_project_projection_snapshots WHERE repo_root=?", (str(root),))
@@ -284,51 +511,15 @@ def _rebuild_agent_state_projection(
         con.execute("BEGIN IMMEDIATE")
 
         # 1. Rebuild tasks projection
+        from .agent_task_rollback import assert_no_pending_rollbacks
+        assert_no_pending_rollbacks(str(root), (rec["payload"]["task_id"] for rec in tasks))
         for task_rec in tasks:
             payload = task_rec.get("payload", {})
             task_id = payload.get("task_id")
             if not task_id:
                 continue
-            from .agent_task_rollback import assert_no_pending_rollback
-
-            assert_no_pending_rollback(task_id, str(root))
-            contract_json = json_dumps(GoalContract.from_dict(payload.get("contract", {})).to_dict())
-            checkpoint_data = dict(payload.get("checkpoint", {}))
-            checkpoint_data["state_data"] = {
-                "_agent_task_scope": {
-                    "version": 4,
-                    "project_id": project_id,
-                    "worktree_id": worktree_id,
-                    "repo_root": str(root),
-                    "snapshot_id": task_source_snapshot,
-                }
-            }
-            if task_id in competing_attempts:
-                checkpoint_data["state_data"]["_agent_task_lineage"] = {
-                    "schema_version": 1,
-                    "competing_attempt_ids": competing_attempts[task_id],
-                }
-            checkpoint_projection = TaskCheckpoint.from_dict(checkpoint_data).to_dict()
-            checkpoint_json = json_dumps(checkpoint_projection)
-            branch = (
-                checkout_generation[4]
-                if len(checkout_generation) > 4 and isinstance(checkout_generation[4], str)
-                else ""
-            )
-            context = {
-                "repository_id": project_id,
-                "clone_id": "",
-                "worktree_id": worktree_id,
-                "branch": branch,
-                "task_id": task_id,
-                "session_id": "",
-            }
-            status = payload.get("status", "planned")
-            # Canonical project records accept the plan-facing spelling, while
-            # the runtime TaskStore uses TaskStatus.ACTIVE.
-            if status == "in_progress":
-                status = "active"
-
+            task_contract = GoalContract.from_dict(payload.get("contract", {}))
+            contract_json = json_dumps(task_contract.to_dict())
             existing = con.execute(
                 "SELECT checkpoint, owner, contract, context FROM agent_tasks_projection WHERE task_id=?", (task_id,)
             ).fetchone()
@@ -367,10 +558,63 @@ def _rebuild_agent_state_projection(
                         continue
                     con.rollback()
                     return {"success": False, "error": f"Task ID belongs to live runtime state and cannot be overwritten: {task_id}"}
+
+            checkpoint_data = dict(payload.get("checkpoint", {}))
+            task_snapshot = None
+            if "verified_execution" in task_contract.slo_profile:
+                if reuse_pins:
+                    task_snapshot = _existing_task_snapshot(
+                        existing, root, project_id, worktree_id, json.loads(contract_json), checkpoint_data,
+                    )
+                if task_snapshot is None:
+                    try:
+                        if task_source_snapshot is None:
+                            task_source_snapshot = repository_snapshot_id(root)
+                    except (OSError, RepoPlanValidationError) as exc:
+                        con.rollback()
+                        return {"success": False, "error_code": "task_snapshot_unavailable",
+                                "error": f"Git source snapshot is unavailable: {exc}"}
+                    task_snapshot = task_source_snapshot
+            checkpoint_data["state_data"] = {
+                "_agent_task_scope": {
+                    "version": 4,
+                    "project_id": project_id,
+                    "worktree_id": worktree_id,
+                    "repo_root": str(root),
+                    "snapshot_id": task_snapshot,
+                }
+            }
+            if task_id in competing_attempts:
+                checkpoint_data["state_data"]["_agent_task_lineage"] = {
+                    "schema_version": 1,
+                    "competing_attempt_ids": competing_attempts[task_id],
+                }
+            checkpoint_projection = TaskCheckpoint.from_dict(checkpoint_data).to_dict()
+            checkpoint_json = json_dumps(checkpoint_projection)
+            branch = (
+                checkout_generation[4]
+                if len(checkout_generation) > 4 and isinstance(checkout_generation[4], str)
+                else ""
+            )
+            context = {
+                "repository_id": project_id,
+                "clone_id": "",
+                "worktree_id": worktree_id,
+                "branch": branch,
+                "task_id": task_id,
+                "session_id": "",
+            }
+            status = payload.get("status", "planned")
+            # Canonical project records accept the plan-facing spelling, while
+            # the runtime TaskStore uses TaskStatus.ACTIVE.
+            if status == "in_progress":
+                status = "active"
+
+            if existing:
                 if existing_root and existing_root != str(root):
                     existing_checkpoint["state_data"]["_agent_task_scope"]["repo_root"] = str(root)
                     existing_checkpoint["state_data"]["_agent_task_scope"]["worktree_id"] = worktree_id
-                    existing_checkpoint["state_data"]["_agent_task_scope"]["snapshot_id"] = task_source_snapshot
+                    existing_checkpoint["state_data"]["_agent_task_scope"]["snapshot_id"] = task_snapshot
                     try:
                         existing_checkpoint_fields = {
                             key: value for key, value in existing_checkpoint.items() if key != "state_data"
@@ -394,7 +638,9 @@ def _rebuild_agent_state_projection(
                         refreshed_state_data = dict(local_state_data)
                         current_scope = checkpoint_data["state_data"]["_agent_task_scope"]
                         if existing[1] == "canonical-git" and existing_root == str(root) and existing_scope == current_scope:
-                            pin = _session_projection_pin(current_scope, store._checkout_identity, task_identities[task_id])
+                            pin = _session_projection_pin(
+                                current_scope, _projection_generation_checkout(checkout_generation), task_identities[task_id],
+                            )
                             context["session_id"] = _repaired_projection_session(con, context, existing[3], pin)
                         # Source IDs belong to this physical checkout's evidence
                         # store. Retain them across a projection refresh of the
@@ -670,6 +916,7 @@ def _rebuild_agent_state_projection(
         memory_ids = {str(row.get("payload", {}).get("record_id")) for row in memory_records}
         incident_ids = {str(row.get("payload", {}).get("incident_id")) for row in incidents}
         current_ids = {"task": task_ids - retained_runtime_tasks, "memory": memory_ids, "incident": incident_ids}
+        indexed_ids = current_ids["task"].copy()
         for record_kind, record_id in con.execute(
             "SELECT record_kind, record_id FROM agent_project_projection_records WHERE repo_root=?",
             (str(root),),
@@ -688,10 +935,12 @@ def _rebuild_agent_state_projection(
                 )
                 continue
             if record_kind == "task":
-                con.execute(
+                removed = con.execute(
                     "DELETE FROM agent_tasks_projection WHERE task_id=? AND owner='canonical-git'",
                     (record_id,),
                 )
+                if removed.rowcount:
+                    indexed_ids.add(record_id)
             elif record_kind == "memory":
                 con.execute(
                     """DELETE FROM agent_memory_records
@@ -719,7 +968,8 @@ def _rebuild_agent_state_projection(
         # Keep the canonical task text and its search index in one transaction.
         from .agent_tasks import TaskStore
 
-        TaskStore._backfill_task_search_index(con)
+        TaskStore._backfill_task_search_index(con, task_ids=indexed_ids)
+        assert_no_pending_rollbacks(str(root), (rec["payload"]["task_id"] for rec in tasks))
         try:
             current_generation = _projection_generation(root)
             store.require_read_epoch(publication_epoch)
@@ -729,15 +979,18 @@ def _rebuild_agent_state_projection(
         if current_generation != checkout_generation:
             con.rollback()
             return {"success": False, "error": "Git checkout changed during projection rebuild"}
-        if not retained_runtime_tasks:
-            expected_records = (
-                (record_kind, record_id, 1)
-                for record_kind, record_ids in current_ids.items()
-                for record_id in record_ids
-            )
+        expected_records = (
+            (record_kind, record_id, 1)
+            for record_kind, record_ids in current_ids.items()
+            for record_id in record_ids
+        )
+        key = _projection_cache_key(checkout_generation, expected_records)
+        if retained_runtime_tasks:
+            key = _retained_snapshot(con, key, sorted(retained_runtime_tasks))
+        if key is not None:
             con.execute(
                 "INSERT OR REPLACE INTO agent_project_projection_snapshots (repo_root, generation) VALUES (?, ?)",
-                (str(root), _projection_cache_key(checkout_generation, expected_records)),
+                (str(root), key),
             )
 
         con.commit()
@@ -757,15 +1010,46 @@ def ensure_agent_state_projection_current(
 ) -> dict[str, Any]:
     """Refresh canonical projections, including lost derived rows or databases."""
     root = Path(repo_root).resolve(strict=True)
+    for _ in range(2):
+        result = _check_projection(root, state_dir)
+        if result is not None:
+            return result
+    # Bound retries if a busy checkout keeps changing while we validate.
+    db = Path(state_dir).resolve() / "agent_state.sqlite"
+    gate = _REBUILD_GATES[hash((root, db)) % len(_REBUILD_GATES)]
+    with gate.lock:
+        return _check_projection(root, state_dir, locked=True)
+
+
+def _check_projection(root: Path, state_dir: Path | str, *, locked: bool = False) -> dict[str, Any] | None:
+    projection_db = Path(state_dir).resolve() / "agent_state.sqlite"
+    gate = _REBUILD_GATES[hash((root, projection_db)) % len(_REBUILD_GATES)]
+    revision = gate.revision
     try:
         store = RepoKnowledgeStore(root, read_only=True)
         publication_epoch = store.read_epoch()
-        generation = _projection_generation(root)
+        generation = _projection_generation_for_projection(root)
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Git checkout snapshot is unavailable: {exc}"}
-    projection_db = Path(state_dir).resolve() / "agent_state.sqlite"
+
+    def miss() -> dict[str, Any] | None:
+        if locked:
+            try:
+                return _rebuild_after_projection_miss(root, state_dir, generation, publication_epoch, store)
+            finally:
+                gate.revision += 1
+        # A waiter must still validate its own checkout and publication epoch.
+        # Do that outside the writer lock so a burst doesn't serialize N Git probes.
+        with gate.lock:
+            if revision != gate.revision:
+                return None
+            try:
+                return _rebuild_after_projection_miss(root, state_dir, generation, publication_epoch, store)
+            finally:
+                gate.revision += 1
+
     if not projection_db.is_file():
-        return _rebuild_after_projection_miss(root, state_dir, generation, publication_epoch)
+        return miss()
     try:
         with closing(sqlite3.connect(str(projection_db), timeout=2.0)) as con:
             con.execute("BEGIN")
@@ -790,30 +1074,61 @@ def ensure_agent_state_projection_current(
                         ) FROM agent_project_projection_records AS r WHERE repo_root=?""",
                         (str(root),),
                     )
-                    if row[0] == _projection_cache_key(generation, records):
+                    key = _projection_cache_key(generation, records)
+                    if row[0] == key:
                         store.require_read_epoch(publication_epoch)
                         return {"success": True, "rebuilt": False, "repo_root": str(root)}
+                    if isinstance(row[0], str) and row[0].startswith("{"):
+                        try:
+                            pin = json.loads(row[0])
+                        except (ValueError, RecursionError):
+                            pin = {}
+                        ids = pin.get("retained")
+                        if (pin.get("key") == key and isinstance(ids, list)
+                                and 0 < len(ids) <= _MAX_PROJECT_RECORD_FILES
+                                and all(isinstance(item, str) for item in ids)
+                                and _retained_snapshot(con, key, ids) == row[0]):
+                            from .agent_task_rollback import assert_no_pending_rollback
+
+                            for task_id in ids:
+                                assert_no_pending_rollback(task_id, str(root))
+                            store.require_read_epoch(publication_epoch)
+                            return {"success": True, "rebuilt": False, "repo_root": str(root),
+                                    "retained_runtime_tasks": len(ids)}
     except (sqlite3.Error, OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Projection snapshot lookup failed: {exc}"}
-    return _rebuild_after_projection_miss(root, state_dir, generation, publication_epoch)
+    return miss()
 
 
 def _rebuild_after_projection_miss(
     root: Path, state_dir: Path | str, generation: tuple[Any, ...], publication_epoch: str,
+    store: RepoKnowledgeStore | None = None,
 ) -> dict[str, Any]:
     try:
-        store = RepoKnowledgeStore(root)
+        # Reuse the read-only request store. The generation already carries
+        # the checkout identity and is rechecked inside the transaction.
+        if store is None:
+            store = RepoKnowledgeStore(root)
     except (OSError, ValueError, RuntimeError, RepoPlanError) as exc:
         return {"success": False, "error": f"Canonical project state is unavailable: {exc}"}
-    return _rebuild_agent_state_projection(
-        root, state_dir, preflight=(generation, store, publication_epoch),
+    from .sqlite_support import retry_busy
+
+    return retry_busy(
+        lambda: _rebuild_agent_state_projection(
+            root, state_dir, preflight=(generation, store, publication_epoch),
+        ),
+        retries=5,
+        base_delay_seconds=0.05,
     )
 
 
 def _ensure_projection_schema(con: sqlite3.Connection) -> None:
     """Create the projection tables when rebuilding a clean clone."""
-    con.executescript(
-        """
+    # Publish the memory table group atomically to concurrent state initializers.
+    try:
+        con.executescript(
+            """
+        BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS agent_tasks_projection (
             task_id TEXT PRIMARY KEY, status TEXT NOT NULL, owner TEXT NOT NULL,
             lease_id TEXT NOT NULL, contract TEXT NOT NULL, context TEXT NOT NULL,
@@ -827,6 +1142,13 @@ def _ensure_projection_schema(con: sqlite3.Connection) -> None:
             evidence_ids TEXT NOT NULL, sensitivity TEXT NOT NULL, contradicts_record_id TEXT,
             supersedes_record_id TEXT, quarantine_reason TEXT, provenance TEXT NOT NULL,
             created_at REAL NOT NULL, updated_at REAL NOT NULL, expires_at REAL
+        );
+        CREATE TABLE IF NOT EXISTS agent_entity_relations (
+            relation_id TEXT PRIMARY KEY, source_entity TEXT NOT NULL,
+            relation TEXT NOT NULL, target_entity TEXT NOT NULL,
+            weight REAL NOT NULL DEFAULT 1.0, metadata TEXT NOT NULL DEFAULT '{}',
+            created_at REAL NOT NULL, updated_at REAL NOT NULL,
+            repository_id TEXT NOT NULL DEFAULT ''
         );
         CREATE TABLE IF NOT EXISTS agent_incidents (
             incident_id TEXT PRIMARY KEY, operation_class TEXT NOT NULL, error_class TEXT NOT NULL,
@@ -901,5 +1223,9 @@ def _ensure_projection_schema(con: sqlite3.Connection) -> None:
             ON agent_incidents (operation_class, signature_hash, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_agent_incidents_scope
             ON agent_incidents (repository_key, ignored, updated_at DESC);
+        COMMIT;
         """
-    )
+        )
+    except BaseException:
+        con.rollback()
+        raise

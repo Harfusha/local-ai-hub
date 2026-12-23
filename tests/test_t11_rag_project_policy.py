@@ -14,6 +14,9 @@ class RecordingEmbedder:
             "success": True,
             "embeddings": [[1.0, float(index + 1)] for index in range(len(texts))],
             "backend": "test",
+            "model": "qwen3-embedding:0.6b",
+            "device": "cpu",
+            "model_digest": "a" * 64,
             "embedding_space_id": "t11-project-policy",
         }
 

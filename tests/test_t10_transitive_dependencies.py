@@ -1,3 +1,5 @@
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 from pathlib import Path
 from contextlib import closing
 
@@ -89,7 +91,7 @@ def test_truncated_import_graph_does_not_claim_exact_dependent_count(tmp_path: P
     index = CodeIndex(config, RepositoryTools(config))
     assert index.update_file(str(root), "src/shared.py")["success"] is True
     resolved = str(root.resolve())
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO edges(root,src,dst,kind,path,line) VALUES(?,?,?,?,?,?)",
             [

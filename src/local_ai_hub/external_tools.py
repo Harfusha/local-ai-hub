@@ -9,7 +9,6 @@ import queue
 import shlex
 import shutil
 import subprocess
-import sys
 import threading
 import time
 from collections import Counter, deque
@@ -18,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .process_utils import hidden_run_kwargs, popen_managed, run_hidden, terminate_tree
+from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
 
 CODE_INTELLIGENCE_ACTIONS = frozenset({"search", "find_symbol", "overview", "references"})
 
@@ -467,7 +466,6 @@ class ExternalCodeIntelligence:
         self._cooldown_until: dict[str, float] = {"serena": 0.0}
         self._root_failures: dict[tuple[str, str], int] = {}
         self._root_cooldown_until: dict[tuple[str, str], float] = {}
-        self._repair_locks = {"serena": threading.Lock()}
         self._backend_health: dict[str, dict[str, Any]] = {
             name: {
                 "state": "disabled" if not getattr(self, f"{name}_enabled") else "unknown",
@@ -480,8 +478,6 @@ class ExternalCodeIntelligence:
             }
             for name in ("serena",)
         }
-        self.repair_timeout = min(300.0, max(10.0, _safe_float(self.cfg.get("repair_timeout_seconds"), 120.0)))
-        self.repair_cooldown = min(3600.0, max(30.0, _safe_float(self.cfg.get("repair_cooldown_seconds"), 300.0)))
         self.failure_threshold = max(1, int(self.cfg.get("failure_threshold") or 2))
         self.cooldown_seconds = _safe_float(self.cfg.get("cooldown_seconds"), 60.0, min_val=1.0)
         self._serena = self._resolve_command("serena") if self.serena_enabled else None
@@ -652,10 +648,18 @@ class ExternalCodeIntelligence:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
     def _record_success(self, backend: str, *, root: str | None = None, probe: bool = False) -> None:
+        # A concurrent request may have started before another request timed out.
+        # Its success must not erase the active transport cooldown.
+        now = time.monotonic()
+        cooling_down = self._cooldown_until.get(backend, 0.0) > now
         if root is not None:
-            self._root_failures.pop((backend, root), None)
-            self._root_cooldown_until.pop((backend, root), None)
+            key = (backend, root)
+            if self._root_cooldown_until.get(key, 0.0) <= now:
+                self._root_failures.pop(key, None)
+                self._root_cooldown_until.pop(key, None)
         self._failures[backend] = sum(value for (name, _root), value in self._root_failures.items() if name == backend)
+        if cooling_down:
+            return
         self._cooldown_until[backend] = 0.0
         health = self._backend_health[backend]
         health["state"] = "healthy"
@@ -735,115 +739,6 @@ class ExternalCodeIntelligence:
     def _backend_enabled(self, backend: str) -> bool:
         return self.enabled and backend == "serena" and self.serena_enabled
 
-    def _tool_python(self, backend: str) -> Path:
-        bindir = "Scripts" if os.name == "nt" else "bin"
-        executable = "python.exe" if os.name == "nt" else "python"
-        return self.install_root / "tool-envs" / backend / bindir / executable
-
-    def _package_spec(self, backend: str) -> tuple[str, str, str] | None:
-        if backend != "serena":
-            return None
-        tools_cfg = self.config.get("tools", {})
-        configured = str(tools_cfg.get(f"{backend}_package", "") or "").strip()
-        if configured.count("==") != 1 or any(marker in configured for marker in (";", " @ ", "*")):
-            return None
-        distribution, version = (part.strip() for part in configured.split("==", 1))
-        distribution_name = distribution.split("[", 1)[0].lower().replace("_", "-")
-        expected_name = "serena-agent"
-        if distribution_name != expected_name or not version or any(char in version for char in "<>!=,* "):
-            return None
-        return configured, expected_name, version
-
-    def _managed_command(self, backend: str, command: str | None) -> bool:
-        if not command:
-            return False
-        try:
-            Path(command).resolve().relative_to((self.install_root / "tool-envs" / backend).resolve())
-            return True
-        except (OSError, ValueError):
-            return False
-
-    def _installed_package_matches(self, backend: str, package_name: str, version: str) -> bool:
-        python = self._tool_python(backend)
-        if not python.is_file():
-            return False
-        try:
-            result = run_hidden(
-                [str(python), "-m", "pip", "show", package_name],
-                cwd=str(self.install_root), env=_managed_tool_environment(),
-                capture_output=True, text=True, timeout=10.0,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return False
-        if result.returncode != 0:
-            return False
-        installed = next((line.partition(":")[2].strip() for line in (result.stdout or "").splitlines() if line.lower().startswith("version:")), "")
-        return installed == version
-
-    def _repair_backend(self, backend: str, *, reason: str) -> bool:
-        if backend != "serena" or not self._backend_enabled(backend):
-            return False
-        setup_cfg = self.config.get("setup", {})
-        if not bool(setup_cfg.get("install_optional_tools", True)):
-            self._backend_health[backend].update(state="degraded", repair_blocked="optional tool installation is disabled")
-            return False
-        package = self._package_spec(backend)
-        if package is None:
-            self._backend_health[backend].update(state="degraded", repair_blocked="repair requires an exact package version pin")
-            return False
-        lock = self._repair_locks[backend]
-        if not lock.acquire(timeout=min(360.0, self.repair_timeout + 60.0)):
-            self.refresh_discovery()
-            return bool(self._serena)
-        health = self._backend_health[backend]
-        try:
-            self.refresh_discovery()
-            now = time.monotonic()
-            last_attempt = float(health.get("last_repair_at", 0.0))
-            if last_attempt and now - last_attempt < self.repair_cooldown:
-                return bool(self._serena)
-            health["state"] = "repairing"
-            health["repair_attempts"] = int(health.get("repair_attempts", 0)) + 1
-            health["last_repair_at"] = now
-            health["repair_reason"] = reason[:300]
-            venv = self.install_root / "tool-envs" / backend
-            python = self._tool_python(backend)
-            if not python.is_file():
-                try:
-                    created = run_hidden(
-                        [sys.executable, "-m", "venv", str(venv)],
-                        cwd=str(self.install_root), env=_managed_tool_environment(),
-                        capture_output=True, text=True, timeout=60.0,
-                    )
-                except (OSError, subprocess.SubprocessError) as exc:
-                    health.update(state="degraded", repair_error=f"virtual environment creation failed ({type(exc).__name__})")
-                    return False
-                if created.returncode != 0 or not python.is_file():
-                    health.update(state="degraded", repair_error="virtual environment creation failed")
-                    return False
-            configured_package, _package_name, _version = package
-            try:
-                installed = run_hidden(
-                    [str(python), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", "--force-reinstall", configured_package],
-                    cwd=str(self.install_root), env=_managed_tool_environment(),
-                    capture_output=True, text=True, timeout=self.repair_timeout,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                health.update(state="degraded", repair_error=f"isolated package repair failed ({type(exc).__name__})")
-                return False
-            if installed.returncode != 0:
-                health.update(state="degraded", repair_error="isolated package repair failed")
-                return False
-            self.refresh_discovery()
-            command = self._serena
-            if not command:
-                health.update(state="degraded", repair_error="package installed but its executable was not found")
-                return False
-            health.update(state="repair_pending_probe", repair_error="", last_recovery=self._timestamp())
-            return True
-        finally:
-            lock.release()
-
     def _needs_package_repair(self, backend: str, exc: Exception | None) -> bool:
         command = self._serena
         if not command or not Path(command).is_file():
@@ -866,8 +761,10 @@ class ExternalCodeIntelligence:
             session.close()
         self.refresh_discovery()
         if self._needs_package_repair(backend, exc):
-            if not self._repair_backend(backend, reason=str(exc)):
-                return False
+            self._backend_health[backend].update(
+                state="degraded", repair_blocked="Repair the optional tool environment through setup.",
+            )
+            return False
         command = self._serena
         if command:
             self._backend_health[backend].update(state="recovering", last_recovery=self._timestamp())
@@ -989,9 +886,9 @@ class ExternalCodeIntelligence:
         return {"success": False, "error": f"unknown code-intelligence backend: {backend}"}
 
     def backend_available(self, backend: str) -> bool:
-        """Run a cached package/command preflight and repair the managed environment if needed."""
+        """Inspect the available command without installing or repairing packages."""
         backend = backend.strip().lower()
-        if backend not in self._repair_locks:
+        if backend not in self._backend_health:
             return False
         if not self._backend_enabled(backend):
             self._backend_health[backend].update(state="disabled")
@@ -1007,16 +904,9 @@ class ExternalCodeIntelligence:
         command = self._serena
         if not command:
             health.update(state="missing", last_failure="managed executable is missing")
-            return self._repair_backend(backend, reason="managed executable is missing")
-        if self._managed_command(backend, command):
-            package = self._package_spec(backend)
-            if package is None:
-                health.update(state="degraded", repair_blocked="repair requires an exact package version pin")
-                return True
-            _configured, package_name, version = package
-            if not self._installed_package_matches(backend, package_name, version):
-                health.update(state="version_mismatch", last_failure=f"installed {package_name} version does not match configured pin {version}")
-                return self._repair_backend(backend, reason=f"installed {package_name} version does not match configured pin {version}")
+            return False
+        # Availability depends on the executable and actual operation.
+        # A package version mismatch must never trigger an implicit install.
         health.update(state="available", repair_error="", repair_blocked="")
         return True
 

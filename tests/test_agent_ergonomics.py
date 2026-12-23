@@ -45,8 +45,6 @@ def _qualified_local_capability_profile(monkeypatch):
         "tasks": True,
         "hardware_profile": "high",
         "vision": True,
-        "local_semantic_analysis": True,
-        "local_code_generation_qualified": True,
         "automation_enabled": True,
         "bounded_work_enabled": True,
     }.items():
@@ -460,6 +458,38 @@ def test_repo_git_status_and_revert(tmp_path: Path):
     assert "untracked.py" in st_after["untracked_paths"]
 
 
+def test_repo_git_revert_bounds_both_git_captures_and_returned_error(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from local_ai_hub import repo_tools_files
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    calls = []
+    responses = [
+        SimpleNamespace(returncode=1, stderr="first " + "x" * 2000),
+        SimpleNamespace(returncode=1, stderr="second " + "y" * 2000),
+    ]
+
+    def fake_run_hidden(args, **kwargs):
+        calls.append((args, kwargs))
+        return responses.pop(0)
+
+    monkeypatch.setattr(repo_tools_files, "run_hidden", fake_run_hidden)
+    rt = RepositoryTools({})
+    invalidated = []
+    monkeypatch.setattr(rt, "invalidate_snapshot", invalidated.append)
+
+    result = rt.git_revert_file(str(repo), "tracked.py")
+
+    assert result["success"] is False
+    assert len(result["error"]) <= 1000
+    assert len(calls) == 2
+    assert all(call[1]["max_output_bytes"] == 32_000 for call in calls)
+    assert all(call[1]["timeout"] == 5 for call in calls)
+    assert invalidated == []
+
+
 def test_artifact_source_requires_explicit_action(tmp_path: Path):
     """Source reads use the canonical source action and fields."""
     from unittest.mock import patch
@@ -813,9 +843,9 @@ def test_repo_file_info_and_stat(tmp_path: Path):
         end_line=4,
     )
     assert res_slice["success"] is True
-    assert "line 2" in res_slice["content"]
-    assert "line 4" in res_slice["content"]
-    assert "line 5" not in res_slice["content"]
+    assert "line 2" in res_slice["text"]
+    assert "line 4" in res_slice["text"]
+    assert "line 5" not in res_slice["text"]
 
     # 5. MCP source action
     res_source = _local_ai_repo_impl(
@@ -826,7 +856,7 @@ def test_repo_file_info_and_stat(tmp_path: Path):
         end_line=2,
     )
     assert res_source["success"] is True
-    assert "line 1" in res_source["content"]
+    assert "line 1" in res_source["text"]
 
 
 def test_git_diff_base_head_and_status_path(tmp_path: Path):
@@ -1082,7 +1112,7 @@ def test_task_review_uses_canonical_code():
     with patch("local_ai_hub.mcp_server.CLIENT") as mc, \
          patch.object(FEATURES, "tasks", True), \
          patch.object(FEATURES, "has_any_model", return_value=True):
-        mc.post.return_value = {"success": True, "text": "findings"}
+        mc.post.return_value = {"success": True, "text": '{"verdict":"pass","findings":[]}'}
         res = local_ai_task(action="review", code="def foo(): pass")
         assert res.get("success") is True, f"review with code= failed: {res}"
         calls = [c for c in mc.post.call_args_list if "/api/review" in str(c)]
@@ -1737,7 +1767,7 @@ def test_task_unknown_action_is_rejected_without_dispatch():
 
 def test_task_review_uses_canonical_action():
     with patch("local_ai_hub.mcp_server.CLIENT") as mc,          patch.object(FEATURES, "tasks", True),          patch.object(FEATURES, "has_any_model", return_value=True):
-        mc.post.return_value = {"success": True, "text": "Looks good", "analysis": "Looks good"}
+        mc.post.return_value = {"success": True, "text": '{"verdict":"pass","findings":[]}'}
         res = local_ai_task(action="review", code="def test(): pass")
         assert res.get("success") is True, f"review failed: {res}"
         calls = [c for c in mc.post.call_args_list if "/api/review" in str(c)]

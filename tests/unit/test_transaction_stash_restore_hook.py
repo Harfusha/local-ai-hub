@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import local_ai_hub.command_transactions as transactions_module
 from local_ai_hub.command_transactions import (
     TransactionStashHook,
     stash_transaction_guard,
@@ -132,6 +133,7 @@ def test_stash_hook_follows_own_sha_when_stash_stack_shifts(
     assert own_sha
 
     original_run = subprocess.run
+    original_run_hidden = transactions_module.run_hidden
     injected = False
     foreign_sha: str | None = None
 
@@ -154,9 +156,9 @@ def test_stash_hook_follows_own_sha_when_stash_stack_shifts(
                 check=True,
             ).stdout.strip()
             injected = True
-        return original_run(command, *args, **kwargs)
+        return original_run_hidden(command, *args, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", insert_foreign_stash_before_mutation)
+    monkeypatch.setattr(transactions_module, "run_hidden", insert_foreign_stash_before_mutation)
     assert getattr(hook, operation)() is True
     assert injected is True
 

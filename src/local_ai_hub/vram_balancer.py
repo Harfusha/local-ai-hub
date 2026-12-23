@@ -94,13 +94,15 @@ class VRAMBalancer:
         self._pinned_model: str | None = None
         self._pin_expires: float = 0.0
 
-    def status(self, force: bool = False, *, max_wait_seconds: float | None = None) -> dict[str, Any]:
+    def status(self, force: bool = False, *, max_wait_seconds: float | None = None,
+               after_unload: bool = False, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Read cached pressure without waiting; force explicitly requests a bounded refresh."""
+        force = force or after_unload
         with self._condition:
             request_generation = self._status_generation
             now = time.monotonic()
             if not force and self._last_status and (now - self._last_check_time < 2.0):
-                return dict(self._last_status)
+                return self._current_status_locked()
 
             if not force:
                 if not self._sampling:
@@ -134,21 +136,33 @@ class VRAMBalancer:
             if max_wait_seconds is not None:
                 wait_budget = min(wait_budget, max(0.0, max_wait_seconds))
             wait_deadline = time.monotonic() + wait_budget
-            while self._sampling:
+
+            # A caller can abandon its wait without stopping a shared probe.
+            def check_cancelled() -> None:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("GPU sample wait cancelled")
+
+            def wait_for_probe() -> bool:
+                check_cancelled()
                 remaining = wait_deadline - time.monotonic()
                 if remaining <= 0:
+                    return False
+                self._condition.wait(timeout=min(remaining, 0.05) if cancel_event is not None else remaining)
+                return True
+
+            while self._sampling:
+                if not wait_for_probe():
                     return self._sampling_timeout_fallback_locked()
-                self._condition.wait(timeout=remaining)
-                if self._status_generation > request_generation and self._last_status:
-                    return dict(self._last_status)
-                now = time.monotonic()
-                if not force and self._last_status and (now - self._last_check_time < 2.0):
-                    return dict(self._last_status)
+                # A probe started before unloading can still report the old capacity.
+                if not after_unload and self._status_generation > request_generation and self._last_status:
+                    return self._current_status_locked()
 
             if not self._sampling:
+                check_cancelled()
                 if time.monotonic() >= wait_deadline:
                     return self._sampling_timeout_fallback_locked()
-                self._start_sampling_locked()
+                request_generation = self._status_generation
+                self._start_sampling_locked(refresh=after_unload)
                 if not self._sampling:
                     result = self._sampling_timeout_fallback_locked()
                     if self._sampling_start_error == "sample_start_failed":
@@ -160,19 +174,17 @@ class VRAMBalancer:
                     return result
 
             while self._sampling:
-                remaining = wait_deadline - time.monotonic()
-                if remaining <= 0:
+                if not wait_for_probe():
                     return self._sampling_timeout_fallback_locked()
-                self._condition.wait(timeout=remaining)
                 if self._status_generation > request_generation and self._last_status:
-                    return dict(self._last_status)
+                    return self._current_status_locked()
             if self._status_generation > request_generation and self._last_status:
-                return dict(self._last_status)
+                return self._current_status_locked()
             if not force and self._last_status and (time.monotonic() - self._last_check_time < 2.0):
-                return dict(self._last_status)
+                return self._current_status_locked()
             return self._sampling_timeout_fallback_locked()
 
-    def _start_sampling_locked(self) -> None:
+    def _start_sampling_locked(self, *, refresh: bool = False) -> None:
         """Start at most one bounded probe; caller holds the state condition."""
         if len(self._sampling_workers) >= self._max_sampling_workers:
             self._sampling = False
@@ -190,7 +202,7 @@ class VRAMBalancer:
         try:
             threading.Thread(
                 target=self._sample_gpu_telemetry,
-                args=(token,),
+                args=(token, refresh),
                 daemon=True,
                 name="vram-telemetry",
             ).start()
@@ -202,7 +214,7 @@ class VRAMBalancer:
             self._sampling_start_error = "sample_start_failed"
             self._condition.notify_all()
 
-    def _sample_gpu_telemetry(self, token: int) -> None:
+    def _sample_gpu_telemetry(self, token: int, refresh: bool = False) -> None:
         try:
             # GPU telemetry can invoke bounded subprocess probes. Keep those waits
             # out of the state lock and status caller so both stay responsive.
@@ -228,10 +240,9 @@ class VRAMBalancer:
                     )
                     for gpu in inventory
                 )
-            telemetry = (
-                get_gpu_telemetry_for_hardware(hardware)
-                if configured_igpu else get_gpu_telemetry()
-            )
+            options = {"refresh": True} if refresh else {}
+            telemetry = (get_gpu_telemetry_for_hardware(hardware, **options)
+                         if configured_igpu else get_gpu_telemetry(**options))
             try:
                 host_telemetry = get_host_resource_telemetry()
             except Exception:
@@ -288,6 +299,22 @@ class VRAMBalancer:
                 result["host_cpu_sample_state"] = "available"
         return result
 
+    def _current_status_locked(self) -> dict[str, Any]:
+        """Refresh sample age on every cached read before admission uses it."""
+        result = dict(self._last_status)
+        timestamp = result.get("sample_timestamp")
+        if (isinstance(timestamp, (int, float)) and not isinstance(timestamp, bool)
+                and math.isfinite(timestamp)):
+            age = max(0.0, time.time() - float(timestamp))
+            result["sample_age_seconds"] = round(age, 4)
+            result["telemetry_stale"] = bool(
+                result.get("telemetry_stale") or age > self._sample_wait_timeout_seconds
+            )
+        elif result.get("available") is True:
+            result["sample_age_seconds"] = None
+            result["telemetry_stale"] = True
+        return result
+
     def _sampling_pending_status_locked(self) -> dict[str, Any]:
         """Keep a recent valid sample available during its bounded refresh window."""
         now = time.monotonic()
@@ -298,14 +325,17 @@ class VRAMBalancer:
             and self._last_status.get("pressure_level") != "unknown"
             and sample_age <= self._sample_wait_timeout_seconds
         ):
-            result = dict(self._last_status)
+            result = self._current_status_locked()
             result["telemetry_stale"] = True
             result["telemetry_wait_timed_out"] = False
             result["telemetry_sampling"] = self._sampling
             result["telemetry_error"] = "sample_pending"
-            result["sample_age_seconds"] = sample_age
             return result
-        return self._sampling_timeout_fallback_locked()
+        result = self._sampling_timeout_fallback_locked()
+        if self._sampling:
+            result["telemetry_error"] = "sample_pending"
+            result["telemetry_wait_timed_out"] = False
+        return result
 
     def _sampling_timeout_fallback_locked(self) -> dict[str, Any]:
         """Return conservative status when another telemetry probe stalls.
@@ -314,9 +344,10 @@ class VRAMBalancer:
         """
         now = time.monotonic()
         if self._last_status:
-            result = dict(self._last_status)
+            result = self._current_status_locked()
             result["available"] = False
             result["pressure_level"] = "unknown"
+            result["pressure_hysteresis_active"] = None
             result["context_budget_factor"] = min(
                 0.25, float(result.get("context_budget_factor", 0.25) or 0.25)
             )
@@ -342,6 +373,7 @@ class VRAMBalancer:
                 "vram_available_mb": 0.0,
                 "vram_used_pct": 0.0,
                 "pressure_level": "unknown",
+                "pressure_hysteresis_active": None,
                 "context_budget_factor": 0.25,
                 "dynamic_context_tokens": 0,
                 "throttle_background": True,
@@ -398,10 +430,11 @@ class VRAMBalancer:
     ) -> dict[str, Any]:
         with self._lock:
             if sampling_generation is not None and sampling_generation != self._sampling_token:
-                return dict(self._last_status)
+                return self._current_status_locked()
             now = time.monotonic()
             host_keys = (
                 "host_ram_total_bytes", "host_ram_available_bytes", "host_ram_sample_timestamp",
+                "host_commit_available_bytes", "host_commit_sample_timestamp", "host_commit_sample_state",
                 "host_cpu_utilization_pct", "host_cpu_sample_timestamp", "host_cpu_sample_state",
                 "on_battery", "battery_percent",
             )
@@ -596,6 +629,34 @@ class VRAMBalancer:
                 strategy = "full_capacity"
                 throttle = False
 
+            # Escalate immediately when resources tighten. Relax only after a
+            # wider recovery margin, so samples around a boundary cannot make
+            # consecutive requests oscillate between placement budgets.
+            previous_level = self._last_status.get("pressure_level")
+            pressure_rank = {"nominal": 0, "moderate": 1, "high": 2, "critical": 3}
+            release_margin = {
+                "critical": (90.0, 1536.0),
+                "high": (80.0, 2560.0),
+                "moderate": (65.0, 4608.0),
+            }
+            if (
+                previous_level in release_margin
+                and pressure_rank.get(level, -1) < pressure_rank[previous_level]
+            ):
+                release_pressure, release_headroom = release_margin[previous_level]
+                if policy_pressure_pct >= release_pressure or policy_headroom_mb < release_headroom:
+                    level = previous_level
+                    factor, strategy, throttle = {
+                        "critical": (0.25, "fast_tier_throttled", True),
+                        "high": (0.5, "speculative_draft_or_fast_tier", True),
+                        "moderate": (0.75, "speculative_draft_recommended", False),
+                    }[previous_level]
+                    pressure_hysteresis_active = True
+                else:
+                    pressure_hysteresis_active = False
+            else:
+                pressure_hysteresis_active = False
+
             if battery_saver:
                 factor = min(factor, 0.5)
                 throttle = True
@@ -655,6 +716,7 @@ class VRAMBalancer:
                     or policy_pressure_pct > max(measured_percentages)
                 ),
                 "pressure_level": level,
+                "pressure_hysteresis_active": pressure_hysteresis_active,
                 "context_budget_factor": factor,
                 "dynamic_context_tokens": dynamic_context,
                 "throttle_background": throttle,

@@ -146,7 +146,7 @@ def test_ripgrep_timeout_cools_down_repo_and_keeps_search_bounded(tmp_path: Path
     def forbidden_scan(*_args, **_kwargs):
         raise AssertionError("timed-out accelerator must not trigger a Python scan")
 
-    monkeypatch.setattr(repo_tools_module.subprocess, "run", timeout)
+    monkeypatch.setattr(repo_tools_module, "run_hidden", timeout)
     monkeypatch.setattr(tools, "iter_files", forbidden_scan)
 
     first = tools.search(str(root), "missing_symbol", 5)
@@ -162,8 +162,8 @@ def test_ripgrep_timeout_cools_down_repo_and_keeps_search_bounded(tmp_path: Path
 
     tools._ripgrep_slow_until[str(root)] = 0.0
     monkeypatch.setattr(
-        repo_tools_module.subprocess,
-        "run",
+        repo_tools_module,
+        "run_hidden",
         lambda *_args, **_kwargs: subprocess.CompletedProcess(["rg"], 1, stdout="", stderr=""),
     )
     recovered_candidates, recovered_failed = tools._ripgrep_candidates(root, ["needle"], 20)

@@ -209,6 +209,14 @@ def trim_run_main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else list(argv)
     max_lines = 50
 
+    if args and args[0] in ("-h", "--help"):
+        print("Usage: trim-run [-n MAX_LINES] <command> [args...]")
+        print("   or: <command> | trim-run [-n MAX_LINES]")
+        print("Options:")
+        print("  -n, --lines MAX_LINES  Maximum output lines (default: 50)")
+        print("  -h, --help             Show this help and exit")
+        return 0
+
     if args and args[0] in ("-n", "--lines") and len(args) > 1:
         try:
             max_lines = int(args[1])

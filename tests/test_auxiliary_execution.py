@@ -29,6 +29,138 @@ def test_embedding_preload_exempts_only_an_empty_input_list():
         assert result["error_code"] == "auxiliary_boundary_missing"
 
 
+def test_ollama_embedding_can_start_before_device_placement_is_observed(monkeypatch):
+    import local_ai_hub.auxiliary_execution as auxiliary
+    import local_ai_hub.ollama as ollama
+    from io import BytesIO
+
+    config = {"models": {"embedding": "embedding"}}
+
+    def unavailable(*args, **kwargs):
+        raise OSError("optional inventory unavailable")
+
+    runtime = SimpleNamespace(
+        config=config, model_digest=lambda model: "a" * 64, version=lambda: "fixture-version",
+        request=unavailable, loaded_model_details=unavailable,
+    )
+    payload = {"model": "embedding", "input": ["query"], "truncate": False}
+    execution = auxiliary.ollama_auxiliary_execution(runtime, "embedding", payload, "embedding-v1")
+    assert execution["device"] == ""
+    assert execution["model_digest"] == "a" * 64
+    with auxiliary.auxiliary_boundary(config, "query"):
+        assert auxiliary.admit_auxiliary_attempt(runtime, payload, 1) is None
+        runtime.model_digest = lambda model: None
+        assert auxiliary.admit_auxiliary_attempt(runtime, payload, 1)["error_code"] == "auxiliary_identity_unavailable"
+
+    runtime.model_digest = lambda model: "a" * 64
+    cpu_payload = {**payload, "options": {"num_gpu": 0}}
+    assert auxiliary.ollama_auxiliary_execution(runtime, "embedding", cpu_payload, "embedding-v1")["device"] == "cpu"
+
+    transport = object.__new__(ollama.OllamaRuntime)
+    transport.config = {**config, "ollama": {"enabled": True, "request_attempts": 1}}
+    transport.base_url, transport.timeout = "http://fixture", 3
+    transport.model_digest, transport.version = runtime.model_digest, runtime.version
+    transport.loaded_model_details = unavailable
+    requests = []
+
+    def open_request(request, **kwargs):
+        requests.append(request.full_url)
+        return BytesIO(b'{"embeddings":[[0.5,0.5]]}')
+
+    monkeypatch.setattr(ollama, "urlopen", open_request)
+    with auxiliary.auxiliary_boundary(transport.config, "query"):
+        assert transport.request("/api/embed", payload)["embeddings"] == [[0.5, 0.5]]
+    assert requests == ["http://fixture/api/embed"]
+
+
+def test_ollama_embedding_binds_vectors_to_observed_digest(tmp_path, monkeypatch):
+    config = {
+        "_execution_manifest": {}, "server": {"state_dir": str(tmp_path)},
+        "models": {"embedding": "embedding", "embedding_backend": "ollama", "embedding_device": "cpu"},
+        "cache": {"embeddings": False},
+    }
+    state = {"digest": "a" * 64, "change": False, "calls": 0}
+
+    def request(endpoint, payload, **kwargs):
+        assert endpoint == "/api/embed" and payload["options"]["num_gpu"] == 0
+        state["calls"] += 1
+        if state["change"]:
+            state["digest"] = "b" * 64
+        return {"embeddings": [[0.5, 0.5] for _ in payload["input"]]}
+
+    runtime = SimpleNamespace(
+        model_digest=lambda model, **kwargs: state["digest"], version=lambda: "fixture-version", request=request,
+    )
+    model = EmbeddingModel(config)
+    model._auxiliary_ollama_runtime = runtime
+    monkeypatch.setattr(model, "_claim_embedding_gpu", lambda: pytest.fail("CPU must not claim GPU"))
+    first = model.encode(["hello"], query=True)
+    assert first["success"] and first["model_digest"] == "a" * 64
+    state["change"] = True
+    changed = model.encode(["hello"], query=True)
+    assert changed["success"] is False and changed["error_code"] == "embedding_model_changed"
+    state["change"] = False
+    second = model.encode(["hello"], query=True)
+    assert second["success"] and second["model_digest"] == "b" * 64
+    assert first["embedding_space_id"] != second["embedding_space_id"]
+    assert state["calls"] == 3
+
+
+def test_embedding_retry_uses_transport_limit_without_requiring_work_budget(monkeypatch):
+    import local_ai_hub.auxiliary_execution as auxiliary
+    import local_ai_hub.ollama as ollama
+    from io import BytesIO
+    from urllib.error import HTTPError, URLError
+
+    config = {"models": {"embedding": "embedding"}}
+    runtime = SimpleNamespace(config=config)
+    payload = {"model": "embedding", "input": ["query"]}
+    identity = auxiliary_identity(model_digest="a" * 40, provider="ollama", device="cpu",
+                                  runtime_version="test", payload=payload, contract="embedding-v1")
+    monkeypatch.setattr(auxiliary, "ollama_auxiliary_execution", lambda *args: identity)
+    monkeypatch.setattr(auxiliary, "current_execution_budget", lambda: None)
+    with auxiliary.auxiliary_boundary(config, "query"):
+        assert auxiliary.admit_auxiliary_attempt(runtime, payload, 2) is None
+
+    transport = object.__new__(ollama.OllamaRuntime)
+    transport.config = {**config, "ollama": {"enabled": True, "request_attempts": 2,
+                                             "retry_delay_seconds": 0}}
+    transport.base_url = "http://fixture"
+    transport.timeout = 3
+    calls = []
+
+    def open_request(request, **kwargs):
+        calls.append(request)
+        if len(calls) == 1:
+            raise URLError(ConnectionRefusedError("connection refused"))
+        return BytesIO(b'{"embeddings":[[0.5,0.5]]}')
+
+    monkeypatch.setattr(ollama, "urlopen", open_request)
+    with auxiliary.auxiliary_boundary(config, "query"):
+        result = transport.request("/api/embed", payload)
+    assert result.get("embeddings") == [[0.5, 0.5]] and result.get("_lah_retry_count") == 1, result
+    assert len(calls) == 2
+
+    # A generic server error may follow physical inference; never replay it.
+    calls.clear()
+    def server_error(request, **kwargs):
+        calls.append(request)
+        raise HTTPError(request.full_url, 503, "busy", {}, BytesIO(b"busy"))
+    monkeypatch.setattr(ollama, "urlopen", server_error)
+    with auxiliary.auxiliary_boundary(config, "query"):
+        failed = transport.request("/api/embed", payload)
+    assert failed["error_code"] == "provider_http_error" and failed["retryable"] is False
+    assert len(calls) == 1
+
+    charges = []
+    budget = SimpleNamespace(check=lambda stage: None, reserve=lambda *args, **kwargs:
+                             charges.append((args, kwargs)) or SimpleNamespace(complete=lambda: None))
+    monkeypatch.setattr(auxiliary, "current_execution_budget", lambda: budget)
+    with auxiliary.auxiliary_boundary(config, "query"):
+        assert auxiliary.admit_auxiliary_attempt(runtime, payload, 2) is None
+    assert len(charges) == 1 and charges[0][1] == {"kind": "embedding", "retry": True}
+
+
 def configured(tmp_path):
     return {**evidence_config(), "_execution_manifest": {},
             "server": {"state_dir": str(tmp_path), "request_timeout_seconds": 30},
@@ -78,9 +210,11 @@ class Embedder:
 
     def __init__(self):
         self.calls = []
+        self.kwargs = []
 
-    def encode(self, texts, **_kwargs):
+    def encode(self, texts, **kwargs):
         self.calls.append(list(texts))
+        self.kwargs.append(kwargs)
         return [[float(len(text)), 1.0] for text in texts]
 
 
@@ -172,6 +306,19 @@ def test_default_embedding_prompt_is_part_of_admission_and_token_envelope(tmp_pa
     assert backend.calls == [["alpha"]]
 
 
+def test_missing_default_embedding_prompt_runs_with_unprefixed_input(tmp_path, monkeypatch):
+    model, backend, _path = embedding(tmp_path, monkeypatch)
+    backend.prompts = {"query": "Search for: "}
+    backend.default_prompt_name = "missing-document-prompt"
+
+    result = model.encode(["alpha"])
+
+    assert result["success"] is True, result
+    assert model._embedding_prompt(False) == ""
+    assert backend.calls == [["alpha"]]
+    assert backend.kwargs[0]["prompt"] == ""
+
+
 def test_owned_embedding_transport_cannot_split_one_admitted_physical_batch(monkeypatch):
     from local_ai_hub import owned_model
 
@@ -207,6 +354,14 @@ def test_reranker_charges_actual_micro_batches_and_reuses_cache_without_receipts
         predict=lambda pairs, **_kwargs: calls.append(pairs) or [0.5 for _ in pairs])
     model._model = backend
     model.active_backend, model.active_device = "torch", "cpu"
+    admissions = []
+    admit_pairs = model._admit_pairs
+
+    def record_admission(pairs):
+        admissions.append(list(pairs))
+        return admit_pairs(pairs)
+
+    monkeypatch.setattr(model, "_admit_pairs", record_admission)
     qualification = {
         "generation_id": "synthetic-test-generation",
         "model": model.model_name,
@@ -232,12 +387,14 @@ def test_reranker_charges_actual_micro_batches_and_reuses_cache_without_receipts
         result = model.rerank("q", ["one", "two", "three"], qualification=qualification)
         assert result["success"] is True, result
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
+        assert len(admissions) == 2
         assert model.rerank("q", ["one", "two", "three"], qualification=qualification)["cache_hits"] == 3
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
         path.write_text("{}", encoding="utf-8")
         cached = model.rerank("q", ["one"], qualification=qualification)
         assert cached["success"] and cached["cache_hits"] == 1
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
+        assert len(admissions) == 2
         assert len(calls) == 2
 
 
@@ -328,3 +485,201 @@ def test_owned_model_honors_parent_deadline_and_cancellation_and_confirms_exit(c
             timer.cancel()
         CURRENT_REQUEST_CANCEL_EVENT.reset(token)
         process.close()
+
+
+def test_unbudgeted_auxiliary_honors_inherited_and_explicit_cancellation():
+    from local_ai_hub.auxiliary_execution import run_auxiliary_shared
+    from local_ai_hub.cache import SingleFlightGroup
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+    from local_ai_hub.request_budget import BudgetExceededError
+
+    group = SingleFlightGroup(default_timeout_seconds=2)
+    cancelled = threading.Event()
+    cancelled.set()
+    calls = []
+
+    def operation():
+        calls.append(True)
+        return {"success": True}
+
+    token = CURRENT_REQUEST_CANCEL_EVENT.set(cancelled)
+    try:
+        with pytest.raises(BudgetExceededError):
+            run_auxiliary_shared(group, "inherited", operation, model="test", kind="embedding", batch_input_tokens=[1])
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    result = run_auxiliary_shared(group, "explicit", operation, model="test", kind="embedding",
+                                  batch_input_tokens=[1], cancel_event=cancelled)
+    assert result.get("cancelled") is True
+    assert not calls
+
+
+def test_unbudgeted_auxiliary_timeout_cancels_owned_worker():
+    from local_ai_hub.auxiliary_execution import run_auxiliary_shared
+    from local_ai_hub.cache import SingleFlightGroup
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+
+    group = SingleFlightGroup(default_timeout_seconds=2)
+    started, stopped = threading.Event(), threading.Event()
+
+    def operation():
+        stop = CURRENT_REQUEST_CANCEL_EVENT.get()
+        assert stop is not None
+        started.set()
+        try:
+            assert stop.wait(2)
+            return {"success": False, "cancelled": True}
+        finally:
+            stopped.set()
+
+    result = run_auxiliary_shared(group, "timeout", operation, model="test", kind="embedding",
+                                  batch_input_tokens=[1], wait_timeout=0.1)
+    assert started.is_set()
+    assert result.get("timed_out") is True
+    assert stopped.wait(2)
+
+def test_unbudgeted_auxiliary_preserves_request_trace():
+    from local_ai_hub.auxiliary_execution import run_auxiliary_shared
+    from local_ai_hub.cache import SingleFlightGroup
+    from local_ai_hub.trace_context import current, scoped_context
+
+    group = SingleFlightGroup(default_timeout_seconds=2)
+    with scoped_context(request_id="req_test", trace_id="trace_test", agent="test"):
+        result = run_auxiliary_shared(group, "trace", lambda: {"success": True, "trace": current()},
+                                      model="test", kind="embedding", batch_input_tokens=[1])
+    assert result["trace"]["request_id"] == "req_test"
+    assert result["trace"]["trace_id"] == "trace_test"
+
+
+def test_portable_embedding_wait_timeout_does_not_cancel_other_subscriber(tmp_path, monkeypatch):
+    model, backend, _path = embedding(tmp_path, monkeypatch)
+    entered, finish = threading.Event(), threading.Event()
+    original = backend.encode
+
+    def slow(texts, **kwargs):
+        entered.set()
+        assert finish.wait(3)
+        return original(texts, **kwargs)
+
+    backend.encode = slow
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(model.encode, ["alpha"], wait_timeout_seconds=0.2)
+        assert entered.wait(1)
+        second = pool.submit(model.encode, ["alpha"], wait_timeout_seconds=2)
+        try:
+            short = first.result(timeout=1)
+            assert short["success"] is False and short.get("timed_out") is True
+        finally:
+            finish.set()
+        assert second.result(timeout=2)["success"] is True
+    assert backend.calls == [["alpha"]]
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_portable_embedding_inherits_parent_deadline(tmp_path, monkeypatch, cold):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+
+    model, backend, _path = embedding(tmp_path, monkeypatch)
+    entered, finish, exited = threading.Event(), threading.Event(), threading.Event()
+    original = backend.encode
+
+    def slow(*args, **kwargs):
+        entered.set()
+        try:
+            assert finish.wait(3)
+            return True if cold else original(*args, **kwargs)
+        finally:
+            exited.set()
+
+    if cold:
+        model._model = None
+        monkeypatch.setattr(model, "_ensure_model", slow)
+    else:
+        monkeypatch.setattr(backend, "encode", slow)
+    try:
+        with deadline_scope(MonotonicDeadline.from_timeout(0.2)):
+            result = model.encode(["alpha"])
+        assert entered.is_set()
+        assert result["success"] is False and result.get("timed_out") is True
+    finally:
+        finish.set()
+        assert exited.wait(3)
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_portable_embedding_inherits_request_cancellation(tmp_path, monkeypatch, cold):
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+
+    model, backend, _path = embedding(tmp_path, monkeypatch)
+    entered, finish, exited, cancel = (threading.Event() for _ in range(4))
+    original = backend.encode
+
+    def slow(*args, **kwargs):
+        entered.set()
+        try:
+            assert finish.wait(3)
+            return True if cold else original(*args, **kwargs)
+        finally:
+            exited.set()
+
+    if cold:
+        model._model = None
+        monkeypatch.setattr(model, "_ensure_model", slow)
+    else:
+        monkeypatch.setattr(backend, "encode", slow)
+
+    def call():
+        token = CURRENT_REQUEST_CANCEL_EVENT.set(cancel)
+        try:
+            return model.encode(["alpha"])
+        finally:
+            CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(call)
+        try:
+            assert entered.wait(1)
+            cancel.set()
+            result = future.result(timeout=1)
+            assert result["success"] is False and result.get("cancelled") is True
+        finally:
+            finish.set()
+            assert exited.wait(3)
+
+
+@pytest.mark.parametrize("requested,expected", [(None, 0.5), (0.1, 0.1)])
+def test_embedding_service_clamps_scheduler_wait_to_parent_deadline(requested, expected):
+    from types import SimpleNamespace
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+    from local_ai_hub.service_repository import ServiceRepositoryMixin
+
+    waits = []
+
+    def submit(*args, **kwargs):
+        waits.append(kwargs["wait_timeout"])
+        return {"success": True, "embeddings": [[1.0, 0.0]]}
+
+    service = ServiceRepositoryMixin()
+    service.config = {"models": {"embedding": "fixture", "embedding_backend": "ollama"}}
+    service.scheduler = SimpleNamespace(submit=submit)
+    with deadline_scope(MonotonicDeadline.from_timeout(0.5)):
+        result = service.embed(["text"], wait_timeout=requested)
+    assert result["success"] is True
+    assert len(waits) == 1 and 0 < waits[0] <= expected
+
+
+def test_embedding_scheduler_timeout_preserves_unknown_outcome():
+    from types import SimpleNamespace
+    from local_ai_hub.scheduler import SchedulerTimeoutError
+    from local_ai_hub.service_repository import ServiceRepositoryMixin
+
+    def submit(*args, **kwargs):
+        raise SchedulerTimeoutError(SimpleNamespace(id=42), "running", 0.1)
+
+    service = ServiceRepositoryMixin()
+    service.config = {"models": {"embedding": "fixture", "embedding_backend": "ollama"}}
+    service.scheduler = SimpleNamespace(submit=submit)
+    result = service.embed(["text"], wait_timeout=0.1)
+    assert result["success"] is False and result["timed_out"] is True
+    assert result["outcome_unknown"] is True and result["cleanup_unconfirmed"] is True
+    assert not result.get("operation_not_started")

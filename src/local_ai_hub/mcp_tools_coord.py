@@ -309,17 +309,24 @@ def local_ai_coord(
         arguments = {name: value for name, value in supplied.items() if name in metadata["allowed"]}
         if action == "plan_task_edit":
             requested_budget, _, _, budget_enabled = services_module._response_budget("coord", options)
-            if budget_enabled and 0 < requested_budget < 256:
-                return {
-                    "success": False,
-                    "error": "plan_task_edit requires max_response_tokens >= 256 to preserve the write acknowledgement",
-                    "terminal": True,
-                    "retryable": False,
-                    "operation_not_started": True,
-                    "mutation_applied": False,
-                    "plan_id": plan_id,
-                    "task_id": task_id,
+            if budget_enabled and 0 < requested_budget:
+                # The persisted file revision is a SHA-256. Check the same
+                # compact acknowledgement emitted by the MCP wire layer before
+                # dispatch, using the actual IDs and the longer boolean value.
+                acknowledgement = {
+                    "success": True, "partial": True, "mutation_applied": False,
+                    "plan_id": plan_id, "task_id": task_id, "file_revision": "f" * 64,
+                    "response_budget": {"requested_tokens": requested_budget,
+                                        "returned_tokens": requested_budget, "truncated": True},
                 }
+                wire = services_module._mcp_wire_view(acknowledgement, structured=True)
+                wire["content"] = [{"type": "text", "text": "Plan edit result; see structuredContent."}]
+                if services_module.json_tokens(wire) > requested_budget:
+                    return {
+                        "success": False, "error": "Plan edit acknowledgement exceeds the response budget.",
+                        "terminal": True, "retryable": False, "operation_not_started": True,
+                        "mutation_applied": False,
+                    }
         result = services_module.CLIENT.coord(action=action, **arguments)
         if action == "plan_list" and isinstance(result, dict) and result.get("success") is True:
             # The wire layer paginates the intact list against the final MCP
@@ -421,6 +428,62 @@ def local_ai_coord(
                 projected.get("file_revision") != result.get("file_revision") or
                 not isinstance(result.get("plan"), dict) or
                 not isinstance(result.get("file_revision"), str)):
+                plan = result.get("plan")
+                revision = result.get("file_revision")
+                rel_path = result.get("rel_path")
+                resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
+                if (
+                    isinstance(plan, dict)
+                    and isinstance(revision, str) and revision
+                    and isinstance(rel_path, str) and rel_path
+                ):
+                    tasks = plan.get("tasks") if isinstance(plan.get("tasks"), dict) else {}
+                    status_counts: dict[str, int] = {}
+                    active_task_ids: list[str] = []
+                    for task_key, task_value in tasks.items():
+                        if not isinstance(task_key, str) or not isinstance(task_value, dict):
+                            continue
+                        status = task_value.get("work_status")
+                        if isinstance(status, str) and status:
+                            status_counts[status] = status_counts.get(status, 0) + 1
+                            if status in {"in_progress", "blocked"} and len(active_task_ids) < 12:
+                                active_task_ids.append(task_key)
+                    summary = {
+                        "id": resolved_plan_id,
+                        "title": plan.get("title")[:512] if isinstance(plan.get("title"), str) else None,
+                        "lifecycle": plan.get("lifecycle") if isinstance(plan.get("lifecycle"), str) else None,
+                        "default_target_ref": (
+                            plan.get("default_target_ref")[:256]
+                            if isinstance(plan.get("default_target_ref"), str) else None
+                        ),
+                        "task_count": len(tasks),
+                        "task_status_counts": status_counts,
+                        "active_task_ids": active_task_ids,
+                    }
+                    partial_plan = {
+                        "success": True,
+                        "plan_id": resolved_plan_id,
+                        "file_revision": revision,
+                        "rel_path": rel_path,
+                        "plan_summary": summary,
+                        "partial": True,
+                        "complete": False,
+                        "truncated": True,
+                        "next_action": "Use plan_board_view with an exact task ID or fetch a bounded plan source slice.",
+                    }
+                    partial_projected = services_module._compact(
+                        partial_plan,
+                        "coord",
+                        ["plan_id", "file_revision", "rel_path", "plan_summary", "partial", "complete", "truncated", "next_action"],
+                    )
+                    requested, _, _, budget_enabled = services_module._response_budget(action, options)
+                    if (
+                        not budget_enabled
+                        or services_module.json_tokens(
+                            services_module._mcp_wire_view(partial_projected, structured=True)
+                        ) <= requested
+                    ):
+                        return partial_projected
                 incomplete = {
                     "success": False,
                     "error": "Plan response incomplete.",
@@ -429,10 +492,6 @@ def local_ai_coord(
                     "truncated": True,
                     "next_action": "Read plan source slices.",
                 }
-                plan = result.get("plan")
-                revision = result.get("file_revision")
-                rel_path = result.get("rel_path")
-                resolved_plan_id = result.get("plan_id") or (plan.get("id") if isinstance(plan, dict) else "") or plan_id
                 if (
                     isinstance(revision, str) and revision and isinstance(rel_path, str) and rel_path):
                     incomplete.update(plan_id=resolved_plan_id, file_revision=revision, rel_path=rel_path)
@@ -536,13 +595,6 @@ def local_ai_coord(
         return services_module._invalid_action(
             "local_ai_coord", action, services_module.operation_actions("local_ai_coord", None),
             "Use a canonical advertised coordination action.",
-        )
-    if action in {"memory_reap", "relation_record", "relation_find", "relation_traverse"}:
-        return services_module._invalid_action(
-            "local_ai_coord",
-            action,
-            tuple(services_module.CoordAction.__args__),
-            "Unscoped memory maintenance and relations remain private until explicit repository scope is supported.",
         )
     if action in {"negative_knowledge_preview", "negative_knowledge_record", "negative_knowledge_find", "incident_decision"}:
         try:
@@ -855,6 +907,12 @@ def local_ai_coord(
                 "checkpoint must be a canonical object for action='task_checkpoint'",
                 status_code=400,
             )
+        if set(checkpoint) - set(required_checkpoint_fields):
+            return services_module.contract_error(
+                "checkpoint accepts only phase, next_action, affected_paths, evidence_ids, "
+                "blockers and state_data. Omit response-only fields such as state_data_omitted.",
+                status_code=400,
+            )
         missing = sorted(set(required_checkpoint_fields) - set(checkpoint))
         if missing:
             return services_module.contract_error(
@@ -1112,7 +1170,7 @@ def local_ai_coord(
                 if cached is not None:
                     task = services_module.CLIENT.post(
                         "/api/agent-state/tasks", {"action": "get", "root": root, "task_id": task_id},
-                        timeout=services_module._timeout("quick"),
+                        timeout=services_module._timeout("state_control"),
                     )
                     return services_module._compact(task, "task_memory")
             claim_result = services_module.CLIENT.coord(**claim_kwargs)
@@ -1312,7 +1370,7 @@ def local_ai_coord(
         return services_module._compact(services_module.CLIENT.post("/api/agent-state/incidents", {
             "action": "find", "root": root,
             "query": query, "limit": 100 if limit is None else limit,
-        }, timeout=services_module._timeout("quick")), "task_memory")
+        }, timeout=services_module._timeout("state_control")), "task_memory")
     if action == "incident_decision":
         return services_module._compact(services_module.CLIENT.coord(
             action=action, fingerprint=fingerprint, state_revision=state_revision,

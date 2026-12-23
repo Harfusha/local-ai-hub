@@ -252,6 +252,8 @@ def test_test_matrix_source_classifier_preserves_supported_names_and_extensions(
     assert is_test_matrix_source("src/widget_test.go")
     assert is_test_matrix_source("src/tests_helper.java")
     assert is_test_matrix_source("specs/client.test.TS")
+    assert is_test_matrix_source("plugins/client/index.test.mjs")
+    assert is_test_matrix_source("plugins/client/index.test.cjs")
     assert is_test_matrix_source("src/WidgetTest.php")
     assert is_test_matrix_source("src/widget_test.php")
     assert is_test_matrix_source("src/test.php")
@@ -281,6 +283,117 @@ def test_test_case_extractor_keeps_csharp_attribute_window() -> None:
     )
     assert cases == ["Works", "AlsoWorks"]
     assert complete is True
+
+
+def test_test_case_extractor_scans_javascript_and_marks_dynamic_each_incomplete() -> None:
+    cases, complete = extract_test_case_names(
+        'test("first", () => {})\nit.skip(\'second\', () => {})\n'
+        'test.each(rows)("dynamic %s", () => {})\n',
+        ".js",
+    )
+
+    assert cases == ["first", "second"]
+    assert complete is False
+
+
+def test_test_case_extractor_ignores_javascript_block_comments() -> None:
+    cases, complete = extract_test_case_names(
+        '/*\ntest("commented out", () => {})\n*/\n'
+        'const example = "helper test(\\\"not a case\\\")"\n'
+        'test("current", () => {})\n',
+        ".js",
+    )
+
+    assert cases == ["current"]
+    assert complete is True
+
+
+def test_test_case_extractor_marks_interpolated_template_titles_incomplete() -> None:
+    cases, complete = extract_test_case_names(
+        'test(`case ${index}`, () => {})\n',
+        ".mjs",
+    )
+
+    assert cases == []
+    assert complete is False
+
+
+def test_test_matrix_uses_node_runner_for_node_test_files(tmp_path: Path, monkeypatch) -> None:
+    repo_root = tmp_path / "repo"
+    test_file = repo_root / "plugins" / "opencode" / "local-ai-hub" / "index.test.js"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text(
+        'import test from "node:test"\n'
+        'test("first", () => {})\n'
+        'test.only("second", () => {})\n',
+        encoding="utf-8",
+    )
+    engine = _engine(repo_root)
+    monkeypatch.setattr(engine, "_detect_test_framework", lambda _root: ("pytest", "python -m pytest", False, []))
+
+    result = engine.test_matrix(str(repo_root))
+
+    assert result["success"] is True
+    assert result["coverage"]["scan_complete"] is True
+    assert len(result["test_files"]) == 1
+    row = result["test_files"][0]
+    assert row["cases"] == ["first", "second"]
+    assert row["cases_scan_complete"] is True
+    assert row["case_detection"] == "javascript_test_call_heuristic"
+    assert row["run_argv"] == ["node", "--test", "plugins/opencode/local-ai-hub/index.test.js"]
+
+
+def test_test_matrix_scans_explicit_paths_without_repository_enumeration(tmp_path: Path, monkeypatch) -> None:
+    repo_root = tmp_path / "repo"
+    test_file = repo_root / "plugins" / "opencode" / "local-ai-hub" / "index.test.js"
+    test_file.parent.mkdir(parents=True)
+    test_file.write_text(
+        'import test from "node:test"\n'
+        'test("first", () => {})\n',
+        encoding="utf-8",
+    )
+    engine = _engine(repo_root)
+    monkeypatch.setattr(
+        engine.repo_tools,
+        "_iter_files_with_stat",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("global enumeration used")),
+    )
+
+    result = engine.test_matrix(
+        str(repo_root),
+        changed_paths=["plugins/opencode/local-ai-hub/index.test.js"],
+    )
+
+    assert result["success"] is True
+    assert result["coverage"]["scan_complete"] is True
+    assert result["coverage"]["scan_complete_within_scope"] is True
+    assert result["coverage"]["scope"] == "explicit caller-selected current paths"
+    assert result["coverage"]["inventory_omissions_unknown"] is True
+    assert [item["path"] for item in result["test_files"]] == [
+        "plugins/opencode/local-ai-hub/index.test.js",
+    ]
+    assert result["test_files"][0]["cases"] == ["first"]
+    assert result["test_files"][0]["run_argv"] == [
+        "node", "--test", "plugins/opencode/local-ai-hub/index.test.js",
+    ]
+
+
+def test_test_matrix_rejects_traversal_in_explicit_paths(tmp_path: Path, monkeypatch) -> None:
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    engine = _engine(repo_root)
+    monkeypatch.setattr(
+        engine.repo_tools,
+        "_iter_files_with_stat",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("global enumeration used")),
+    )
+
+    result = engine.test_matrix(str(repo_root), changed_paths=["../outside.test.js"])
+
+    assert result["success"] is False
+    assert result["error_code"] == "invalid_test_matrix_path"
+    assert result["terminal"] is True
+    assert result["retryable"] is False
 
 
 def test_test_case_extractor_caps_names_and_reports_incomplete_scan() -> None:

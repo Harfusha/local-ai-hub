@@ -56,3 +56,13 @@ def test_owned_model_passes_compatibility_environment_to_child(monkeypatch):
         assert captured['env']['CUBLASLT_DISABLE_CPU_INSTRUCTIONS_MASK'] == '1'
     finally:
         model.close()
+def test_model_worker_limits_native_math_threads(monkeypatch):
+    from local_ai_hub.owned_model import _model_worker_environment
+
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "32")
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    env = _model_worker_environment({"device": "cpu"})
+    assert env["OPENBLAS_NUM_THREADS"] == "4"
+    assert env["OMP_NUM_THREADS"] == "2"
+    assert int(env["MKL_NUM_THREADS"]) <= 4
+    assert int(env["NUMEXPR_NUM_THREADS"]) <= 4

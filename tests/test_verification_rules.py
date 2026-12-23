@@ -263,7 +263,8 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
                 ),
             )
 
-        def complete(self, task_id: str, **kwargs: object) -> object:
+        def complete(self, task_id: str, *, _trusted_current_revision=None, **kwargs: object) -> object:
+            assert _trusted_current_revision == "rev-1"
             return SimpleNamespace(to_dict=lambda: {"task_id": task_id, **kwargs})
 
     class Recovery:
@@ -286,6 +287,7 @@ def test_http_task_completion_uses_project_verification_rules(monkeypatch, tmp_p
         repo_state=SimpleNamespace(
             fingerprint=lambda *_args, **_kwargs: {
                 "success": True,
+                "kind": "git",
                 "fingerprint": "rev-1",
                 "stale": False,
                 "degraded": False,

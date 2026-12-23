@@ -135,10 +135,10 @@ fn client_has_vscode_configuration(client: &str) -> bool {
 
 impl Desktop {
     fn agent_setup(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small(translations::text(self.locale, "Generate current agent integration files. Deployment is an explicit, confirmed choice."));
+        theme::section_heading(ui, translations::text(self.locale, "Generate agent files"),
+            translations::text(self.locale, "Generate current agent integration files. Deployment is an explicit, confirmed choice."));
         if self.operator_catalog.is_empty() {
-            if ui
-                .button(translations::text(self.locale, "Load agent setup actions"))
+            if theme::primary_button(ui, translations::text(self.locale, "Load agent setup actions"))
                 .clicked()
             {
                 self.refresh(ctx);
@@ -153,12 +153,8 @@ impl Desktop {
             .operator_catalog
             .iter()
             .any(|operation| operation["name"] == AGENT_OPERATIONS[1].1);
-        if ui
-            .add_enabled(
-                registered,
-                egui::Button::new(translations::text(self.locale, "Generate agent files")),
-            )
-            .clicked()
+        if ui.add_enabled_ui(registered, |ui| theme::primary_button(ui,
+            translations::text(self.locale, "Generate agent files"))).inner.clicked()
         {
             self.run_operator_operation(
                 ctx,
@@ -170,15 +166,13 @@ impl Desktop {
 
     fn client_integrations(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if self.operator_catalog.is_empty() {
-            if ui
-                .button(translations::text(
-                    self.locale,
-                    "Load client integration actions",
-                ))
-                .clicked()
-            {
-                self.refresh(ctx);
-            }
+            theme::card(ui).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(localized_view_description(self.locale, "Client integrations"));
+                if theme::primary_button(ui, translations::text(self.locale, "Load client integration actions")).clicked() {
+                    self.refresh(ctx);
+                }
+            });
             return;
         }
 
@@ -300,6 +294,67 @@ impl Desktop {
                 });
             });
         }
+
+        let client_status_running = self.operations.iter().any(|operation| {
+            operation.label == "Client status"
+                && operation.scope_id == self.scope_id
+                && self.operation_views.get(&operation.request_id) == Some(&self.view_id)
+        });
+        let client_status_failure = self
+            .response_error
+            .as_ref()
+            .filter(|failure| failure.has_label("Client status"));
+        let client_status_result = self
+            .snapshot
+            .as_ref()
+            .filter(|value| self.snapshot_view == "Client status" && value["success"] == true);
+        if client_status_running || client_status_failure.is_some() || client_status_result.is_some() {
+            theme::card(ui).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if client_status_running {
+                    ui.label(translations::text(self.locale, "Client status check is running."));
+                } else if let Some(failure) = client_status_failure {
+                    ui.label(translations::text(self.locale, "Client status check failed."));
+                    ui.small(failure.detail());
+                } else if let Some(result) = client_status_result {
+                    ui.label(translations::text(self.locale, "Client status check completed."));
+                    if let Some(summary) = Self::client_status_summary(self.locale, result) {
+                        ui.label(summary);
+                    } else {
+                        ui.small(translations::text(
+                            self.locale,
+                            "Hub returned no concise client status fields.",
+                        ));
+                    }
+                }
+            });
+        }
+    }
+
+    fn client_status_summary(locale: settings::Locale, value: &Value) -> Option<String> {
+        let value = value.get("result").unwrap_or(value);
+        let display_name = value["display_name"].as_str();
+        let client_id = value["client_id"].as_str();
+        let support = value["support_level"].as_str();
+        let instructions = value["instructions_integrated"].as_bool();
+        let identity = display_name.or(client_id)?;
+        let mut summary = identity.to_owned();
+        if let Some(support) = support {
+            summary.push_str(" · ");
+            summary.push_str(support);
+        }
+        if let Some(integrated) = instructions {
+            summary.push_str(" · ");
+            summary.push_str(translations::text(
+                locale,
+                if integrated {
+                    "Client instructions are integrated."
+                } else {
+                    "Client instructions are not integrated."
+                },
+            ));
+        }
+        Some(summary)
     }
 
     fn client_operation_button(
@@ -360,7 +415,7 @@ impl Desktop {
     }
 
     fn activity_mode_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.small(translations::text(self.locale, "Applies to the whole Hub."));
+        theme::eyebrow(ui, translations::text(self.locale, "Applies to the whole Hub."));
         let snapshot = self
             .snapshot
             .as_ref()
@@ -411,12 +466,12 @@ impl Desktop {
             .unwrap_or_default();
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            for (value, label, _) in ACTIVITY_MODES {
+            for (value, label, detail) in ACTIVITY_MODES {
                 ui.selectable_value(
                     &mut selected,
                     (*value).to_owned(),
                     translations::text(self.locale, label),
-                );
+                ).on_hover_text(translations::text(self.locale, detail));
             }
         });
         ctx.data_mut(|data| data.insert_temp(selection_id, selected.clone()));
@@ -573,7 +628,8 @@ impl Desktop {
                 );
             }
             ui.add_space(8.0);
-            ui.strong(translations::text(self.locale, "2. Review the candidate"));
+            ui.separator();
+            theme::section(ui, translations::text(self.locale, "2. Review the candidate"));
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .button(translations::text(self.locale, "Choose staged manifest…"))
@@ -628,7 +684,8 @@ impl Desktop {
             let staged = status == "staged";
             let applied = status == "applied";
             ui.add_space(6.0);
-            ui.strong(translations::text(self.locale, "3. Apply or restore"));
+            ui.separator();
+            theme::section(ui, translations::text(self.locale, "3. Apply or restore"));
             ui.horizontal_wrapped(|ui| {
                 for (title, action, allowed) in [
                     (translations::text(self.locale, "Apply reviewed instructions"), "apply", staged),
@@ -841,6 +898,15 @@ impl Desktop {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(translations::text(self.locale, "Current level"));
                     ui.strong(translations::text(self.locale, current_level));
+                    if let Some(saved) = self.settings_draft.pending_telemetry_mode() {
+                        ui.label(translations::text(self.locale, "After Hub restart"));
+                        let label = match saved {
+                            "full" => "Detailed telemetry",
+                            "minimal" => "Minimal telemetry",
+                            _ => "Telemetry off",
+                        };
+                        ui.strong(translations::text(self.locale, label));
+                    }
                 });
                 ui.small(translations::text(self.locale, "Detailed telemetry may retain sensitive request content."));
                 let can_edit_telemetry = !self.settings_draft.revision().is_empty();
@@ -871,6 +937,7 @@ impl Desktop {
                             } else {
                                 title.to_owned()
                             };
+                            let review = format!("{} · {}", review, translations::text(self.locale, "Restart the Hub to fully apply the new level."));
                             self.confirm(&review, request("telemetry", json!({"mode": mode, "expected_revision": self.settings_draft.revision(), "confirmed": true})));
                         }
                     }
@@ -1034,8 +1101,11 @@ impl Desktop {
                     translations::text(self.locale, "Compares this checkout with its last fetched upstream. Use Git to apply repository updates."),
                 );
                 match status.as_deref() {
-                    Some("checking") => ui.label(translations::text(self.locale, "Checking Git status…")),
-                    Some("check_failed") => ui.label(translations::text(self.locale, "Git status could not be read.")),
+                    Some("checking") => ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(translations::text(self.locale, "Checking Git status…"))
+                    }).inner,
+                    Some("check_failed") => ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Git status could not be read.")),
                     Some("checkout") => match (checkout_reference.as_deref(), checkout_counts) {
                         (Some(upstream), Some((ahead, behind))) => {
                             ui.label(format!("{upstream} · {ahead} {} · {behind} {}", translations::text(self.locale, "ahead"), translations::text(self.locale, "behind")))
@@ -1150,7 +1220,7 @@ mod activity_mode_tests {
     #[test]
     fn activity_mode_controls_stage_every_canonical_mode_without_optimistic_state() {
         for (mode, label, _) in ACTIVITY_MODES {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             let (page, view) = view_destination("Settings — activity mode").unwrap();
             app.navigate(page, view);
@@ -1210,7 +1280,7 @@ mod activity_mode_tests {
 
     #[test]
     fn language_selector_switches_the_settings_ui_to_czech() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.status = crate::translations::text(settings::Locale::English, "Hub connection checked.")
             .to_owned();
         let (page, view) = view_destination("Settings").unwrap();
@@ -1298,7 +1368,7 @@ mod activity_mode_tests {
                 "Vyhledejte klienty a prohlédněte jejich hlášené schopnosti.",
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.repo = "selected-project".into();
@@ -1405,6 +1475,116 @@ mod activity_mode_tests {
     }
 
     #[test]
+    fn client_status_result_is_rendered_on_integrations_page() {
+        let mut app = Desktop::ready_for_test();
+        app.locale = settings::Locale::Czech;
+        app.repo = "C:\\repo".into();
+        app.operator_catalog = vec![json!({
+            "name": "Client status",
+            "fields": [{"choices": ["codex"]}]
+        })];
+        let (page, view) = view_destination("Client integrations").unwrap();
+        app.navigate(page, view);
+        app.snapshot_view = "Client status".into();
+        app.snapshot = Some(json!({
+            "success": true,
+            "client_id": "codex",
+            "display_name": "Codex",
+            "support_level": "advisory",
+            "instructions_integrated": true
+        }));
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ui| app.client_integrations(ui, &ctx),
+        );
+        let accessibility = output.platform_output.accesskit_update.unwrap();
+        let labels: Vec<_> = accessibility
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+            .collect();
+        assert!(labels.contains(&"Kontrola klienta byla dokončena."));
+        assert!(labels.contains(&"Codex · advisory · Pokyny klienta jsou integrovány."));
+        assert!(!labels.contains(&"View result"));
+    }
+
+    #[test]
+    fn client_status_running_and_failure_are_scoped_to_the_current_action() {
+        let mut app = Desktop::ready_for_test();
+        app.locale = settings::Locale::English;
+        app.repo = "C:\\repo".into();
+        app.operator_catalog = vec![json!({
+            "name": "Client status",
+            "fields": [{"choices": ["codex"]}]
+        })];
+        let (page, view) = view_destination("Client integrations").unwrap();
+        app.navigate(page, view);
+        let (sender, receiver) = mpsc::channel();
+        let request_id = 42;
+        app.operation_views.insert(request_id, app.view_id);
+        app.operations.push(RunningOperation {
+            request_id,
+            scope_id: app.scope_id,
+            key: "test:client-status".into(),
+            conflict_scope: app.repo.clone(),
+            label: "Client status".into(),
+            mutating: false,
+            lifecycle_restart: false,
+            receiver,
+        });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let render = |app: &mut Desktop| {
+            let output = crate::run_ui_frame(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 900.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.client_integrations(ui, &ctx),
+            );
+            let accessibility = output.platform_output.accesskit_update.unwrap();
+            accessibility
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+
+        let running_labels = render(&mut app);
+        assert!(running_labels.iter().any(|label| label == "Client status check is running."));
+        assert!(!running_labels.iter().any(|label| label == "Client status check completed."));
+
+        drop(sender);
+        app.operations.clear();
+        app.operation_views.clear();
+        app.snapshot_view = "Projects".into();
+        app.snapshot = Some(json!({"success":true,"projects":[]}));
+        app.response_error = Some(feedback::Failure::new(
+            "Client status",
+            "Client status service unavailable",
+        ));
+        let failure_labels = render(&mut app);
+        assert!(failure_labels.iter().any(|label| label == "Client status check failed."));
+        assert!(failure_labels.iter().any(|label| label == "Client status service unavailable"));
+        assert!(!failure_labels.iter().any(|label| label == "Client status check completed."));
+    }
+
+    #[test]
     fn vscode_configuration_action_matches_selected_client_and_known_names_are_readable() {
         assert_eq!(client_display_name("opencode"), "OpenCode");
         assert_eq!(client_display_name("vscode"), "VS Code");
@@ -1413,7 +1593,7 @@ mod activity_mode_tests {
         assert!(client_has_vscode_configuration("copilot"));
         assert!(!client_has_vscode_configuration("opencode"));
 
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "selected-project".into();
         app.client_name = "opencode".into();
@@ -1475,7 +1655,7 @@ mod activity_mode_tests {
             (settings::Locale::English, "", ""),
             (settings::Locale::Czech, "model-local", "C:\\staging"),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "selected-project".into();
             app.locale = locale;
@@ -1536,7 +1716,7 @@ mod telemetry_tests {
 
     #[test]
     fn telemetry_action_buttons_expose_the_effective_choice_to_accessibility() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Settings").unwrap();
         app.navigate(page, view);
@@ -1621,7 +1801,7 @@ mod telemetry_tests {
 
     #[test]
     fn restart_notice_is_accessible_near_the_settings_draft_at_desktop_widths() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Settings").unwrap();
         app.navigate(page, view);
@@ -1771,7 +1951,7 @@ mod telemetry_tests {
             ),
         ] {
             for (tab, expected, present_content, absent_content_a, absent_content_b) in cases {
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 let (page, view) = view_destination("Settings").unwrap();
@@ -1853,7 +2033,7 @@ mod telemetry_tests {
             ),
         ] {
             for width in [800.0, 1200.0] {
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 let (page, view) = view_destination("Settings").unwrap();
@@ -1955,7 +2135,7 @@ mod telemetry_tests {
         ] {
             for width in [1200.0, 800.0, 535.0, 390.0] {
                 let viewport_width = f64::from(width);
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 let (page, view) = view_destination("Settings").unwrap();
@@ -2043,7 +2223,7 @@ mod telemetry_tests {
 
     #[test]
     fn startup_row_shows_pending_value_then_reverts_to_confirmed_value() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.start_at_login = false;
         app.pending_start_at_login = Some(true);
@@ -2102,7 +2282,7 @@ mod telemetry_tests {
 
     #[test]
     fn settings_exit_action_is_not_duplicated_with_tray_warning() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.drafts.tray_unavailable_close_warning = true;
         let (page, view) = view_destination("Settings").unwrap();
@@ -2130,7 +2310,7 @@ mod telemetry_tests {
 
     #[test]
     fn settings_selection_resets_for_new_visits_and_scope_changes() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -2189,7 +2369,7 @@ mod telemetry_tests {
 
     #[test]
     fn telemetry_focus_selects_telemetry_tab_while_read_is_pending() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Settings").unwrap();
         app.navigate(page, view);
@@ -2249,7 +2429,7 @@ mod telemetry_tests {
 
     #[test]
     fn manual_tab_selection_cancels_pending_telemetry_focus() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Settings").unwrap();
         app.navigate(page, view);

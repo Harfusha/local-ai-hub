@@ -98,6 +98,14 @@ def _validate_tools(tools: Any) -> list[dict[str, Any]]:
     return [dict(item) for item in tools]
 
 
+def normalize_opencode_model_id(model: Any) -> Any:
+    # OpenCode transports may include the managed provider ID. Never normalize
+    # other providers or arbitrary aliases; the local allowlist remains required.
+    if isinstance(model, str) and model.startswith("local-ai-hub/"):
+        return model.removeprefix("local-ai-hub/")
+    return model
+
+
 def to_ollama_chat(
     request: Any,
     allowed_models: set[str] | frozenset[str],
@@ -107,7 +115,7 @@ def to_ollama_chat(
     """Validate an OpenAI chat request and translate it to queued Ollama chat."""
     if not isinstance(request, dict):
         raise ValueError("invalid or unsupported chat request fields")
-    model = request.get("model")
+    model = normalize_opencode_model_id(request.get("model"))
     is_auto = model == "auto"
     allowed_keys = _REQUEST_KEYS | ({"root"} if is_auto else set())
     if set(request) - allowed_keys:

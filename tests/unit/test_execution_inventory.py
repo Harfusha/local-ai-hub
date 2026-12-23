@@ -124,6 +124,27 @@ def test_change_inventory_includes_deleted_staged_and_untracked(tmp_path: Path):
         change_resources(str(tmp_path), "HEAD")
 
 
+def test_change_inventory_refuses_truncated_git_output(monkeypatch, tmp_path: Path):
+    from types import SimpleNamespace
+
+    from local_ai_hub import process_utils
+    from local_ai_hub.execution_inventory import change_resources
+
+    calls = []
+
+    def truncated_git(argv, **kwargs):
+        calls.append((argv, kwargs["max_output_bytes"]))
+        return SimpleNamespace(
+            returncode=0, stdout=b"C:\\partial", stderr=b"", stdout_truncated=True, stderr_truncated=False,
+        )
+
+    monkeypatch.setattr(process_utils, "run_hidden", truncated_git)
+    with pytest.raises(ValueError, match="unavailable or exceeds byte limit"):
+        change_resources(str(tmp_path))
+    assert len(calls) == 1
+    assert calls[0][1] == 8_000_000
+
+
 def test_change_inventory_includes_project_mapped_tests_and_binds_policy(tmp_path: Path):
     import subprocess
 

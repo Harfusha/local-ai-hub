@@ -10,19 +10,42 @@ from local_ai_hub import llama_cpp as module
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
 
 
-def _call(monkeypatch, events):
+def _call(monkeypatch, events, *, raw=False, requests=None):
     router = module.LlamaCppRouter({"llama_cpp": {"mode": "on", "models": {
         "fake": {"url": "http://127.0.0.1:12438", "served_model": "fake"},
     }}})
     monkeypatch.setattr(router, "ensure_model", lambda *args, **kwargs: True)
     lines = [b"data: " + (event.encode() if isinstance(event, str) else json.dumps(event).encode()) + b"\n\n"
              for event in events]
-    monkeypatch.setattr(module, "_open_interruptible_response", lambda *args, **kwargs: BytesIO(b"".join(lines)))
+    def open_response(request, *args, **kwargs):
+        if requests is not None:
+            requests.append(request)
+        return BytesIO(b"".join(lines))
+
+    monkeypatch.setattr(module, "_open_interruptible_response", open_response)
     monkeypatch.setattr(module, "_cancel_response_on_stop", lambda *args, **kwargs: nullcontext())
     chunks, thinking = [], []
-    result = router.request_stream("/api/generate", {"model": "fake", "prompt": "x"}, chunks.append,
+    result = router.request_stream("/api/generate", {"model": "fake", "prompt": "x", "raw": raw}, chunks.append,
                                    on_thinking=thinking.append)
     return result, chunks, thinking
+
+
+def test_raw_completion_uses_unwrapped_prompt_and_stream(monkeypatch):
+    requests = []
+    result, chunks, _ = _call(monkeypatch, [
+        {"choices": [{"text": "value", "finish_reason": None}]},
+        {"choices": [{"text": " * value", "finish_reason": "stop"}]}, "[DONE]",
+    ], raw=True, requests=requests)
+    assert result["done"] and result["response"] == "value * value"
+    assert chunks == ["value", " * value"]
+    assert requests[0].full_url.endswith("/v1/completions")
+    payload = json.loads(requests[0].data)
+    assert payload["prompt"] == "x" and "messages" not in payload
+
+
+def test_raw_completion_rejects_chat_fields():
+    with pytest.raises(ValueError):
+        module.LlamaCppRouter._openai_payload("/api/generate", {"raw": True, "system": "instruction"}, {})
 
 
 @pytest.mark.parametrize("events", [[], ["{"], [42], [{"choices": [{"delta": {"content": "partial"}}]}]])
@@ -76,6 +99,29 @@ def test_preset_applies_supported_4bit_kv_cache_types(tmp_path, cache_type):
     assert f"cache-type-k = {cache_type}" in preset
     assert f"cache-type-v = {cache_type}" in preset
 
+
+def test_preset_keeps_legacy_coder_f16_and_flash_disabled_per_model(tmp_path):
+    runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {
+        "cache_type_k": "q4_0", "cache_type_v": "q4_0", "models": {
+            "coder": {"served_model": "coder", "url": "http://127.0.0.1:12438",
+                      "cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "off"},
+            "other": {"served_model": "other", "url": "http://127.0.0.1:12438"},
+        },
+    }})
+    runtime._write_preset()
+    preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    coder = preset.split("[coder]", 1)[1].split("[other]", 1)[0]
+    assert "cache-type-k = f16" in coder and "cache-type-v = f16" in coder
+    assert "flash-attn = off" in coder
+    assert "flash-attn = off" not in preset.split("[other]", 1)[1]
+
+
+def test_preset_rejects_disabled_flash_with_quantized_value_cache(tmp_path):
+    runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {
+        "models": {"coder": {"served_model": "coder", "url": "http://127.0.0.1:12438", "flash_attention": "off"}},
+    }})
+    with pytest.raises(ValueError, match="requires f16 cache_type_v"):
+        runtime._write_preset()
 
 @pytest.mark.parametrize("option", ["cache_type_k", "cache_type_v"])
 def test_preset_rejects_unknown_kv_cache_type_without_overwriting(tmp_path, option):

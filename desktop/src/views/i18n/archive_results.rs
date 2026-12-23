@@ -55,6 +55,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Copy reviewed path", "Kopírovat zkontrolovanou cestu"),
     ("Exported project", "Exportovaný projekt"),
     ("Copy project path", "Kopírovat cestu k projektu"),
+    ("This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients.", "Tento šifrovaný archiv může obsahovat citlivé stopy, cesty, úkoly a vzpomínky. Uchovávejte ho v soukromí a sdílejte jen s důvěryhodnými příjemci."),
     ("Save the password separately. Closing its display discards it.", "Heslo si uložte odděleně. Zavřením zobrazení se heslo odstraní."),
     ("Reveal archive password", "Zobrazit heslo archivu"),
     ("Hide and discard archive password", "Skrýt a odstranit heslo archivu"),
@@ -83,5 +84,9 @@ mod tests {
     fn archive_copy_uses_czech_catalog_and_keeps_english_default() {
         assert_eq!(text(Locale::Czech, "Project export"), "Export projektu");
         assert_eq!(text(Locale::English, "Project export"), "Project export");
+        assert_eq!(
+            text(Locale::Czech, "This encrypted archive may contain sensitive traces, paths, tasks, and memories. Store it privately and share it only with trusted recipients."),
+            "Tento šifrovaný archiv může obsahovat citlivé stopy, cesty, úkoly a vzpomínky. Uchovávejte ho v soukromí a sdílejte jen s důvěryhodnými příjemci."
+        );
     }
 }

@@ -635,6 +635,187 @@ class OutcomeRecord:
         )
 
 
+_COMPLETION_WAIVER_ISSUER = object()
+
+
+@dataclass(frozen=True)
+class _CompletionWaiverCapability:
+    task_store: Any = field(repr=False, compare=False)
+    task_id: str
+    owner: str
+    repository_root: str
+    repository_revision: str
+    contract: Any = field(repr=False, compare=False)
+    criteria: tuple[str, ...]
+    mutation_generation: int
+    reason: str
+    snapshot: Any = field(repr=False, compare=False)
+    snapshot_sha256: str
+    issuer_token: object = field(repr=False, compare=False)
+
+
+def _completion_snapshot_sha256(task_state: Any) -> str:
+    serializer = getattr(task_state, "to_dict", None)
+    if not callable(serializer):
+        raise ValueError("task snapshot is not serializable")
+    try:
+        payload = serializer()
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as exc:
+        raise ValueError("task snapshot is not canonical JSON") from exc
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _trusted_task_repository_root(task_store: Any, task_state: Any) -> str:
+    if task_state is None:
+        return ""
+    from .agent_tasks import _task_scope_root
+    from .repository_scope import canonical_repository_root
+    from .verification_rules import _task_execution_root
+
+    root = _task_scope_root(task_state)
+    execution_root = _task_execution_root(task_store, task_state)
+    if execution_root and str(execution_root) != root:
+        root = str(canonical_repository_root(str(execution_root)))
+    return str(canonical_repository_root(str(root))) if root else ""
+
+
+def _issue_completion_waiver_capability(
+    task_store: Any,
+    task_id: str,
+    *,
+    owner: str,
+    repository_root: str | Path,
+    repository_revision: str,
+    reason: str,
+) -> _CompletionWaiverCapability:
+    """Issue a one-task capability from an unchanged live task snapshot."""
+    from .verified_execution import EXECUTION_KEY
+
+    task_key = str(task_id or "")
+    owner_key = str(owner or "")
+    revision = str(repository_revision or "")
+    waiver_reason = str(reason or "")
+    if not task_key or task_key != task_key.strip() or "\x00" in task_key:
+        raise ValueError("completion waiver task_id is invalid")
+    if not owner_key or owner_key != owner_key.strip() or "\x00" in owner_key:
+        raise ValueError("completion waiver owner is invalid")
+    if revision != revision.strip() or "\x00" in revision:
+        raise ValueError("completion waiver repository_revision is invalid")
+    if not waiver_reason or waiver_reason != waiver_reason.strip() or "\x00" in waiver_reason:
+        raise ValueError("completion waiver reason is invalid")
+    getter = getattr(task_store, "get", None)
+    if not callable(getter):
+        raise ValueError("live task store is unavailable for completion waiver")
+    task_state = getter(task_key)
+    if (
+        task_state is None
+        or str(getattr(task_state, "task_id", "")) != task_key
+        or str(getattr(task_state, "owner", "")) != owner_key
+    ):
+        raise ValueError("live task identity or owner does not match completion waiver")
+    contract = getattr(task_state, "contract", None)
+    profile = getattr(contract, "slo_profile", None)
+    criteria = tuple(getattr(contract, "acceptance_criteria", ()) or ())
+    if (
+        not isinstance(profile, Mapping)
+        or EXECUTION_KEY not in profile
+        or not criteria
+        or any(type(item) is not str or not item or item != item.strip() or "\x00" in item for item in criteria)
+        or len(set(criteria)) != len(criteria)
+    ):
+        raise ValueError("completion waiver requires a canonical verified_execution contract")
+    checkpoint = getattr(task_state, "checkpoint", None)
+    state_data = getattr(checkpoint, "state_data", None)
+    generation = state_data.get("mutation_generation", 0) if isinstance(state_data, Mapping) else None
+    if type(generation) is not int or generation < 0:
+        raise ValueError("completion waiver task mutation_generation is invalid")
+    trusted_root = _trusted_task_repository_root(task_store, task_state)
+    requested_root = str(repository_root or "")
+    if not trusted_root or not requested_root:
+        raise ValueError("completion waiver requires a trusted project root")
+    from .repository_scope import canonical_repository_root
+
+    canonical_requested_root = str(canonical_repository_root(requested_root))
+    if canonical_requested_root != trusted_root:
+        raise ValueError("completion waiver project root does not match task scope")
+    snapshot = copy.deepcopy(task_state)
+    snapshot_sha256 = _completion_snapshot_sha256(snapshot)
+    if copy.deepcopy(getter(task_key)) != snapshot:
+        raise ValueError("task changed while completion waiver capability was issued")
+    return _CompletionWaiverCapability(
+        task_store=task_store,
+        task_id=task_key,
+        owner=owner_key,
+        repository_root=trusted_root,
+        repository_revision=revision,
+        contract=copy.deepcopy(contract),
+        criteria=criteria,
+        mutation_generation=generation,
+        reason=waiver_reason,
+        snapshot=snapshot,
+        snapshot_sha256=snapshot_sha256,
+        issuer_token=_COMPLETION_WAIVER_ISSUER,
+    )
+
+
+def _completion_waiver_capability_matches(
+    capability: Any,
+    task_store: Any,
+    task_state: Any,
+    *,
+    task_id: str,
+    repository_root: str,
+    repository_revision: str,
+    mutation_generation: int,
+) -> bool:
+    if type(capability) is not _CompletionWaiverCapability:
+        return False
+    try:
+        snapshot_matches = (
+            capability.snapshot_sha256 == _completion_snapshot_sha256(capability.snapshot)
+        )
+    except (TypeError, ValueError):
+        return False
+    if (
+        capability.issuer_token is not _COMPLETION_WAIVER_ISSUER
+        or capability.task_store is not task_store
+        or capability.task_id != task_id
+        or capability.repository_root != repository_root
+        or capability.repository_revision != repository_revision
+        or capability.mutation_generation != mutation_generation
+        or not snapshot_matches
+    ):
+        return False
+    getter = getattr(task_store, "get", None)
+    if not callable(getter):
+        return False
+    live = getter(task_id)
+    if live is None or copy.deepcopy(live) != capability.snapshot:
+        return False
+    current_contract = getattr(task_state, "contract", None)
+    current_criteria = tuple(getattr(current_contract, "acceptance_criteria", ()) or ())
+    current_checkpoint = getattr(task_state, "checkpoint", None)
+    state_data = getattr(current_checkpoint, "state_data", None)
+    current_generation = state_data.get("mutation_generation", 0) if isinstance(state_data, Mapping) else None
+    try:
+        current_root = _trusted_task_repository_root(task_store, task_state)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return False
+    return bool(
+        task_state == capability.snapshot
+        and getattr(task_state, "task_id", None) == capability.task_id
+        and getattr(task_state, "owner", None) == capability.owner
+        and current_contract == capability.contract
+        and current_criteria == capability.criteria
+        and type(current_generation) is int
+        and current_generation == capability.mutation_generation
+        and current_root == capability.repository_root
+    )
+
+
 @dataclass(frozen=True)
 class CompletionResult:
     task_id: str
@@ -645,13 +826,19 @@ class CompletionResult:
     receipts: tuple[VerificationReceipt, ...]
     consistency: dict[str, Any] = field(default_factory=dict)
     execution: dict[str, Any] = field(default_factory=dict)
+    waiver_state: str = "not_requested"
+    unverified_criteria: tuple[str, ...] = ()
+    hard_blockers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if type(self.task_id) is not str or "\x00" in self.task_id or self.task_id != self.task_id.strip():
             raise ValueError("task_id must be a canonical string")
         if type(self.complete) is not bool:
             raise ValueError("complete must be a boolean")
-        for name in ("satisfied_criteria", "unsatisfied_criteria", "stale_criteria"):
+        for name in (
+            "satisfied_criteria", "unsatisfied_criteria", "stale_criteria",
+            "unverified_criteria", "hard_blockers",
+        ):
             values = getattr(self, name)
             if type(values) not in (list, tuple):
                 raise TypeError(f"{name} must be a list or tuple of canonical strings")
@@ -665,6 +852,19 @@ class CompletionResult:
             raise ValueError("complete cannot be true with unsatisfied or stale criteria")
         if self.complete and not self.satisfied_criteria:
             raise ValueError("complete requires at least one satisfied criterion")
+        if self.waiver_state not in {"not_requested", "blocked", "waived"}:
+            raise ValueError("waiver_state is invalid")
+        if self.waiver_state == "waived":
+            if self.complete or not self.unverified_criteria or self.hard_blockers:
+                raise ValueError("waived completion must remain incomplete and have only unverified criteria")
+            if set(self.unverified_criteria) != set(self.unsatisfied_criteria + self.stale_criteria):
+                raise ValueError("waived completion may only classify receipt-incomplete criteria as unverified")
+        if self.waiver_state == "blocked" and (self.complete or not self.hard_blockers):
+            raise ValueError("blocked completion requires hard blockers and must remain incomplete")
+        if self.complete and (self.unverified_criteria or self.hard_blockers):
+            raise ValueError("complete cannot have unverified criteria or hard blockers")
+        if not set(self.unverified_criteria).issubset(set(self.unsatisfied_criteria + self.stale_criteria)):
+            raise ValueError("unverified criteria must be unsatisfied or stale criteria")
         if type(self.receipts) not in (list, tuple) or any(
             not isinstance(receipt, VerificationReceipt) for receipt in self.receipts
         ):
@@ -713,6 +913,9 @@ class CompletionResult:
             "unsatisfied_criteria": list(self.unsatisfied_criteria),
             "stale_criteria": list(self.stale_criteria),
             "receipts": [r.to_dict() for r in self.receipts],
+            "waiver_state": self.waiver_state,
+            "unverified_criteria": list(self.unverified_criteria),
+            "hard_blockers": list(self.hard_blockers),
         }
         if self.consistency:
             payload["consistency"] = dict(self.consistency)
@@ -766,6 +969,7 @@ def evaluate_completion_receipts(
     evidence_store: Any | None = None,
     required_evidence_types: Mapping[str, str] | None = None,
     execution_config: Mapping[str, Any] | None = None,
+    _waiver_capability: _CompletionWaiverCapability | None = None,
 ) -> CompletionResult:
     """Apply shared receipt gates to durable tasks and work-order handoffs.
 
@@ -801,11 +1005,19 @@ def evaluate_completion_receipts(
     satisfied: list[str] = []
     unsatisfied: list[str] = []
     stale: list[str] = []
+    unverified: list[str] = []
+    hard_blockers: list[str] = []
     if invalid_verification_rules:
         unsatisfied.append("verification_rules")
+        hard_blockers.append("verification_rules_invalid")
     expected_owner = str(owner or "").strip()
     owners = set(valid_owners) if valid_owners is not None else ({expected_owner} if expected_owner else set())
     expected_revision = str(repository_revision or "").strip()
+    revisionless_waiver = bool(
+        type(_waiver_capability) is _CompletionWaiverCapability
+        and _waiver_capability.issuer_token is _COMPLETION_WAIVER_ISSUER
+        and not _waiver_capability.repository_revision
+    )
     expected_generation = int(mutation_generation)
     mappings = mapped_receipt_ids or {}
 
@@ -817,27 +1029,36 @@ def evaluate_completion_receipts(
         kind = evidence_types.get(criterion)
         if criterion in unavailable_rule_criteria:
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:verification_rule_unavailable")
             continue
         if kind not in {"test", "benchmark", "source_review"}:
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:evidence_type_invalid")
             continue
         configured_command = (configured_commands or {}).get(criterion)
         if configured_command is not None and _configured_command_evidence_type(configured_command) != kind:
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:configured_command_type_mismatch")
             continue
         receipt = latest_by_criterion.get(criterion)
-        if (
-            receipt is None
-            or receipt.task_id != task_id
-            or receipt.criterion != criterion
-            or not receipt.passed
-            or not str(receipt.evidence_id or "").strip()
-        ):
+        if receipt is None:
             unsatisfied.append(criterion)
+            unverified.append(criterion)
+        elif receipt.task_id != task_id or receipt.criterion != criterion:
+            unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_identity_mismatch")
+        elif not receipt.passed:
+            unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_failed")
+        elif not str(receipt.evidence_id or "").strip():
+            unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_evidence_missing")
         elif expected_owner and receipt.owner not in owners:
             unsatisfied.append(criterion)
-        elif active_verification_rules and not expected_revision:
+            hard_blockers.append(f"{criterion}:receipt_owner_mismatch")
+        elif active_verification_rules and not expected_revision and not revisionless_waiver:
             unsatisfied.append(criterion)
+            hard_blockers.append("trusted_repository_revision_unavailable")
         elif (
             mapped_receipt_ids is not None
             and mappings.get(criterion) != receipt.receipt_id
@@ -846,6 +1067,7 @@ def evaluate_completion_receipts(
             and receipt.mutation_generation == criterion_generation
         ):
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_mapping_mismatch")
         elif not _receipt_evidence_matches(
             receipt,
             artifact_store,
@@ -864,31 +1086,43 @@ def evaluate_completion_receipts(
             evidence_store=evidence_store,
         ):
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_proof_invalid")
         elif kind == "test" and (
             receipt.evidence_type != "test" or not str(receipt.command_id or "").strip()
         ):
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_type_or_command_invalid")
         elif active_verification_rules and criterion == "lint" and not str(receipt.command_id or "").strip():
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_command_missing")
         elif kind == "benchmark" and (
             receipt.evidence_type != "benchmark" or not str(receipt.command_id or "").strip()
         ):
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_type_or_command_invalid")
         elif kind == "source_review" and (
             receipt.evidence_type != "source_review"
         ):
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_type_invalid")
+        elif not expected_revision and revisionless_waiver:
+            stale.append(criterion)
+            unverified.append(criterion)
         elif not receipt.is_fresh(current_time):
             stale.append(criterion)
+            unverified.append(criterion)
         elif (expected_revision and receipt.repository_revision != expected_revision
               and not (kind in {"source_review", "test", "benchmark"} and _receipt_inputs_unchanged(
                   receipt, artifact_store, trusted_repository_root, execution_config,
               ))):
             stale.append(criterion)
+            unverified.append(criterion)
         elif receipt.mutation_generation != criterion_generation:
             stale.append(criterion)
+            unverified.append(criterion)
         elif mapped_receipt_ids is not None and mappings.get(criterion) != receipt.receipt_id:
             unsatisfied.append(criterion)
+            hard_blockers.append(f"{criterion}:receipt_mapping_mismatch")
         else:
             satisfied.append(criterion)
 
@@ -903,6 +1137,8 @@ def evaluate_completion_receipts(
         unsatisfied_criteria=tuple(unsatisfied),
         stale_criteria=tuple(stale),
         receipts=tuple(latest_by_criterion.values()),
+        unverified_criteria=tuple(dict.fromkeys(unverified)),
+        hard_blockers=tuple(dict.fromkeys(hard_blockers)),
     )
 
 
@@ -2020,6 +2256,7 @@ class VerificationStore:
         consistency: Mapping[str, Any] | None = None,
         obligation_offset: int = 0,
         obligation_limit: int = 12,
+        _waiver_capability: _CompletionWaiverCapability | None = None,
     ) -> CompletionResult:
         from .verified_execution import MAX_PREVIEW
 
@@ -2037,6 +2274,8 @@ class VerificationStore:
                 stale_criteria=(),
                 receipts=(),
                 consistency=dict(consistency) if isinstance(consistency, Mapping) and wants_consistency else {},
+                waiver_state="blocked" if _waiver_capability is not None else "not_requested",
+                hard_blockers=("verification_storage_unavailable",) if _waiver_capability is not None else (),
             )
         self._init_tables()
         current_time = float(time.time() if now is None else now)
@@ -2051,9 +2290,7 @@ class VerificationStore:
                 task_missing = True
         state_data = task_state.checkpoint.state_data if task_state else {}
         trusted_current_revision = str(current_revision or repository_revision or "").strip()
-        expected_revision = trusted_current_revision or str(
-            state_data.get("repository_revision", "")
-        ).strip()
+        expected_revision = trusted_current_revision
         expected_generation = int(
             state_data.get("mutation_generation", 0)
             if current_mutation_generation is None
@@ -2078,24 +2315,33 @@ class VerificationStore:
                 pass
         valid_owners = {expected_owner, *adopted_owners} - {""}
 
-        from .agent_tasks import _task_scope_root
         from .repository_scope import canonical_repository_root
 
-        trusted_repository_root = _task_scope_root(task_state) if task_state else ""
-        if task_state and self.task_store is not None:
-            from .verification_rules import _task_execution_root
-
-            execution_root = _task_execution_root(self.task_store, task_state)
-            if execution_root and str(execution_root) != trusted_repository_root:
-                trusted_repository_root = str(canonical_repository_root(str(execution_root)))
+        trusted_repository_root = _trusted_task_repository_root(self.task_store, task_state)
         if project_root and str(canonical_repository_root(str(project_root))) != trusted_repository_root:
             raise ValueError("project_root conflicts with the server-managed task scope")
+        waiver_requested = _waiver_capability is not None
+        waiver_valid_at_start = bool(
+            waiver_requested
+            and task_state is not None
+            and self.task_store is not None
+            and _completion_waiver_capability_matches(
+                _waiver_capability,
+                self.task_store,
+                task_state,
+                task_id=task_id,
+                repository_root=trusted_repository_root,
+                repository_revision=trusted_current_revision,
+                mutation_generation=expected_generation,
+            )
+        )
         repo_bound = bool(
             trusted_repository_root
             or (task_state and task_state.context.repository_id)
             or (task_state and task_state.checkpoint.affected_paths)
         )
         has_trusted_current_revision = bool(trusted_current_revision)
+        revisionless_waiver = waiver_valid_at_start and not has_trusted_current_revision
 
         def _fetch_receipts() -> list[Any]:
             with closing(connect_sqlite(self.state_store.db_path)) as con:
@@ -2134,7 +2380,7 @@ class VerificationStore:
         gated = evaluate_completion_receipts(
             task_id,
             target_criteria,
-            visible_receipts,
+            tuple(latest_by_criterion.values()),
             owner=expected_owner,
             valid_owners=valid_owners,
             repository_revision=expected_revision,
@@ -2159,8 +2405,9 @@ class VerificationStore:
                 task_state.contract.slo_profile.get("verified_execution", {})
                 if task_state and isinstance(task_state.contract.slo_profile, Mapping) else None
             ),
+            _waiver_capability=_waiver_capability if waiver_valid_at_start else None,
         )
-        if repo_bound and not has_trusted_current_revision:
+        if repo_bound and not has_trusted_current_revision and not revisionless_waiver:
             gated = CompletionResult(
                 task_id=task_id,
                 complete=False,
@@ -2168,6 +2415,7 @@ class VerificationStore:
                 unsatisfied_criteria=tuple(required_criteria),
                 stale_criteria=tuple(),
                 receipts=visible_receipts,
+                hard_blockers=("trusted_repository_revision_unavailable",),
             )
         elif task_missing:
             gated = CompletionResult(
@@ -2179,11 +2427,17 @@ class VerificationStore:
                 )),
                 stale_criteria=tuple(),
                 receipts=visible_receipts,
+                hard_blockers=("task_not_found",),
             )
         satisfied = list(gated.satisfied_criteria)
         unsatisfied = list(gated.unsatisfied_criteria)
         stale = list(gated.stale_criteria)
+        unverified = list(gated.unverified_criteria)
+        hard_blockers = list(gated.hard_blockers)
         is_complete = gated.complete
+        if task_state is not None and "_pending_fenced_work" in state_data:
+            hard_blockers.append("pending_fenced_work")
+            is_complete = False
 
         audit: dict[str, Any] = dict(consistency) if isinstance(consistency, Mapping) else {}
         if wants_consistency and not audit and consistency_guard is not None:
@@ -2209,6 +2463,9 @@ class VerificationStore:
             from .execution_problems import PROBLEM_STATE_KEY, problem_confirmation_dependencies, project_problems
 
             problem_registry = task_state.checkpoint.state_data.get(PROBLEM_STATE_KEY, {})
+            if not has_trusted_current_revision and not revisionless_waiver:
+                hard_blockers.append("trusted_repository_revision_unavailable")
+                is_complete = False
             from .execution_steering import revision_proof_cutoffs
 
             cutoffs = revision_proof_cutoffs(state_data.get("contract_history", []))
@@ -2220,6 +2477,7 @@ class VerificationStore:
             if retired_receipts:
                 satisfied = [criterion for criterion in satisfied if criterion not in retired_receipts]
                 stale = list(dict.fromkeys((*stale, *sorted(retired_receipts))))
+                hard_blockers.append("contract_receipts_retired")
                 is_complete = False
 
             problems = project_problems(
@@ -2252,6 +2510,7 @@ class VerificationStore:
                 satisfied = [criterion for criterion in satisfied if criterion in effective]
                 stale = list(dict.fromkeys((*stale, *sorted(dependency_stale))))
                 unsatisfied = list(dict.fromkeys((*unsatisfied, *sorted(invalidated - dependency_stale))))
+                hard_blockers.append("execution_criteria_invalidated")
                 is_complete = False
             # A valid individual receipt is insufficient to close a problem
             # when its prerequisite chain is no longer verified.
@@ -2281,17 +2540,26 @@ class VerificationStore:
                 )
                 if not scope_check["complete"]:
                     execution["ready_for_completion_attempt"] = False
+                    hard_blockers.append("repository_scope_incomplete")
                     is_complete = False
             if task_state.contract.slo_profile[EXECUTION_KEY].get("knowledge_guard"):
                 from .execution_knowledge_guard import knowledge_consistency
 
                 knowledge = knowledge_consistency(trusted_repository_root, trusted_current_revision)
                 execution["knowledge_check"] = knowledge
-                if knowledge["complete"] is not True:
+                if not has_trusted_current_revision or knowledge["complete"] is not True:
                     execution["ready_for_completion_attempt"] = False
+                    hard_blockers.append(
+                        "knowledge_guard_revision_unavailable"
+                        if not has_trusted_current_revision
+                        else "knowledge_guard_incomplete"
+                    )
                     is_complete = False
             if problems["blocking_open"]:
                 execution["ready_for_completion_attempt"] = False
+                hard_blockers.append("open_execution_problems")
+            if task_state.checkpoint.blockers:
+                hard_blockers.append("checkpoint_blockers")
             is_complete = is_complete and not task_state.checkpoint.blockers and not problems["blocking_open"]
             next_obligation = execution.get("next_obligation")
             repeated_failures = consecutive_failed_verifications(
@@ -2343,6 +2611,7 @@ class VerificationStore:
             migration_state = task_state.checkpoint.state_data.get("vee_migration")
             if (isinstance(migration_state, dict)
                     and migration_state.get("requires_recontract") is True):
+                hard_blockers.append("migration_requires_recontract")
                 execution["migration_recovery"] = {
                     "required": True,
                     "reason": "The update migrated this task with placeholder evidence types.",
@@ -2379,11 +2648,51 @@ class VerificationStore:
                 "require_independent_critic", False,
             )
             critic_ready, critic_blocker = critic_review_gate(critic_required, projected_critic_review)
+            if critic_required and not has_trusted_current_revision:
+                critic_ready = False
+                critic_blocker = "trusted repository revision is required for independent critic review"
             execution["critic_review_required"] = critic_required
             if not critic_ready:
                 execution["critic_review_blocker"] = critic_blocker
                 execution["ready_for_completion_attempt"] = False
+                hard_blockers.append("critic_review_blocked")
                 is_complete = False
+        if waiver_requested:
+            waiver_still_valid = bool(
+                waiver_valid_at_start
+                and task_state is not None
+                and self.task_store is not None
+                and _completion_waiver_capability_matches(
+                    _waiver_capability,
+                    self.task_store,
+                    task_state,
+                    task_id=task_id,
+                    repository_root=trusted_repository_root,
+                    repository_revision=trusted_current_revision,
+                    mutation_generation=expected_generation,
+                )
+            )
+            if not waiver_still_valid:
+                hard_blockers.append("completion_waiver_capability_invalid")
+            hard_blockers = list(dict.fromkeys(hard_blockers))
+            unverified = list(dict.fromkeys(unverified))
+            if is_complete and waiver_still_valid:
+                waiver_state = "not_requested"
+            elif (
+                waiver_still_valid
+                and not hard_blockers
+                and bool(unverified)
+                and set(unverified) == set(unsatisfied + stale)
+            ):
+                waiver_state = "waived"
+                is_complete = False
+            else:
+                if not hard_blockers:
+                    hard_blockers.append("completion_not_waivable")
+                waiver_state = "blocked"
+                is_complete = False
+        else:
+            waiver_state = "not_requested"
         return CompletionResult(
             task_id=task_id,
             complete=is_complete,
@@ -2393,7 +2702,29 @@ class VerificationStore:
             receipts=visible_receipts,
             consistency=audit,
             execution=execution,
+            waiver_state=waiver_state,
+            unverified_criteria=tuple(unverified),
+            hard_blockers=tuple(dict.fromkeys(hard_blockers)),
         )
+
+    def receipt_for_command(self, task_id: str, command_id: str) -> VerificationReceipt | None:
+        """Read one unambiguous canonical receipt for an exact task and command."""
+        if not task_id or not re.fullmatch(r"[0-9a-f]{32}", command_id):
+            return None
+        self._init_tables()
+        with closing(connect_sqlite(self.state_store.db_path)) as con:
+            rows = con.execute(
+                """SELECT receipt_id, task_id, criterion, change_intent_id, evidence_id,
+                          command_id, repository_revision, observed_at, expires_at, passed, details
+                   FROM agent_verification_receipts WHERE task_id=? AND command_id=? LIMIT 2""",
+                (task_id, command_id),
+            ).fetchall()
+        if len(rows) != 1:
+            return None
+        try:
+            return _stored_receipt(rows[0])
+        except (ValueError, TypeError):
+            return None
 
     def receipt_history_page(self, task_id: str, *, offset: int, limit: int) -> dict[str, Any]:
         from .verified_execution import MAX_PREVIEW

@@ -23,8 +23,11 @@ def authenticate_reviewer_signature(
     if type(key_text) is not str or type(signature_text) is not str:
         raise ValueError("reviewer authentication is unavailable")
 
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    try:
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    except ImportError as exc:
+        raise ValueError("reviewer signature verification requires cryptography") from exc
 
     try:
         public_key = base64.b64decode(key_text, validate=True)

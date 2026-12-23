@@ -1,3 +1,4 @@
+import io
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from local_ai_hub import repo_tools
+from local_ai_hub import repo_tools_search_backend
 from local_ai_hub import project_config
 from local_ai_hub.project_config import ProjectSettings
 from local_ai_hub.repo_tools import RepositoryTools
@@ -161,3 +163,105 @@ def test_posix_project_excludes_do_not_hide_other_case(tmp_path):
 
     assert result["success"] is True
     assert [hit["path"] for hit in result["results"]] == ["STATE/included.py"]
+
+
+def test_ripgrep_output_truncation_marks_accelerator_incomplete(tmp_path, monkeypatch):
+    tools = RepositoryTools({"rag": {"extensions": [".py"]}})
+    tools._rg = "rg"
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout='{"type":"match"}\n', stderr="", stdout_truncated=True)
+
+    monkeypatch.setattr(repo_tools_search_backend, "run_hidden", run)
+    candidates, failed = tools._ripgrep_candidates(tmp_path, ["needle"], 10)
+
+    assert candidates is None
+    assert failed is False
+    assert calls[0][1]["max_output_bytes"] == 1_000_000
+
+
+def test_ripgrep_output_truncation_uses_bounded_source_fallback(tmp_path, monkeypatch):
+    (tmp_path / "needle.py").write_text("needle in source\n", encoding="utf-8")
+    tools = RepositoryTools({"rag": {"extensions": [".py"]}})
+    tools._rg = "rg"
+    monkeypatch.setattr(
+        repo_tools_search_backend,
+        "run_hidden",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=0, stdout='{"type":"match"}\n', stderr="", stdout_truncated=True,
+        ),
+    )
+
+    result = tools.search(str(tmp_path), "needle", exact_count=True)
+
+    assert result["success"] is True
+    assert result["engine"] == "python_exact"
+    assert [hit["path"] for hit in result["results"]] == ["needle.py"]
+    assert result.get("retryable") is not True
+
+
+def test_ripgrep_empty_result_is_complete_when_output_is_not_truncated(tmp_path, monkeypatch):
+    tools = RepositoryTools({"rag": {"extensions": [".py"]}})
+    tools._rg = "rg"
+    monkeypatch.setattr(
+        repo_tools_search_backend,
+        "run_hidden",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            returncode=1, stdout="", stderr="", stdout_truncated=False,
+        ),
+    )
+
+    candidates, failed = tools._ripgrep_candidates(tmp_path, ["needle"], 10)
+
+    assert candidates == []
+    assert failed is False
+
+
+def test_git_grep_reads_long_lines_in_bounded_chunks(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+
+    class TrackingStream:
+        def __init__(self):
+            self.stream = io.StringIO(
+                "src/long.py:1:needle" + ("x" * 100_000) + "\n"
+                "src/next.py:2:needle\n"
+                + "".join(f"src/extra_{index}.py:{index + 3}:needle\n" for index in range(500))
+            )
+            self.read_sizes = []
+
+        def readline(self, size=-1):
+            self.read_sizes.append(size)
+            return self.stream.readline(size)
+
+        def close(self):
+            self.stream.close()
+
+    stdout = TrackingStream()
+
+    class Process:
+        pid = 123
+        returncode = 0
+
+        def __init__(self):
+            self.stdout = stdout
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    tools = RepositoryTools({"rag": {"extensions": [".py"]}})
+    tools.use_git_grep = True
+    monkeypatch.setattr(repo_tools_search_backend, "popen_managed", lambda *_args, **_kwargs: Process())
+    monkeypatch.setattr(repo_tools_search_backend, "terminate_tree", lambda *_args, **_kwargs: None)
+
+    candidates, failed = tools._git_grep_candidates(tmp_path, ["needle"], 10)
+
+    assert candidates is not None
+    assert candidates[:2] == [("src/long.py", 1), ("src/next.py", 2)]
+    assert len(candidates) == 10
+    assert failed is False
+    assert stdout.read_sizes and max(stdout.read_sizes) == 8192

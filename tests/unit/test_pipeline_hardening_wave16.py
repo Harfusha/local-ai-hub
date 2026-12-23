@@ -102,3 +102,13 @@ def test_solve_repo_uses_task_without_query_fallback(tmp_path):
     assert "task must be a nonempty string" in query_only["error"]
     assert canonical["canonical"]["task"] == "canonical task"
     assert observed_tasks == ["canonical task"]
+
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "balanced", "high", "max"])
+def test_worker_refinement_requires_explicit_opt_in(profile, tmp_path):
+    config = {"_hardware": {"profile": profile}, "server": {"state_dir": str(tmp_path)}}
+    pipeline = LocalAgentPipeline(config, DummyServices(), None)
+    assert pipeline.same_model_worker_passes == 1
+    config["local_pipeline"] = {"same_model_worker_passes": 2}
+    pipeline = LocalAgentPipeline(config, DummyServices(), None)
+    assert pipeline.same_model_worker_passes == 2

@@ -28,7 +28,7 @@ def local_ai_rag(
     limit: int = RAG_WORKSPACE_DEFAULT_LIMIT,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """MCP public tool entrypoint. Fallback semantic retrieval after deterministic and indexed repository evidence. Search defaults workspace to the explicit repository root. RAG index submits through the durable job queue on cold start or when measured latency exceeds its 30-second budget; use local_ai_task status/wait/result with its returned job_id. Reranking is an operator opt-in and runs only with exact reviewed evidence and a verified loaded model; otherwise retrieval keeps its deterministic ranking. CUDA is preferred on NVIDIA, with CPU fallback within the qualified route. Document ingestion requires non-empty content; title and metadata are optional. Diagram ingestion requires image_path; caption and metadata are optional. Raster diagrams are indexed as metadata-only; SVG text nodes are indexed with their extraction provenance. Use when: cheaper indexed paths are insufficient. Skip when: deterministic or indexed evidence already answers the question."""
+    """MCP public tool entrypoint. Fallback semantic retrieval after deterministic and indexed repository evidence. Search defaults workspace to the explicit repository root. RAG index submits through the durable job queue on cold start or when measured latency exceeds its 30-second budget; use local_ai_task status/wait/result with its returned job_id. Reranking follows its local configuration and runtime availability; evaluation receipts do not gate it. If reranking is disabled, unavailable, or rejected by resource admission, retrieval keeps its baseline ranking. CUDA is preferred on NVIDIA, with CPU fallback subject to actual request and resource limits. Document ingestion requires non-empty content; title and metadata are optional. Diagram ingestion requires image_path; caption and metadata are optional. Raster diagrams are indexed as metadata-only; SVG text nodes are indexed with their extraction provenance. Use when: cheaper indexed paths are insufficient. Skip when: deterministic or indexed evidence already answers the question."""
     from . import mcp_server as services_module
     if not services_module.FEATURES.rag:
         return {"success": False, "unsupported": True, "error": "RAG backend is disabled (features.rag=false in config.toml)"}
@@ -75,9 +75,9 @@ def local_ai_rag(
             "/api/rag/index", request, timeout=services_module._timeout("long"),
         ))
     if action == "search":
-        # Send operator opt-in only. The Hub API revalidates the live exact
-        # model/host/retrieval receipt and supplies its digest to the runtime.
-        use_reranker = getattr(services_module.FEATURES, "local_reranking_opt_in", False) is True
+        # Reranking is an optional local stage; its runtime owns load, resource,
+        # timeout and output validation. Evaluation receipts are informational.
+        use_reranker = getattr(services_module.FEATURES, "reranking_enabled", False) is True
         return services_module._compact(services_module.CLIENT.post("/api/rag/search", {
             "root": root, "query": query, "workspace": effective_workspace,
             "top_k": max(1, min(top_k, 12)), "use_reranker": use_reranker,

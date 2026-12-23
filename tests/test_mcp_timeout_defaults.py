@@ -13,9 +13,30 @@ def portable_review_actions_for_mocked_dispatch(monkeypatch):
     # they do not represent a qualified installed model route.
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", None)
     monkeypatch.setattr(mcp_server.FEATURES, "has_any_model", lambda: True)
+
+
+def test_mcp_safe_retry_forwards_only_job_and_explicit_root(tmp_path, monkeypatch):
+    calls = []
+
+    class Client:
+        def post(self, endpoint, payload, **kwargs):
+            calls.append((endpoint, payload))
+            return {"success": False, "outcome_unknown": True, "terminal": True, "retryable": False}
+
+    monkeypatch.setattr(mcp_server.FEATURES, "async_jobs", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", Client())
+    monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "off"}})
+    monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_: {})
+    monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *a, **k: None)
+    assert not mcp_server.local_ai_task(action="retry", job_id="job-1", root=".")["success"]
+    assert not calls
+    result = mcp_server.local_ai_task(action="retry", job_id="job-1", root=str(tmp_path))
+    assert calls == [("/api/async-jobs", {"action": "retry", "job_id": "job-1", "root": str(tmp_path)})]
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
 
 
 def test_mcp_timeout_defaults_are_in_the_consumed_section_and_user_override_wins(tmp_path):
@@ -25,6 +46,9 @@ def test_mcp_timeout_defaults_are_in_the_consumed_section_and_user_override_wins
     parsed = tomllib.loads(raw.decode("utf-8"))
     expected = {
         "quick_timeout_seconds": 180,
+        "job_control_timeout_seconds": 15,
+        "state_control_timeout_seconds": 15,
+        "job_submit_timeout_seconds": 30,
         "context_timeout_seconds": 600,
         "model_timeout_seconds": 600,
         "long_timeout_seconds": 600,
@@ -43,6 +67,10 @@ def test_mcp_timeout_defaults_are_in_the_consumed_section_and_user_override_wins
     config.write_text("[local_ai_hub]\nconfig_schema_version = 1\n[mcp]\nlong_timeout_seconds = 0\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config(str(config), probe_hardware=False)
+    for key in ("job_control_timeout_seconds", "state_control_timeout_seconds", "job_submit_timeout_seconds"):
+        config.write_text(f"[local_ai_hub]\nconfig_schema_version = 1\n[mcp]\n{key} = 0\n", encoding="utf-8")
+        with pytest.raises(ConfigError):
+            load_config(str(config), probe_hardware=False)
 
 
 def test_setup_preserves_existing_http_host_timeout_but_sets_default_for_new_entry(tmp_path):
@@ -213,7 +241,7 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
     # fake HTTP server. This is not an installed qualification or inference.
     (tmp_path / "sitecustomize.py").write_text(
         "from local_ai_hub import model_capability_matrix\n"
-        "model_capability_matrix.load_execution_manifest = lambda config: None\n",
+        "model_capability_matrix.load_execution_manifest = lambda config, **kwargs: None\n",
         encoding="utf-8",
     )
     env.update(LOCAL_AI_CONFIG=str(config),
@@ -250,3 +278,31 @@ def test_mcp_review_timeout_preserves_unknown_without_duplicate_dispatch(tmp_pat
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_mcp_code_completion_uses_model_phase_budget(monkeypatch, mcp_diagnostics_enabled):
+    import asyncio
+    from unittest.mock import patch
+
+    monkeypatch.setattr(mcp_server.FEATURES, 'code_generation_enabled', True)
+    monkeypatch.setattr(mcp_server, 'MCP_CFG', {'quick_timeout_seconds': 7, 'model_timeout_seconds': 11})
+    with patch.object(mcp_server.CLIENT, 'post', return_value={'success': True, 'text': '42'}) as post:
+        result = asyncio.run(mcp_server.mcp.call_tool('local_ai_task', {
+            'action': 'complete_code', 'prompt': 'value = ',
+        }))
+    assert result[1]['success'], result[1].get('error')
+    calls = [call for call in post.call_args_list if call.args[0] == '/api/complete']
+    assert len(calls) == 1 and calls[0].kwargs['timeout'] == 11
+
+
+def test_mcp_incident_lookup_uses_state_control_budget(monkeypatch, tmp_path):
+    calls = []
+    class Client:
+        def post(self, path, payload, **kwargs):
+            calls.append((path, kwargs.get("timeout")))
+            return {"success": True, "records": []}
+    monkeypatch.setattr(mcp_server.FEATURES, "coord", True)
+    monkeypatch.setattr(mcp_server, "CLIENT", Client())
+    monkeypatch.setattr(mcp_server, "MCP_CFG", {"state_control_timeout_seconds": 9})
+    mcp_server.local_ai_coord(action="negative_knowledge_find", root=str(tmp_path), query="example")
+    assert [call for call in calls if not call[0].startswith("/api/telemetry")] == [("/api/agent-state/incidents", 9)]

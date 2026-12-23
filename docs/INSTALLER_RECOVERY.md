@@ -12,6 +12,8 @@ Use `--interactive` / `-Interactive` to open the wizard explicitly and save prof
 
 Use Python outside the managed installation's `.venv`. Source setup stages
 configuration migrations and checks paths before replacing the installed files.
+Source verification also checks tracked content through a fresh temporary Git
+index, including changes hidden by assume-unchanged or skip-worktree flags.
 During the core update, it retains the previous Python environment, validates
 the candidate dependencies with `pip check`, and migrates a working copy of the
 state. A failure in this phase restores the matching environment, payload and
@@ -20,6 +22,17 @@ Setup makes the candidate's installed dependencies available to the migration
 process; the external Python does not need Hub packages installed globally.
 Optional components installed later have their own reported outcomes. Keep
 enough disk space for the old environment and staged state to coexist.
+Service registration, restart and readiness verification run while the
+candidate payload and runtime recovery copies are retained. A failed
+activation triggers rollback only after the candidate service is confirmed
+stopped. The previous service is started only after state and installation
+identity restoration is confirmed. If any step is unconfirmed, preserve the
+recovery copies and inspect the setup report and service-manager output before
+retrying. External model downloads or environment settings may remain.
+Readiness requires the selected installation ID and version. During rollback
+to an older runtime without that response field, the updater requires the
+state owner and independently verified managed listener process to match.
+Unconfirmed ownership leaves recovery unconfirmed.
 
 Setup reuses the candidate environment when its regular `pyvenv.cfg` records
 the selected external Python's major/minor version and the expected interpreter
@@ -66,6 +79,12 @@ The updater verifies release metadata, exact source commit, wheel and smoke rece
 
 Activation and recovery allow the configured service startup grace plus the readiness margin. A service that does not become ready at the expected version still fails the update.
 
+Activation also checks the Python source fingerprint captured by the Hub at
+startup against the installed package tree. A stale process with the same
+version and installation ID cannot satisfy this check. Rollback to an older
+runtime without a fingerprint requires independent listener ownership proof.
+The fingerprint covers Python source files, excluding caches and resources.
+
 The desktop's **Updates** flow reviews a concrete version/revision and schedules the update as a separate user task. Its status file is `auto-update-desktop.json`; ordinary scheduled/CLI results use `auto-update-report.json`. A service update and a desktop asset update have separate results.
 
 To schedule an authorized maintenance window, run the same `--apply` command under the owning user with absolute paths. Use Task Scheduler on Windows, a systemd user timer on Linux, or a LaunchAgent on macOS. Do not schedule concurrent overlapping update attempts. No schedule is created by reading this guide.
@@ -102,9 +121,29 @@ On Linux/macOS, stop/restart may wait for closed sockets to release the loopback
 
 ## State migrations
 
+### Interrupted pre-migration swap
+
+Stop all Hub writers before recovery. When activation stopped after the
+original state was renamed to `.STATE.pre-migration-<timestamp>` and the
+active state is missing or empty, inspect the explicitly selected sibling.
+From the matching source checkout, run the following with absolute paths.
+
+```powershell
+python tools/recover_state.py --state C:\Hub\state --original-swap C:\Hub\.state.pre-migration-123
+```
+
+The default is a read-only preview. After checking the selected paths, add
+`--apply` to restore. Apply acquires both state leases, creates and verifies
+a new backup, and restores only into a missing or empty target. The original
+swap, backup, staging directory and empty target are retained. The command
+refuses a populated target or an active lease. It does not restart the Hub.
+Verify the matching runtime, configuration and state before starting it.
+For `failed-update` candidates or a populated target, use the matched backup
+recovery procedure above.
+
 Runtime startup requires its current configuration/state schema. It does not silently adopt unknown or retired layouts. Setup/update validates the migration chain, preserves verified recovery copies, migrates a staged state directory and publishes the result only after the required checks. Unsupported schemas or conflicting histories must remain visible failures.
 
-The current source declares state version **23** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The [migration registry](../tools/state_migrations.py) defines the registered conversions and validators.
+The current source declares state version **24** in [`state_lifecycle.py`](../src/local_ai_hub/state_lifecycle.py). The [migration registry](../tools/state_migrations.py) defines the registered conversions and validators.
 
 | Step | Conversion purpose |
 | --- | --- |
@@ -125,6 +164,7 @@ The current source declares state version **23** in [`state_lifecycle.py`](../sr
 | 20 → 21 | External index records with the retired `skipped` status become `unavailable`. |
 | 21 → 22 | Record the measurement status of queue and service timing. Positive historical samples remain measured and historical zero remains unknown. Preserve the stored durations. |
 | 22 → 23 | Scope live board keys to the checkout and task or swarm. Restore a swarm section when its stored snapshot matches the recorded swarm step. Preserve unresolved sections in the offline `agent_blackboard_unscoped_archive` table. Historical events retain their original stream IDs. |
+| 23 → 24 | Track changes to project business logic and file references so searches can detect stale results. Ordinary tasks can have acceptance criteria without a verified execution contract. Verified execution still requires a bound snapshot. |
 
 The table summarizes registered intent; inspect the actual error and validator for a concrete source layout. It does not authorize skipping a step or stamping a version manually. Only recognized historical/unversioned signatures can enter the registered chain. Preserve verified migration backup paths from `backups` and `migration.backups` in reports; an empty list is not evidence of a backup.
 
@@ -186,6 +226,22 @@ Publishing is a distinct maintainer action. The repository's **Prepare stable re
 For release mechanics, inspect [prepare-release.yml](../.github/workflows/prepare-release.yml), [ci.yml](../.github/workflows/ci.yml) and [desktop.yml](../.github/workflows/desktop.yml) on the revision being released.
 
 
+### Interrupted state activation
+
+If startup or offline migration reports interrupted state activation, stop all
+state writers. Preserve the reported `.pre-migration-*` or `.failed-update-*` directory, any
+`.migration-*` staging directory and the verified backup. Inspect the matching
+state version and backup manifest before restoring the complete original state
+with the matching runtime. Do not initialize the empty state directory or remove
+the swap to bypass the check. Resume setup only after recovery is verified.
+
 ### Opting out of setup backups
 
 By default, setup keeps its existing configuration and state-migration backups. To persistently disable those setup backups, pass `--no-backup-existing-state` to `install.sh` or `tools/setup.py`, or `-NoBackupExistingState` to `install.ps1`. This writes `setup.backup_existing_configs = false` into the installed configuration, so later updates also skip these backups. This option does not change model caches or unrelated provider data. Setup moves the old virtual environment into its transaction recovery directory (without duplicating it) until the new runtime is accepted, then removes it. State-migration and external configuration backups are disabled, so a failed migration may leave existing state data unrecoverable; use only when that risk is acceptable. The option does not bypass migration validation or transactional recovery checks.
+### State backups during updates
+
+The `setup.backup_existing_configs` preference controls optional configuration
+and runtime copies. Update transactions retain a state rollback snapshot even
+when that preference is disabled. State schema changes, ownership cutovers and
+embedding resets can affect persistent data. Recovery needs the snapshot if
+activation fails.

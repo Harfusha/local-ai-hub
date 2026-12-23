@@ -90,6 +90,133 @@ def _cancel_delayed_dispatch(manager: AsyncJobManager, job_id: str) -> None:
         timer.cancel()
 
 
+def test_mcp_cancel_persists_when_new_async_jobs_are_disabled(manager_factory, monkeypatch) -> None:
+    import asyncio
+
+    from local_ai_hub import http_server, mcp_server
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.http_api_post import HttpPostHelpersMixin
+
+    config = {
+        "ollama": {"enabled": False},
+        "llama_cpp": {"mode": "off"},
+        "transcription": {"enabled": False},
+        "async_jobs": {"enabled": False},
+    }
+    manager = manager_factory(lambda *_: {"success": True})
+    manager.enabled = False
+    with closing(manager._connect()) as con:
+        con.execute(
+            "INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,created_at,updated_at,expires_at) "
+            "VALUES ('fixture-cancel','reason','','{}','queued',?,?,?)",
+            (time.time(), time.time(), time.time() + 600),
+        )
+        con.commit()
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=manager))
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(config))
+    responses = []
+    handler = SimpleNamespace(_send=lambda status, body: responses.append((status, body)))
+
+    def post(path, payload, **_kwargs):
+        if path == "/api/async-jobs":
+            HttpPostHelpersMixin._handle_post_async_jobs(handler, payload)
+            return responses[-1][1]
+        return {"success": True}
+
+    monkeypatch.setattr(mcp_server.CLIENT, "post", post)
+    _, result = asyncio.run(mcp_server.mcp.call_tool(
+        "local_ai_task", {"action": "cancel", "job_id": "fixture-cancel"},
+    ))
+    assert result["success"] is True
+    assert responses[-1][0] == 200
+    row = manager._row("fixture-cancel")
+    assert row["state"] == "cancelled"
+    assert row["cancel_requested"] == 1
+
+
+def test_http_retry_reaches_reconciliation_guard_without_starting_work(manager_factory, monkeypatch, tmp_path) -> None:
+    from local_ai_hub import http_server
+    from local_ai_hub.http_api_auth import HttpAuthorizationMixin
+    from local_ai_hub.http_api_post import HttpPostHelpersMixin
+
+    manager = manager_factory(lambda *_: {"success": True})
+    now = time.time()
+    with closing(manager._connect()) as con:
+        con.execute(
+            "INSERT INTO async_jobs(job_id,action,request_hash,payload_json,state,created_at,updated_at,expires_at) "
+            "VALUES ('fixture-unknown','review','','{}','outcome_unknown',?,?,?)",
+            (now, now, now + 600),
+        )
+        con.execute("UPDATE async_jobs SET payload_json=? WHERE job_id='fixture-unknown'",
+                    (json.dumps({"root": str(tmp_path)}),))
+        con.commit()
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=manager))
+    payload = {"action": "retry", "job_id": "fixture-unknown", "root": str(tmp_path)}
+    HttpAuthorizationMixin._validate_payload("/api/async-jobs", payload)
+    assert http_server._http_mode_policy("POST", "/api/async-jobs", payload) == "blocked"
+    responses = []
+    handler = SimpleNamespace(_send=lambda status, body: responses.append((status, body)))
+    HttpPostHelpersMixin._handle_post_async_jobs(handler, payload)
+    assert responses[-1][1]["outcome_unknown"] is True
+    assert manager._row("fixture-unknown")["state"] == "outcome_unknown"
+    HttpPostHelpersMixin._handle_post_async_jobs(handler, {**payload, "extra": True})
+    assert responses[-1][0] == 400
+
+
+@pytest.mark.parametrize(("action", "disabled"), [("review", "tasks"), ("review_diff", "repo")])
+def test_http_retry_runs_only_a_safe_failed_job_without_extra_confirmation(manager_factory, monkeypatch, tmp_path, action, disabled) -> None:
+    from local_ai_hub import http_server
+    from local_ai_hub.http_api_auth import HttpAuthorizationMixin
+    from local_ai_hub.http_api_post import HttpPostHelpersMixin
+
+    calls = []
+    manager = manager_factory(lambda action, payload: calls.append(action) or {"success": True})
+    original = manager.submit(action, {"root": str(tmp_path), "input": "fixture"}, dispatch_delay_seconds=30)
+    job_id = original["job_id"]
+    _cancel_delayed_dispatch(manager, job_id)
+    with closing(manager._connect()) as con:
+        con.execute(
+            "UPDATE async_jobs SET state='failed',result_json=?,lease_until=0 WHERE job_id=?",
+            (json.dumps({"success": False, "error_code": "scheduler_queue_full", "safe_to_retry": True}), job_id),
+        )
+        con.commit()
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(async_jobs=manager))
+    payload = {"action": "retry", "job_id": job_id, "root": str(tmp_path)}
+    HttpAuthorizationMixin._validate_payload("/api/async-jobs", payload)
+    responses = []
+    handler = SimpleNamespace(_send=lambda status, body: responses.append((status, body)))
+    manager.config["features"] = {disabled: False}
+    HttpPostHelpersMixin._handle_post_async_jobs(handler, payload)
+    assert responses[-1][1]["error_code"] == "capability_feature_disabled"
+    assert calls == []
+    assert manager._row(job_id)["state"] == "failed"
+    manager.config.pop("features")
+    HttpPostHelpersMixin._handle_post_async_jobs(handler, payload)
+    response = responses[-1][1]
+    assert response["success"] is True
+    assert response["retried_from_job_id"] == job_id
+    manager.wait(response["job_id"], 10)
+    assert manager._row(response["job_id"])["state"] == "done"
+    assert calls == [action]
+
+
+@pytest.mark.parametrize(
+    ("payload", "selector", "policy"),
+    [
+        ({"action": "inventory", "job_action": "review"}, "inventory", "existing_job"),
+        ({"action": "status", "job_action": "review"}, "status", "existing_job"),
+        ({"action": "submit", "job_action": "review"}, "review", "blocked"),
+        ({"action": "retry", "job_action": "status"}, "retry", "blocked"),
+    ],
+)
+def test_async_mode_uses_operation_not_inventory_filter(payload, selector, policy) -> None:
+    from local_ai_hub.http_server import _http_mode_action, _http_mode_policy
+
+    assert _http_mode_action("/api/async-jobs", payload) == selector
+    assert _http_mode_policy("POST", "/api/async-jobs", payload) == policy
+
+
 def test_retention_indexes_are_added_to_an_existing_queue(manager_factory) -> None:
     manager = manager_factory(lambda *_: {"success": True})
     index_names = {"idx_async_jobs_terminal_expiry", "idx_async_jobs_tombstone_purge", "idx_async_jobs_root_created"}
@@ -257,7 +384,7 @@ def test_delayed_submit_does_not_start_timer_after_shutdown(manager_factory) -> 
 
 @pytest.mark.parametrize(
     ("replay_key", "cancel_requested", "state_after_expiry"),
-    [(True, False, "queued"), (False, False, "outcome_unknown"), (True, True, "cancelled")],
+    [(True, False, "queued"), (False, False, "outcome_unknown"), (True, True, "outcome_unknown")],
 )
 def test_recovery_preserves_an_unexpired_running_lease(
     manager_factory, monkeypatch, replay_key, cancel_requested, state_after_expiry,
@@ -1025,11 +1152,20 @@ def test_hundred_plus_durable_jobs_stay_within_configured_worker_bounds(manager_
         with manager._lock:
             assert len(manager._workers) <= 4
             assert len(manager._dispatchers) <= 2
+        job_prefixes = {item["job_id"][:8] for item in submitted}
         worker_threads = [
             thread for thread in threading.enumerate()
             if thread.name.startswith(("async-job-", "async-dispatch-"))
+                and not thread.name.startswith("async-job-lease-")
+                and thread.name.rsplit("-", 1)[-1] in job_prefixes
         ]
         assert len(worker_threads) <= 6
+        lease_threads = [
+            thread for thread in threading.enumerate()
+            if thread.name.startswith("async-job-lease-")
+            and thread.name.rsplit("-", 1)[-1] in job_prefixes
+        ]
+        assert len(lease_threads) <= 4
         with closing(manager._connect()) as con:
             persisted = int(con.execute(
                 "SELECT COUNT(*) FROM async_jobs WHERE state IN ('queued','running')"
@@ -1170,3 +1306,51 @@ def test_async_job_submit_maps_retryable_queue_rejection_to_429(monkeypatch) -> 
     assert sent[0][0] == 429
     assert sent[0][1]["status_code"] == 429
     assert sent[0][1]["retryable"] is True
+
+
+@pytest.mark.parametrize(("reason", "prior_call"), [("resource_pressure", False), ("queue_limit", True)])
+def test_async_review_does_not_retry_other_or_partially_started_admission(manager_factory, reason, prior_call):
+    from local_ai_hub.request_budget import current_execution_budget
+
+    attempts = []
+
+    def execute(_action, _payload):
+        attempts.append(1)
+        if prior_call:
+            current_execution_budget().reserve("fixture", 1, 1)
+        raise QueueFullError("admission rejected", reason=reason)
+
+    manager = manager_factory(execute)
+    submitted = manager.submit("review_diff", {"instructions": "find defects"}, dispatch_delay_seconds=30)
+    _cancel_delayed_dispatch(manager, submitted["job_id"])
+    manager._execute(submitted["job_id"])
+    row = manager._row(submitted["job_id"])
+    detail = json.loads(row["result_json"])
+    assert row["state"] == "failed" and detail["retryable"] is False
+    assert detail["error_code"] == reason and not detail.get("safe_to_retry")
+    assert bool(detail.get("incomplete")) is prior_call
+    assert attempts == [1]
+
+
+@pytest.mark.parametrize("prior_call", [False, True])
+def test_async_review_normalizes_service_queue_admission_without_replaying_partial_work(manager_factory, prior_call):
+    from local_ai_hub.request_budget import current_execution_budget
+
+    def execute(_action, _payload):
+        if prior_call:
+            current_execution_budget().reserve("fixture", 1, 1)
+        return {"success": False, "error_code": "queue_limit", "error": "queue full",
+                "operation_not_started": True, "retryable": True}
+
+    manager = manager_factory(execute)
+    submitted = manager.submit("review_diff", {"instructions": "find defects"}, dispatch_delay_seconds=30)
+    _cancel_delayed_dispatch(manager, submitted["job_id"])
+    manager._execute(submitted["job_id"])
+    row = manager._row(submitted["job_id"])
+    detail = json.loads(row["result_json"])
+    if prior_call:
+        assert row["state"] == "failed" and detail["incomplete"] is True
+        assert detail["retryable"] is False and "operation_not_started" not in detail
+    else:
+        assert row["state"] == "queued" and detail["safe_to_retry"] is True
+        _cancel_delayed_dispatch(manager, submitted["job_id"])

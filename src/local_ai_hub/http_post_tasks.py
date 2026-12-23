@@ -745,6 +745,9 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         task_data["checkpoint_revision"] = _checkpoint_revision(task.checkpoint)
         self._send(200, {"success": True, "task": task_data}); return
     if action == "revise":
+        if not task_id:
+            self._send(400, {"success": False, "error": "task_id is required",
+                             "terminal": True, "retryable": False}); return
         contract_data = payload.get("contract")
         context_data = payload.get("context")
         expected_revision = payload.get("expected_revision")
@@ -759,6 +762,14 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
         except (TypeError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False}); return
         session_id = None
+        # _bind_task_payload adds the authorized repository to every request.
+        # It is scope metadata, never a requested change of task identity.
+        if isinstance(context_data, dict) and "repository_id" in context_data:
+            repository_id = getattr(getattr(bound_task, "context", None), "repository_id", "")
+            if not repository_id or context_data["repository_id"] != repository_id:
+                self._send(403, {"success": False, "error": "task repository identity mismatch",
+                                 "terminal": True, "retryable": False}); return
+            context_data = {k: v for k, v in context_data.items() if k != "repository_id"} or None
         if context_data is not None:
             if (type(context_data) is not dict or set(context_data) != {"session_id"}
                     or type(context_data["session_id"]) is not str):
@@ -930,6 +941,31 @@ def _handle_agent_state_tasks_impl(self: Any, payload: dict[str, Any]) -> None:
                 }); return
             if allow_adopt and task_owner and str(actor or "").strip() != task_owner:
                 task_state = services_module.APP.agent_tasks.claim(task_id, actor, actor=actor)
+            contract_profile = getattr(getattr(task_state, "contract", None), "slo_profile", {})
+            if "verified_execution" not in contract_profile and "operator_waiver" not in payload:
+                # Ordinary tasks need no repository fingerprint or receipt workflow.
+                # Explicit bindings still constrain the mutation and are checked again
+                # by the store using the immutable binding revision.
+                from .agent_task_binding import task_binding_revision, validate_task_binding_revision
+                from .verification_rules import (
+                    _canonical_project_root, _task_execution_root, validate_task_mutation_binding,
+                )
+                validate_task_binding_revision(task_state, payload.get("expected_binding_revision"))
+                binding_options = {
+                    key: payload[key] for key in ("expected_binding", "expected_root", "expected_criteria")
+                    if key in payload
+                }
+                validate_task_mutation_binding(task_state, actor=actor, **binding_options)
+                if payload.get("root") and _canonical_project_root(payload["root"]) != _canonical_project_root(
+                    _task_execution_root(services_module.APP.agent_tasks, task_state)
+                ):
+                    raise services_module.CompletionGateError("requested project root does not match task project root")
+                task = services_module.APP.agent_tasks.complete(
+                    task_id, reason=str(payload.get("reason", "completed by agent")), actor=actor,
+                    idempotency_key=idempotency_key, response_budget_tokens=payload.get("response_budget_tokens"),
+                    expected_binding_revision=task_binding_revision(task_state),
+                )
+                self._send(200, {"success": True, "task": task.to_dict()}); return
             task_context = getattr(task_state, "context", None)
             root = str(
                 payload.get("root")

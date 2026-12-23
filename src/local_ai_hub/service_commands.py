@@ -5,29 +5,80 @@ from .execution_admission import _pure_model_load, generation_boundary, measured
 
 logger = logging.getLogger(__name__)
 
-from .services import (
-    Any as Any,
-    Path as Path,
-    _LinkedCancelEvent as _LinkedCancelEvent,
-    __version__ as __version__,
-    _active_sqlite_databases as _active_sqlite_databases,
-    _generation_cache_dispatch as _generation_cache_dispatch,
-    capture_job_cancellation as capture_job_cancellation,
-    closing as closing,
-    connect_sqlite as connect_sqlite,
-    copy as copy,
-    current_job_should_stop as current_job_should_stop,
-    estimate_tokens as estimate_tokens,
-    json as json,
-    json_dumps as json_dumps,
-    re as re,
-    reject_retired_tenancy_fields as reject_retired_tenancy_fields,
-    rollout_feature_enabled as rollout_feature_enabled,
-    stable_hash as stable_hash,
-    threading as threading,
-    time as time,
+import copy
+import json
+import re
+import threading
+import time
+from . import (
+    __version__,
+)
+from .budget import (
+    estimate_tokens,
+)
+from .cache import (
+    _completed_cache_result,
+    stable_hash,
+)
+from .features import (
+    rollout_feature_enabled,
+)
+from .json_utils import (
+    dumps as json_dumps,
+)
+from .repository_scope import (
+    reject_retired_tenancy_fields,
+)
+from .service_cancellation import resolve_request_cancel_event
+from .model_policy import observed_resident_context, resource_device_for_model
+from .service_helpers import (
+    _active_sqlite_databases,
+    _generation_cache_dispatch,
+)
+from .sqlite_support import (
+    connect_sqlite,
+)
+from contextlib import (
+    closing,
+)
+from pathlib import (
+    Path,
+)
+from typing import (
+    Any,
 )
 from .telemetry_attempts import inference_attempt_callback
+
+
+def _completed_proxy_generation(value: Any) -> bool:
+    if not isinstance(value, dict) or not _completed_cache_result(value):
+        return False
+    if value.get("done") is not True and value.get("_lah_backend_completed") is not True:
+        return False
+    message = value.get("message")
+    return bool(isinstance(value.get("response"), str) and value["response"]
+                or isinstance(message, dict) and isinstance(message.get("content"), str) and message["content"])
+
+
+def _proxy_semantic_scope(endpoint, model, source, repository_root, payload, query):
+    """Bind semantic reuse to all input outside the current query."""
+    if not isinstance(query, str) or not query or payload.get("tools"):
+        return None
+    context = dict(payload)
+    prompt = context.get("prompt")
+    messages = context.get("messages")
+    if isinstance(prompt, str) and prompt.strip() == query and messages is None:
+        context["prompt"] = prompt.replace(query, "", 1)
+    elif isinstance(messages, list) and messages and isinstance(messages[-1], dict):
+        last = messages[-1]
+        content = last.get("content")
+        if last.get("role") != "user" or not isinstance(content, str) or content.strip() != query:
+            return None
+        context["messages"] = [*messages[:-1], {**last, "content": content.replace(query, "", 1)}]
+    else:
+        return None
+    return stable_hash({"proxy": endpoint, "model": model, "source": source,
+                        "repository_root": repository_root, "context": context, "version": __version__})
 
 
 class ServiceCommandMixin:
@@ -396,9 +447,7 @@ class ServiceCommandMixin:
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(payload)
-        if cancel_event is None:
-            from .client import CURRENT_REQUEST_CANCEL_EVENT
-            cancel_event = CURRENT_REQUEST_CANCEL_EVENT.get()
+        cancel_event = resolve_request_cancel_event(cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             return {"success": False, "cancelled": True, "terminal": True, "retryable": False,
                     "operation_not_started": True}
@@ -409,6 +458,18 @@ class ServiceCommandMixin:
         model = explicit_model or str(self.config.get("models", {}).get("general", "qwen2.5-coder:7b"))
         clean = dict(payload)
         clean.pop("_hub_timeout_seconds", None)
+        if endpoint in {"/api/chat", "/api/generate"} and "expected_model_digest" in clean:
+            identity_check = getattr(self.runtime, "_recheck_expected_model_digest", None)
+            if not callable(identity_check):
+                return {
+                    "success": False, "error_code": "model_identity_unknown", "status_code": 503,
+                    "error": "the selected runtime cannot verify the current model digest",
+                    "request_not_sent": True, "operation_not_started": True,
+                    "terminal": True, "retryable": False,
+                }
+            _verified_payload, identity_error = identity_check(endpoint, clean)
+            if identity_error is not None:
+                return identity_error
         has_diagnostic_cap = diagnostic_timeout_seconds is not None
         request_timeout = self._proxy_timeout_seconds(self.config, diagnostic_timeout_seconds)
         clean["stream"] = False
@@ -459,67 +520,58 @@ class ServiceCommandMixin:
                         semantic_query[:4096],
                         request_context,
                         project_settings=project_context.settings if project_context is not None else None,
+                        cancel_event=cancel_event,
                     )
                     if laya_route is not None and isinstance(route.get("model"), str) and route["model"].strip():
                         model = route["model"]
                 except Exception as exc:
                     logger.debug("Laya proxy model-route fallback: %s", type(exc).__name__)
 
-            input_tokens = estimate_tokens(json_dumps(promptish, ensure_ascii=False, default=str) if not isinstance(promptish, str) else promptish)
+            input_tokens = (model_input_tokens(clean) if endpoint in {"/api/generate", "/api/chat"}
+                            else estimate_tokens(json_dumps(promptish, ensure_ascii=False, default=str)
+                                                 if not isinstance(promptish, str) else promptish))
             opts = clean.get("options", {}) if isinstance(clean.get("options"), dict) else {}
             output_tokens = int(opts.get("num_predict", 0) or 0)
             vram_free = self._available_vram_mb() if hasattr(self, "_available_vram_mb") else None
             proxy_role = "opencode" if "opencode" in source else "proxy"
+            resident_ctx = (observed_resident_context(self.runtime, model, task_strategy="opencode")
+                            if proxy_role == "opencode" and type(vram_free) is int
+                            and 2048 <= vram_free < 8192 and not model_load else None)
             clean, proxy_profile = self.model_policy.apply_payload(
                 model, clean, role=proxy_role, input_tokens=input_tokens, output_tokens=output_tokens,
                 preserve_explicit_think=True,
                 vram_free_mb=vram_free,
                 context_budget_factor=self._battery_context_budget_factor(),
+                resource_device=resource_device_for_model(self.runtime, model),
+                resident_context_tokens=resident_ctx,
             )
             clean["model"] = model
             if model_load:
                 # The policy may add a thinking option. Loading has no generation.
                 clean.pop("think", None)
-            # Pre-flight context compaction & ceiling clamp
+            # Preserve the caller's complete prompt, messages and tool schema.
+            # Silent clipping can change instructions or break tool-call pairs.
             if proxy_profile is not None and input_tokens > proxy_profile.prompt_budget_tokens:
-                budget = proxy_profile.prompt_budget_tokens
-                if isinstance(clean.get("prompt"), str):
-                    p_text = clean["prompt"]
-                    target_chars = max(500, int(budget * 3.5))
-                    if len(p_text) > target_chars:
-                        head_len = int(target_chars * 0.4)
-                        tail_len = int(target_chars * 0.4)
-                        clean["prompt"] = (
-                            p_text[:head_len]
-                            + "\n\n[...context compacted by Local AI Hub for model budget...]\n\n"
-                            + p_text[-tail_len:]
-                        )
-                elif isinstance(clean.get("messages"), list) and len(clean["messages"]) > 2:
-                    msgs = list(clean["messages"])
-                    system_msgs = [m for m in msgs if m.get("role") == "system"]
-                    other_msgs = [m for m in msgs if m.get("role") != "system"]
-                    while other_msgs and estimate_tokens(json_dumps(system_msgs + other_msgs)) > budget:
-                        if len(other_msgs) <= 1:
-                            break
-                        other_msgs.pop(0)
-                    # KV-Cache prefix stabilization: ensure system message content is canonical and placed first
-                    for sm in system_msgs:
-                        if isinstance(sm.get("content"), str):
-                            sm["content"] = sm["content"].replace("\r\n", "\n").strip()
-                    clean["messages"] = system_msgs + other_msgs
+                return {"success": False, "error_code": "context_budget_exceeded",
+                        "error": "The complete input does not fit the active context; narrow the input.",
+                        "operation_not_started": True, "terminal": True, "retryable": False}
 
-        cache_allowed = not model_load and (source != "proxy:opencode" or not clean.get("tools"))
+        cache_allowed = (endpoint in {"/api/generate", "/api/chat"} and not model_load
+                         and not clean.get("tools") and cancel_event is None)
+        sem_scope = None
         if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8:
-            sem_scope = stable_hash({"proxy": endpoint, "model": model, "system": clean.get("system", "")})
+            sem_scope = _proxy_semantic_scope(endpoint, model, source, repository_root, clean, semantic_query)
+        if sem_scope is not None:
             sem_val, sem_score = self.semantic_cache.get(sem_scope, semantic_query)
-            if isinstance(sem_val, dict):
+            if _completed_proxy_generation(sem_val):
                 res = copy.deepcopy(sem_val)
                 res["_local_ai_cache"] = {"hit": True, "coalesced": False, "layer": "semantic", "similarity": sem_score}
                 if proxy_profile is not None:
                     res["_local_ai_execution"] = proxy_profile.cache_scope()
                 return res
 
-        key = stable_hash({"proxy": endpoint, "payload": clean, "app_version": __version__})
+        key = stable_hash({"proxy": endpoint, "payload": clean, "source": source,
+                           "repository_root": repository_root, "app_version": __version__})
 
         def compute() -> dict[str, Any]:
             submit_kwargs: dict[str, Any] = {"priority": int(payload.get("priority", 5))}
@@ -527,6 +579,44 @@ class ServiceCommandMixin:
                 submit_kwargs["wait_timeout"] = request_timeout
             if cancel_event is not None:
                 submit_kwargs["cancel_event"] = cancel_event
+            dispatch_payload = clean
+            cpu_route = getattr(self.runtime, "cpu_route_device_for_model", None)
+            if not model_load and endpoint in {"/api/generate", "/api/chat"} and callable(cpu_route) and cpu_route(model) == "none":
+                from .backend_execution_identity import managed_cpu_execution_resource
+
+                options = dict(clean.get("options") or {})
+                options["num_gpu"] = 0
+                dispatch_payload = {**clean, "options": options}
+                deadline = time.monotonic() + request_timeout
+                from .monotonic_deadline import current_deadline
+
+                parent_deadline = current_deadline()
+                if parent_deadline is not None:
+                    deadline = min(deadline, parent_deadline.deadline)
+                resource = managed_cpu_execution_resource(
+                    self.runtime, model, dispatch_payload, deadline=deadline,
+                    should_stop=cancel_event.is_set if cancel_event is not None else None,
+                )
+                if deadline <= time.monotonic() or (cancel_event is not None and cancel_event.is_set()):
+                    return {"success": False, "error_code": "cancelled" if cancel_event is not None and cancel_event.is_set() else "model_request_timeout",
+                            "request_not_sent": True, "operation_not_started": True,
+                            "terminal": True, "retryable": False, "_cacheable": False}
+                if resource is None:
+                    return {"success": False, "error_code": "cpu_resource_metadata_unavailable",
+                            "error": "Managed CPU route identity or current RAM estimate is unavailable",
+                            "request_not_sent": True, "operation_not_started": True,
+                            "terminal": False, "retryable": True, "_cacheable": False}
+                dispatch_payload = resource["payload"]
+                submit_kwargs["execution_resource"] = resource
+                prime_cpu = getattr(self.scheduler, "prime_cpu_resource_status", None)
+                if callable(prime_cpu):
+                    prime_cpu(deadline=deadline, should_stop=cancel_event.is_set if cancel_event is not None else None)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or (cancel_event is not None and cancel_event.is_set()):
+                    return {"success": False, "error_code": "cancelled" if cancel_event is not None and cancel_event.is_set() else "model_request_timeout",
+                            "request_not_sent": True, "operation_not_started": True,
+                            "terminal": True, "retryable": False, "_cacheable": False}
+                submit_kwargs["wait_timeout"] = remaining
 
             def execute() -> dict[str, Any]:
                 interruptible = getattr(self.runtime, "request_interruptible", None)
@@ -538,14 +628,14 @@ class ServiceCommandMixin:
                 budget = current_execution_budget()
                 ticket = None
                 if budget is not None and endpoint in {"/api/generate", "/api/chat"} and not model_load:
-                    options = dict(clean.get("options") or {})
-                    input_count = model_input_tokens(clean)
+                    options = dict(dispatch_payload.get("options") or {})
+                    input_count = model_input_tokens(dispatch_payload)
                     if "num_predict" not in options:
                         options["num_predict"] = min(
                             int(budget.limits["max_output_tokens"]),
                             max(1, int(options.get("num_ctx", 0)) - input_count),
                         )
-                        clean["options"] = options
+                        dispatch_payload["options"] = options
                     try:
                         ticket = budget.reserve(model, input_count, options["num_predict"])
                     except BudgetExceededError as error:
@@ -555,10 +645,11 @@ class ServiceCommandMixin:
                     with generation_boundary(self.config, source, {"model": model, "model_override": True, "local_only": True}):
                         if cancel_event is not None and callable(interruptible):
                             response = interruptible(
-                                endpoint, clean, cancel_event.is_set, timeout=request_timeout, **attempt_kwargs,
+                                endpoint, dispatch_payload, cancel_event.is_set, timeout=request_timeout, **attempt_kwargs,
                             )
                         else:
-                            response = self.runtime.request(endpoint, clean, timeout=request_timeout, **attempt_kwargs)
+                            response = self.runtime.request(endpoint, dispatch_payload, timeout=request_timeout,
+                                **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}), **attempt_kwargs)
                     return response
                 finally:
                     if ticket is not None:
@@ -593,9 +684,8 @@ class ServiceCommandMixin:
         if proxy_profile is not None:
             result["_local_ai_execution"] = proxy_profile.cache_scope()
 
-        if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8 and isinstance(result, dict) and result.get("success", "error" not in result):
+        if sem_scope is not None and _completed_proxy_generation(result):
             try:
-                sem_scope = stable_hash({"proxy": endpoint, "model": model, "system": clean.get("system", "")})
                 self.semantic_cache.set(sem_scope, semantic_query, result)
             except Exception:
                 pass
@@ -650,8 +740,13 @@ class ServiceCommandMixin:
         prepared: list[tuple[int, str, dict[str, Any]]] = []
         for i, raw in enumerate(tasks):
             item = raw if isinstance(raw, dict) else {"task": str(raw)}
-            route = self.router.classify(str(item.get("task", "")), str(item.get("context", "")), str(item.get("task_type", "auto")), str(item.get("complexity", "auto")))
-            prepared.append((i, route["model"], item))
+            explicit_model = item.get("model")
+            if isinstance(explicit_model, str) and explicit_model.strip():
+                intended_model = explicit_model.strip()
+            else:
+                route = self.router.classify(str(item.get("task", "")), str(item.get("context", "")), str(item.get("task_type", "auto")), str(item.get("complexity", "auto")))
+                intended_model = route["model"]
+            prepared.append((i, intended_model, item))
         # Group work by intended model and start with the currently resident model when possible.
         try:
             active = self.scheduler.status().get("active_model")
@@ -662,11 +757,9 @@ class ServiceCommandMixin:
         default_priority = int(args.get("priority", 5))
         inherited_root = args.get("root") or args.get("cwd")
         from .async_jobs import report_job_progress
-        parent_stop = capture_job_cancellation()
-        effective_cancel = (_LinkedCancelEvent(cancel_event or threading.Event(), parent_stop)
-                            if parent_stop is not None else cancel_event)
+        effective_cancel = resolve_request_cancel_event(cancel_event)
         def cancelled() -> bool:
-            return (effective_cancel is not None and effective_cancel.is_set()) or current_job_should_stop()
+            return effective_cancel is not None and effective_cancel.is_set()
         for i, _model, item in prepared:
             if cancelled():
                 break
@@ -680,13 +773,21 @@ class ServiceCommandMixin:
                 results[i] = {
                     "success": False,
                     "error": f"batch item failed ({type(exc).__name__})",
+                    "outcome_unknown": True, "terminal": True, "retryable": False,
                 }
             if not isinstance(results[i], dict) or type(results[i].get("success")) is not bool:
-                results[i] = {"success": False, "error": "batch item returned an invalid result"}
+                results[i] = {"success": False, "error": "batch item returned an invalid result",
+                              "outcome_unknown": True, "terminal": True, "retryable": False}
+            if any(results[i].get(state) for state in
+                   ("outcome_unknown", "in_progress", "cleanup_unconfirmed", "partial",
+                    "output_truncated", "_lah_partial_response", "cancelled", "timed_out", "preempted")):
+                results[i] = {**results[i], "success": False}
             if "id" in item:
                 results[i] = {**results[i], "id": item["id"]}
             report_job_progress(100.0 * len(results) / len(prepared), f"batch:{len(results)}/{len(prepared)}")
-        was_cancelled = cancelled()
+        was_cancelled = (len(results) < input_count and cancelled()) or any(
+            item.get("cancelled") is True for item in results.values()
+        )
         if was_cancelled:
             for i in range(input_count):
                 if i not in results:
@@ -702,6 +803,24 @@ class ServiceCommandMixin:
             "rejected_indices": [],
             "results": [results[i] for i in range(input_count)],
         }
+        items = batch_result["results"]
+
+        # Preserve per-item uncertainty at the batch boundary. Replaying the
+        # whole batch could duplicate an already dispatched model request.
+        for state in ("outcome_unknown", "in_progress", "cleanup_unconfirmed"):
+            if any(item.get(state) is True for item in items):
+                batch_result[state] = True
+        if any(batch_result.get(state) for state in ("outcome_unknown", "in_progress", "cleanup_unconfirmed")):
+            batch_result["retryable"] = False
+            batch_result["next_action"] = "inspect_individual_results"
+            batch_result["success"] = False
+        if not batch_result["success"] and (any(item["success"] is True for item in items) or any(
+            any(item.get(state) for state in ("partial", "output_truncated", "_lah_partial_response"))
+            for item in items
+        )):
+            batch_result["partial"] = True
+            batch_result["retryable"] = False
+            batch_result["next_action"] = "inspect_individual_results"
         response_limit = args.get("response_budget_tokens")
         if type(response_limit) is int and response_limit >= 128:
             from .agent_diagnostics import project_agent_response

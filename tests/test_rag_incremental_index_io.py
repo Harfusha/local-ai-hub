@@ -42,6 +42,65 @@ class _EmbeddingStub:
         }
 
 
+@pytest.mark.parametrize("not_started", [True, False])
+@pytest.mark.parametrize("background", [True, False])
+def test_index_retries_only_confirmed_gpu_admission_rejection(tmp_path, not_started, background):
+    class ContendedEmbedding(_EmbeddingStub):
+        calls = 0
+
+        def embed(self, texts, **kwargs):
+            assert kwargs["background"] is background
+            assert kwargs["priority"] == (0 if background else 2)
+            self.calls += 1
+            if self.calls == 1:
+                return {"success": False, "error_code": "gpu_reserved",
+                        "retryable": True, "operation_not_started": not_started}
+            return super().embed(texts, **kwargs)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "guide.md").write_text("A document for embedding. " * 30, encoding="utf-8")
+    embedder = ContendedEmbedding()
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}},
+        services=embedder,
+    )
+    result = store.index(str(repo), should_yield=(lambda: False) if background else None)
+    assert result["success"] is (not_started and not background)
+    assert embedder.calls == (2 if not_started and not background else 1)
+    if not not_started:
+        assert result["outcome_unknown"] is True and result["retryable"] is False
+
+
+def test_index_cancellation_during_file_preparation_preserves_snapshot(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for number in range(4):
+        (repo / f"guide{number}.md").write_text("Document content. " * 50, encoding="utf-8")
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}},
+        services=_EmbeddingStub(),
+    )
+    stopped = False
+
+    def progress(_percent, stage):
+        nonlocal stopped
+        if stage.startswith("reading changed files"):
+            stopped = True
+        return True
+
+    monkeypatch.setattr(async_jobs_module, "report_job_progress", progress)
+    monkeypatch.setattr(async_jobs_module, "current_job_should_stop", lambda: stopped)
+    result = store.index(str(repo))
+    assert result["success"] is False
+    assert "cancelled" in result["error"]
+    assert store.indexed_paths(workspace=store.workspace_id(str(repo)), paths=["guide0.md"]) == set()
+
+
 def test_indexed_paths_reports_only_persisted_workspace_files(tmp_path):
     store = RAGStore(
         {
@@ -629,7 +688,8 @@ def test_incremental_rag_resolves_project_root_policy_once_per_batch(tmp_path, m
 
 
 
-def test_sqlite_timeout_after_delete_preserves_previous_rag_snapshot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("full_index", [False, True])
+def test_sqlite_timeout_after_delete_preserves_previous_rag_snapshot(tmp_path, monkeypatch, full_index):
     root = tmp_path / "repo"
     root.mkdir()
     guide = root / "guide.md"
@@ -669,16 +729,23 @@ def test_sqlite_timeout_after_delete_preserves_previous_rag_snapshot(tmp_path, m
         )
 
     monkeypatch.setattr(rag_module, "_check_rag_publish_budget", fail_after_delete)
-    rejected = store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])
+    def index():
+        if full_index:
+            return store.index(str(root), workspace=ws, document_languages=languages)
+        return store.index_paths_step(str(root), workspace=ws, paths=["guide.md"], document_languages=languages)
+
+    rejected = index()
     assert rejected["success"] is False
     assert rejected["error"] == "publish_failed"
     assert rejected["timed_out"] is True
+    assert rejected["error_code"] == "rag_publish_timeout"
     assert rejected["retryable"] is True
-    assert "simulated publish timeout" in rejected["error_detail"]
+    if not full_index:
+        assert "simulated publish timeout" in rejected["error_detail"]
     assert snapshot() == previous
 
     monkeypatch.setattr(rag_module, "_check_rag_publish_budget", original_check)
-    recovered = store.index_paths_step(str(root), workspace=ws, paths=["guide.md"])
+    recovered = index()
     assert recovered["success"] is True
     assert snapshot() != previous
     assert "updated document for publication" in str(snapshot()["chunks"])
@@ -965,3 +1032,173 @@ def test_reindex_deletes_fts_paths_in_one_workspace_scan(tmp_path, monkeypatch, 
     else:
         assert not published_paths
         assert other_paths == [paths[0]]
+
+
+@pytest.mark.parametrize("background", [True, False])
+def test_incremental_embedding_uses_request_priority(tmp_path, background):
+    class RecordingEmbedding(_EmbeddingStub):
+        def embed(self, texts, **kwargs):
+            assert kwargs["background"] is background
+            assert kwargs["priority"] == (0 if background else 2)
+            return super().embed(texts, **kwargs)
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "guide.md").write_text("A searchable document. " * 20, encoding="utf-8")
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}},
+        services=RecordingEmbedding(),
+    )
+    result = store.index_paths_step(
+        str(root), workspace=store.workspace_id(str(root)), paths=["guide.md"],
+        should_yield=(lambda: False) if background else None,
+    )
+    assert result["success"] is True
+
+
+def test_index_wait_respects_independent_deadline_and_owner_scope(tmp_path, monkeypatch):
+    import threading
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}}, services=_EmbeddingStub())
+    entered, release = threading.Event(), threading.Event()
+    calls, results = [], []
+
+    def index_locked(*args, **kwargs):
+        calls.append(1)
+        entered.set()
+        assert release.wait(5)
+        return {"success": True, "processed_paths": []}
+
+    monkeypatch.setattr(store, "_index_locked", index_locked)
+    owner = threading.Thread(target=lambda: results.append(store.index(str(root))))
+    owner.start()
+    try:
+        assert entered.wait(3)
+        with deadline_scope(MonotonicDeadline.from_timeout(0.1)):
+            result = store.index(str(root))
+        assert result["operation_not_started"] is True
+        assert not result.get("coalesced")
+        assert len(calls) == 1
+    finally:
+        release.set()
+        owner.join(5)
+    assert results[0]["success"] is True
+
+
+def test_coalesced_index_wait_reports_still_running(tmp_path, monkeypatch):
+    import threading
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}}, services=_EmbeddingStub())
+    store._index_wait_timeout_seconds = 0.1
+    entered, release = threading.Event(), threading.Event()
+
+    def index_locked(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return {"success": True}
+
+    monkeypatch.setattr(store, "_index_locked", index_locked)
+    owner = threading.Thread(target=lambda: store.index(str(root)))
+    owner.start()
+    try:
+        assert entered.wait(3)
+        result = store.index(str(root))
+        assert result["coalesced"] and result["in_progress"]
+        assert result["outcome_unknown"] and not result["retryable"]
+    finally:
+        release.set()
+        owner.join(5)
+
+
+def test_zero_index_wait_still_runs_when_workspace_is_free(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}}, services=_EmbeddingStub())
+    store._index_wait_timeout_seconds = 0
+    monkeypatch.setattr(store, "_index_locked", lambda *args, **kwargs: {"success": True})
+    assert store.index(str(root))["success"] is True
+
+
+def test_incremental_workspace_lock_respects_caller_deadline(tmp_path):
+    import threading
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "guide.md").write_text("A searchable document.", encoding="utf-8")
+    store = RAGStore({"server": {"state_dir": str(tmp_path / "state")}}, services=_EmbeddingStub())
+    workspace = store.workspace_id(str(root))
+    entered, release = threading.Event(), threading.Event()
+
+    def hold_lock():
+        with store._get_workspace_lock(workspace):
+            entered.set()
+            assert release.wait(5)
+
+    owner = threading.Thread(target=hold_lock)
+    owner.start()
+    try:
+        assert entered.wait(3)
+        with deadline_scope(MonotonicDeadline.from_timeout(0.1)):
+            result = store.index_paths_step(str(root), workspace=workspace, paths=["guide.md"])
+        assert result["operation_not_started"] and not result["retryable"]
+        assert store.indexed_paths(workspace=workspace, paths=["guide.md"]) == set()
+    finally:
+        release.set()
+        owner.join(5)
+
+
+@pytest.mark.parametrize("full_index", [False, True])
+def test_cancelled_rag_publication_rolls_back(tmp_path, monkeypatch, full_index):
+    import threading
+    from local_ai_hub.client import CURRENT_REQUEST_CANCEL_EVENT
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    guide = root / "guide.md"
+    guide.write_text("Original searchable document.", encoding="utf-8")
+    store = RAGStore(
+        {"server": {"state_dir": str(tmp_path / "state")},
+         "models": {"embedding": "test-embedding", "embedding_dimension": 3},
+         "rag": {"dedup_near_duplicates": False}}, services=_EmbeddingStub(),
+    )
+    ws = store.workspace_id(str(root))
+    languages = {"guide.md": "en"}
+
+    def index():
+        if full_index:
+            return store.index(str(root), workspace=ws, document_languages=languages)
+        return store.index_paths_step(str(root), workspace=ws, paths=["guide.md"], document_languages=languages)
+
+    def snapshot():
+        with closing(store._connect()) as con:
+            return [tuple(row) for row in con.execute(
+                "SELECT path,chunk_no,text FROM chunks WHERE workspace=? ORDER BY path,chunk_no", (ws,),
+            )]
+
+    assert index()["success"]
+    previous = snapshot()
+    guide.write_text("Updated searchable document.", encoding="utf-8")
+    cancel = threading.Event()
+    check = rag_module._check_rag_publish_budget
+
+    def cancel_after_delete(**kwargs):
+        if kwargs["stage"] == "delete_old_rows":
+            cancel.set()
+        return check(**kwargs)
+
+    monkeypatch.setattr(rag_module, "_check_rag_publish_budget", cancel_after_delete)
+    token = CURRENT_REQUEST_CANCEL_EVENT.set(cancel)
+    try:
+        result = index()
+    finally:
+        CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+    assert result["cancelled"] and not result["retryable"]
+    assert snapshot() == previous

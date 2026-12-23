@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import os
+import json
+import uuid
+from pathlib import Path
+from typing import Any, Mapping
 
 from .execution_admission import request_budgeted
-
-from .app import (
-    Any as Any,
-    Mapping as Mapping,
-    Path as Path,
-    _laya_review_endpoint_is_loopback as _laya_review_endpoint_is_loopback,
-    json as json,
-    uuid as uuid,
-)
 
 
 LocalAIApp = None
@@ -64,17 +59,19 @@ class AppLayaRuntimeMixin:
         return close(session) is True
 
     def _resolve_laya_request_checkpoint(self, runtime_cfg: Mapping[str, Any]) -> tuple[str, str, dict[str, str]]:
-        from .trained_models import resolve_laya_checkpoint
+        from .trained_models import laya_downloads_allowed, resolve_laya_checkpoint
 
         models_cfg = self.config.get("models", {})
-        allow_download = isinstance(models_cfg, Mapping) and models_cfg.get("allow_laya_downloads") is True
+        allow_download = laya_downloads_allowed(models_cfg) if isinstance(models_cfg, Mapping) else False
         try:
-            # Reuse the observed identity until configuration changes. The
-            # runtime verifies the files again when it loads the checkpoint.
-            key = json.dumps({name: runtime_cfg.get(name) for name in (
-                "checkpoint_path", "revision", "expected_sha256",
-                "hf_repo_id", "hf_revision", "hf_sha256",
-            )}, sort_keys=True, separators=(",", ":")), allow_download
+            # Resolve and verify a snapshot once per configuration. The runtime
+            # verifies its files again when loading, including after an unload.
+            key = json.dumps({
+                name: runtime_cfg.get(name) for name in (
+                    "checkpoint_path", "revision", "expected_sha256",
+                    "hf_repo_id", "hf_revision", "hf_sha256",
+                )
+            }, sort_keys=True, separators=(",", ":")), allow_download
             with self._laya_runtime_adapter_lock:
                 cached = getattr(self, "_laya_checkpoint_identity", None)
                 if cached is not None and cached[0] == key and Path(cached[1][0]).is_dir():
@@ -172,6 +169,8 @@ class AppLayaRuntimeMixin:
                 _tier, endpoint_runtime, _other_runtime = runtime_for_model(model)
             except Exception as exc:
                 raise RuntimeError("configured local reasoning model is unavailable") from exc
+        from .app import _laya_review_endpoint_is_loopback
+
         if not _laya_review_endpoint_is_loopback(getattr(endpoint_runtime, "base_url", None)):
             raise RuntimeError("local Laya model review requires a loopback Ollama endpoint")
         model_digest = getattr(self.runtime, "model_digest", None)

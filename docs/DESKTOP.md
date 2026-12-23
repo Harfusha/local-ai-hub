@@ -6,11 +6,13 @@ This guide describes the native application's checked-in UI and operation contra
 
 The Rust/egui desktop is a separate local operator application. The Hub continues to provide the existing Python service, HTTP and MCP APIs. Closing the desktop does not stop the Hub; use explicit Start, Stop or Restart controls. Reads never start the Hub implicitly.
 
+Run dependency checks such as `python -m pip check` while the Hub is online. Desktop-only replacements also leave the backend running. Coordinate a single restart for changes that actually need a new backend process. In `state/supervisor.log`, a service request records the action, controller and parent process IDs and recognized caller. A subsequent `disabled_marker` stop indicates a requested shutdown. Check the preceding request before diagnosing a crash.
+
 On a normal launch, **Home → Overview** opens across all projects. Check the Hub status at the top before opening a project. If the service is offline, you can still open **Projects** from the sidebar. Starting the service requires a separate action.
 
 On workspace pages, open **Data → Results** for the last ordinary read. **View result** opens a new operation result directly. Choose **Workspace** to return to the controls and your edits. In **Installed models**, select a model name to copy the exact name or inspect reported parameters. **Benchmark…** prepares the selected model for review without starting inference.
 
-When the window is focused and the Hub is online, the desktop prepares the first page of Projects, then Run history, Index inventory and Tasks one at a time. Opening a prepared page reuses its data. Desktop writes invalidate cached inventories immediately. The desktop checks local Hub data files for changes every two seconds and refreshes the affected open inventory. After 30 seconds, reopening a cached view checks for updates even when no file change was observed. Refresh requests a new read or joins a matching read already in flight. Changing projects or installations clears prepared data.
+When the window is focused and the Hub is online, the desktop prepares Run history, Projects, Tasks and Index inventory one at a time. The project chooser, the all-projects overview and the archives view prioritize Projects. Opening a prepared page reuses its data when the project, filters and page match. Desktop writes invalidate cached inventories immediately. The desktop checks local Hub data files for changes every two seconds and refreshes the affected open inventory. After 30 seconds, reopening a cached view checks for updates even when no file change was observed. Refresh requests a new read or joins a matching read already in flight. Changing projects or installations clears prepared data.
 
 ## Build and launch
 
@@ -33,7 +35,9 @@ For a local verified binary, `tools/install_desktop.py` requires the binary path
 
 Select a section in the sidebar to open its default view. The seven main sections stay at the top. Short lists such as **Home** show their views directly below. Longer lists have a **Find in this section** filter.
 
-In narrow windows the sidebar shows icons. Use **Views** beside the page title to switch within a section. **Find a view** or **Ctrl/Cmd+K** searches across the application. Use **Data → Technical data** to inspect the response and **Close technical data** to return.
+Open **Ctrl/Cmd+K** with an empty search to revisit up to five recent views in this project. Switching projects clears this list. Type a view name, a section and view together, or a term like `git`, `vram` or `logy`. Czech searches work without accents. Use the arrow keys to select a result, Enter to open it and Esc to dismiss the list.
+
+Use **Views** beside the page title to switch within a section. **Find a view** or **Ctrl/Cmd+K** searches across the application. Open **Details → Technical data** to inspect the response. Press **Ctrl/Cmd+F** to filter the fields, then **Clear search** to see all rows again. **Close technical data** returns to the workspace, which keeps its own scroll position.
 
 | Section | Main workflows |
 | --- | --- |
@@ -77,6 +81,28 @@ Choose **Project knowledge** on a project card to open Knowledge for that exact 
 Inventory filters stay above the records. **Expand workspace** gives longer forms the main content area. **Back to results** or **Escape** returns without discarding the text. On the plan board, select a card and choose **Edit details in workspace**. The editor keeps **Review changes** in view while you scroll. Confirm the review to save the edited fields.
 
 ### Read the visual workspace
+
+The expanded navigation groups views by section. On wide windows the heading
+also offers a related view, keeping the selected project. Use the view search
+or sidebar when the window is too narrow for that shortcut.
+
+Record tables truncate long identifiers to keep columns aligned. Hover over a
+value or open its detail to inspect the full identifier. In Changes & commits,
+resetting the filters clears both the file search and status selection.
+
+On **Task blackboard** and **Managed processes**, use **Choose from Tasks**
+beside the current task ID to switch tasks. Expand the manual entry only
+when you want to enter an ID directly. In wide **Telemetry history** rows,
+a dash marks a missing duration or agent. A measured zero still shows as zero.
+
+Tasks and Run history initially request 25 records. Use the next page or
+choose a larger page size under the additional filters. Changing the page
+size returns to the first page.
+
+When several views open Tasks together, the Hub shares the work of rebuilding
+the local task index. The first read after a checkout or record change may take
+longer. Tasks managed in another worktree keep their original owner. The Hub
+checks those records again before reusing the index.
 
 The unified sidebar uses native vector icons and shows section names when expanded. Open Sans body text, semibold neutral headings and blue action accents establish a shared hierarchy across light, dark and system appearance. Cards, semantic status badges, aligned records and consistent spacing help distinguish actions from information. Status text remains visible alongside color.
 
@@ -130,6 +156,8 @@ Use **Search** to narrow the current page and choose a severity. Open **Display 
 **Export visible…** saves the filtered entries on the displayed page to a new JSON file, including continuation lines, page-local line numbers and the source page range. Existing files are left untouched. Recognized credentials are masked. Review the file for private content before sharing. Clipboard actions still copy the original text.
 
 ### Models and benchmarks
+
+Open **Routing & configuration** and press **Ctrl/Cmd+F** to find a model, profile, setting or displayed value. **Clear filters** restores all groups. This view is read-only and hides sensitive values.
 
 **Inference attempts** counts observed runs, including failures. **Events** can also include cache hits and shared responses. A recent event alone cannot establish the last model run. The overview lists observed attempts first. Inventory rows use the full model name and the same reporting period when showing activity from the last loaded summary.
 
@@ -386,6 +414,8 @@ When detailed telemetry is off, **Request traces** explains why access to retain
 
 Each **Tasks** row starts with the goal and its reported state. Check the blocker or next step, then the owner and update time. If two goals match, compare the short ID fragments when available. Select a row to open the full task.
 
+**Tasks** and **Run history** both start with 25 items. The desktop prepares the same page size in the background so opening either view can reuse the first response. In **More filters**, change **Tasks per page** to 25, 50, 100 or 250. Changing the page size returns to the first page.
+
 Search with **Enter**. Changing the state selector reloads immediately. **More filters → Filter loaded tasks** narrows only the current page. The active filter appears above the rows.
 
 **Contract** shows the next step, blockers, goal, criteria and scope. **Run history** shows recorded events from current and earlier revisions in the selected repository, with explicit paging and retention limits. Editing requires a current source snapshot. Check **Verification** for the completion gate and its evidence. A reported task state alone does not establish verified completion.
@@ -450,6 +480,12 @@ Failed requests and unknown outcomes also appear on the affected page, including
 
 ### Knowledge
 
+Choose **Project business logic** in Knowledge under **Declarations** to
+open the selected project's business overview. The generated draft appears
+when preprocessing has produced source evidence. If no draft is available,
+check the project's preprocessing status. Draft claims require review and
+remain incomplete.
+
 When two projects share a name, type part of the folder path in the
 project selector, such as `beta/Shared`. Both slash directions work.
 Check the folder in the toolbar before searching. When declaration titles
@@ -461,6 +497,116 @@ If the Hub rejects a save because someone changed the revision, choose **Refresh
 If the save result is unknown, a different value in the catalog cannot tell you whether the first write succeeded. Keep the original operation and use **Recover the reviewed save** to resolve it before preparing another change.
 
 For example, find a declaration about authentication by selecting its registered project and opening **Project knowledge → Search**. Under **Search in**, choose **Declarations**, enter `authentication`, then press **Enter** or choose **Run search**. Switching the source keeps the query and does not submit it. Results show progress while the selected search runs. A failed search shows its reason when available. **Browse all**, the result limit and index tools are available only for declarations. Choose **Read full statement** to expand a long result.
+
+Choose **Browse all** to read the selected project's **Project business logic overview** above the declarations. It groups loaded processes, business rules, entities, features and integrations with their source references. For a process with a declared flow, it lists the entry step, transitions and conditions. Choose **Review this declaration** to open that exact record in the editor. If the catalog is incomplete, the overview says it covers only loaded records. Source matches and model-generated interpretations do not establish runtime behavior.
+
+For authorized shared projects, preprocessing also scans indexed source files in
+bounded batches to publish reviewable rule and process candidates. Existing
+projects resume this scan after an analysis-version refresh. Publication pauses
+if authorization is unavailable and resumes on a subsequent project refresh
+when access is restored. Publication or parser failures preserve the cursor
+and show an incomplete status. Refresh retries the affected path after recovery.
+An index revision change starts a fresh scan. Files over the analysis size
+limit and files reaching the observation limit are counted separately and leave
+the scan partial. Repeated source quotes are resolved using digest-verified line
+locations. Human edits remain protected.
+
+SQL table declarations can appear as entity candidates, and constraints as
+source observations, including checks, keys, uniqueness, nullability and
+references in CREATE and supported ALTER statements. Explicit table-level and
+inline column references can link exactly named declared table candidates.
+Unresolved names remain observations.
+Unsupported SQL forms are
+skipped. Test-source observations remain available as labeled fallback
+evidence. New automatic domain declarations exclude conventional test code.
+
+In **Search → Declarations**, queries such as `business logic`, `business rules`, `workflow`, or `obchodní logika` return a grouped overview of loaded project declarations. **Source-backed answer** extracts selected declarations with current source locators and their intended, observed or interpretation layer. Conflicting explicit claims in the selection are withheld and flagged. Incomplete source checks are excluded. The answer does not verify runtime behavior or completeness beyond the selected records. When preprocessing has a generated project draft, the search also displays its summary, process/rule claims, exact source quotes, line references, and source-file coverage. Explicit entry guards in Python, JavaScript, TypeScript, Java and C# can appear as source observations when their parsers are available. The view warns when the parsed-source sample or evidence limit is reached. Choose **Review and correct this claim** on an observation or claim to seed an interpretation-layer declaration with portable source locators. Edit it in the existing Records editor and use its preview/save flow. The draft stays labeled as incomplete AI output. Claims with stale or unavailable citations are hidden individually. Results preserve catalog completeness and truncation status.
+
+PHP source can also provide bounded failure guards, returned comparisons and
+explicit state transitions when the optional PHP grammar is available.
+Interpolated strings are excluded from literal state transitions.
+
+ Use **Browse business records** in the overview to page through declared
+processes, rules, entities, features, integrations and requirements. The query
+`business logic records page 0` starts browsing. Subsequent queries bind to
+the catalog revision and request a restart if declarations change. Source
+freshness is checked on each page. An incomplete catalog remains marked as such.
+
+Expand **Interactive process diagram** on a declared flow or a source-backed
+process candidate. Select a step to inspect its incoming and outgoing
+transitions and conditions. The text flow remains available alongside the
+diagram. Disconnected steps are shown as separate nodes.
+
+On narrow or short screens, open **Search options** for **Project business logic**.
+
+**Refresh project business logic** rebuilds the draft from indexed file cards.
+After editing a source file, wait for project preprocessing to finish before
+requesting a refresh. A queued response only confirms scheduling. Check that
+the project returns to **Complete** with a newer completion time, then reopen
+the overview and check the source references. The draft can still have partial
+coverage after a successful refresh.
+
+Open the **Chat** tab in Knowledge to save local conversations and ask
+follow-up questions. Answers use current indexed project declarations and
+freshly checked generated drafts where available. Drafts are labeled for
+review and remain interpretations. Answers include source references.
+Follow-ups include the previous
+question in the lexical search. Answers do not establish runtime behavior.
+Conversations are stored in the local Hub state directory, outside Git, and
+are scoped to the project root and identity. The local operator can delete
+them. To share a statement, open its review in Records, edit it and explicitly
+save it. The private question is excluded from that draft. Up to 128 chats per
+project and 100 turns per chat are supported.
+
+In the Records editor, intended business rules and requirements can declare
+up to four Python test mappings using a relative file path and test symbol.
+An optional assertion digest selects a specific static assertion. The search
+view shows discovered assertions, explicit skip or expected-failure markers,
+and planned placeholders. A selected assertion must be unique in the test.
+Static inspection does not establish relevance or a runtime test result.
+Test call candidates identify calls inside assertions when available.
+Expand **Inspect business test receipt** on a mapped rule or requirement.
+Enter the task and command IDs from a verification receipt to inspect the
+matching test outcomes. Results are accepted only for the current repository
+revision, task owner and mutation generation. A missing test remains unknown.
+The receipt does not establish that a specific assertion executed.
+
+Search generated drafts with `business logic search <terms>` or
+`hledat obchodní logiku <terms>`. Browse a source page with
+`business logic source page <number>` or `stránka zdrojů obchodní logiky <number>`.
+Follow the returned claim navigation to browse all claims from that source.
+The continuation binds both catalog and draft revisions and requests a restart
+when either changes.
+Search removes common English and Czech question words. Matching remains
+lexical and requires the remaining terms to occur in the indexed draft or path.
+Use **Open matching source** to browse the complete source draft. This link is
+available when the source catalog can be inspected within the search budget.
+Use **Next business search results** to continue past earlier matches or stale
+candidates. A changed search index requires restarting the search. If the
+revision scan exceeds its budget, browse sources directly.
+Generated drafts can also show domain entities with their source references.
+Use **Review and correct this claim** to open an entity interpretation in Records.
+Relationships between listed entities show their citations and can be reviewed
+as observations. Link approved declarations through the Records editor.
+
+Search for `history: business_rule/RECORD_ID` to view the record path's local Git
+commit history. The panel reports uncommitted changes and unavailable history.
+It follows Git-detected renames in the current HEAD ancestry with a 50% similarity
+threshold. It shows commit IDs and Unix times. **Record changes** compares up to
+eight validated historical records against their first parents at the current
+path, including changed titles, statements, layers, provenance fields and
+bounded source-locator and relation additions and removals. Invalid or privacy-rejected records and unavailable
+baselines are omitted from comparisons. Full Git file contents and commit messages
+are excluded. To inspect another local branch, use
+`history: business_rule/RECORD_ID@feature/branch`. The history panel identifies
+the branch and warns when its revision differs from the checkout. Records that
+exist only on that branch can still show commit metadata. Remote branches and
+undetected renames are outside this view.
+
+Search for `graph: business_rule/RECORD_ID` to inspect typed declared relations
+in both directions. The graph shows node depths, relation types and target revision
+status. It stops at the search limit, depth three or 128 edges, and reports
+truncation. Source freshness appears on the selected records below the graph.
 
 Under the same **Search** page, switch **Search in** to **Indexed files**, then press **Enter** or choose **Run search** to query the selected project's index. Results show the retrieval mode and provider when reported, score, indexed chunk and an expandable excerpt. The list shows at most eight rows and reports the total returned when more exist. Keyword fallback and an index that needs updating are called out separately. When the Hub reports why semantic retrieval was unavailable, the desktop gives a short explanation for an unavailable embedding runtime, an unqualified query or stored vector, or a mismatch between vector spaces. Update only the selected project's index through **Projects → Indexing controls** when the index itself needs updating.
 
@@ -503,7 +649,36 @@ For the five **All projects** tabs, see [Read the visual workspace](#read-the-vi
 
 **Models → Hardware** opens a dedicated summary that leads with detected processor capacity, memory and graphics inventory. Live usage is secondary and appears only when the platform provider reports it. Detected accelerator identities are visible; **Reported hardware details** contains the bounded inventory and measurement descriptions, and **Technical data** retains the underlying response. **Models → Accelerators** also exposes the reported reservation state. RAM use is estimated from the sampled available-memory value. Unsupported sensors, stale readings, and inventory-only devices are identified instead of treated as zero or live measurements.
 
-Instruction Compression uses the configured staging directory by default. An override in **Advanced options** is applied consistently to staging, review, apply, and restore; staging may create it beneath an existing non-link parent, while manifest operations require an existing non-link directory. The selected path is included in confirmations.
+Instruction Compression uses the configured staging directory by default. An override in **Advanced options** applies to staging, review, apply, and restore. Staging may create it beneath an existing non-link parent. Manifest operations require an existing non-link directory. The selected path appears in confirmations.
+
+For plain instructions such as “Please make sure that you always run tests”,
+the compressor can shorten the introduction to “Always run tests”. The local
+reviewer still sees both full documents. For this exact edit, Qwen2.5 Coder
+7B returns a single classification. Other models and free-form rewrites use
+the full issue lists. Detected omissions, changed conditions and uncertain
+reviews block staging. Inspect the proposed text before applying it.
+
+For Qwen2.5 Coder 7B, rejection messages use stable descriptions of the
+review categories. If the compressor changes a recognized mandatory action,
+the message identifies up to three lines in the original file. Check the
+action, timing and conditions on those lines before editing the source.
+
+If a model reports `gpu_capacity_unknown` with `expired_internal_reservation`,
+check `gpu_reservation_status`. An expired scheduler reservation may still
+protect running provider work. Verify the owner and blocking leases before
+authorizing release of that exact generation. Restarting the Hub preserves
+this protection.
+
+On Windows, managed CUDA runners can use up to 4 GiB of disk for the driver
+cache. Existing driver cache settings take precedence. Keep the same user
+profile when comparing launches. For a cold model test, unload the model
+between runs and record whether the driver cache was reused.
+
+Review the candidate before applying it. The compressor preserves a leading Markdown title and checks short English clauses beginning with “always”, “never”, “must” or “do not”. The reviewer must return a verdict and all four issue lists. An incomplete review blocks staging. Restore uses the original backup and the reviewed manifest digest.
+
+In **Changes & commits → Recovery**, select a recent operation or paste its 32-character ID. Inspect it before reconciling. Reconciliation records an already published commit when the candidate still matches the branch tip. Releasing a worktree requires both its path and the worktree ID from the lease receipt.
+
+The telemetry settings show the running level separately from any saved level awaiting a restart. Trace capture can change immediately. Restart the Hub to change the collector mode fully. Hardware benchmarks require detailed telemetry.
 
 **Settings** opens on **Desktop**. Theme and language change immediately and persist when you exit. Choose **Hub settings** to edit the Hub configuration. The hardware profile and feature switches show the values you can edit, with saved overrides filled in. **Defaults and active sources** lists the reported active values and their sources. For example, after saving `cpu`, the selector shows `cpu` while the running Hub can still report `auto`. The workspace shows when the Hub requests a restart. **Activity mode** controls how the running Hub shares the machine.
 
@@ -523,8 +698,8 @@ Choose **Local image** for a PNG, JPEG or WebP up to 8 MiB. **Browse…** loads 
 
 Select your repository and open **Changes & commits**.
 
-1. **Files** shows the working changes. Choose a filename to inspect its diff. On a narrow window use **Back to changed files** to return. **Review options** contains change groups, suggested commit messages and comparisons.
-2. Select files with the checkboxes, then open **Staging**. For partial staging, choose hunks from one file. **Preview selected changes** prepares a review. Changing the selection invalidates the preview. Only **Stage reviewed selection** asks you to confirm updating the Git index.
+1. **Files** starts with a working tree overview. Filter by Git status or search for a file or folder. Files with both staged and unstaged edits appear in both filters. The preview shows up to 10,000 paths within its size limit and flags partial results. Select a tracked file to inspect its diff. On a narrow window use **Back to changed files** to return. **Review options** contains change groups, suggested commit messages and comparisons.
+2. Choose **Analyze for staging** to load the full review with line counts and hunks. The initial file list cannot authorize staging. Select files with the checkboxes, then open **Staging**. For partial staging, choose hunks from one file. **Preview selected changes** prepares a review. Changing the selection invalidates the preview. Only **Stage reviewed selection** asks you to confirm updating the Git index.
 3. Refresh the files after staging. **Commits** groups assignment, ordered commit preparation and verification. See [Git Change Intelligence](GIT_CHANGE_INTELLIGENCE.md).
 4. If the outcome is uncertain, use **Recovery** to inspect the recorded operation before deciding what to do next.
 

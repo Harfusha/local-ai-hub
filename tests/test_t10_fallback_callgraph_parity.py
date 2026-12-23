@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 from pathlib import Path
 
 import pytest
@@ -158,7 +160,7 @@ def test_callgraph_suffix_queries_escape_sql_like_wildcards(
 
     assert index.update_file(str(root), "src/calls.py")["success"] is True
     resolved = index.find_callers(str(root), callee)["root"]
-    con = index._connect()
+    con = RelationFixtureConnection(index._connect())
     try:
         con.execute(
             "INSERT INTO edges(root, src, dst, src_name, dst_name, kind, path, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",

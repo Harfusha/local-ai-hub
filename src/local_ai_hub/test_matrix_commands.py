@@ -13,6 +13,8 @@ def build_test_file_command(test_file: Path, relative_path: str, framework: str)
         argv = ["python", "-m", "pytest", "--", relative_path]
     elif suffix == ".cs" and framework == "dotnet":
         argv = ["dotnet", "test", "--filter", f"FullyQualifiedName~{test_file.stem}"]
+    elif suffix in {".js", ".mjs", ".cjs"} and framework == "node":
+        argv = ["node", "--test", relative_path]
     elif suffix in {".js", ".jsx", ".ts", ".tsx"} and framework == "npm":
         argv = ["npm", "test", "--", relative_path]
     elif suffix == ".go" and framework == "go":

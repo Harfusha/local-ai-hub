@@ -50,6 +50,22 @@ def test_accounting_close_preserves_queued_clients_order_and_idempotency(monkeyp
     assert reporter._queue.empty()
 
 
+def test_accounting_close_stops_worker_and_rejects_late_records(monkeypatch):
+    import threading
+    from local_ai_hub import mcp_server as module
+
+    reporter = module._ProtocolAccountingReporter()
+    delivered = threading.Event()
+    monkeypatch.setattr(reporter, "_send_batch", lambda batch: delivered.set())
+    reporter.record({"id": "first"})
+    assert delivered.wait(2)
+    worker = reporter._thread
+    reporter.close()
+    assert worker is not None and not worker.is_alive()
+    reporter.record({"id": "late"})
+    assert reporter._queue.empty()
+
+
 @pytest.mark.parametrize("operation", ["load", "release", "count", "registered"])
 def test_cuda_lifecycle_lock_acquisition_is_bounded(monkeypatch, operation):
     import local_ai_hub.model_lifecycle as module

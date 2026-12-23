@@ -401,6 +401,27 @@ def test_trace_detail_preserves_ordered_full_debug_content(tmp_path):
     assert detail["events"][0]["payload"]["prompt"] == "full prompt"
 
 
+def test_unknown_outcome_trace_is_terminal_without_claiming_success(tmp_path):
+    store = DebugTraceStore(_config(tmp_path))
+    trace_id = store.start(kind="api_request", action="/api/bundle/export")
+
+    assert store.finish(
+        trace_id,
+        state="outcome_unknown",
+        response={"success": True, "server_write_status": "unknown", "client_delivery": "unconfirmed"},
+    )
+
+    detail = store.detail(trace_id, since_seq=0)
+    assert detail["terminal"] is True
+    assert detail["session"]["state"] == "outcome_unknown"
+    assert detail["session"]["response"] == {
+        "success": True,
+        "server_write_status": "unknown",
+        "client_delivery": "unconfirmed",
+    }
+    assert detail["events"][-1]["event_type"] == "outcome_unknown"
+
+
 def test_trace_detail_since_seq_and_list_filters_are_bounded(tmp_path):
     store = DebugTraceStore(_config(tmp_path))
     first = store.start(kind="api_request", agent="codex", action="/api/reason", model="m1")
@@ -718,6 +739,8 @@ def test_cleanup_deletes_terminal_traces_in_batches_and_protects_live_work(tmp_p
     store.finish(old_done, state="done", response={"ok": True})
     old_failed = store.start(kind="api_request")
     store.finish(old_failed, state="failed", error="bad")
+    old_unknown = store.start(kind="api_request")
+    store.finish(old_unknown, state="outcome_unknown", response={"server_write_status": "unknown"})
     live = store.start(kind="async_job")
     store.update(live, state="running")
 
@@ -727,6 +750,10 @@ def test_cleanup_deletes_terminal_traces_in_batches_and_protects_live_work(tmp_p
     assert store.detail(live)["session"]["state"] == "running"
     second = store.cleanup(now=future)
     assert second["deleted_sessions"] == 1
+    assert store.detail(live)["session"]["state"] == "running"
+    third = store.cleanup(now=future)
+    assert third["deleted_sessions"] == 1
+    assert store.detail(old_unknown)["success"] is False
     assert store.detail(live)["session"]["state"] == "running"
 
 

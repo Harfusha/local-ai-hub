@@ -410,7 +410,10 @@ def test_12_git_precommit_hooks(tmp_path: Path):
 
 def test_14_agent_eval_suite():
     services = LocalAIServices.__new__(LocalAIServices)
-    # Run built-in dummy benchmark suite
+    services.config = {"models": {"fast_code": "test-model"}}
+    services.runtime = MagicMock()
+    services.runtime.request.return_value = {"response": "test output"}
+    # Exercise the built-in suite without requiring a live model.
     res = services.eval_suite({"suite_name": "built_in_code_generation"})
     assert res["success"] is True
     assert "summary" in res
@@ -709,14 +712,14 @@ def test_eval_suite_exposes_model_errors_without_hiding_them():
 
     result = services.eval_suite({"cases": [{"id": "missing", "input": "task", "expected": "ok"}]})
 
-    assert result["success"] is True
+    assert result["success"] is False
     assert result["summary"]["failed"] == 1
     assert result["cases"][0]["status"] == "unavailable"
     assert "404" in result["cases"][0]["error"]
     assert result["cases"][0]["response_chars"] == 0
 
 
-def test_eval_suite_marks_vision_only_model_as_role_mismatch_for_text_suite():
+def test_eval_suite_allows_text_evaluation_of_a_vision_configured_model():
     services = LocalAIServices.__new__(LocalAIServices)
     services.config = {
         "models": {
@@ -726,6 +729,9 @@ def test_eval_suite_marks_vision_only_model_as_role_mismatch_for_text_suite():
         }
     }
     services.runtime = MagicMock()
+    services.runtime.model_digest.return_value = None
+    services.runtime.request.return_value = {"response": "17"}
+    services.scheduler = None
 
     result = services.eval_suite({
         "model": "qwen3.5:9b",
@@ -734,10 +740,10 @@ def test_eval_suite_marks_vision_only_model_as_role_mismatch_for_text_suite():
     })
 
     assert result["success"] is True
-    assert result["summary"]["benchmark_valid"] is False
-    assert result["summary"]["role_mismatch"] is True
-    assert result["cases"][0]["status"] == "role_mismatch"
-    services.runtime.request.assert_not_called()
+    assert result["summary"]["benchmark_valid"] is True
+    assert result["summary"]["role_mismatch"] is False
+    assert result["cases"][0]["status"] == "passed"
+    services.runtime.request.assert_called_once()
 
 
 def test_ast_outline_rejects_paths_outside_root(tmp_path):

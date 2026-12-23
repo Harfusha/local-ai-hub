@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .cache import stable_hash
-from .features import rollout_feature_enabled
+from .features import feature_allowed
 from .normalizer import normalize_query
 from .search_modes import prefers_lexical_precision
 from .search_pagination import MAX_PAGE_SIZE, MAX_PAGE_WINDOW, pagination_bounds_error
@@ -208,8 +208,17 @@ def _validate_hint_paths(
                             (time.perf_counter() - hint_inventory_started) * 1000.0, 1,
                         )
                 if file_inventory is not None:
+                    directory_inventory = file_inventory
+                    if not getattr(file_inventory, "complete", True) and callable(inventory_loader := getattr(self.repo_tools, "_git_files", None)):
+                        # A bounded global inventory can omit the requested directory.
+                        # Query that directory separately before applying the same path policy.
+                        scoped_inventory = inventory_loader(
+                            hint_root, max_files=64, pathspecs=(target.relative_to(hint_root).as_posix(),),
+                        )
+                        if scoped_inventory is not None:
+                            directory_inventory = scoped_inventory
                     candidates = _hint_directory_candidates(
-                        file_inventory, hint_root, target,
+                        directory_inventory, hint_root, target,
                     )
                 else:
                     def walk_hint_directory():
@@ -651,7 +660,7 @@ def _repo_search_lexical(
             "limit": page_limit if isinstance(page_limit, int) and not isinstance(page_limit, bool) and 1 <= page_limit <= MAX_PAGE_SIZE else None,
             "offset": offset if isinstance(offset, int) and not isinstance(offset, bool) and 0 <= offset < MAX_PAGE_WINDOW else None,
         }
-    if enrich and not rollout_feature_enabled(self.config, "enriched_search"):
+    if enrich and not feature_allowed(self.config, "enriched_search"):
         return {
             "success": False,
             "unsupported": True,
@@ -845,7 +854,10 @@ def _repo_search_lexical(
             *matching_hint_roots(saved_hints, learned=True),
             *matching_hint_roots(configured_hints, learned=False),
         )
-        request_hint_roots = matching_hint_roots(request_hints, learned=False)
+        request_hint_roots = tuple(
+            target for target in matching_hint_roots(request_hints, learned=False)
+            if any((hint_root / relative).is_relative_to(target) for relative in hinted_search_paths)
+        )
         candidate_hint_paths = tuple(
             relative for relative in (
                 candidate.relative_to(hint_root).as_posix() for candidate in request_hint_roots

@@ -5,6 +5,9 @@ import threading
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
+from local_ai_hub.scheduler import SchedulerAdmissionTimeoutError, SchedulerCancelledError, SchedulerTimeoutError
 from local_ai_hub.services import LocalAIServices
 from local_ai_hub.vision_service import VisionService
 
@@ -20,7 +23,7 @@ class _Runtime:
         self.cancel_on_show = cancel_on_show
         self.calls: list[tuple[str, dict[str, Any], float]] = []
 
-    def request(self, endpoint: str, payload: dict[str, Any], *, timeout: float) -> dict[str, Any]:
+    def request(self, endpoint: str, payload: dict[str, Any], *, timeout: float, **_kwargs: Any) -> dict[str, Any]:
         self.calls.append((endpoint, payload, timeout))
         if endpoint == "/api/show":
             if self.cancel_on_show and self.cancel_event is not None:
@@ -114,6 +117,33 @@ def test_cancellation_after_generation_discards_output_before_artifact_write() -
     assert artifacts.put_calls == []
 
 
+@pytest.mark.parametrize("phase", ["admission", "pending", "running", "cancelled"])
+def test_vision_scheduler_failure_preserves_dispatch_state(phase):
+    runtime = _Runtime()
+    artifacts = _Artifacts()
+    service = _service(runtime, artifacts)
+    service.scheduler = MagicMock()
+    job = MagicMock(id=42, done=threading.Event())
+    if phase == "admission":
+        error = SchedulerAdmissionTimeoutError("expired before enqueue")
+    elif phase == "cancelled":
+        job.done.set()
+        error = SchedulerCancelledError(job, "pending")
+    else:
+        error = SchedulerTimeoutError(job, phase, 0.1)
+    service.scheduler.submit.side_effect = error
+    result = service.run({"image": "data:image/png;base64,ZmFrZQ=="})
+    service.scheduler.submit.assert_called_once()
+    assert result["success"] is False and result["retryable"] is False
+    assert result["cancelled" if phase == "cancelled" else "timed_out"] is True
+    assert result["terminal"] is (phase != "running")
+    assert result.get("outcome_unknown", False) is (phase == "running")
+    assert result.get("operation_not_started", False) is (phase != "running")
+    assert result.get("request_not_sent", False) is (phase != "running")
+    assert [call[0] for call in runtime.calls] == ["/api/show"]
+    assert not artifacts.put_calls
+
+
 def test_success_preserves_runtime_phase_order_and_output_artifact() -> None:
     runtime = _Runtime()
     artifacts = _Artifacts()
@@ -127,6 +157,7 @@ def test_success_preserves_runtime_phase_order_and_output_artifact() -> None:
     assert result["raw_output_artifact_id"] == "vision-output-artifact"
     assert [call[0] for call in runtime.calls] == ["/api/show", "/api/generate"]
     assert runtime.calls[0][2] <= 1.0
+    assert runtime.calls[1][1]["think"] is False
     assert len(artifacts.put_calls) == 1
     assert artifacts.put_calls[0][1] == "vision-output"
 
@@ -196,3 +227,31 @@ def test_public_vision_boundary_observes_replaced_call_time_dependencies(tmp_pat
     assert replacement_policy.models == ["replacement-vl"]
     assert third["error_code"] == "vision_disabled"
     assert len(replacement_runtime.calls) == 2
+
+
+def test_unreadable_capability_probe_does_not_reject_actual_gpu_generation() -> None:
+    class RuntimeWithUnreadableShow(_Runtime):
+        def request(self, endpoint, payload, *, timeout, **kwargs):
+            result = super().request(endpoint, payload, timeout=timeout, **kwargs)
+            return None if endpoint == "/api/show" else result
+
+    runtime = RuntimeWithUnreadableShow()
+    result = _service(runtime, _Artifacts()).run(
+        {"image": "data:image/png;base64,ZmFrZQ==", "prompt": "Review UI"}
+    )
+    assert result["success"] is True
+    assert [call[0] for call in runtime.calls] == ["/api/show", "/api/generate"]
+
+
+def test_unsupported_metadata_endpoint_does_not_block_generation() -> None:
+    class RuntimeWithUnsupportedShow(_Runtime):
+        def request(self, endpoint, payload, *, timeout, **kwargs):
+            result = super().request(endpoint, payload, timeout=timeout, **kwargs)
+            return {"error": "metadata endpoint unsupported"} if endpoint == "/api/show" else result
+
+    runtime = RuntimeWithUnsupportedShow()
+    result = _service(runtime, _Artifacts()).run(
+        {"image": "data:image/png;base64,ZmFrZQ==", "prompt": "Review UI"}
+    )
+    assert result["success"] is True
+    assert [call[0] for call in runtime.calls] == ["/api/show", "/api/generate"]

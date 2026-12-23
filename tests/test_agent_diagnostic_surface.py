@@ -17,6 +17,15 @@ def test_disabled_diagnostics_point_to_desktop_settings():
     assert "Telemetry > Detailed telemetry" in message
 
 
+def test_job_age_and_queue_age_follow_the_same_diagnostic_setting():
+    result = {"state": "queued", "job_age_ms": 55, "queue_age_ms": 55, "admission": {"queue_age_ms": 55}}
+    assert project_agent_response(result, enabled=True) == result
+    minimal = project_agent_response(result, enabled=False)
+    assert minimal["state"] == "queued"
+    assert "job_age_ms" not in minimal and "queue_age_ms" not in minimal
+    assert "queue_age_ms" not in minimal.get("admission", {})
+
+
 def test_normal_response_keeps_decisions_and_evidence_without_internal_metrics():
     result = {
         "success": False, "terminal": True, "retryable": False,
@@ -65,6 +74,25 @@ def test_budget_rejection_keeps_only_safe_required_token_counts():
         "success": False,
         "error_code": "response_budget_too_small",
         "required_tokens": 24,
+    }
+
+
+def test_coverage_contract_keeps_scope_completeness_without_exposing_other_diagnostics():
+    result = {
+        "success": True,
+        "coverage": {
+            "scan_complete_within_scope": True,
+            "inventory_omissions_unknown": True,
+            "max_depth": 12,
+        },
+    }
+
+    assert project_agent_response(result, enabled=False) == {
+        "success": True,
+        "coverage": {
+            "scan_complete_within_scope": True,
+            "inventory_omissions_unknown": True,
+        },
     }
 
 
@@ -251,6 +279,35 @@ def test_mcp_wire_filter_catches_accounting_added_by_pagination(monkeypatch):
     assert json_tokens(wire) <= 1600
 
 
+def test_mcp_wire_filter_strips_accounting_from_text_mirror_with_request_id(monkeypatch):
+    import json
+    from local_ai_hub import mcp_server
+
+    monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "minimal"}})
+    contents, structured = mcp_server._mcp_budget_payload(
+        "local_ai_repo",
+        {"action": "search", "query": "ACCOUNTING_KEY", "response_profile": "minimal", "limit": 1},
+        {
+            "success": True,
+            "request_id": "req_123",
+            "results": [{"path": "a.py", "start_line": 1, "end_line": 2, "text": "x"}],
+            "returned_count": 1,
+            "count": 1,
+            "has_more": False,
+            "limit": 1,
+            "offset": 0,
+            "coverage": {"complete": False},
+            "truncated": True,
+            "truncation": {"results": True},
+            "total_matches": None,
+        },
+    )
+    assert "_token_accounting" not in structured
+    assert structured["request_id"] == "req_123"
+    assert "_token_accounting" not in json.loads(contents[0].text)
+    assert json.loads(contents[0].text) == structured
+
+
 def test_detailed_wire_accounting_uses_the_final_sanitized_response(monkeypatch):
     from local_ai_hub import mcp_server
     from local_ai_hub.token_accounting import json_tokens, tool_request_tokens
@@ -376,3 +433,16 @@ def test_laya_runtime_output_history_is_not_gated_as_operator_diagnostics():
     }
     assert diagnostic_mcp_operation("local_ai_coord", payload) is False
     assert diagnostic_http_operation("POST", "/api/agent-state/tasks", payload) is False
+
+
+def test_context_budget_totals_survive_repeated_projection_without_diagnostics():
+    result = {
+        "success": True, "max_tokens": 200, "total_tokens": 26,
+        "file_breakdown": [{"path": "example.py", "est_tokens": 26}],
+        "token_count_provenance": {"scope": "sum_of_decoded_file_counts", "exact": True},
+        "slice_recommendations_estimated": True,
+    }
+    projected = project_agent_response(result, enabled=False)
+    assert project_agent_response(projected, enabled=False)["total_tokens"] == 26
+    assert projected["token_count_provenance"]["exact"] is True
+    assert "total_tokens" not in project_agent_response({"total_tokens": 26}, enabled=False)

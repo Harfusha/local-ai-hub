@@ -5,6 +5,14 @@ description: Routes bounded local model work through Local AI Hub between fast a
 
 # Local Model Quality Routing
 
+## Quick start
+
+- Trigger: Choose a model route for bounded local inference or review.
+- Skip: Deterministic facts, unavailable local-model actions, or no model decision.
+- Example: `local_ai_status(detail="brief")` when exposed.
+- Expected: Current readiness; this does not prove a model is installed or qualified.
+- On failure: Keep inference off; report the missing route and use deterministic evidence.
+
 1. Inspect the live MCP schema and check model/runtime state with `local_ai_status(detail="brief")` when exposed. Never assume availability from stale skills/schemas.
 2. Semantic generation/review: choose an exposed `local_ai_task` action after required evidence exists. Use its action-specific input: `delegate.task`, `explore.task`, `reason.problem`, `review.code`, `second_opinion.question`, or `compress.text`. Profile and feature gates can omit these actions.
 3. Tiering: background model = preprocessing; fast tier = quick/simple; general tier = ordinary; heavy tier = involved; reasoning tier = hardest cases. Deterministic/indexed Hub actions = exact facts/symbols/diffs/tests (authoritative).

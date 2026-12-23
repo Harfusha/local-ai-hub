@@ -1,14 +1,14 @@
 """Evaluate paired provider usage against a pinned, source-verified corpus.
 
 Validation reads local Git objects and fixture files only. It makes no model
-calls or network requests. Results schema 2 requires paired provider usage and
+calls or network requests. Results schema 3 requires paired provider usage and
 independently adjudicated findings, groups and outcomes.
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
-import itertools
 import json
 import re
 import subprocess
@@ -27,6 +27,7 @@ _CORPUS_PROTOCOL = {
     "adjudication": "independent_of_evaluated_model_outputs",
 }
 _RUN_FIELDS = {
+    "identity",
     "input_tokens", "output_tokens", "cached_input_tokens", "calls", "retry_calls",
     "retry_input_tokens", "retry_output_tokens", "detail_followup_calls",
     "tool_schema_input_tokens_est", "elapsed_ms", "local_cpu_ms", "peak_memory_bytes",
@@ -65,16 +66,33 @@ def _groups(value: Any, expected_paths: set[str]) -> list[list[str]]:
     return groups
 
 
-def _group_pairs(groups: list[list[str]]) -> set[tuple[str, str]]:
-    return {
-        tuple(sorted(pair))
-        for group in groups
-        for pair in itertools.combinations(group, 2)
-    }
+def _group_pair_counts(predicted: list[list[str]], expected: list[list[str]]) -> tuple[int, int, int]:
+    """Count matching co-grouped pairs without materializing quadratic pair sets."""
+    expected_index = {path: index for index, group in enumerate(expected) for path in group}
+
+    def pairs(size: int) -> int:
+        return size * (size - 1) // 2
+
+    true_positive = 0
+    predicted_count = 0
+    for group in predicted:
+        overlaps = Counter(expected_index[path] for path in group)
+        true_positive += sum(pairs(size) for size in overlaps.values())
+        predicted_count += pairs(len(group))
+    expected_count = sum(pairs(len(group)) for group in expected)
+    return true_positive, predicted_count - true_positive, expected_count - true_positive
 
 
 def _ratio(numerator: int, denominator: int) -> float | None:
     return numerator / denominator if denominator else None
+
+
+def _read_json_file(path: Path, label: str) -> Any:
+    with path.open("rb") as stream:
+        raw = stream.read(_MAX_BYTES + 1)
+    if len(raw) > _MAX_BYTES:
+        raise ValueError(f"{label} file exceeds byte budget")
+    return json.loads(raw)
 
 
 def _run(value: Any, expected_findings: set[str], expected_paths: set[str]) -> dict[str, Any]:
@@ -120,8 +138,8 @@ def _run(value: Any, expected_findings: set[str], expected_paths: set[str]) -> d
 
 
 def evaluate(document: Any) -> dict[str, Any]:
-    if not isinstance(document, dict) or set(document) != {"schema", "cases"} or document["schema"] != 2:
-        raise ValueError("Expected paired evaluation schema 2")
+    if not isinstance(document, dict) or set(document) != {"schema", "cases"} or document["schema"] != 3:
+        raise ValueError("Expected paired evaluation schema 3")
     cases = document["cases"]
     if not isinstance(cases, list) or not 1 <= len(cases) <= 128:
         raise ValueError("Provide 1–128 paired cases")
@@ -154,20 +172,24 @@ def evaluate(document: Any) -> dict[str, Any]:
         seen.add(case_id)
         expected_findings = _ids(case["expected_finding_ids"])
         raw_expected_groups = case["expected_commit_groups"]
-        if not isinstance(raw_expected_groups, list):
+        if (not isinstance(raw_expected_groups, list)
+                or any(not isinstance(group, list) or any(not _valid_path(path) for path in group)
+                       for group in raw_expected_groups)):
             raise ValueError("Expected commit groups must partition every changed path exactly once")
         expected_groups = _groups(raw_expected_groups, {
             path for group in raw_expected_groups if isinstance(group, list) for path in group
         })
         expected_paths = {path for group in expected_groups for path in group}
-        expected_pairs = _group_pairs(expected_groups)
+        identity = {key: case[key] for key in (
+            "case_id", "task_digest", "revision", "provider_model", "provider_settings_digest"
+        )}
+        for arm in ("raw", "compact"):
+            if not isinstance(case[arm], dict) or case[arm].get("identity") != identity:
+                raise ValueError(f"{arm} run identity does not match the paired case")
         runs = {name: _run(case[name], expected_findings, expected_paths) for name in ("raw", "compact")}
         metrics = {}
         for name, run in runs.items():
-            predicted_pairs = _group_pairs(run["commit_groups"])
-            group_tp = len(predicted_pairs & expected_pairs)
-            group_fp = len(predicted_pairs - expected_pairs)
-            group_fn = len(expected_pairs - predicted_pairs)
+            group_tp, group_fp, group_fn = _group_pair_counts(run["commit_groups"], expected_groups)
             metrics[name] = {
                 "grouping_precision": _ratio(group_tp, group_tp + group_fp),
                 "grouping_recall": _ratio(group_tp, group_tp + group_fn),
@@ -428,23 +450,64 @@ def evaluate_with_corpus(corpus_document: Any, results_document: Any) -> dict[st
     return report
 
 
+def evaluate_billing(results: dict[str, Any], billing: Any) -> dict[str, Any]:
+    """Compare explicit provider charge totals for the exact evaluated arms."""
+    evaluate(results)
+    if not isinstance(billing, dict) or set(billing) != {"schema", "charges"} or billing["schema"] != 1:
+        raise ValueError("Expected billing schema 1")
+    charges = billing["charges"]
+    if not isinstance(charges, list) or len(charges) != 2 * len(results["cases"]):
+        raise ValueError("Billing must cover every paired arm")
+    cases = {case["case_id"]: case for case in results["cases"]}
+    seen = set()
+    totals = {"raw": 0, "compact": 0}
+    currency = None
+    for charge in charges:
+        if not isinstance(charge, dict) or set(charge) != {
+            "identity", "arm", "currency", "amount_microunits", "calls", "source"
+        }:
+            raise ValueError("Invalid billing charge")
+        identity = charge["identity"]
+        if not isinstance(identity, dict) or not isinstance(identity.get("case_id"), str):
+            raise ValueError("Invalid billing identity")
+        case = cases.get(identity["case_id"])
+        arm = charge["arm"]
+        if case is None or arm not in ("raw", "compact") or identity != case[arm]["identity"]:
+            raise ValueError("Billing identity does not match evaluated arm")
+        key = (identity["case_id"], arm)
+        if key in seen:
+            raise ValueError("Duplicate billing arm")
+        seen.add(key)
+        if (type(charge["calls"]) is not int or charge["calls"] != case[arm]["calls"]
+                or type(charge["amount_microunits"]) is not int
+                or not 0 <= charge["amount_microunits"] <= 10**15
+                or not isinstance(charge["currency"], str)
+                or not re.fullmatch(r"[A-Z]{3}", charge["currency"])
+                or charge["source"] != "provider_reported"):
+            raise ValueError("Invalid or incomplete provider charge")
+        currency = currency or charge["currency"]
+        if charge["currency"] != currency:
+            raise ValueError("Billing currencies differ")
+        totals[arm] += charge["amount_microunits"]
+    return {"currency": currency, "amount_microunits": totals,
+            "raw_minus_compact_microunits": totals["raw"] - totals["compact"],
+            "provenance": "caller_supplied_provider_charges_not_independently_authenticated"}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--corpus", type=Path, required=True)
+    parser.add_argument("--billing", type=Path, help="Optional paired provider-reported charge totals")
     parser.add_argument("--repository-root", type=Path, default=Path(__file__).parents[1])
     args = parser.parse_args()
     try:
-        with args.results.open("rb") as stream:
-            raw = stream.read(_MAX_BYTES + 1)
-        if len(raw) > _MAX_BYTES:
-            raise ValueError("Evaluation file exceeds byte budget")
-        corpus_raw = args.corpus.read_bytes()
-        if len(corpus_raw) > _MAX_BYTES:
-            raise ValueError("Corpus file exceeds byte budget")
-        corpus = validate_corpus(json.loads(corpus_raw))
+        results = _read_json_file(args.results, "Evaluation")
+        corpus = validate_corpus(_read_json_file(args.corpus, "Corpus"))
         validate_corpus_sources(corpus, args.repository_root)
-        report = evaluate_with_corpus(corpus, json.loads(raw))
+        report = evaluate_with_corpus(corpus, results)
+        if args.billing:
+            report["billing"] = evaluate_billing(results, _read_json_file(args.billing, "Billing"))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(report, indent=2))

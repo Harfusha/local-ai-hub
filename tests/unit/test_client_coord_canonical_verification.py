@@ -167,4 +167,4 @@ def test_coord_memory_find_keeps_canonical_agent_state_route(client_and_calls):
     assert result["success"] is True
     assert calls == [("/api/agent-state/memory", {
         "root": "C:/repo", "query": "known", "action": "find",
-    }, {})]
+    }, {"timeout": 15.0})]

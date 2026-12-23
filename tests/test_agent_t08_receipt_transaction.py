@@ -62,7 +62,7 @@ class _RepoState:
             ["git", "rev-parse", "HEAD"], cwd=cwd, check=True,
             capture_output=True, timeout=10, **hidden_run_kwargs(text=True),
         ).stdout.strip()
-        return {"fingerprint": revision, "root": str(Path(cwd).resolve())}
+        return {"success": True, "kind": "git", "fingerprint": revision, "root": str(Path(cwd).resolve())}
 
 
 def _command_broker_for_task(tmp_path, task_id):
@@ -163,6 +163,7 @@ def test_command_receipt_is_durable_and_allows_task_completion(tmp_path, monkeyp
     state_dir.mkdir(exist_ok=True)
     state_store = AgentStateStore(state_dir / "agent_state.sqlite")
     tasks = TaskStore(state_store)
+    tasks.repo_state = _RepoState()
     artifacts = ArtifactStore(state_dir)
     verifier = VerificationStore(state_store, task_store=tasks, artifact_store=artifacts)
     tasks.set_verification_store(verifier)
@@ -219,6 +220,7 @@ def test_command_receipt_is_durable_and_allows_task_completion(tmp_path, monkeyp
 
     reloaded_state_store = AgentStateStore(state_dir / "agent_state.sqlite")
     reloaded_tasks = TaskStore(reloaded_state_store)
+    reloaded_tasks.repo_state = _RepoState()
     reloaded_verifier = VerificationStore(
         reloaded_state_store, task_store=reloaded_tasks, artifact_store=ArtifactStore(state_dir),
     )

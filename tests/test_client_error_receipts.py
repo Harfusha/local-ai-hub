@@ -35,7 +35,7 @@ def _http_error(client, monkeypatch, status, body):
     return stream, calls
 
 
-def _assert_unknown(result, status, stream, calls):
+def _assert_unknown(result, status, stream, calls, *, terminal=True):
     assert len(calls) == 1
     assert stream.closed
     assert result["success"] is False
@@ -43,7 +43,7 @@ def _assert_unknown(result, status, stream, calls):
     assert result["request_id"] == calls[0][2]
     assert result["outcome_unknown"] is True
     assert result["retryable"] is False
-    assert result["terminal"] is True
+    assert result["terminal"] is terminal
 
 
 @pytest.mark.parametrize("status", [500, 502, 504])
@@ -72,7 +72,10 @@ def test_unverified_or_uncertain_mutation_http_receipt_cannot_authorize_retry(cl
 
     result = client.request("/api/command", {"command": "apply"})
 
-    _assert_unknown(result, 502, stream, calls)
+    _assert_unknown(
+        result, 502, stream, calls,
+        terminal=receipt.get("terminal", True) is not False,
+    )
     for key, value in receipt.items():
         if key not in {"success", "outcome_unknown", "retryable", "terminal"}:
             assert result[key] == value

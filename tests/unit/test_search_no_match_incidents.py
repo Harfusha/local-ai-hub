@@ -80,7 +80,7 @@ def test_broker_keeps_negative_exit_evidence_without_false_incidents(tmp_path, m
     monkeypatch.setattr(broker, "_tool_identity", lambda *args, **kwargs: "test-tool")
     monkeypatch.setattr(broker, "_unavailable_executable", lambda *args, **kwargs: None)
     monkeypatch.setattr(broker, "_execute", lambda *args, **kwargs: dict(execution))
-    result = broker.run(command, str(tmp_path), record_verification=False)
+    result = broker.run(command, str(tmp_path), record_verification=False, record_incident=True)
     assert result["success"] is False
     assert result["exit_code"] == execution["exit_code"]
     assert bool(incidents.captured) is expected_incident

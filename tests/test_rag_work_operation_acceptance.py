@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import inspect
 from typing import Any
 
@@ -26,8 +28,7 @@ def _enable_rag(monkeypatch: Any, backend: _Backend) -> None:
     monkeypatch.setattr(mcp_server._ACCOUNTING_REPORTER, "record", lambda _event: None)
     monkeypatch.setattr(mcp_server.FEATURES, "rag", True)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", False)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_qualified", False)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_opt_in", False)
+    monkeypatch.setattr(mcp_server.FEATURES, "reranking_enabled", False)
     monkeypatch.setattr(mcp_server, "_timeout", lambda kind: {"quick": 11.0, "long": 77.0}[kind])
 
 
@@ -37,8 +38,7 @@ def _enable_work(monkeypatch: Any, backend: _Backend) -> None:
     monkeypatch.setattr(mcp_server.FEATURES, "work_orchestrator", True)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", False)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_tier", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_qualified", True)
+    monkeypatch.setattr(mcp_server.FEATURES, "bounded_work_enabled", True)
     monkeypatch.setattr(mcp_server, "_timeout", lambda kind: {"quick": 11.0, "long": 77.0}[kind])
 
 
@@ -342,6 +342,7 @@ def test_mcp_work_status_forwards_work_identity(monkeypatch: Any) -> None:
 def test_mcp_work_wait_forwards_timeout_and_uses_long_transport_timeout(monkeypatch: Any) -> None:
     response = {"success": True, "work_id": "work-303", "status": "completed", "waited": True}
     backend = _Backend(response)
+    backend.max_request_timeout = 72.0
     _enable_work(monkeypatch, backend)
 
     result = mcp_server.local_ai_work(action="wait", work_id="work-303", timeout_seconds=23.5)
@@ -368,7 +369,7 @@ def test_mcp_work_wait_forwards_timeout_and_uses_long_transport_timeout(monkeypa
                 "max_output_tokens": 0,
                 "keep_failed_workspace": False,
             },
-            {"timeout": 77.0},
+            {"timeout": 28.5},
         )
     ]
     _assert_response_fields(result, response)
@@ -494,3 +495,14 @@ def test_mcp_work_continue_forwards_answer_and_preserves_updated_state(monkeypat
     ]
     _assert_response_fields(result, response)
     assert result["success"] is True
+
+def test_mcp_docset_index_accepts_queued_delivery(monkeypatch, tmp_path):
+    backend = _Backend({"success": True, "job_id": "job-docset", "state": "queued",
+                        "delivery": {"mode": "async", "reason": "cold_start_rag_index"}})
+    _enable_rag(monkeypatch, backend)
+    result = asyncio.run(mcp_server.mcp.call_tool(
+        "local_ai_rag", {"action": "docset_index", "root": str(tmp_path), "workspace": "Developer Docs"},
+    ))[1]
+    assert result["success"] is True
+    assert result["job_id"] == "job-docset" and result["state"] == "queued"
+    assert backend.calls[0][1] == "/api/rag/docset/index"

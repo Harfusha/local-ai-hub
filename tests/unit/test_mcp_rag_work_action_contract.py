@@ -73,9 +73,10 @@ def test_canonical_rag_and_work_actions_reach_only_fake_client(isolated_mcp_wrap
             return {"success": True, "status": "accepted"}
 
     monkeypatch.setattr(mcp_server, "CLIENT", FakeClient())
-    mcp_server.local_ai_rag(action="list")
+    list_result = mcp_server.local_ai_rag(action="list", max_response_tokens=128)
     mcp_server.local_ai_work(action="submit", root=str(tmp_path), task="bounded fixture task")
 
+    assert list_result.get("workspaces") == []
     assert calls[0] == ("get", "/api/rag/workspaces?limit=20&offset=0")
     assert calls[1][0:2] == ("post", "/api/work-orders")
     assert calls[1][2]["action"] == "submit"

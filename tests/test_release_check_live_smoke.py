@@ -174,6 +174,7 @@ def test_live_smoke_uses_runtime_reason_routing_and_keeps_benchmark_model(smoke,
     assert checks["live-model"]["expected_response"] == "READY"
     assert checks["live-async-job"]["ok"] is True
     assert checks["live-async-job"]["status"] == "verified"
+    assert checks["live-async-job"]["expected_response"] == "non_empty_response"
     assert benchmark["model"] == "qwen2.5-coder:3b"
     assert checks["live-hardware-benchmark"]["response_quality"] == "not_verified"
     assert checks["live-agent-state-rejects-sqlite-repository-memory"]["ok"] is True
@@ -304,6 +305,38 @@ def test_live_smoke_rejects_async_artifact_without_exact_result(smoke, tmp_path,
     assert async_check["status"] == "not_verified"
 
 
+def test_live_smoke_accepts_nonempty_async_response(smoke, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        HubClientDouble, "async_result_payload",
+        {
+            "success": True, "job_id": "job-test", "state": "done", "terminal": True,
+            "artifact_id": "artifact-test",
+            "result": {"text": "The queued request completed.", "route": {"model": "qwen3.5:9b"}},
+        },
+    )
+
+    async_check = _checks(smoke(tmp_path))["live-async-job"]
+
+    assert async_check["ok"] is True
+    assert async_check["classification"] == "success"
+
+
+def test_live_smoke_rejects_empty_async_response(smoke, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        HubClientDouble, "async_result_payload",
+        {
+            "success": True, "job_id": "job-test", "state": "done", "terminal": True,
+            "artifact_id": "artifact-test",
+            "result": {"text": "  ", "route": {"model": "qwen3.5:9b"}},
+        },
+    )
+
+    async_check = _checks(smoke(tmp_path))["live-async-job"]
+
+    assert async_check["ok"] is False
+    assert async_check["classification"] == "response_mismatch"
+
+
 def test_live_smoke_rejects_async_result_from_wrong_model(smoke, tmp_path, monkeypatch):
     monkeypatch.setattr(
         HubClientDouble, "async_result_payload",
@@ -408,9 +441,11 @@ def test_live_smoke_keeps_preprocessing_timeout_as_failed_status(smoke, tmp_path
 @pytest.mark.parametrize(
     ("response", "accepted"),
     [
-        ({"success": False, "engine": "whisper_cli", "reason": "empty_transcript", "text": ""}, True),
+        ({"success": True, "engine": "whisper-bounded-v2", "text": ""}, True),
+        ({"success": False, "engine": "whisper-bounded-v2", "reason": "empty_transcript", "text": ""}, True),
+        ({"success": False, "engine": "whisper_cli", "reason": "empty_transcript", "text": ""}, False),
         ({"success": False, "engine": "other_engine", "reason": "empty_transcript", "text": ""}, False),
-        ({"success": False, "engine": "whisper_cli", "reason": "other_empty_result", "text": ""}, False),
+        ({"success": False, "engine": "whisper-bounded-v2", "reason": "other_empty_result", "text": ""}, False),
     ],
 )
 def test_live_smoke_accepts_only_verified_empty_silence(smoke, tmp_path, monkeypatch, response, accepted):
@@ -432,7 +467,7 @@ def test_live_smoke_rejects_transcription_pipeline_failures(smoke, tmp_path, mon
     monkeypatch.setattr(
         HubClientDouble,
         "transcription_payload",
-        {"success": False, "engine": "whisper_cli", "reason": failure, "text": ""},
+        {"success": False, "engine": "whisper-bounded-v2", "reason": failure, "text": ""},
     )
 
     transcription = _checks(smoke(tmp_path))["live-transcribe"]

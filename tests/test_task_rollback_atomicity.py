@@ -33,7 +33,7 @@ def rollback_case(tmp_path):
     original = "value = 'původní'\r\n# exact CRLF\r\n".encode("utf-8")
     target.write_bytes(original)
     store = TaskStore(AgentStateStore(tmp_path / "state" / "agent_state.sqlite"))
-    task = store.create(task_contract("recover source and task together"), ScopeContext(repository_id=project),
+    task = store.create(task_contract("recover source and task together", slo_profile={}), ScopeContext(repository_id=project),
                         task_id="rollback-source", repo_root=str(root), actor="owner")
     store.checkpoint(task.task_id, TaskCheckpoint(phase="first", next_action="review original",
                      affected_paths=("module.py",), state_data={"step": 1}), capture_files=True, actor="owner")
@@ -92,7 +92,8 @@ def test_real_git_rollback_restores_exact_bytes_and_current_scope(rollback_case)
     assert result.checkpoint.phase == "first"
     assert result.checkpoint.state_data["step"] == 1
     assert result.checkpoint.state_data["mutation_generation"] == 8
-    assert TaskScopeSnapshot.capture(str(root)).matches(result)
+    scope = TaskScopeSnapshot.capture(str(root), require_current_snapshot=False)
+    assert scope.matches(result, require_current_snapshot=False)
     assert _canonical(root, result.task_id)["payload"]["checkpoint"]["phase"] == "first"
     assert not _intent_path(str(root), result.task_id).exists()
     event = store.state_store.event_by_idempotency_key(f"task:{result.task_id}", "rollback-request")
@@ -184,10 +185,25 @@ def test_interruption_recovery_uses_durable_commit_event(rollback_case, monkeypa
     with pytest.raises(TaskRollbackRecoveryError):
         store.checkpoint("rollback-source", TaskCheckpoint(phase="must not overwrite recovery"), actor="owner")
     if committed:
+        # The task event is durable but the canonical projection is still pending.
         target.write_bytes(b"later independent edit\n")
+        _, pending = store._plan_sync_paths("rollback-source")
+        with pytest.raises(TaskPlanCheckpointSyncError) as caught:
+            _rollback(store)
+        assert isinstance(caught.value.__cause__, ConcurrentTaskUpdateError)
+        assert "repository scope changed" in str(caught.value.__cause__)
+        assert pending.exists()
+        assert target.read_bytes() == b"later independent edit\n"
+        assert store.get("rollback-source").checkpoint.phase == "first"
+        assert _canonical(root, "rollback-source")["payload"]["checkpoint"]["phase"] == "second"
+        assert not intent.exists()
+        # Simulate the independent writer restoring its own edit in the temporary repo.
+        target.write_bytes(original)
     result = _rollback(store)
     assert result.checkpoint.phase == "first"
-    assert target.read_bytes() == (b"later independent edit\n" if committed else original)
+    assert target.read_bytes() == original
+    assert _canonical(root, "rollback-source")["payload"]["checkpoint"]["phase"] == "first"
+    assert not store._plan_sync_paths("rollback-source")[1].exists()
     assert not intent.exists()
     assert len([event for event in store.state_store.events("task:rollback-source") if event.kind == "task.rolled_back"]) == 1
 
@@ -268,17 +284,26 @@ def test_partial_file_failure_compensates_each_owned_file(rollback_case, monkeyp
     assert not _intent_path(str(root), "rollback-source").exists()
 
 
-def test_bound_plan_sync_failure_keeps_commit_and_replays_pending_projection(rollback_case, monkeypatch):
+def _bind_rollback_plan(store, root):
     from local_ai_hub.repo_plan.agent_bridge import TaskBindingManager
     from local_ai_hub.repo_plan.workspace import RepoPlanWorkspace
-    store, root, target, original = rollback_case
     workspace = RepoPlanWorkspace(root)
     current = store.get("rollback-source")
-    created = workspace.create_plan("plan_rollback", "Rollback integration", tasks={"task_source": {
-        "title": "Recover source", "acceptance_criteria": list(current.contract.acceptance_criteria),
-        "verified_execution": current.contract.slo_profile["verified_execution"],
-    }})
+    task_spec = {
+        "title": "Recover source",
+        "acceptance_criteria": list(current.contract.acceptance_criteria),
+    }
+    verified_execution = current.contract.slo_profile.get("verified_execution")
+    if verified_execution is not None:
+        task_spec["verified_execution"] = verified_execution
+    created = workspace.create_plan("plan_rollback", "Rollback integration", tasks={"task_source": task_spec})
     TaskBindingManager(root).bind_task(current.task_id, "plan_rollback", "task_source", created["rel_path"], task_store=store)
+    return workspace, current, created
+
+
+def test_bound_plan_sync_failure_keeps_commit_and_replays_pending_projection(rollback_case, monkeypatch):
+    store, root, target, original = rollback_case
+    workspace, current, created = _bind_rollback_plan(store, root)
 
     with monkeypatch.context() as patch:
         patch.setattr(store, "_sync_project_plan_checkpoint", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("plan temporarily unavailable")))
@@ -292,6 +317,54 @@ def test_bound_plan_sync_failure_keeps_commit_and_replays_pending_projection(rol
     plan, _ = workspace.storage.read_plan_file(created["rel_path"])
     assert plan["tasks"]["task_source"]["next_action"] == "review original"
     assert not pending.exists()
+
+
+def test_foreign_plan_edit_after_rollback_commit_preserves_edit_and_replays_projection(
+    rollback_case, monkeypatch
+):
+    import local_ai_hub.repo_plan.agent_bridge as agent_bridge
+    store, root, target, original = rollback_case
+    workspace, current, created = _bind_rollback_plan(store, root)
+    real_sync = agent_bridge.sync_checkpoint_to_plan
+    foreign_description = "edited by another writer"
+
+    def edit_plan_after_revision_read(**kwargs):
+        plan, revision = workspace.storage.read_plan_file(created["rel_path"])
+        plan["description"] = foreign_description
+        workspace.storage.save_plan_file(
+            created["rel_path"], plan, expected_revision=revision
+        )
+        return real_sync(**kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_bridge, "sync_checkpoint_to_plan", edit_plan_after_revision_read)
+        with pytest.raises(TaskPlanCheckpointSyncError) as caught:
+            _rollback(store)
+
+    assert "plan changed before checkpoint synchronization" in str(caught.value.__cause__)
+    assert target.read_bytes() == original
+    assert store.get(current.task_id).checkpoint.phase == "first"
+    assert _canonical(root, current.task_id)["payload"]["checkpoint"]["phase"] == "first"
+    events = [
+        event for event in store.state_store.events("task:rollback-source")
+        if event.kind == "task.rolled_back"
+    ]
+    assert len(events) == 1
+    _, pending = store._plan_sync_paths(current.task_id)
+    assert pending.exists()
+    assert not _intent_path(str(root), current.task_id).exists()
+    plan, _ = workspace.storage.read_plan_file(created["rel_path"])
+    assert plan["description"] == foreign_description
+
+    assert _rollback(store).checkpoint.phase == "first"
+    plan, _ = workspace.storage.read_plan_file(created["rel_path"])
+    assert plan["description"] == foreign_description
+    assert plan["tasks"]["task_source"]["next_action"] == "review original"
+    assert not pending.exists()
+    assert len([
+        event for event in store.state_store.events("task:rollback-source")
+        if event.kind == "task.rolled_back"
+    ]) == 1
 
 
 @pytest.mark.parametrize("missing_before", [False, True])

@@ -149,20 +149,6 @@ def summarize_source_patch(
                 sources.append(content)
                 continue
         try:
-            size = int(git("cat-file", "-s", oid).strip())
-        except ValueError:
-            try:
-                object_type = git("cat-file", "-t", oid).strip()
-            except ValueError:
-                object_type = b"missing"
-            if object_type == b"missing" and side == 1:
-                return {"status": "unavailable", "reason": "patch_reconstruction_failed"}
-            if object_type != b"blob":
-                return {"status": "unavailable", "reason": "not_blob"}
-            return {"status": "unavailable", "reason": "blob_unavailable"}
-        if not 0 <= size <= _MAX_SOURCE:
-            return {"status": "unavailable", "reason": "source_budget"}
-        try:
             content = git("cat-file", "blob", oid)
         except ValueError:
             try:
@@ -170,9 +156,19 @@ def summarize_source_patch(
             except ValueError:
                 object_type = b"missing"
             if object_type != b"blob":
+                if object_type == b"missing" and side == 1:
+                    return {"status": "unavailable", "reason": "patch_reconstruction_failed"}
                 return {"status": "unavailable", "reason": "not_blob"}
+            try:
+                size = int(git("cat-file", "-s", oid).strip())
+            except ValueError:
+                return {"status": "unavailable", "reason": "blob_unavailable"}
+            if not 0 <= size <= _MAX_SOURCE:
+                return {"status": "unavailable", "reason": "source_budget"}
             return {"status": "unavailable", "reason": "blob_unavailable"}
-        if len(content) != size or not _blob_matches(content, oid):
+        if len(content) > _MAX_SOURCE:
+            return {"status": "unavailable", "reason": "source_budget"}
+        if not _blob_matches(content, oid):
             return {"status": "unavailable", "reason": "blob_hash_mismatch"}
         sources.append(content)
     return summarize_source_bytes(*sources, path=path, cache=cache, key=key, fact_extractor=fact_extractor)
@@ -222,17 +218,21 @@ def summarize_python_sources(
     symbols = []
     for change in result["changes"][:_MAX_SYMBOLS]:
         loc = change["after"] or change["before"]
-        symbols.append({
+        symbol = {
             "symbol": loc["qualified_name"][:200] if loc else "<module>",
             "types": change["change_types"],
             "before_range": [change["before"]["line"], change["before"]["end_line"]] if change["before"] else None,
             "after_range": [change["after"]["line"], change["after"]["end_line"]] if change["after"] else None,
-        })
+        }
+        if (change["before"] and change["after"]
+                and change["before"]["qualified_name"] != change["after"]["qualified_name"]):
+            symbol["previous_symbol"] = change["before"]["qualified_name"][:200]
+        symbols.append(symbol)
     imports, imports_truncated = import_candidates("source.py", decoded[1])
     imports_before, before_truncated = import_candidates("source.py", decoded[0])
     summary = {
         "status": "observed",
-        "method": "python_ast_v2",
+        "method": "python_ast_v3",
         "imports_after": imports,
         "imports_before": imports_before,
         "imports_before_truncated": before_truncated,
@@ -257,7 +257,7 @@ def _valid(value: Any) -> bool:
         return False
     counts, symbols = value["change_counts"], value["symbols"]
     return (
-        value["status"] == "observed" and value["method"] == "python_ast_v2"
+        value["status"] == "observed" and value["method"] == "python_ast_v3"
         and value["behavior_equivalence_proven"] is False
         and all(type(value[k]) is bool for k in ("structural_equal", "formatting_only", "symbols_truncated", "imports_truncated", "imports_before_truncated"))
         and isinstance(counts, dict)
@@ -268,9 +268,18 @@ def _valid(value: Any) -> bool:
         and all(isinstance(n, str) and len(n) <= 200 and re.fullmatch(r"[A-Za-z0-9_.\\/@\-$]+", n) for n in value["imports_after"])
         and isinstance(symbols, list) and len(symbols) <= _MAX_SYMBOLS
         and all(
-            isinstance(s, dict) and set(s) == {"symbol", "types", "before_range", "after_range"}
+            isinstance(s, dict) and set(s) in (
+                {"symbol", "types", "before_range", "after_range"},
+                {"symbol", "types", "before_range", "after_range", "previous_symbol"},
+            )
             and isinstance(s["symbol"], str) and len(s["symbol"]) <= 200
             and isinstance(s["types"], list) and all(isinstance(t, str) and t in _KINDS for t in s["types"])
+            and ("renamed" not in s["types"] or "previous_symbol" in s)
+            and ("previous_symbol" not in s or (
+                isinstance(s["previous_symbol"], str) and 0 < len(s["previous_symbol"]) <= 200
+                and all(part.isidentifier() for part in s["previous_symbol"].split("."))
+                and s["before_range"] is not None and s["after_range"] is not None
+            ))
             and all(s[k] is None or (isinstance(s[k], list) and len(s[k]) == 2 and all(type(n) is int and n >= 1 for n in s[k])) for k in ("before_range", "after_range"))
             for s in symbols
         )

@@ -62,9 +62,9 @@ def test_missing_evaluation_receipt_does_not_block_installed_local_transcription
 
     def run(argv, **_kwargs):
         spec = json.loads(Path(argv[-1]).read_text())
-        Path(spec["output"]).write_text(json.dumps({
-            "success": True, "text": "local result", "eval_count": 4, "output_truncated": False,
-        }))
+        Path(spec["output"]).write_text(json.dumps({"success": True, "segments": [{
+            "text": "local result", "eval_count": 4, "output_truncated": False,
+        }]}))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(process_utils, "run_hidden", run)
@@ -80,10 +80,10 @@ def test_installed_transcription_supports_automatic_language_detection(tmp_path,
     def run(argv, **_kwargs):
         spec = json.loads(Path(argv[-1]).read_text())
         assert spec["payload"]["options"]["language"] is None
-        Path(spec["output"]).write_text(json.dumps({
-            "success": True, "text": "detected speech", "eval_count": 4,
+        Path(spec["output"]).write_text(json.dumps({"success": True, "segments": [{
+            "text": "detected speech", "eval_count": 4,
             "output_truncated": False, "language": "cs",
-        }))
+        }]}))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(process_utils, "run_hidden", run)
@@ -94,20 +94,28 @@ def test_installed_transcription_supports_automatic_language_detection(tmp_path,
 
 def test_bounded_transcription_divides_total_tokens_and_shares_deadline_across_chunks(tmp_path, monkeypatch):
     service, _, leases, releases, _ = installed(tmp_path, monkeypatch, qualified_tokens=128)
+    identity = whisper_execution.whisper_identity
+    identity_calls = []
+    def observe_identity(*args):
+        identity_calls.append(args)
+        return identity(*args)
+    monkeypatch.setattr(whisper_execution, "whisper_identity", observe_identity)
     requests = []
     def run(argv, **kwargs):
         spec = json.loads(Path(argv[-1]).read_text())
         requests.append((spec, kwargs))
-        Path(spec["output"]).write_text(json.dumps({"success": True, "text": "hello", "eval_count": 5, "output_truncated": False}))
+        Path(spec["output"]).write_text(json.dumps({"success": True, "segments": [
+            {"text": "hello", "eval_count": 5, "output_truncated": False} for _ in spec["chunks"]]}))
         return subprocess.CompletedProcess(argv, 0, "", "")
     monkeypatch.setattr(process_utils, "run_hidden", run)
     result = transcribe(service, {"audio": str(audio(tmp_path, 31)), "language": "en",
         "execution_budget": {"max_model_calls": 2, "max_output_tokens": 256}})
     assert result["success"] is True, result
-    assert len(requests) == 2 and len(leases) == len(releases) == 1
-    assert [request[0]["payload"]["options"]["num_predict"] for request in requests] == [128, 128]
-    assert requests[0][0]["deadline"] == requests[1][0]["deadline"]
-    assert requests[0][1]["timeout"] <= 15 and requests[1][1]["timeout"] <= requests[0][1]["timeout"]
+    assert len(identity_calls) == 1
+    assert len(requests) == 1 and len(leases) == len(releases) == 1
+    assert [chunk["audio_seconds"] for chunk in requests[0][0]["chunks"]] == [30, 1]
+    assert requests[0][0]["payload"]["options"]["num_predict"] == 128
+    assert requests[0][1]["timeout"] <= 30
     assert result["execution_budget"]["usage"]["model_calls"] == 2
     assert result["execution_budget"]["usage"]["output_tokens"] == 10
     assert result["audio_seconds"] == 31 and result["text"] == "hello hello"
@@ -116,7 +124,8 @@ def test_bounded_transcription_divides_total_tokens_and_shares_deadline_across_c
 def test_long_audio_cannot_start_more_chunks_than_request_call_allowance(tmp_path, monkeypatch):
     service, _, leases, _, _ = installed(tmp_path, monkeypatch)
     monkeypatch.setattr(process_utils, "run_hidden", lambda *_args, **_kwargs: pytest.fail("unfunded chunk"))
-    result = transcribe(service, {"audio": str(audio(tmp_path, 31)), "language": "en"})
+    result = transcribe(service, {"audio": str(audio(tmp_path, 31)), "language": "en",
+                                  "execution_budget": {"max_model_calls": 1}})
     assert result["error_code"] == "execution_budget_exceeded"
     assert result["budget_reason"] == "model_calls" and leases == []
 
@@ -130,9 +139,8 @@ def test_whisper_runtime_deadline_replaces_evaluation_latency_gate(tmp_path, mon
 
     def run(argv, **_kwargs):
         spec = json.loads(Path(argv[-1]).read_text())
-        Path(spec["output"]).write_text(json.dumps({
-            "success": True, "text": "chunk", "eval_count": 3, "output_truncated": False,
-        }))
+        Path(spec["output"]).write_text(json.dumps({"success": True, "segments": [
+            {"text": "chunk", "eval_count": 3, "output_truncated": False} for _ in spec["chunks"]]}))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(process_utils, "run_hidden", run)
@@ -146,12 +154,59 @@ def test_sample_limit_is_incomplete_and_does_not_claim_full_transcript(tmp_path,
     service, _, _, releases, _ = installed(tmp_path, monkeypatch, qualified_tokens=20)
     def run(argv, **_kwargs):
         spec = json.loads(Path(argv[-1]).read_text())
-        Path(spec["output"]).write_text(json.dumps({"success": True, "text": "partial", "eval_count": 20, "output_truncated": True}))
+        Path(spec["output"]).write_text(json.dumps({"success": True, "segments": [
+            {"text": "partial", "eval_count": 20, "output_truncated": True}]}))
         return subprocess.CompletedProcess(argv, 0, "", "")
     monkeypatch.setattr(process_utils, "run_hidden", run)
     result = transcribe(service, {"audio": str(audio(tmp_path)), "language": "en", "max_tokens": 20})
     assert result["success"] is False and result["output_truncated"] is True
     assert result["error_code"] == "transcription_output_limit" and len(releases) == 1
+
+
+def test_worker_phase_timeout_is_distinct_from_caller_cancellation(tmp_path, monkeypatch):
+    service, _, _, releases, _ = installed(tmp_path, monkeypatch)
+
+    def run(argv, **kwargs):
+        phase = kwargs["cancel_event"]
+        phase.expired = True
+        phase.phase = "decode:0"
+        raise process_utils.ProcessCancelledError(argv)
+
+    monkeypatch.setattr(process_utils, "run_hidden", run)
+    result = transcribe(service, {"audio": str(audio(tmp_path))})
+    assert result["timed_out"] is True and result["phase"] == "decode:0"
+    assert "cancelled" not in result and len(releases) == 1
+
+
+@pytest.mark.parametrize("output", ["{", "[]", '{"success":true,"segments":[null]}',
+    '{"success":true,"segments":[{"text":"x","eval_count":1,"output_truncated":"false"}]}'])
+def test_invalid_worker_output_is_reported_without_leaking_capacity(tmp_path, monkeypatch, output):
+    service, _, _, releases, _ = installed(tmp_path, monkeypatch)
+
+    def run(argv, **_kwargs):
+        spec = json.loads(Path(argv[-1]).read_text())
+        Path(spec["output"]).write_text(output, encoding="utf-8")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(process_utils, "run_hidden", run)
+    result = transcribe(service, {"audio": str(audio(tmp_path))})
+    assert result["error_code"] == "transcription_worker_invalid" and len(releases) == 1
+
+
+def test_worker_phase_deadline_resets_only_for_a_new_decode(tmp_path):
+    cancel = threading.Event()
+    marker = tmp_path / "result.phase"
+    phase = whisper_execution.WorkerPhaseCancellation(cancel, marker)
+    phase.started -= whisper_execution.WORKER_PHASE_TIMEOUT_SECONDS + 1
+    assert phase.is_set() and phase.expired
+    marker.write_text("decode:0", encoding="ascii")
+    assert not phase.is_set() and phase.phase == "decode:0"
+    phase.started -= whisper_execution.WORKER_PHASE_TIMEOUT_SECONDS + 1
+    assert phase.is_set()
+    marker.write_text("decode:999", encoding="ascii")
+    assert phase.is_set() and phase.phase == "decode:0"
+    cancel.set()
+    assert phase.is_set()
 
 
 def test_unconfirmed_whisper_cleanup_retains_cpu_capacity(tmp_path, monkeypatch):
@@ -189,6 +244,7 @@ def test_worker_enforces_sample_len_before_model_decode(tmp_path, monkeypatch, _
     service, _, _, _, execution = installed(tmp_path, monkeypatch, qualified_tokens=20)
     path = audio(tmp_path)
     seen = []
+    loads = []
     class Array:
         def astype(self, _dtype): return self
         def __truediv__(self, _value): return self
@@ -204,17 +260,21 @@ def test_worker_enforces_sample_len_before_model_decode(tmp_path, monkeypatch, _
         assert options.fp16 is False and options.without_timestamps is True
         return SimpleNamespace(tokens=[1] * 20, text="at limit")
     monkeypatch.setitem(sys.modules, "numpy", SimpleNamespace(frombuffer=lambda *_a, **_k: Array(), int16="int16", float32="float32"))
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=lambda n: None,
-        load=lambda *_a, **_k: {"dims": {"n_text_ctx": 448, "n_mels": 80}, "model_state_dict": {}}))
+    def load(*_args, **_kwargs):
+        loads.append(True)
+        return {"dims": {"n_text_ctx": 448, "n_mels": 80}, "model_state_dict": {}}
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(set_num_threads=lambda n: None, load=load))
     monkeypatch.setitem(sys.modules, "whisper", SimpleNamespace(Whisper=Model, ModelDimensions=lambda **kw: SimpleNamespace(**kw),
         DecodingOptions=lambda **kw: SimpleNamespace(**kw), pad_or_trim=lambda x: x,
         log_mel_spectrogram=lambda *_a, **_k: object(), decode=decode))
     monkeypatch.setitem(sys.modules, "whisper.decoding", SimpleNamespace(DecodingTask=lambda *_a: SimpleNamespace(initial_tokens=[1, 2, 3, 4])))
     spec = {"config": service.config, "model": "base", "weights": str(_verified_whisper_cache / "base.pt"),
-        "audio": str(path), "audio_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "audio_seconds": 1,
+        "chunks": [{"audio": str(path), "audio_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "audio_seconds": 1}],
         "payload": whisper_execution.whisper_payload("en", 20), "execution": execution, "deadline": time.monotonic() + 5}
+    spec["chunks"] *= 2
     result = decode_bounded(spec)
-    assert len(seen) == 1 and result["eval_count"] == 20 and result["output_truncated"] is True
+    assert len(loads) == 1 and len(seen) == 2
+    assert all(segment["eval_count"] == 20 and segment["output_truncated"] is True for segment in result["segments"])
 
 
 def test_isolated_whisper_worker_rejects_unbounded_request_before_provider_load(tmp_path):

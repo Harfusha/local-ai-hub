@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from types import SimpleNamespace
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +46,14 @@ class _Cache:
         return {"entries": len(self.values)}
 
 
+def _lease_runtime(model, request):
+    model.config = {}
+    model.backend = getattr(model, "backend", "ollama")
+    model._model = None
+    model._admit_embedding_batch = lambda *_args, **_kwargs: {}
+    model._auxiliary_ollama_runtime = SimpleNamespace(request=request)
+
+
 def _embedding_model(cache, *, provider="ollama", model_name="test-model", dimension=2, delay=0):
     model = EmbeddingModel.__new__(EmbeddingModel)
     model.config = {
@@ -56,6 +65,7 @@ def _embedding_model(cache, *, provider="ollama", model_name="test-model", dimen
     model.device = "cpu"
     model.active_backend = None
     model.active_device = "cpu"
+    model._snapshot_pin = None
     model._active_cache_identity = (
         f"ollama:{model_name}" if provider == "ollama" else f"{provider}:cpu:{model_name}"
     )
@@ -64,6 +74,7 @@ def _embedding_model(cache, *, provider="ollama", model_name="test-model", dimen
     model._model_provenance_by_identity = {}
     model._model_instance_epochs = {}
     model._ollama_model_name = model_name
+    model._auxiliary_ollama_runtime = SimpleNamespace(model_digest=lambda *_args, **_kwargs: "a" * 64)
     model._loaded_model_name = model_name
     model.cache = cache
     model.cache_enabled = True
@@ -77,7 +88,7 @@ def _embedding_model(cache, *, provider="ollama", model_name="test-model", dimen
     model.started = threading.Event()
     model.release = threading.Event()
 
-    def encode_ollama(texts):
+    def encode_ollama(texts, **_kwargs):
         model.calls += 1
         model.started.set()
         if delay:
@@ -104,9 +115,12 @@ def test_ollama_embedding_gpu_call_uses_expiring_owner_lease(tmp_path, monkeypat
         lambda: 2 * 1024 * 1024 * 1024,
     )
     model = EmbeddingModel.__new__(EmbeddingModel)
+    model.backend = "ollama"
+    model.device = "cuda"
     model._gpu_reservation_path = tmp_path / "external-gpu-reservation"
     store = ExternalGpuReservationStore(model._gpu_reservation_path, ttl_seconds=30)
     model._gpu_reservation_store = store
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     model._ollama_model_name = "test-embedding-model"
     model.ollama_url = "http://127.0.0.1:11434"
     model._execution_local = threading.local()
@@ -131,11 +145,13 @@ def test_ollama_embedding_gpu_call_uses_expiring_owner_lease(tmp_path, monkeypat
         assert record["expires_at"] > time.time()
         return _Response()
 
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    _lease_runtime(model, lambda _endpoint, _payload, **kwargs: {"embeddings": [[0.1, 0.2]]}
+                   if urlopen(None, timeout=kwargs["timeout"]) else None)
 
     assert model._encode_ollama(["hello"]) == [[0.1, 0.2]]
     assert store.read() is None
     assert not model._gpu_reservation_path.exists()
+    assert not getattr(model._execution_local, "ollama_gpu_fenced", False)
 
 
 def test_failed_ollama_embedding_keeps_active_lease_only_until_ttl(tmp_path, monkeypatch):
@@ -147,6 +163,8 @@ def test_failed_ollama_embedding_keeps_active_lease_only_until_ttl(tmp_path, mon
     )
     now = [time.time()]
     model = EmbeddingModel.__new__(EmbeddingModel)
+    model.device = "cuda"
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     model._gpu_reservation_path = tmp_path / "external-gpu-reservation"
     store = ExternalGpuReservationStore(
         model._gpu_reservation_path, ttl_seconds=30, clock=lambda: now[0]
@@ -161,7 +179,7 @@ def test_failed_ollama_embedding_keeps_active_lease_only_until_ttl(tmp_path, mon
         assert timeout == 30.0
         raise TimeoutError("embedding backend timed out")
 
-    monkeypatch.setattr("urllib.request.urlopen", timeout)
+    _lease_runtime(model, lambda _endpoint, _payload, **kwargs: timeout(None, timeout=kwargs["timeout"]))
 
     assert model._encode_ollama(["hello"]) is None
     record = store.read()
@@ -184,23 +202,29 @@ def test_terminal_ollama_embedding_http_error_releases_active_lease(tmp_path, mo
         lambda: 2 * 1024 * 1024 * 1024,
     )
     model = EmbeddingModel.__new__(EmbeddingModel)
+    model.backend = "ollama"
+    model.device = "cuda"
     model._gpu_reservation_path = tmp_path / "external-gpu-reservation"
     store = ExternalGpuReservationStore(model._gpu_reservation_path, ttl_seconds=30)
     model._gpu_reservation_store = store
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     model._ollama_model_name = "test-embedding-model"
     model.ollama_url = "http://127.0.0.1:11434"
     model._execution_local = threading.local()
     model._execution_local.gpu_fence_digest = None
 
-    def terminal_http_error(_request, *, timeout):
-        assert timeout == 30.0
-        raise HTTPError("http://127.0.0.1:11434/api/embed", 503, "unavailable", {}, None)
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
 
-    monkeypatch.setattr("urllib.request.urlopen", terminal_http_error)
+    def terminal_http_error(_endpoint, _payload, **kwargs):
+        assert kwargs["timeout"] == 30.0
+        return {"success": False, "error": "unavailable", "operation_not_started": True}
 
-    assert model._encode_ollama(["hello"]) is None
+    _lease_runtime(model, terminal_http_error)
+    with pytest.raises(AuxiliaryAdmissionError):
+        model._encode_ollama(["hello"])
     assert store.read() is None
     assert not model._gpu_reservation_path.exists()
+    assert not getattr(model._execution_local, "ollama_gpu_fenced", False)
 
 
 @pytest.mark.parametrize(
@@ -220,6 +244,7 @@ def test_sentence_transformers_gpu_lease_release_requires_terminal_outcome(
         "local_ai_hub.external_gpu_reservation.conservative_gpu_capacity_budget_bytes",
         lambda: 2 * 1024**3,
     )
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     model = _embedding_model(_Cache(), provider="sentence-transformers")
     model.device = "cuda"
     model._gpu_reservation_path = tmp_path / "external-gpu-reservation"
@@ -261,6 +286,8 @@ def test_embed_defers_sentence_transformer_caching_to_embedding_model():
 
 def test_embedding_model_cache_hit_skips_backend_and_reports_latency():
     model = _embedding_model(_Cache())
+    # Persistent cache reads require verified model provenance.
+    model._model_provenance_by_identity[model._active_cache_identity] = {"digest": "a" * 64}
 
     started = time.perf_counter()
     first = model.encode(["same input"])
@@ -359,7 +386,7 @@ def test_concurrent_distinct_provider_dimensions_do_not_cross_contaminate_cache_
         return key
 
     model._embedding_cache_key = barrier_key
-    model._encode_ollama = lambda texts: [[1.0, 0.0] for _ in texts] if texts == ["request-a"] else None
+    model._encode_ollama = lambda texts, **_kwargs: [[1.0, 0.0] for _ in texts] if texts == ["request-a"] else None
     model._encode_st_batch = lambda texts, **_kwargs: ([[0.0, 1.0, 0.0] for _ in texts], "sentence-transformers")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -386,7 +413,7 @@ def test_cancelled_inflight_encode_is_removed_and_can_retry():
     model = _embedding_model(cache)
     calls = 0
 
-    def cancel_then_encode(texts):
+    def cancel_then_encode(texts, **_kwargs):
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -408,7 +435,7 @@ def test_cancelled_inflight_encode_is_removed_and_can_retry():
 def test_non_finite_backend_output_is_rejected_without_caching():
     cache = _Cache()
     model = _embedding_model(cache)
-    model._encode_ollama = lambda texts: [[float("nan"), 0.0] for _ in texts]
+    model._encode_ollama = lambda texts, **_kwargs: [[float("nan"), 0.0] for _ in texts]
     model._encode_st_batch = lambda *_args, **_kwargs: (None, "cpu")
 
     result = model.encode(["invalid vector"])
@@ -419,7 +446,7 @@ def test_non_finite_backend_output_is_rejected_without_caching():
 def test_zero_norm_backend_output_is_rejected_without_caching():
     cache = _Cache()
     model = _embedding_model(cache)
-    model._encode_ollama = lambda texts: [[0.0, 0.0] for _ in texts]
+    model._encode_ollama = lambda texts, **_kwargs: [[0.0, 0.0] for _ in texts]
     model._encode_st_batch = lambda *_args, **_kwargs: (None, "cpu")
 
     result = model.encode(["zero vector"])
@@ -430,7 +457,7 @@ def test_zero_norm_backend_output_is_rejected_without_caching():
 
 def test_backend_fallback_is_reported_as_degraded():
     model = _embedding_model(_Cache(), provider="ollama")
-    model._encode_ollama = lambda _texts: None
+    model._encode_ollama = lambda _texts, **_kwargs: None
     model._encode_st_batch = lambda texts, **_kwargs: ([[float(len(text)), 1.0] for text in texts], "sentence-transformers")
 
     result = model.encode(["fallback embedding"])
@@ -447,6 +474,7 @@ def test_auto_sentence_transformers_cuda_route_is_not_reported_as_fallback():
     model.active_backend = "sentence-transformers"
     model.active_device = "cuda"
     model._active_cache_identity = "sentence-transformers:cuda:BAAI/bge-small-en-v1.5"
+    model._claim_embedding_gpu = lambda: None
     model._encode_st_batch = lambda texts, **_kwargs: (
         [[float(len(text)), 1.0] for text in texts], "sentence-transformers",
     )
@@ -468,7 +496,7 @@ def test_backend_fallback_reports_embedding_space_of_backend_that_encoded_vector
         model._embedding_cache_key(ollama_identity, False, "cached item"),
         {"identity": ollama_identity, "dimension": 2, "vector": [0.0, 1.0]},
     )
-    model._encode_ollama = lambda _texts: None
+    model._encode_ollama = lambda _texts, **_kwargs: None
     model._encode_st_batch = lambda texts, **_kwargs: ([[float(len(text)), 1.0] for text in texts], "sentence-transformers")
 
     result = model.encode(["cached item", "fallback identity"])
@@ -503,9 +531,9 @@ def test_failed_or_partial_backend_output_never_enters_cache(partial):
     cache = _Cache()
     model = _embedding_model(cache)
     if partial:
-        model._encode_ollama = lambda texts: [[1.0, 0.0]]
+        model._encode_ollama = lambda texts, **_kwargs: [[1.0, 0.0]]
     else:
-        model._encode_ollama = lambda texts: [[1.0, 0.0], [0.0, 1.0, 0.0]]
+        model._encode_ollama = lambda texts, **_kwargs: [[1.0, 0.0], [0.0, 1.0, 0.0]]
     model._encode_st_batch = lambda *_args, **_kwargs: (None, "cpu")
 
     result = model.encode(["first", "second"])
@@ -582,6 +610,8 @@ def test_sentence_transformers_cuda_inference_error_retries_on_cpu(monkeypatch):
         return False
 
     monkeypatch.setattr(model, "_ensure_st_model", ensure_st_model)
+    monkeypatch.setattr(model, "_embedding_input_tokens", lambda *_a, **_k: 1)
+    monkeypatch.setattr(model, "_admit_embedding_batch", lambda *_a, **_k: None)
     monkeypatch.setattr("local_ai_hub.embeddings.release_model", lambda *_args, **_kwargs: None)
 
     vectors, backend = model._encode_st_batch_locked(["hello"], query=False, priority=0)
@@ -688,3 +718,34 @@ def test_embedding_trust_remote_code_enabled_with_operator_override():
     model = EmbeddingModel(cfg)
     assert model.trust_remote_code is True
 
+
+
+def test_embedding_preflight_rejection_releases_unstarted_gpu_lease(tmp_path, monkeypatch):
+    from local_ai_hub.external_gpu_reservation import ExternalGpuReservationStore
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
+
+    monkeypatch.setattr(
+        "local_ai_hub.external_gpu_reservation.conservative_gpu_capacity_budget_bytes",
+        lambda: 2 * 1024 * 1024 * 1024,
+    )
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
+    model = EmbeddingModel.__new__(EmbeddingModel)
+    model.device = "cuda"
+    model._gpu_reservation_path = tmp_path / "external-gpu-reservation"
+    store = ExternalGpuReservationStore(model._gpu_reservation_path, ttl_seconds=30)
+    model._gpu_reservation_store = store
+    model._ollama_model_name = "test-embedding-model"
+    model._execution_local = threading.local()
+
+    def unexpected_request(*_args, **_kwargs):
+        pytest.fail("preflight rejection must not dispatch")
+
+    def reject(*_args, **_kwargs):
+        raise AuxiliaryAdmissionError({"success": False, "operation_not_started": True})
+
+    _lease_runtime(model, unexpected_request)
+    model._admit_embedding_batch = reject
+    with pytest.raises(AuxiliaryAdmissionError):
+        model._encode_ollama(["hello"])
+    assert store.read() is None
+    assert not getattr(model._execution_local, "ollama_gpu_fenced", False)

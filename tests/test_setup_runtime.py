@@ -7,6 +7,91 @@ from pathlib import Path
 
 import pytest
 
+
+def test_installed_runtime_identity_rejects_wrong_environment_and_source(tmp_path):
+    from tools.setup_runtime import validate_installed_runtime_identity
+
+    install = tmp_path / "install"
+    prefix = install / ".venv"
+    prefix.mkdir(parents=True)
+    module = install / "src" / "local_ai_hub" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    wrong_module = other / "__init__.py"
+    wrong_module.write_text("", encoding="utf-8")
+    identity = {"prefix": str(prefix), "module": str(module), "version": "1.0"}
+    validate_installed_runtime_identity(install, "1.0", identity)
+    for changed in ({"prefix": str(other)}, {"module": str(wrong_module)}, {"version": "0.9"}):
+        with pytest.raises(ValueError):
+            validate_installed_runtime_identity(install, "1.0", {**identity, **changed})
+
+
+def test_setup_runtime_probe_uses_isolated_interpreter(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from tools import setup
+
+    install = tmp_path / "install"
+    prefix = install / ".venv"
+    prefix.mkdir(parents=True)
+    module = install / "src" / "local_ai_hub" / "__init__.py"
+    module.parent.mkdir(parents=True)
+    module.write_text("", encoding="utf-8")
+    (install / "pyproject.toml").write_text('[project]\nversion = "1.0"\n', encoding="utf-8")
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(stdout=json.dumps({"prefix": str(prefix), "module": str(module), "version": "1.0"}))
+
+    monkeypatch.setattr(setup, "run", run)
+    setup.verify_installed_runtime(prefix / "python", install)
+    assert commands[0][1:4] == ["-I", "-B", "-X"]
+    assert "-c" in commands[0]
+
+
+@pytest.mark.parametrize("ready,version,install_id,source_matches,accepted", [
+    (True, "1.0", "expected", True, True), (False, "1.0", "expected", True, False),
+    (True, "0.9", "expected", True, False), (True, "1.0", "other", True, False),
+    (True, "1.0", None, True, False), (True, "1.0", "expected", False, False),
+])
+def test_setup_checks_live_service_readiness_and_version(tmp_path, monkeypatch, ready, version, install_id, source_matches, accepted):
+    from local_ai_hub import client
+    from local_ai_hub.runtime_source_identity import package_source_fingerprint
+    from tools import setup
+    from types import SimpleNamespace
+
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "1.0"\n', encoding="utf-8")
+    package = tmp_path / "src" / "local_ai_hub"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    fingerprint = package_source_fingerprint(package)
+    events = []
+
+    class Probe:
+        def __init__(self, *, config_path, auto_start):
+            events.append((config_path, auto_start))
+
+        def get(self, path, **kwargs):
+            events.append((path, kwargs))
+            return {"ready": ready, "version": version, "install_id": install_id,
+                    "runtime_source_sha256": fingerprint if source_matches else "0" * 64}
+
+        def close(self):
+            events.append("closed")
+
+    monkeypatch.setattr(client, "HubClient", Probe)
+    monkeypatch.setattr(setup, "read_install_identity", lambda _root: SimpleNamespace(install_id="expected"))
+    if accepted:
+        setup.verify_service_ready(tmp_path)
+    else:
+        with pytest.raises(RuntimeError, match="readiness"):
+            setup.verify_service_ready(tmp_path)
+    assert events == [(str(tmp_path / "config.toml"), False),
+                      ("/ready", {"timeout": 5, "requires_heavy_work": False}), "closed"]
+
 from tools import setup_runtime
 from tools.update_transaction import installation_update_lock, update_recovery_path
 

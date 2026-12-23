@@ -13,7 +13,7 @@ def _canonical_project_incidents(root: str, query: str = "", limit: int = 100) -
     incidents = list_project_incidents(root)
     if not incidents:
         return []
-    store = RepoKnowledgeStore(root)
+    store = RepoKnowledgeStore(root, read_only=True)
     manifest, _ = store.manifest()
     normalized_query = query.casefold().strip()
     results: list[dict[str, Any]] = []
@@ -202,7 +202,7 @@ def handle_agent_state_incidents(self: Any, payload: dict[str, Any]) -> None:
             )
             from .repo_knowledge import RepoKnowledgeStore
 
-            manifest, _ = RepoKnowledgeStore(root).manifest()
+            manifest, _ = RepoKnowledgeStore(root, read_only=True).manifest()
             if manifest.get("mode") != "shared":
                 self._send(403, {"success": False, "error": "incident recording requires shared project storage", "terminal": True, "retryable": False}); return
         except (OSError, ValueError, RepoPlanValidationError) as exc:

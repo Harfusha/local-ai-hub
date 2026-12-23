@@ -29,6 +29,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Clean build/cache files", "Vyčistit soubory sestavení a mezipaměti"),
     ("Cleanup agent state and inspect ports", "Vyčistit stav agentů a zkontrolovat porty"),
     ("Optimize offline databases", "Optimalizovat offline databáze"),
+    ("Remove build outputs and cache files. The next build may take longer.", "Odstraní výstupy sestavení a mezipaměť. Další sestavení může trvat déle."),
+    ("Check port usage and clean up stale agent state.", "Zkontroluje využití portů a vyčistí zastaralé záznamy agentů."),
+    ("Optimize offline databases and check the result in Activity.", "Provede optimalizaci offline databází. Výsledek najdete v Aktivitě."),
 ];
 
 pub(super) fn text(locale: Locale, english: &'static str) -> &'static str {

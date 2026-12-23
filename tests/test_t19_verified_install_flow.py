@@ -23,6 +23,11 @@ def _mock_git(monkeypatch, *, revision: str = REVISION, dirty: str = "") -> None
             return subprocess.CompletedProcess(command, 0, stdout=revision + "\n")
         if command[-3:] == ["status", "--porcelain=v1", "--untracked-files=all"]:
             return subprocess.CompletedProcess(command, 0, stdout=dirty)
+        if "ls-files" in command:
+            return subprocess.CompletedProcess(command, 0, stdout="")
+        if "read-tree" in command or "diff" in command:
+            assert "GIT_INDEX_FILE" in kwargs["env"]
+            return subprocess.CompletedProcess(command, 0, stdout="")
         raise AssertionError(f"unexpected git command: {command}")
 
     monkeypatch.setattr(setup, "run", fake_run)
@@ -51,6 +56,53 @@ def test_revision_preflight_rejects_dirty_checkout(tmp_path: Path, monkeypatch) 
 
     with pytest.raises(RuntimeError, match="source checkout is dirty"):
         setup.verify_source_revision(REVISION, source_root=tmp_path)
+
+
+@pytest.mark.parametrize("filename", ["tracked.txt", "late-untracked.txt"])
+def test_revision_preflight_rejects_changes_during_verification(tmp_path, monkeypatch, filename):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (tmp_path / "tracked.txt").write_text("original", encoding="utf-8")
+    git("add", "tracked.txt")
+    git("commit", "-m", "base")
+    revision = git("rev-parse", "HEAD")
+    original_run = setup.run
+
+    def changing_run(command, **kwargs):
+        result = original_run(command, **kwargs)
+        if "diff" in command:
+            (tmp_path / filename).write_text("changed after physical check", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(setup, "run", changing_run)
+    with pytest.raises(RuntimeError, match="source checkout changed during verification"):
+        setup.verify_source_revision(revision, source_root=tmp_path)
+
+
+def test_revision_preflight_rejects_ignored_payload_but_allows_copy_exclusions(tmp_path):
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+
+    git("init")
+    git("config", "user.name", "Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "module.py").write_text("value = 1", encoding="utf-8")
+    (tmp_path / ".gitignore").write_text("secret.env\n__pycache__/\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "base")
+    revision = git("rev-parse", "HEAD")
+    cache = tmp_path / "src" / "__pycache__"
+    cache.mkdir()
+    (cache / "cache.pyc").write_bytes(b"cache")
+    assert setup.verify_source_revision(revision, source_root=tmp_path) == revision
+    (tmp_path / "src" / "secret.env").write_text("private", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="ignored files"):
+        setup.verify_source_revision(revision, source_root=tmp_path)
 
 
 @pytest.mark.parametrize(

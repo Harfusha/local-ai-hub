@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,23 @@ import pytest
 
 from local_ai_hub import diagnostics_export
 from local_ai_hub.diagnostics_export import _sanitize_laya_snapshot, create_diagnostics_archive
+
+
+def test_candidate_aggregate_does_not_export_arbitrary_labels(tmp_path):
+    database = tmp_path / "candidates.sqlite"
+    with closing(sqlite3.connect(database)) as con:
+        con.execute("CREATE TABLE laya_candidates(status TEXT, candidate_json TEXT)")
+        con.executemany("INSERT INTO laya_candidates VALUES (?, ?)", [
+            ("private status text", json.dumps({"category": "private category text", "language": "private language text"})),
+            ("verified", json.dumps({"category": "model_route", "language": "cs"})),
+            ("pending", "[]"),
+        ])
+        con.commit()
+    report = diagnostics_export._laya_candidate_metadata(database)
+    assert report["candidate_status_counts"] == {"unknown": 1, "verified": 1, "pending": 1}
+    assert report["category_counts"] == {"unknown": 1, "model_route": 1}
+    assert report["language_counts"] == {"unknown": 1, "cs": 1}
+    assert "private" not in json.dumps(report)
 
 
 def _database(path, rows: list[tuple[str, str]]) -> None:
@@ -22,6 +40,42 @@ def _database(path, rows: list[tuple[str, str]]) -> None:
         connection.commit()
     finally:
         connection.close()
+
+
+def test_source_export_excludes_private_keys_and_local_credentials(tmp_path):
+    root = tmp_path / "hub"
+    _source_tree(root)
+    state = tmp_path / "state"
+    state.mkdir()
+    (root / "docs" / "credentials.json").write_text('{"token":"private"}', encoding="utf-8")
+    (root / "docs" / ".env.json").write_text("TOKEN=private", encoding="utf-8")
+    header = b"-----BEGIN " + b"OPENSSH PRIVATE KEY-----\n"
+    (root / "docs" / "notes.txt").write_bytes(b"x" * (diagnostics_export._COPY_CHUNK_SIZE - 8) + header + b"key data")
+    with create_diagnostics_archive(state, source_root=root, temp_dir=tmp_path) as export:
+        with pyzipper.AESZipFile(export.path) as archive:
+            archive.setpassword(export.password.encode("ascii"))
+            names = set(archive.namelist())
+            assert "hub/src/local_ai_hub/app.py" in names
+            assert not names.intersection({"hub/docs/credentials.json", "hub/docs/.env.json", "hub/docs/notes.txt"})
+            assert json.loads(archive.read("manifest.json"))["private_source_files_excluded"] == 3
+
+
+def test_source_export_rechecks_private_keys_during_copy(tmp_path, monkeypatch):
+    root = tmp_path / "hub"
+    _source_tree(root)
+    state = tmp_path / "state"
+    state.mkdir()
+    header = b"-----BEGIN " + b"PRIVATE KEY-----\n"
+
+    def changed_after_check(path, **kwargs):
+        if path.name == "app.py":
+            path.write_bytes(header + b"private material")
+        return False
+
+    monkeypatch.setattr(diagnostics_export, "_source_contains_private_key", changed_after_check)
+    with pytest.raises(ValueError, match="private key appeared"):
+        create_diagnostics_archive(state, source_root=root, temp_dir=tmp_path)
+    assert not list(tmp_path.glob("*.zip"))
 
 
 def _source_tree(root):
@@ -250,9 +304,9 @@ def test_support_archive_exports_laya_decision_metadata_and_manifest(tmp_path):
         "window_days": 7,
         "decisions": {
             "available": True,
-            "mode_counts": {"advisory": 3},
-            "category_counts": {"context_source": 3},
-            "status_counts": {"success": 2, "abstain": 1},
+            "counts_by_mode": {"advisory": 3},
+            "counts_by_category": {"context_source": 3},
+            "counts_by_status": {"success": 2, "abstain": 1},
         },
         "runtime": {"status": "NOT_VERIFIED"},
     }
@@ -495,16 +549,8 @@ def test_support_archive_redacts_laya_candidates_from_database_and_debug_traces(
 def test_support_archive_writes_laya_metadata_and_only_explicit_candidate_member(tmp_path):
     state_dir = tmp_path / "state"
     state_dir.mkdir()
-    laya_metadata = {
-        "schema_version": "laya-support-v1",
-        "telemetry": {"available": True, "records": 4, "counts_by_mode": {"advisory": 4}},
-        "candidates": {"status_counts": {"verified": 2, "pending": 1}},
-        "candidate_text_export": {"status": "included", "reason": None, "included_rows": 99},
-    }
-
     with create_diagnostics_archive(
         state_dir, source_root=tmp_path / "no-source", temp_dir=tmp_path,
-        laya_metadata=laya_metadata,
     ) as export:
         with pyzipper.AESZipFile(export.path) as archive:
             archive.setpassword(export.password.encode("ascii"))
@@ -524,10 +570,9 @@ def test_support_archive_writes_laya_metadata_and_only_explicit_candidate_member
             assert manifest["laya"]["candidate_text"]["included_rows"] == 0
 
     candidate_payload = b'{"state":"approved minimal state","questions":{},"expected":{}}\n'
-    included_metadata = {**laya_metadata, "candidate_text_export": {"status": "omitted", "included_rows": 0}}
     with create_diagnostics_archive(
         state_dir, source_root=tmp_path / "no-source", temp_dir=tmp_path,
-        laya_metadata=included_metadata, laya_candidate_payload=candidate_payload,
+        laya_candidate_payload=candidate_payload,
     ) as export:
         with pyzipper.AESZipFile(export.path) as archive:
             archive.setpassword(export.password.encode("ascii"))
@@ -570,9 +615,9 @@ def test_support_archive_reports_laya_runtime_metadata_without_hardware_claim(tm
         "by_mode": {
             "advisory": {
                 "records": 3,
-                "counts_by_category": {"context_strategy": 2},
-                "counts_by_status": {"abstain": 1, "suggestion": 1},
-                "counts_by_reason_code": {"insufficient_evidence": 1},
+                    "counts_by_category": {"context_source": 2},
+                    "counts_by_status": {"abstain": 1, "success": 1},
+                    "counts_by_reason_code": {"INSUFFICIENT_EVIDENCE": 1},
                 "abstentions": 1,
                 "errors": 0,
                 "skips": 0,
@@ -598,6 +643,34 @@ def test_support_archive_reports_laya_runtime_metadata_without_hardware_claim(tm
 
     assert report["runtime"] == runtime
     assert report["decision_telemetry"]["decisions"] == decisions
+
+
+def test_support_archive_drops_unrecognized_laya_telemetry_text(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    secret = "private captured prompt"
+    telemetry = {
+        "generated_at": secret,
+        "decisions": {"available": True, "counts_by_category": {"context_source": 2, secret: 3},
+                      "by_mode": {"advisory": {"records": 2, "suggestion": secret}}},
+        "runtime": {"available": False, "last_close_error": secret, "model_configuration": secret},
+        "raw": secret,
+    }
+    with create_diagnostics_archive(state, source_root=tmp_path / "no-source", temp_dir=tmp_path,
+                                    laya_telemetry=telemetry) as export:
+        with pyzipper.AESZipFile(export.path) as archive:
+            archive.setpassword(export.password.encode("ascii"))
+            report = archive.read("laya/report.json").decode("utf-8")
+            assert secret not in report
+            assert json.loads(report)["decision_telemetry"]["decisions"]["counts_by_category"] == {"context_source": 2}
+
+
+def test_support_telemetry_preserves_aware_generated_timestamp():
+    from local_ai_hub.diagnostics_export import _support_laya_telemetry
+
+    timestamp = "2026-12-17T12:34:56.123456+00:00"
+    assert _support_laya_telemetry({"generated_at": timestamp})["generated_at"] == timestamp
+    assert _support_laya_telemetry({"generated_at": "2026-12-17T12:34:56"})["generated_at"] is None
 
 
 def test_support_archive_rejects_empty_laya_candidate_payload_and_cleans_up(tmp_path):

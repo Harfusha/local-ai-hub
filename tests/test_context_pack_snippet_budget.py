@@ -70,7 +70,7 @@ def test_context_pack_preserves_stable_order_and_repository_exclusions(tmp_path:
     (root / ".local-ai-hub" / "secret.py").write_text("needle private\n", encoding="utf-8")
     tools = _tools(tmp_path)
     tools._rg = None
-    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args: (None, False))
+    monkeypatch.setattr(tools, "_git_grep_candidates", lambda *_args, **_kwargs: (None, False))
 
     result = tools.context_pack(str(root), "needle", max_tokens=1200, top_k=10)
 

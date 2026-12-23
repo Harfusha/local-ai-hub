@@ -11,7 +11,7 @@ import re
 import sqlite3
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -275,6 +275,26 @@ class ArtifactStore:
         except sqlite3.OperationalError:
             pass
         return con
+
+    @contextmanager
+    def completion_evidence_lease(self):
+        """Block artifact writes while a caller revalidates and commits proof use.
+
+        SQLite's reserved writer lock serializes expiry purges and explicit
+        deletions across processes. The transaction is intentionally rolled
+        back on exit because acquiring the lease must not mutate artifact data.
+        """
+        with self._lock:
+            con = connect_sqlite(self.path, timeout_seconds=5.0)
+            try:
+                con.execute("BEGIN IMMEDIATE")
+                yield
+            finally:
+                try:
+                    if con.in_transaction:
+                        con.rollback()
+                finally:
+                    con.close()
 
     def _connect_for_initialization(self, *, fresh: bool) -> sqlite3.Connection:
         mode = "rwc" if fresh else "rw"
@@ -861,6 +881,69 @@ class ArtifactStore:
             "data_base64": base64.b64encode(data).decode("ascii"),
         }
 
+    def get_binary_metadata(self, artifact_id: str) -> dict[str, Any]:
+        """Return verified stored binary identity without loading its payload."""
+        if not isinstance(artifact_id, str) or not artifact_id or "\x00" in artifact_id:
+            return self._binary_failure("invalid artifact_id")
+        cutoff = time.time() - self.ttl_seconds
+
+        def _do_get() -> tuple[Any, ...] | None:
+            with closing(self._connect()) as con:
+                query = (
+                    """SELECT artifact_id, kind, mime_type, encoding, length(blob),
+                              size_bytes, checksum, identity_json
+                       FROM """ + self._table + " WHERE artifact_id=? AND created_at>=?"
+                )
+                return con.execute(query, (str(artifact_id), cutoff)).fetchone()
+
+        row = retry_busy(_do_get, retries=3)
+        if not row:
+            return self._binary_failure("artifact not found or expired")
+        if row[4] is None or not row[2] or not row[3]:
+            return self._binary_failure("artifact is not binary")
+        try:
+            size_bytes = int(row[5]) if row[5] is not None else -1
+        except (TypeError, ValueError, OverflowError):
+            return self._binary_failure("artifact integrity check failed")
+        mime_type = str(row[2] or "")
+        encoding = str(row[3] or "")
+        checksum = str(row[6] or "")
+        if (
+            row[4] is None
+            or size_bytes < 0
+            or int(row[4]) != size_bytes
+            or (not mime_type.startswith("image/") and mime_type != "application/octet-stream")
+            or encoding != "base64"
+            or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+        ):
+            return self._binary_failure("artifact integrity check failed")
+        try:
+            identity = json.loads(str(row[7] or "{}"))
+        except (TypeError, ValueError):
+            return self._binary_failure("artifact identity is invalid")
+        if not isinstance(identity, dict):
+            return self._binary_failure("artifact identity is invalid")
+        expected_identity = {
+            "artifact_id": str(row[0]),
+            "kind": str(row[1]),
+            "mime_type": mime_type,
+            "encoding": encoding,
+            "size_bytes": size_bytes,
+            "checksum": checksum,
+        }
+        if any(identity.get(key) != value for key, value in expected_identity.items()):
+            return self._binary_failure("artifact integrity check failed")
+        return {
+            "success": True,
+            "artifact_id": str(row[0]),
+            "kind": str(row[1]),
+            "mime_type": mime_type,
+            "encoding": encoding,
+            "size_bytes": size_bytes,
+            "sha256": checksum,
+            "identity": identity,
+        }
+
     @staticmethod
     def _section_label(line: str) -> str | None:
         if len(line) > MAX_ARTIFACT_HEADING_CHARS:
@@ -1243,12 +1326,13 @@ class ArtifactStore:
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("artifact list limit must be a positive integer")
         self._init_db()
+        cutoff = time.time() - self.ttl_seconds
         with closing(self._connect()) as con:
             lim = max(1, min(limit, 100))
             table = self._table
             rows = con.execute(
-                f"SELECT artifact_id, kind, size_bytes, created_at, mime_type FROM {table} ORDER BY created_at DESC LIMIT ?",
-                (lim,),
+                f"SELECT artifact_id, kind, CASE WHEN size_bytes IS NOT NULL AND size_bytes > 0 THEN size_bytes ELSE length(CAST(text AS BLOB)) END, created_at, mime_type FROM {table} WHERE created_at>=? ORDER BY created_at DESC LIMIT ?",
+                (cutoff, lim),
             ).fetchall()
             return [
                 {

@@ -37,3 +37,9 @@ def test_language_for_path(path, expected):
 )
 def test_import_for_preserves_language_syntax(symbol, container, path, language, source, expected):
     assert import_for(symbol, container, path, language, source) == expected
+
+
+def test_python_import_for_strips_configured_module_root():
+    assert import_for(
+        "Widget", "", "src/pkg/widget.py", "python", "", module_root="src"
+    ) == "from pkg.widget import Widget"

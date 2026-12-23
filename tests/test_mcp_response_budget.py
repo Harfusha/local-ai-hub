@@ -340,7 +340,7 @@ def test_public_explicit_subminimum_budget_is_rejected_before_dispatch(monkeypat
     assert result["status_code"] == 400
     assert result["terminal"] is True and result["retryable"] is False
     assert result["error"] == "max_response_tokens must be >= 128 for action='list'"
-    assert calls == []
+    assert all(args[0] == "/api/telemetry/tool-accounting" for args, _ in calls)
 
 
 @pytest.mark.parametrize("profile", [None, "minimal", "compact", "standard", "delta", "debug"])
@@ -613,3 +613,227 @@ def test_search_budget_preserves_verified_advisory_summary(monkeypatch) -> None:
     assert result["ai_summary_root_fingerprint"] == "a" * 64
     assert result["truncated"] is True
     assert result["has_more"] is True
+
+
+def test_security_response_preserves_explicit_findings_limit(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", False)
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(
+        max_response_tokens=None,
+        response_profile="standard",
+        reuse_key="",
+        action="security_audit",
+        arguments={"limit": 100},
+    ))
+    findings = [{"severity": "MEDIUM", "path": f"src/item_{index}.py", "line": 1}
+                for index in range(100)]
+    value = {
+        "success": True,
+        "findings_count": 100,
+        "findings": findings,
+        "scan_complete": True,
+        "limit_reached": False,
+        "is_clean": False,
+    }
+    try:
+        result = mcp_server._compact(value, "security")
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
+
+    assert len(result["findings"]) == 100
+    assert result["findings_count"] == 100
+    assert result["findings_returned"] == 100
+    assert result["findings_truncated"] is False
+    assert result["scan_complete"] is True
+    assert result["limit_reached"] is False
+
+
+def test_security_response_keeps_default_findings_limit(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "RESPONSE_BUDGET_ENABLED", False)
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(
+        max_response_tokens=None,
+        response_profile="standard",
+        reuse_key="",
+        action="security_audit",
+        arguments={},
+    ))
+    value = {
+        "success": True,
+        "findings_count": 100,
+        "findings": [{"severity": "MEDIUM", "path": f"src/item_{index}.py"} for index in range(100)],
+        "scan_complete": False,
+        "limit_reached": True,
+    }
+    try:
+        result = mcp_server._compact(value, "security")
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
+
+    assert len(result["findings"]) == 50
+    assert result["findings_count"] == 100
+    assert result["findings_returned"] == 50
+    assert result["findings_truncated"] is True
+    assert result["scan_complete"] is False
+    assert result["limit_reached"] is True
+
+
+def test_security_response_budget_marks_findings_omitted_from_wire(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(
+        max_response_tokens=512,
+        reuse_key="security-findings-budget",
+        action="security_audit",
+        arguments={"limit": 100},
+    ))
+    value = {
+        "success": True,
+        "findings_count": 100,
+        "findings": [{"severity": "MEDIUM", "path": f"src/item_{index}.py", "snippet": "x" * 180}
+                     for index in range(100)],
+        "scan_complete": True,
+        "limit_reached": False,
+        "is_clean": False,
+    }
+    try:
+        result = mcp_server._compact(value, "security")
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
+
+    assert result["response_budget"]["truncated"] is True
+    assert len(result["findings"]) < 100
+    assert result["findings_count"] == 100
+    assert result["findings_returned"] == len(result["findings"])
+    assert result["findings_truncated"] is True
+    assert result["scan_complete"] is True
+
+
+def test_security_wire_budget_recomputes_returned_findings_count(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
+    arguments = {
+        "action": "security_audit", "limit": 100, "max_response_tokens": 512,
+        "response_profile": "standard", "reuse_key": "security-wire-findings",
+    }
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(
+        **{key: value for key, value in arguments.items() if key != "max_response_tokens"},
+        max_response_tokens=512,
+    ))
+    raw = {
+        "success": True, "findings_count": 100,
+        "findings": [{"severity": "MEDIUM", "path": f"src/item_{index}.py", "snippet": "x" * 180}
+                     for index in range(100)],
+        "scan_complete": True, "limit_reached": False, "is_clean": False,
+    }
+    try:
+        compacted = mcp_server._compact(raw, "security")
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
+    _content, structured = mcp_server._build_mcp_budget_payload("local_ai_repo", arguments, compacted)
+
+    assert structured["findings_returned"] == len(structured["findings"])
+    assert structured["findings_truncated"] is True
+    assert structured["findings_count"] == 100
+    assert structured["scan_complete"] is True
+    assert json_tokens(mcp_server._mcp_wire_view(structured, structured=True)) <= 512
+
+
+def test_security_compaction_preserves_upstream_findings_truncation(monkeypatch) -> None:
+    monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
+    raw = {
+        "success": True, "findings_count": 100,
+        "findings": [{"severity": "MEDIUM", "path": "src/item.py", "snippet": "x"}],
+        "findings_returned": 1, "findings_truncated": True, "scan_complete": True,
+        "diagnostics": ["d" * 600 for _ in range(10)],
+    }
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set(_options(
+        response_profile="standard", action="security_audit", arguments={"limit": 100},
+    ))
+    try:
+        result = mcp_server._compact(raw, "security")
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
+
+    assert result["findings_count"] == 100
+    assert result["findings_returned"] == len(result["findings"])
+    assert result["findings_truncated"] is True
+    assert result["scan_complete"] is True
+
+
+@pytest.mark.parametrize("budget", [256, 512])
+def test_security_wire_budget_preserves_upstream_findings_truncation(monkeypatch, budget: int) -> None:
+    monkeypatch.setattr(mcp_server, "_REUSE_DIGESTS", mcp_server.OrderedDict())
+    arguments = {
+        "action": "security_audit", "limit": 100, "max_response_tokens": budget,
+        "response_profile": "standard", "reuse_key": f"security-upstream-truncated-{budget}",
+    }
+    precompacted = {
+        "success": True, "findings_count": 100,
+        "findings": [{"severity": "MEDIUM", "path": "src/item.py", "snippet": "x"}],
+        "findings_returned": 1, "findings_truncated": True, "scan_complete": True,
+        "diagnostics": ["d" * 600 for _ in range(10)],
+    }
+    _content, structured = mcp_server._build_mcp_budget_payload("local_ai_repo", arguments, precompacted)
+
+    assert isinstance(structured["findings"], list)
+    assert structured["findings_count"] == 100
+    assert structured["findings_returned"] == len(structured["findings"])
+    assert structured["findings_truncated"] is True
+    assert structured["scan_complete"] is True
+    assert json_tokens(mcp_server._mcp_wire_view(structured, structured=True)) <= budget
+
+
+@pytest.mark.parametrize("offset", [0, 5])
+def test_hybrid_search_single_result_fits_minimal_wire_budget(offset: int) -> None:
+    value = {
+        "success": True, "root": r"C:\work\repo",
+        "search_mode": "hybrid", "result_source": "hybrid",
+        "offset": offset, "limit": 1, "total_matches": 15, "has_more": True,
+        "coverage_complete": False, "index_state": "current",
+        "index_coverage": "unknown_or_partial", "index_revision": "a" * 64,
+        "candidate_freshness": "verified_against_current_sources",
+        "source_validation": {"checked": 32}, "stale_candidate_details": [],
+        "lexical_total_matches": 15, "rag_candidate_count": 32,
+        "reranker": {"requested": True, "used": False, "degraded": False},
+        "results": [{"path": "VALIDATION.md", "start_line": 120, "end_line": 120,
+                     "score": 1.0, "evidence_id": "e" * 64, "text": "match " * 400}],
+    }
+    _, result = mcp_server._build_mcp_budget_payload("local_ai_repo", {
+        "action": "search", "root": value["root"], "limit": 1,
+        "response_profile": "minimal", "max_response_tokens": 768,
+    }, value)
+
+    assert result["success"] is True
+    assert result["results"][0]["evidence_id"] == "e" * 64
+    assert result["next_offset"] == offset + 1
+    assert result["limit"] == 1
+    assert result["total_matches"] == 15
+    assert json_tokens(mcp_server._mcp_wire_view(result, structured=True)) <= 768
+
+
+def test_minimal_assist_projection_keeps_completed_result(monkeypatch):
+    from local_ai_hub import mcp_server
+
+    raw = {
+        "success": True,
+        "complete": True,
+        "task_kind": "summarize",
+        "purpose": "status-brief",
+        "language": "en",
+        "result": {"summary": "Hub online", "spans": ["Hub online"]},
+        "model": "qwen2.5-coder:3b",
+        "advisory_only": True,
+        "executed_tools": False,
+    }
+    token = mcp_server._CURRENT_RESPONSE_OPTIONS.set({
+        "tool": "local_ai_task", "action": "assist",
+        "response_profile": "minimal", "max_response_tokens": 700,
+    })
+    try:
+        projected = mcp_server._compact(
+            raw, "delegate",
+            extra_fields=["complete", "task_kind", "purpose", "result", "model", "advisory_only", "executed_tools"],
+        )
+    finally:
+        mcp_server._CURRENT_RESPONSE_OPTIONS.reset(token)
+
+    assert projected["success"] is True
+    assert projected["complete"] is True
+    assert projected["result"] == raw["result"]

@@ -384,7 +384,7 @@ def test_v6_to_v7_migration_converts_exact_agent_schema_and_preserves_rows(tmp_p
 
     result = run_state_migrations(tmp_path / "state")
 
-    assert CURRENT_STATE_VERSION == 23
+    assert CURRENT_STATE_VERSION == 24
     assert result["status"] == "migrated"
     assert read_state_version(tmp_path / "state") == CURRENT_STATE_VERSION
     with closing(sqlite3.connect(database)) as con:
@@ -1973,3 +1973,30 @@ def test_missing_task_checkout_blocks_scope_migration_without_mutation(
         ).fetchone()
     assert row == before
     assert not (state / "agent_task_scope_v4_migration.json").exists()
+
+
+def test_v23_to_v24_installs_business_search_revisions_without_losing_drafts(tmp_path: Path):
+    from local_ai_hub.business_search_revision import business_search_revisions_valid, ensure_business_search_revisions
+    from local_ai_hub.preprocess_storage import _business_search_revision
+    from tools.state_migrations import _migrate_business_search_23_to_24
+
+    state = tmp_path / "state"
+    state.mkdir()
+    database = state / "preprocess.sqlite3"
+    with closing(sqlite3.connect(database)) as con:
+        con.executescript("""
+            CREATE TABLE file_refs(root,path,content_hash,card_key);
+            CREATE TABLE project_business_logic_pages(root,path,input_digest,draft_json,updated_at);
+            INSERT INTO file_refs VALUES('root','a.py','hash','card');
+            INSERT INTO project_business_logic_pages VALUES('root','a.py','digest','draft',1);
+        """)
+        with pytest.raises(RuntimeError, match="migration required"):
+            ensure_business_search_revisions(con)
+    _migrate_business_search_23_to_24(state)
+    with closing(sqlite3.connect(database)) as con:
+        assert business_search_revisions_valid(con)
+        assert con.execute("SELECT draft_json FROM project_business_logic_pages").fetchone() == ("draft",)
+        before = _business_search_revision(con, "root", {"orders"})
+        con.execute("UPDATE project_business_logic_pages SET draft_json='changed'")
+        assert _business_search_revision(con, "root", {"orders"}) != before
+    _migrate_business_search_23_to_24(state)

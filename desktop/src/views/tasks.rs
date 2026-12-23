@@ -814,14 +814,19 @@ fn task_inventory_card(
         .as_str()
         .filter(|owner| !owner.is_empty())
     {
-        metadata.push(owner.to_owned());
+        metadata.push(match (locale, owner) {
+            (crate::settings::Locale::Czech, "canonical-git") => "Z repozitáře".into(),
+            (crate::settings::Locale::English, "canonical-git") => "From repository".into(),
+            _ => owner.to_owned(),
+        });
     }
     let updated = records::field(displayed, "updated_at");
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .map(|duration| duration.as_secs_f64());
-    if let Some(relative) = records::relative_time("updated_at", updated, now) {
+    if let Some(relative) = records::localized_relative_time(locale, "updated_at", updated, now) {
+        let relative = if locale == crate::settings::Locale::Czech { relative.to_lowercase() } else { relative };
         metadata.push(format!(
             "{} {relative}",
             translations::text(locale, "Updated")
@@ -861,11 +866,13 @@ fn task_inventory_card(
         "Open the task to review its contract, run history and verification.",
     ));
     ui.add_enabled_ui(can_select && identity.is_some(), |ui| {
+        let visible_width = ui.clip_rect().right() - ui.cursor().min.x;
+        let content_width = (ui.available_width().min(visible_width) - 24.0).max(0.0);
         let background = ui.painter().add(egui::Shape::Noop);
         let frame = egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(6, 4))
+            .inner_margin(egui::Margin::symmetric(12, 7))
             .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
+                ui.set_width(content_width);
                 ui.spacing_mut().item_spacing.y = 1.0;
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width());
@@ -875,6 +882,10 @@ fn task_inventory_card(
                         theme::badge(ui, &state_label, theme::state_color(ui, state));
                         if let Some(suffix) = duplicate_label.as_deref() {
                             ui.small(suffix);
+                        }
+                        if !metadata.is_empty() && content_width >= 480.0 {
+                            ui.add(egui::Label::new(egui::RichText::new(metadata.join(" · "))
+                                .size(12.0).color(theme::muted(ui))).truncate());
                         }
                     });
                 });
@@ -905,7 +916,7 @@ fn task_inventory_card(
                             2,
                         );
                     }
-                    if !metadata.is_empty() {
+                    if !metadata.is_empty() && content_width < 480.0 {
                         task_inventory_text(ui, &metadata.join(" · "), false, 1);
                     }
                 }
@@ -930,10 +941,15 @@ fn task_inventory_card(
                 },
             ),
         );
+        let card = response.rect;
+        ui.painter().rect_filled(egui::Rect::from_min_size(
+            card.left_top() + egui::vec2(1.0, 9.0),
+            egui::vec2(3.0, (card.height() - 18.0).max(0.0))),
+            2.0, theme::state_color(ui, state));
         if active {
             ui.painter().rect_stroke(
                 response.rect,
-                3,
+                10,
                 egui::Stroke::new(1.0, theme::accent(ui)),
                 egui::StrokeKind::Inside,
             );
@@ -2983,7 +2999,10 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(main_width);
-                        self.render_task_editor_outcome(ui, &mut lists);
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            self.render_task_editor_outcome(ui, &mut lists);
+                        });
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -2991,14 +3010,23 @@ impl Desktop {
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.set_width(context_width);
-                        self.render_task_editor_context(ui, &mut lists);
+                        theme::card(ui).inner_margin(12).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            self.render_task_editor_context(ui, &mut lists);
+                        });
                     },
                 );
             });
         } else {
-            self.render_task_editor_outcome(ui, &mut lists);
+            theme::card(ui).inner_margin(10).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                self.render_task_editor_outcome(ui, &mut lists);
+            });
             ui.add_space(4.0);
-            self.render_task_editor_context(ui, &mut lists);
+            theme::card(ui).inner_margin(10).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                self.render_task_editor_context(ui, &mut lists);
+            });
         }
         ui.add_space(4.0);
         ui.separator();
@@ -3192,12 +3220,10 @@ impl Desktop {
                     }
                 }
             } else {
-                ui.collapsing(translations::text(self.locale, "How to capture a browser page"), |ui| {
-                    ui.small(translations::text(self.locale, "Open Browser Bridge, review the capture notice and any extra confirmation, then choose Capture page. Return here and refresh saved captures."));
-                });
-                if ui
-                    .button(translations::text(self.locale, "Refresh saved captures"))
-                    .clicked()
+                if theme::start_panel(ui, 2,
+                    translations::text(self.locale, "How to capture a browser page"),
+                    translations::text(self.locale, "Open Browser Bridge, review the capture notice and any extra confirmation, then choose Capture page. Return here and refresh saved captures."),
+                    translations::text(self.locale, "Refresh saved captures")).clicked()
                 {
                     self.vision_page_cursor = None;
                     self.vision_cursor_back.clear();
@@ -3478,11 +3504,12 @@ impl Desktop {
                                         ui.selectable_value(&mut self.memory_status, status.into(), memory_status_label(self.locale, status));
                                     }
                                 });
+                            let up_to = translations::text(self.locale, "up to");
                             egui::ComboBox::from_label(translations::text(self.locale, "Memory limit"))
-                                .selected_text(format!("Up to {}", self.memory_limit))
+                                .selected_text(format!("{up_to} {}", self.memory_limit))
                                 .show_ui(ui, |ui| {
                                     for limit in [25, 50, 100] {
-                                        ui.selectable_value(&mut self.memory_limit, limit, format!("Up to {limit}"));
+                                        ui.selectable_value(&mut self.memory_limit, limit, format!("{up_to} {limit}"));
                                     }
                                 });
                             if ui.button(translations::text(self.locale, "Reset memory search")).clicked() {
@@ -4035,7 +4062,8 @@ impl Desktop {
                 ))
                 .clicked();
             ui.add_enabled_ui(!server_loading, |ui| {
-                egui::ComboBox::from_label(translations::text(self.locale, "State"))
+                let state_label = ui.label(translations::text(self.locale, "State"));
+                egui::ComboBox::from_id_salt("task_status_filter")
                     .width(112.0)
                     .selected_text(if self.task_status.is_empty() {
                         translations::text(self.locale, "All states").to_owned()
@@ -4068,7 +4096,7 @@ impl Desktop {
                                 );
                             }
                         });
-                    });
+                    }).response.labelled_by(state_label.id);
             });
             ui.menu_button(
                 if self.filter.is_empty() {
@@ -4363,7 +4391,11 @@ impl Desktop {
             }
         }
         if self.current() == "Run history" {
-            ui.label(translations::text(self.locale, "Choose a task to see its recorded events, including runs from earlier revisions of this repository."));
+            let width = ui.available_width().min(ui.clip_rect().right() - ui.cursor().left()).max(1.0);
+            ui.add_sized(
+                [width, 0.0],
+                egui::Label::new(translations::text(self.locale, "Choose a task to see its recorded events, including runs from earlier revisions of this repository.")).wrap(),
+            );
             ui.small(if self.entity.is_empty() {
                 translations::text(self.locale, "No task selected.")
             } else {
@@ -4531,7 +4563,7 @@ mod tests {
         use crate::settings::Locale;
 
         let exercise = |locale: Locale, selected: &str, options: &[&str], risk: bool| {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.repo = "/project/a".into();
@@ -4770,7 +4802,7 @@ mod tests {
     }
 
     fn workspace_app() -> Desktop {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root =
             std::path::PathBuf::from("/nonexistent-task-workspace-test-installation");
@@ -5553,7 +5585,7 @@ mod tests {
     #[test]
     fn task_editor_applies_evidence_type_only_after_explicit_choice() {
         use eframe::egui;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::English;
         app.repo = "/synthetic/project".into();
@@ -5652,7 +5684,7 @@ mod tests {
     #[test]
     fn task_editor_type_picker_appends_criterion_and_places_unicode_cursor_at_end() {
         use eframe::egui;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = crate::settings::Locale::Czech;
         app.repo = "/synthetic/project".into();
@@ -6117,7 +6149,7 @@ mod tests {
     #[test]
     fn task_analytics_link_opens_scoped_analytics_and_preserves_task_draft() {
         use eframe::egui;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-task-analytics-test-installation".into();
         app.locale = crate::settings::Locale::Czech;
@@ -6150,7 +6182,7 @@ mod tests {
         }));
         assert!(
             update.nodes.iter().any(|(_, node)| {
-                node.label().or_else(|| node.value()) == Some("Hledat úlohy")
+                node.label().or_else(|| node.value()) == Some("Hledat úkoly")
             }),
             "Accessible text: {:?}",
             update
@@ -6161,14 +6193,14 @@ mod tests {
         );
         assert_eq!(
             super::translations::text(crate::settings::Locale::Czech, "Goal, keyword or task ID…"),
-            "Cíl, klíčové slovo nebo ID úlohy…"
+            "Cíl, klíčové slovo nebo ID úkolu…"
         );
         assert_eq!(
             super::translations::text(
                 crate::settings::Locale::Czech,
                 "Review request and tool performance"
             ),
-            "Zkontrolovat požadavek a výkon nástroje"
+            "Zobrazit výkon požadavků a nástrojů"
         );
         let bounds = update
             .nodes
@@ -6210,7 +6242,7 @@ mod tests {
     #[test]
     fn task_search_shortcut_and_enter_reload_the_first_page_without_touching_a_draft() {
         use eframe::egui;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-task-search-test-installation".into();
         app.repo = "/repo".into();
@@ -6279,7 +6311,7 @@ mod tests {
     #[test]
     fn in_flight_task_search_keeps_query_state_size_and_page_with_the_matching_inventory() {
         use eframe::egui;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo/exact".into();
         (app.page, app.view) = crate::view_destination("Tasks").unwrap();
@@ -6479,7 +6511,7 @@ mod tests {
     #[test]
     fn compact_task_inventory_shows_a_complete_first_card_below_its_controls() {
         use eframe::egui;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-task-inventory-test-installation".into();
         app.repo = "/repo".into();
@@ -6546,7 +6578,7 @@ mod tests {
 
     #[test]
     fn new_task_action_precedes_filters_and_opens_a_full_editor_without_losing_the_draft() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = crate::view_destination("Tasks").unwrap();
@@ -6828,7 +6860,7 @@ mod tests {
 
     #[test]
     fn memory_panel_mode_defaults_search_and_is_scoped_without_a_request() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let ctx = egui::Context::default();
         let scope = app.scope_id;
@@ -6857,7 +6889,7 @@ mod tests {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
                 crate::theme::install(&ctx);
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = crate::settings::Locale::English;
                 app.memory_scope = "global".into();
@@ -6902,7 +6934,7 @@ mod tests {
 
     #[test]
     fn memory_scope_change_advances_the_view_fence_for_pending_reads() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.repo = "/repo".into();
         app.memory_scope = "session".into();
         app.memory_scope_id = "session_old".into();
@@ -7046,7 +7078,7 @@ mod tests {
 
     #[test]
     fn incidents_render_their_own_controls_after_navigation_reordering() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         (app.page, app.view) = super::super::super::view_destination("Incidents").unwrap();
@@ -7178,7 +7210,7 @@ mod tests {
             (crate::settings::Locale::English, egui::vec2(390.0, 700.0)),
             (crate::settings::Locale::Czech, egui::vec2(1100.0, 900.0)),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.incident_query = "network timeout".into();
@@ -7220,7 +7252,7 @@ mod tests {
             assert!(app.operations.is_empty());
 
             let root = r"C:\work\alpha";
-            let mut scoped = Desktop::new();
+            let mut scoped = Desktop::ready_for_test();
             scoped.auto_probe = false;
             scoped.locale = locale;
             scoped.repo = root.into();
@@ -7299,7 +7331,7 @@ mod tests {
     fn incident_creation_reviews_exact_project_preview_before_confirming_save() {
         use eframe::egui;
 
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-incident-flow-test-installation".into();
         app.installation_open = false;
@@ -7517,7 +7549,7 @@ mod tests {
 
     #[test]
     fn vision_capture_help_names_the_browser_extension_and_refresh_action() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = crate::view_destination("Vision review").unwrap();
         app.snapshot = Some(json!({"success":true,"artifacts":[]}));

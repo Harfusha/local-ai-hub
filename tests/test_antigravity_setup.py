@@ -160,7 +160,7 @@ def test_antigravity_mcp_and_hooks_are_generated_when_selection_omits_them(tmp_p
     assert plugin_mcp["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "antigravity"
     assert not (config_dir / "hooks.json").exists()
     plugin_hooks = __import__("json").loads((plugin / "hooks.json").read_text(encoding="utf-8"))
-    assert set(plugin_hooks["local-ai-hub"]) >= {"SessionStart", "PreToolUse", "PostToolUse"}
+    assert set(plugin_hooks["local-ai-hub"]) == {"enabled", "SessionStart"}
 
 
 def test_setup_wizard_defaults_and_applies_antigravity_separately_from_gemini():
@@ -540,13 +540,10 @@ def test_sync_antigravity_hooks_json_preserves_custom_and_is_idempotent(tmp_path
     assert (tmp_path / ("local-ai-hook.cmd" if os.name == "nt" else "local-ai-hook.sh")).is_file()
     runner_text = (tmp_path / ("local-ai-hook.cmd" if os.name == "nt" else "local-ai-hook.sh")).read_text(encoding="utf-8")
     if os.name == "nt":
-        assert 'if /I "%~1"=="PreToolUse"' in runner_text
         assert "echo {}" in runner_text
     else:
         assert 'case "${1-}" in' in runner_text
-        assert "PreToolUse)" in runner_text
-        assert "printf '{}\\n'" in runner_text
-        assert 'printf \'{"decision":"allow"}\\n\'' in runner_text
+        assert "printf" in runner_text
     hub_hook = data["local-ai-hub"]
     assert hub_hook["enabled"] is True
     assert "PreInvocation" not in hub_hook
@@ -554,12 +551,7 @@ def test_sync_antigravity_hooks_json_preserves_custom_and_is_idempotent(tmp_path
     assert hub_hook["SessionStart"][0]["command"].endswith("SessionStart")
     assert str((tmp_path / ("local-ai-hook.cmd" if os.name == "nt" else "local-ai-hook.sh")).resolve()) in hub_hook["SessionStart"][0]["command"]
     assert hub_hook["SessionStart"][0]["timeout"] == 10
-    assert len(hub_hook["PreToolUse"]) == 1
-    assert hub_hook["PreToolUse"][0]["matcher"] == "read_file|run_command"
-    assert "local-ai-hook" in hub_hook["PreToolUse"][0]["hooks"][0]["command"]
-    assert hub_hook["PostToolUse"][0]["matcher"] == (
-        "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content"
-    )
+    assert set(hub_hook) == {"enabled", "SessionStart"}
 
     # Test idempotency
     first_text = hooks_file.read_text(encoding="utf-8")
@@ -567,13 +559,11 @@ def test_sync_antigravity_hooks_json_preserves_custom_and_is_idempotent(tmp_path
     assert hooks_file.read_text(encoding="utf-8") == first_text
 
 
-def test_canonical_antigravity_plugin_hook_matcher_covers_native_file_tools():
+def test_canonical_antigravity_plugin_uses_session_guidance_only():
     import json
-
-    hooks_path = Path(__file__).resolve().parents[1] / "plugins" / "antigravity" / "local-ai-hub" / "hooks.json"
-    hooks = json.loads(hooks_path.read_text(encoding="utf-8"))
-    matcher = hooks["local-ai-hub"]["PostToolUse"][0]["matcher"]
-    assert matcher == "edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content"
+    plugin = setup.SOURCE_ROOT / "plugins" / "antigravity" / "local-ai-hub"
+    hooks = json.loads((plugin / "hooks.json").read_text(encoding="utf-8"))
+    assert set(hooks["local-ai-hub"]) == {"enabled", "SessionStart"}
 
 
 def test_antigravity_global_hook_runner_executes_from_path_with_spaces(tmp_path):
@@ -606,14 +596,15 @@ def test_antigravity_windows_runner_uses_event_specific_fallback_output(tmp_path
     failing_python = Path(shutil.which("where.exe"))
     setup.sync_antigravity_hooks_json(hooks_file, tmp_path, failing_python, False)
     hub_hook = json.loads(hooks_file.read_text(encoding="utf-8"))["local-ai-hub"]
-    pre_command = hub_hook["PreToolUse"][0]["hooks"][0]["command"]
-    post_command = hub_hook["PostToolUse"][0]["hooks"][0]["command"]
+    session_command = hub_hook["SessionStart"][0]["command"]
+    pre_command = session_command.removesuffix("SessionStart") + "PreToolUse"
+    post_command = session_command.removesuffix("SessionStart") + "PostToolUse"
 
     pre = subprocess.run(pre_command, shell=True, text=True, capture_output=True, timeout=20)
     post = subprocess.run(post_command, shell=True, text=True, capture_output=True, timeout=20)
 
     assert pre.returncode == 0, pre.stderr
-    assert json.loads(pre.stdout) == {"decision": "allow"}
+    assert json.loads(pre.stdout) == {}
     assert post.returncode == 0, post.stderr
     assert json.loads(post.stdout) == {}
 
@@ -650,7 +641,6 @@ def test_sync_updates_recognized_unowned_runner_even_when_hook_config_is_current
 
     updated = runner.read_text(encoding="utf-8")
     assert "if errorlevel 1 (" in updated
-    assert 'if /I "%~1"=="PreToolUse"' in updated
     assert "echo {}" in updated
 
 
@@ -821,17 +811,11 @@ def test_antigravity_plugin_is_native_portable_bundle(tmp_path, monkeypatch):
     assert set(hooks) == {"local-ai-hub"}
     hook_group = hooks["local-ai-hub"]
     assert hook_group["enabled"] is True
-    assert set(hook_group) >= {"SessionStart", "PreToolUse", "PostToolUse"}
+    assert set(hook_group) == {"enabled", "SessionStart"}
     assert hook_group["SessionStart"][0]["command"] == (
         "python ./scripts/run_hub.py antigravity_hook SessionStart"
     )
     assert hook_group["SessionStart"][0]["timeout"] == 10
-    for event in ("PreToolUse", "PostToolUse"):
-        group = hook_group[event][0]
-        assert isinstance(group.get("matcher"), str)
-        command = group["hooks"][0]["command"]
-        assert command.startswith("python ./scripts/run_hub.py antigravity_hook ")
-        assert "${PLUGIN_ROOT}" not in command
     assert (plugin / "README.md").is_file()
     assert (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").is_file()
     from tools.sync_provider_docs import expected_files
@@ -960,12 +944,9 @@ def test_claude_plugin_bundles_shared_mcp_skills_and_native_hooks():
     assert manifest["name"] == "local-ai-hub"
     assert mcp["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "claude"
     assert "${CLAUDE_PLUGIN_ROOT}" in mcp["mcpServers"]["local-ai"]["args"][0]
-    pre_tool_command = hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    assert "host_hooks --host claude" in pre_tool_command
-    assert "Bash|PowerShell|Read" == hooks["hooks"]["PreToolUse"][0]["matcher"]
-    post_tool = hooks["hooks"]["PostToolUse"][0]
-    assert post_tool["matcher"] == "Edit|Write"
-    assert "host_hooks --host claude" in post_tool["hooks"][0]["command"]
+    assert set(hooks["hooks"]) == {"SessionStart", "SubagentStart"}
+    for entries in hooks["hooks"].values():
+        assert "host_hooks --host claude" in entries[0]["hooks"][0]["command"]
     assert (plugin / "skills" / "local-ai-orchestrator" / "SKILL.md").is_file()
     assert (plugin / "scripts" / "run_hub.py").read_bytes() == (
         setup.SOURCE_ROOT / "plugins" / "antigravity" / "local-ai-hub" / "scripts" / "run_hub.py"
@@ -988,88 +969,16 @@ def test_antigravity_hook_session_start_injects_bounded_static_hub_guidance(monk
     assert "private prompt" not in message
 
 
-def test_antigravity_hook_pre_tool_use_read_file(tmp_path, monkeypatch):
+def test_antigravity_pre_tool_use_leaves_requests_to_host(tmp_path):
     from local_ai_hub import antigravity_hook
 
-    # Whitelisted path
-    res = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": str(tmp_path / ".gemini" / "GEMINI.md")}}
-    })
-    assert res["decision"] == "allow"
-
-    # Slice <= 80 lines allowed
-    res = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": "src/foo.py", "StartLine": 1, "EndLine": 80}}
-    })
-    assert res["decision"] == "allow"
-
-    # Slice > 80 lines denied
-    res = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": "src/foo.py", "StartLine": 1, "EndLine": 81}}
-    })
-    assert res["decision"] == "deny"
-    assert "81 lines" in res["reason"]
-
-    # File on disk with >80 lines denied on full read
-    large_file = tmp_path / "large.py"
-    large_file.write_text("\n".join(f"line_{i} = {i}" for i in range(100)), encoding="utf-8")
-    res = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": str(large_file)}}
-    })
-    assert res["decision"] == "deny"
-    assert "100 lines" in res["reason"]
-
-    # Slice >80 lines on disk file includes total line count
-    res_slice = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": str(large_file), "StartLine": 1, "EndLine": 85}}
-    })
-    assert res_slice["decision"] == "deny"
-    assert "85 lines" in res_slice["reason"]
-    assert "100 lines total" in res_slice["reason"]
-
-    # File on disk with <=80 lines allowed on full read
-    small_file = tmp_path / "small.py"
-    small_file.write_text("\n".join(f"line_{i} = {i}" for i in range(20)), encoding="utf-8")
-    res = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": str(small_file)}}
-    })
-    assert res["decision"] == "allow"
-
-
-def test_antigravity_hook_pre_tool_use_run_command(monkeypatch):
-    from local_ai_hub import antigravity_hook
-
-    # Unconstrained searches denied
-    for bad_cmd in ["dir /s", "dir /s /b", "findstr /s foo *", "grep -r foo .", "rg pattern", "ripgrep test"]:
-        res = antigravity_hook.handle_pre_tool_use({
-            "toolCall": {"name": "run_command", "args": {"CommandLine": bad_cmd}}
-        })
-        assert res["decision"] == "deny", f"expected deny for {bad_cmd}"
-        assert "prohibited" in res["reason"]
-
-    # Bounded searches or normal commands allowed
-    for good_cmd in ["rg -m 5 pattern", "rg --max-count 10 foo", "pytest tests/", "git status", "python -m build"]:
-        res = antigravity_hook.handle_pre_tool_use({
-            "toolCall": {"name": "run_command", "args": {"CommandLine": good_cmd}}
-        })
-        assert res["decision"] == "allow", f"expected allow for {good_cmd}"
-
-
-def test_antigravity_hook_allows_bounded_native_source_reads(tmp_path):
-    from local_ai_hub import antigravity_hook
-
-    source = tmp_path / "small.py"
-    source.write_text("value = 1\n", encoding="utf-8")
-    result = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "read_file", "args": {"Path": str(source)}}
-    })
-    assert result["decision"] == "allow"
-
-
-def test_antigravity_hook_allows_bounded_source_search():
-    from local_ai_hub import antigravity_hook
-
-    result = antigravity_hook.handle_pre_tool_use({
-        "toolCall": {"name": "run_command", "args": {"CommandLine": "rg -m 5 needle src"}}
-    })
-    assert result["decision"] == "allow"
+    large = tmp_path / "large.py"
+    large.write_text("\n".join(f"line_{i}" for i in range(100)), encoding="utf-8")
+    for name, args in (
+        ("read_file", {"Path": str(large), "StartLine": 1, "EndLine": 100}),
+        ("run_command", {"CommandLine": "python -m pytest"}),
+        ("invoke_subagent", {"Prompt": "Original prompt"}),
+    ):
+        payload = {"toolCall": {"name": name, "args": args}}
+        assert antigravity_hook.handle_pre_tool_use(payload) == {}
+        assert payload["toolCall"]["args"] == args

@@ -128,7 +128,7 @@ def test_git_common_dir_uses_hidden_windows_process_options(tmp_path, monkeypatc
         return subprocess.CompletedProcess(args[0], 0, stdout=".git", stderr="")
 
     monkeypatch.setattr(project_config, "hidden_run_kwargs", lambda: {"creationflags": 123}, raising=False)
-    monkeypatch.setattr(project_config.subprocess, "run", fake_run)
+    monkeypatch.setattr(project_config, "run_hidden", fake_run)
 
     assert project_config._git_common_dir(tmp_path) == tmp_path / ".git"
     assert captured["creationflags"] == 123
@@ -194,7 +194,7 @@ def test_git_common_dir_probes_incomplete_plain_git_metadata(
         captured.update(args=args, kwargs=kwargs)
         return subprocess.CompletedProcess(args, 128, stdout="", stderr="")
 
-    monkeypatch.setattr(project_config.subprocess, "run", failed_git_probe)
+    monkeypatch.setattr(project_config, "run_hidden", failed_git_probe)
 
     assert project_config._git_common_dir(tmp_path) is None
     assert captured["args"] == ["git", "rev-parse", "--git-common-dir"]
@@ -229,7 +229,7 @@ def test_git_common_dir_keeps_commondir_layout_on_git_probe(tmp_path, monkeypatc
         captured["args"] = args[0]
         return subprocess.CompletedProcess(args[0], 0, stdout="../shared.git", stderr="")
 
-    monkeypatch.setattr(project_config.subprocess, "run", fake_run)
+    monkeypatch.setattr(project_config, "run_hidden", fake_run)
 
     assert project_config._git_common_dir(tmp_path) == (tmp_path / ".." / "shared.git").resolve()
     assert captured["args"] == ["git", "rev-parse", "--git-common-dir"]
@@ -358,8 +358,8 @@ def test_primary_worktree_discovery_uses_git_worktree_list(
         f"worktree {linked}\nHEAD {('b' * 40)}\nbranch refs/heads/feature\n"
     )
     monkeypatch.setattr(
-        project_config.subprocess,
-        "run",
+        project_config,
+        "run_hidden",
         lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=output),
     )
 
@@ -668,7 +668,7 @@ def test_project_configuration_rejects_traversal_and_unknown_skip_phase(
     assert result.error_codes == ("invalid_config",)
 
 
-@pytest.mark.parametrize("language", ["en", "unknown"])
+@pytest.mark.parametrize("language", ["en", "cs-CZ", "unknown"])
 def test_project_config_rag_document_language_must_be_explicit(tmp_path: Path, language: str) -> None:
     (tmp_path / ".local-ai.toml").write_text(
         f'[preprocess.document_languages]\n"docs/guide.md" = "{language}"\n',
@@ -676,8 +676,8 @@ def test_project_config_rag_document_language_must_be_explicit(tmp_path: Path, l
     )
 
     result = resolve_project_config(tmp_path)
-    if language == "en":
-        assert result.settings.preprocess_document_languages == {"docs/guide.md": "en"}
+    if language in ("en", "cs-CZ"):
+        assert result.settings.preprocess_document_languages == {"docs/guide.md": language}
         assert not result.error_codes
     else:
         assert result.settings == ProjectSettings()

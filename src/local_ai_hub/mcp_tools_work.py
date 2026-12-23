@@ -32,11 +32,9 @@ def local_ai_work(
 ) -> dict[str, Any]:
     """MCP public tool entrypoint. Whole-task local execution with durable verified handoff. See dynamic description for policy and response projection."""
     from . import mcp_server as services_module
-    if not getattr(services_module.FEATURES, "work_orchestrator", False):
-        return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work is disabled in configuration"}
     if action == "submit" and mode != "bounded":
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False, "error": "local_ai_work submit requires mode='bounded'"}
-    if action == "submit" and not getattr(services_module.FEATURES, "bounded_work_enabled", False):
+    if isinstance(action, str) and action in {"submit", "continue"} and not getattr(services_module.FEATURES, "bounded_work_enabled", False):
         return {"success": False, "unsupported": True, "terminal": True, "retryable": False,
                 "error_code": "bounded_work_disabled", "error": "bounded local work is disabled in configuration"}
     valid_actions = tuple(services_module.WorkAction.__args__)
@@ -57,4 +55,21 @@ def local_ai_work(
         payload["allowed_paths"] = allowed_paths
     if approved_commands is not None:
         payload["approved_commands"] = approved_commands
-    return services_module._compact(services_module.CLIENT.post("/api/work-orders", payload, timeout=services_module._timeout("long") if action in {"wait"} else services_module._timeout("quick")), "status")
+    transport_timeout = services_module._timeout("quick")
+    if action == "wait":
+        client_limit = max(0.0, float(getattr(services_module.CLIENT, "max_request_timeout", transport_timeout)))
+        # Reserve a bounded response margin even with a large quick timeout.
+        transport_margin = min(5.0, transport_timeout, client_limit / 2.0)
+        effective_wait = min(max(0.0, float(timeout_seconds)), 90.0, max(0.0, client_limit - transport_margin))
+        payload["timeout_seconds"] = effective_wait
+        transport_timeout = min(client_limit, effective_wait + transport_margin)
+    result = services_module.CLIENT.post("/api/work-orders", payload, timeout=transport_timeout)
+    projected = services_module._compact(result, "status")
+    if action == "submit" and isinstance(result, dict) and isinstance(projected, dict):
+        for key in ("work_id", "status", "idempotent_replay", "conflict", "outcome_unknown",
+                    "terminal", "retryable", "operation_not_started"):
+            item = result.get(key)
+            if isinstance(item, bool) or (isinstance(item, str) and len(item) <= 160
+                                          and not any(ord(c) < 32 or ord(c) == 127 for c in item)):
+                projected[key] = item
+    return projected

@@ -103,3 +103,46 @@ def test_shadow_compiler_selective_tests():
         assert exec_res["exit_code"] == 0
     finally:
         compiler.close()
+
+
+def test_selective_test_runner_reports_no_targets_as_not_run(monkeypatch, tmp_path):
+    compiler = object.__new__(ShadowCompiler)
+    monkeypatch.setattr(compiler, "resolve_selective_tests", lambda *_args, **_kwargs: [])
+
+    result = compiler.run_selective_tests("src/unknown.py", root=tmp_path)
+
+    assert result["ran"] is False
+    assert result["passed"] is None
+    assert result["exit_code"] is None
+    assert result["status"] == "not_run_no_targets"
+    assert result["output_complete"] is None
+
+
+def test_selective_test_runner_bounds_and_labels_truncated_output(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub import shadow_compiler
+
+    compiler = object.__new__(ShadowCompiler)
+    monkeypatch.setattr(compiler, "resolve_selective_tests", lambda *_args, **_kwargs: ["tests/unit/test_one.py"])
+    calls = []
+
+    def fake_run_hidden(argv, **kwargs):
+        calls.append((list(argv), kwargs["max_output_bytes"], kwargs["timeout"]))
+        return SimpleNamespace(
+            returncode=0,
+            stdout="1 passed",
+            stderr="",
+            stdout_truncated=True,
+            stderr_truncated=False,
+        )
+
+    monkeypatch.setattr(shadow_compiler, "run_hidden", fake_run_hidden)
+    result = compiler.run_selective_tests("src/one.py", root=tmp_path, timeout=4.0)
+
+    assert result["ran"] is True
+    assert result["passed"] is True
+    assert result["status"] == "completed"
+    assert result["output_truncated"] is True
+    assert result["output_complete"] is False
+    assert calls[0][1:] == (1_000_000, 4.0)

@@ -112,11 +112,19 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     list_handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
 
     monkeypatch.setattr(mcp_server, "FEATURES", initial_features)
-    monkeypatch.setattr(mcp_server.FeatureSet, "from_config", classmethod(lambda cls, cfg, **kwargs: refreshed_features))
+    class FeatureSnapshot:
+        def __new__(cls, cfg):
+            return refreshed_features
+
+        @classmethod
+        def from_config(cls, cfg, **kwargs):
+            return refreshed_features
+
+    monkeypatch.setattr(mcp_server, "FeatureSet", FeatureSnapshot)
     monkeypatch.setattr(mcp_server, "operation_actions", lambda name, features: ["assist"])
     monkeypatch.setattr(
-        mcp_server, "operation_tool_input_schema",
-        lambda name, features, compact=False: {
+        mcp_server, "_live_input_schema",
+        lambda name, features: {
             "type": "object", "properties": {"action": {"enum": list(features.assist_kinds)}},
         },
     )
@@ -126,6 +134,7 @@ def test_running_tools_list_refreshes_task_schema_when_capability_generation_cha
     monkeypatch.setattr(mcp_server, "_project_repo_batch_schema", lambda *_args: None)
 
     try:
+        mcp_server._refresh_assist_capability_projection()
         response = asyncio.run(list_handler(t.ListToolsRequest(method="tools/list")))
         listed = next(item for item in response.root.tools if item.name == "local_ai_task")
         assert listed.inputSchema["properties"]["action"]["enum"] == ["classify"]
@@ -170,41 +179,13 @@ def test_measurement_ranking_refreshes_features_without_republishing_schema(monk
     assert mcp_server.FEATURES is fresh
 
 
-def test_only_status_call_refreshes_capabilities_before_action_validation(monkeypatch) -> None:
-    refreshes = []
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: refreshes.append(True))
+def test_status_does_not_refresh_historical_evaluations(monkeypatch) -> None:
+    def unexpected_refresh(*args, **kwargs):
+        raise AssertionError("brief status must not refresh evaluation evidence")
 
-    response = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {"action": "invalid-action"}))
-
-    assert refreshes == []
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", unexpected_refresh)
+    response = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_status", {"detail": "invalid"}))
     assert response[1]["success"] is False
-    assert response[1]["terminal"] is True
-    asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_status", {"detail": "invalid"}))
-    assert refreshes == [True]
-
-
-def test_server_advertises_and_sends_tools_list_changed_on_runtime_refresh(monkeypatch) -> None:
-    from types import SimpleNamespace
-
-    from mcp.server.lowlevel.server import request_ctx
-
-    options = mcp_server.mcp._mcp_server.create_initialization_options()
-    assert options.capabilities.tools.listChanged is True
-
-    notifications = []
-
-    class Session:
-        async def send_tool_list_changed(self):
-            notifications.append("notifications/tools/list_changed")
-
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: True)
-    token = request_ctx.set(SimpleNamespace(session=Session(), meta={}))
-    try:
-        asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_status", {"detail": "invalid"}))
-    finally:
-        request_ctx.reset(token)
-
-    assert notifications == ["notifications/tools/list_changed"]
 
 
 def test_real_feature_set_keeps_assist_schema_and_dispatch_independent_of_qualification(monkeypatch, tmp_path) -> None:
@@ -262,12 +243,20 @@ def test_real_feature_set_keeps_assist_schema_and_dispatch_independent_of_qualif
         assert grey_tool.inputSchema == green_tool.inputSchema
         assert mcp_server.FEATURES.assist_kinds == ("classify", "extract", "summarize")
 
-        with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True, "result": {"label": "warning"}}) as post:
+        assist_result = {
+            "success": True, "complete": True, "task_kind": "classify", "purpose": "log_level",
+            "language": "en", "result": {"label": "warning", "spans": ["warning"]},
+            "model": "qwen2.5-coder:3b", "advisory_only": True, "executed_tools": False,
+        }
+        with patch("local_ai_hub.mcp_server.CLIENT.post", return_value=assist_result) as post:
             call = asyncio.run(mcp_server._compact_mcp_call_tool("local_ai_task", {
                 "action": "assist", "task_kind": "classify", "purpose": "log_level",
                 "language": "en", "text": "warning", "labels": ["warning", "error"],
+                "response_profile": "minimal", "max_response_tokens": 700,
             }))
         assert call[1]["success"] is True, call[1]
+        assert call[1].get("complete") is True, call[1]
+        assert call[1]["result"] == assist_result["result"], call[1]
         assert any(call.args[0] == "/api/assist" for call in post.call_args_list)
     finally:
         tool.parameters = previous_parameters
@@ -380,3 +369,28 @@ def test_context_compile_lost_artifact_pointer_returns_exact_recovery(monkeypatc
     wire = {"content": [item.model_dump(mode="json", exclude_none=True) for item in content], "isError": False}
     wire["structuredContent"] = value
     assert json_tokens(wire) <= 1024
+
+
+def test_catalog_change_notifies_without_loading_evidence(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from mcp import types as t
+    from mcp.server.lowlevel.server import request_ctx
+
+    calls = []
+
+    class Session:
+        async def send_tool_list_changed(self):
+            calls.append("changed")
+
+    def refresh(*, refresh_evidence):
+        assert refresh_evidence is False
+        return True
+
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", refresh)
+    token = request_ctx.set(SimpleNamespace(session=Session(), meta={}))
+    try:
+        handler = mcp_server.mcp._mcp_server.request_handlers[t.ListToolsRequest]
+        asyncio.run(handler(t.ListToolsRequest(method="tools/list")))
+    finally:
+        request_ctx.reset(token)
+    assert calls == ["changed"]

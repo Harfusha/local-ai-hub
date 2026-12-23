@@ -375,7 +375,7 @@ def check_antigravity_plugin_bundle(gemini_dir: Path) -> tuple[str, str]:
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return "INVALID_CONFIG", f"Plugin manifest present but hooks are invalid: {exc}"
     hook_group = hooks.get("local-ai-hub") if isinstance(hooks, dict) else None
-    required_events = {"SessionStart", "PreToolUse", "PostToolUse"}
+    required_events = {"SessionStart"}
     if (
         not isinstance(hook_group, dict)
         or not required_events.issubset(hook_group)
@@ -399,7 +399,7 @@ def check_antigravity_plugin_bundle(gemini_dir: Path) -> tuple[str, str]:
             skill_status = "optional profile skill absent"
     else:
         return "INVALID_CONFIG", "Plugin capability payload does not cover the installed bundle"
-    return "PLUGIN_MANIFEST_PRESENT", f"Native plugin bundle present: MCP route, 3 hook events, runner, {skill_status}"
+    return "PLUGIN_MANIFEST_PRESENT", f"Native plugin bundle present: MCP route, session guidance, runner, {skill_status}"
 
 
 def discover_multigravity_profile_homes(user_home: Path) -> list[tuple[str, Path]]:

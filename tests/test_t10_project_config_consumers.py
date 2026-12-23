@@ -129,6 +129,7 @@ def test_preprocess_policy_filters_inventory_and_config_digest_invalidates_cache
         assert paths == {"src/main.py", "src/custom.pyx"}
 
         pre._watcher_active = True
+        pre._watched_roots = {str(root)}
         first_fingerprint = pre.cache_fingerprint(str(root))["fingerprint"]
         state["settings"] = _settings(solution_path="src/other.sln")
         state["digest"] = "config-v2"
@@ -509,6 +510,7 @@ def test_candidate_consumers_with_real_root_project_config(tmp_path, monkeypatch
                 def _git_files(self, _root):
                     return []
                 def search(self, root, _query, *_args, **_kwargs):
+                    self.targeted_paths.extend(_kwargs.get("candidate_hint_paths", ()))
                     return {"success": True, "root": root, "results": [
                         {"path": "shared/hidden.py", "start_line": 1, "text": "hidden"},
                         {"path": "src/main.py", "start_line": 1, "text": "main"},
@@ -527,7 +529,7 @@ def test_candidate_consumers_with_real_root_project_config(tmp_path, monkeypatch
             search_service.preprocessor = None
             search_service.evidence_store = None
             search_service._repo_cache_state = lambda _root: {"fingerprint": "rev-one"}
-            search_service._repo_cached = lambda _op, _root, _params, compute: compute()
+            search_service._repo_cached = lambda _op, _root, _params, compute, **_kwargs: compute()
             search_result = search_service.repo_search(
                 str(linked), "needle", path_hints=[{
                     "path": "shared/hidden.py", "purpose": "repository_search", "scope": "repo_search",
@@ -570,6 +572,7 @@ def test_candidate_consumers_with_real_root_project_config(tmp_path, monkeypatch
             assert any(item["path"] == "src/main.py" for item in stale_config_result.get("results", []))
 
             pre._watcher_active = True
+            pre._watched_roots = {str(linked)}
             before = pre.cache_fingerprint(str(linked))
             assert before and before["project_config_digest"]
             override.write_text('solution_path = "next.sln"\n', encoding="utf-8")
@@ -629,8 +632,8 @@ def test_candidate_consumers_with_real_root_project_config(tmp_path, monkeypatch
                 )
                 con.commit()
                 seeded_diagnostic = con.execute(
-                    "SELECT command,exit_code,error_count,stdout_preview FROM diagnostic_baselines WHERE root=?",
-                    (str(linked),),
+                    "SELECT command,exit_code,error_count,stdout_preview FROM diagnostic_baselines WHERE root=? AND command=?",
+                    (str(linked), "gemini-linked-seed"),
                 ).fetchone()
             linked_seed_preserved = tuple(seeded_diagnostic) == (
                 "gemini-linked-seed", 0, 0, "preserve-linked-seed",
@@ -639,13 +642,16 @@ def test_candidate_consumers_with_real_root_project_config(tmp_path, monkeypatch
             with closing(pre._connect()) as con:
                 con.execute("UPDATE projects SET phase='diagnostics' WHERE root=?", (str(linked),))
                 con.commit()
-            with patch("subprocess.Popen", side_effect=diagnostic_popen):
+            with patch.dict(pre.cfg, {"idle_diagnostics_enabled": True}), patch(
+                "local_ai_hub.process_utils.run_hidden",
+                return_value=SimpleNamespace(stdout="ok", stderr="", returncode=0),
+            ):
                 assert pre._step({"root": str(linked), "phase": "diagnostics"}) is True
             with closing(pre._connect()) as con:
-                baseline = con.execute("SELECT command,exit_code FROM diagnostic_baselines WHERE root=?", (str(linked),)).fetchone()
+                baseline = con.execute("SELECT command,exit_code FROM diagnostic_baselines WHERE root=? AND command=?", (str(linked), "fixture-command")).fetchone()
                 parent_seed = con.execute(
-                    "SELECT command,exit_code,error_count,stdout_preview FROM diagnostic_baselines WHERE root=?",
-                    (str(primary),),
+                    "SELECT command,exit_code,error_count,stdout_preview FROM diagnostic_baselines WHERE root=? AND command=?",
+                    (str(primary), "gemini-seed-fixture"),
                 ).fetchone()
             assert tuple(baseline) == ("fixture-command", 0), tuple(baseline) if baseline else None
             parent_seed_preserved = tuple(parent_seed) == ("gemini-seed-fixture", 0, 0, "preserve-seed")

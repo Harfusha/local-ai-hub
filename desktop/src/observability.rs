@@ -957,10 +957,11 @@ fn diagnostic_highlights(
             ui.monospace(diagnostic_scope_detail(locale, raw_scope));
         });
     }
-    let profile = obs["active_pricing_profile"]
-        .as_str()
-        .and_then(|id| obs["pricing_profiles"].get(id))
-        .and_then(|profile| profile["name"].as_str())
+    let scenario = obs
+        .get("cloud_usage_scenario")
+        .filter(|value| value["interpretation"] == "modeled_not_measured");
+    let profile = scenario
+        .and_then(|value| value["pricing"]["profile"].as_str())
         .map(|name| safe_text(name, 70))
         .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     ui.small(format!(
@@ -968,47 +969,83 @@ fn diagnostic_highlights(
         translations::text(locale, "Pricing profile"),
         translations::text(locale, "USD estimates are not billing data")
     ));
+    let scenario_tokens = scenario
+        .and_then(|value| value.get("estimated_tokens"))
+        .filter(|value| !value.is_null())
+        .map(crate::records::display)
+        .map(|value| {
+            if obs_stale {
+                format!("{} {value}", translations::text(locale, "Last reported:"))
+            } else {
+                value
+            }
+        })
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
+    let scenario_cost = scenario
+        .and_then(|value| value["estimated_cost_delta_usd"]["total"].as_f64())
+        .filter(|value| value.is_finite())
+        .map(|value| format!("{value:+.4} USD"))
+        .map(|value| {
+            if obs_stale {
+                format!("{} {value}", translations::text(locale, "Last reported:"))
+            } else {
+                value
+            }
+        })
+        .unwrap_or_else(|| translations::text(locale, "Unknown").into());
     let metrics = [
         (
-            "Realistic net cloud-token delta",
+            "Modeled scenario token components",
+            scenario_tokens,
+        ),
+        (
+            "Modeled scenario USD impact",
+            scenario_cost,
+        ),
+        (
+            "Estimated net cloud-token delta",
             highlight_value(
                 locale,
-                &obs["realistic_net_cloud_token_delta_est"],
+                &obs["net_cloud_token_delta_est"],
                 available,
                 obs_stale,
                 false,
             ),
         ),
-        (
-            "Realistic estimated savings",
-            highlight_value(
-                locale,
-                &obs["realistic_savings_usd"],
-                available,
-                obs_stale,
-                true,
-            ),
-        ),
-        (
-            "Estimated savings",
-            highlight_value(
-                locale,
-                &obs["estimated_savings_usd"],
-                available,
-                obs_stale,
-                true,
-            ),
-        ),
     ];
     let columns = if ui.available_width() >= 345.0 { 3 } else { 1 };
-    ui.columns(columns, |columns| {
-        for (ui, (title, value)) in columns.iter_mut().zip(metrics.iter()) {
-            ui.group(|ui| {
-                ui.add(egui::Label::new(translations::text(locale, title)).wrap());
-                ui.label(egui::RichText::new(value).strong());
-            });
-        }
-    });
+    for row in metrics.chunks(columns) {
+        ui.columns(row.len(), |columns| {
+            for (ui, (title, value)) in columns.iter_mut().zip(row) {
+                ui.group(|ui| {
+                    ui.add(egui::Label::new(translations::text(locale, title)).wrap());
+                    ui.label(egui::RichText::new(value).strong());
+                });
+            }
+        });
+    }
+    if let Some(assumptions) = scenario
+        .and_then(|value| value.get("assumptions"))
+        .filter(|value| !value.is_null())
+    {
+        ui.small(format!(
+            "{}: {}",
+            translations::text(locale, "Scenario assumptions"),
+            crate::records::display(assumptions)
+        ));
+    }
+    if scenario.is_some_and(|value| value["delta_convention"] == "positive_is_modeled_savings") {
+        ui.small(translations::text(
+            locale,
+            "Positive values mean modeled savings; values are heuristic.",
+        ));
+    }
+    if scenario.is_some_and(|value| value["status"] == "incomplete") {
+        ui.small(translations::text(
+            locale,
+            "Scenario accounting boundary is incomplete; totals may omit records.",
+        ));
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(format!(
             "{}: {}",
@@ -1811,6 +1848,9 @@ fn workload(
             }
         });
     }
+    if let [_, Count::Value(queued), Count::Value(running)] = counts.as_slice() {
+        theme::scheduler_chart(ui, locale, *running, *queued);
+    }
     selected
 }
 
@@ -2424,12 +2464,13 @@ mod tests {
                     "Window: 7 days",
                     "Pricing profile: Local staging profile",
                     "USD estimates are not billing data",
-                    "Realistic net cloud-token delta",
-                    "1234",
-                    "Realistic estimated savings",
-                    "$0.1200",
-                    "Estimated savings",
-                    "$0.3400",
+                    "Estimated net cloud-token delta",
+                    "987",
+                    "Modeled scenario token components",
+                    "agent_output",
+                    "Modeled scenario USD impact",
+                    "+0.1200 USD",
+                    "Scenario accounting boundary is incomplete; totals may omit records.",
                     "Resident model",
                     "qwen3.5:9b-q4_K_M",
                     "Resident inventory does not prove which model handled a request.",
@@ -2444,21 +2485,19 @@ mod tests {
                     "Období: 7 dní",
                     "Cenový profil: Local staging profile",
                     "Odhady v USD nejsou fakturační údaje.",
-                    "Realistický čistý rozdíl cloudových tokenů",
-                    "1234",
-                    "Realistický odhad úspory",
-                    "$0.1200",
-                    "Odhadovaná úspora",
-                    "$0.3400",
+                    "Odhadovaný čistý rozdíl cloudových tokenů",
+                    "987",
+                    "Tokenové složky modelovaného scénáře",
+                    "agent_output",
+                    "Dopad modelovaného scénáře v USD",
+                    "+0.1200 USD",
+                    "Hranice účtování scénáře není úplná; v součtech mohou chybět záznamy.",
                     "Model v paměti",
                     "qwen3.5:9b-q4_K_M",
                     "Inventář načtených modelů nepotvrzuje, který model zpracoval požadavek.",
                 ],
             ),
         ] {
-            let ctx = egui::Context::default();
-            theme::install(&ctx);
-            ctx.enable_accesskit();
             let snapshot = json!({
                 "hub_online": true,
                 "loaded_models_available": true,
@@ -2472,27 +2511,44 @@ mod tests {
                     "pricing_profiles": {
                         "staging": {"name": "Local staging profile"}
                     },
-                    "realistic_net_cloud_token_delta_est": 1234,
-                    "realistic_savings_usd": 0.12,
-                    "estimated_savings_usd": 0.34
+                    "net_cloud_token_delta_est": 987,
+                    "cloud_usage_scenario": {
+                        "kind": "discovery_heuristic_v1",
+                        "interpretation": "modeled_not_measured",
+                        "status": "incomplete",
+                        "estimated_tokens": {"agent_output": 200, "cache_read": 400, "repository_slice": 600, "net_cloud_delta": 1234},
+                        "estimated_cost_delta_usd": {"total": 0.12},
+                        "delta_convention": "positive_is_modeled_savings",
+                        "assumptions": {"agent_output_tokens_per_event": 250},
+                        "pricing": {"profile": "Local staging profile"}
+                    }
                 }
             });
-            let output = crate::run_ui_frame(&ctx, input(egui::vec2(390.0, 620.0), vec![]), |ui| {
-                assert!(diagnostic_highlights(ui, Some(&snapshot), true, locale).is_none());
-            });
-            let labels = output
-                .platform_output
-                .accesskit_update
-                .unwrap()
-                .nodes
-                .into_iter()
-                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
-                .collect::<Vec<_>>();
-            for value in expected {
-                assert!(
-                    labels.iter().any(|label| label.contains(value)),
-                    "Missing diagnostic highlight {value:?} for {locale:?}: {labels:?}"
+            for width in [320.0, 900.0] {
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                let output = crate::run_ui_frame(
+                    &ctx,
+                    input(egui::vec2(width, 620.0), vec![]),
+                    |ui| {
+                        assert!(diagnostic_highlights(ui, Some(&snapshot), true, locale).is_none());
+                    },
                 );
+                let labels = output
+                    .platform_output
+                    .accesskit_update
+                    .unwrap()
+                    .nodes
+                    .into_iter()
+                    .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+                    .collect::<Vec<_>>();
+                for value in expected {
+                    assert!(
+                        labels.iter().any(|label| label.contains(value)),
+                        "Missing diagnostic highlight {value:?} for {locale:?} at {width}px: {labels:?}"
+                    );
+                }
             }
         }
     }
@@ -2552,16 +2608,21 @@ mod tests {
                     "stale": true,
                     "scope": "window",
                     "window_days": 7,
-                    "realistic_net_cloud_token_delta_est": 1234,
-                    "realistic_savings_usd": 0.12,
-                    "estimated_savings_usd": 0.34
+                    "net_cloud_token_delta_est": 987,
+                    "cloud_usage_scenario": {
+                        "kind": "discovery_heuristic_v1",
+                        "interpretation": "modeled_not_measured",
+                        "estimated_tokens": {"agent_output": 200, "cache_read": 400, "repository_slice": 600, "net_cloud_delta": 1234},
+                        "estimated_cost_delta_usd": {"total": 0.12},
+                        "delta_convention": "positive_is_modeled_savings"
+                    }
                 }
             });
             let stale_text = rendered_text(&stale_snapshot, locale);
             for value in [
-                format!("{last_reported} 1234"),
-                format!("{last_reported} $0.1200"),
-                format!("{last_reported} $0.3400"),
+                format!("{last_reported} 987"),
+                format!("{last_reported} {{\"agent_output\":200,\"cache_read\":400,\"net_cloud_delta\":1234,\"repository_slice\":600}}"),
+                format!("{last_reported} +0.1200 USD"),
             ] {
                 assert!(
                     stale_text.iter().any(|text| text == &value),
@@ -2611,9 +2672,7 @@ mod tests {
                     "window_days": 7,
                     "active_pricing_profile": "staging",
                     "pricing_profiles": {"staging": {"name": "Staging"}},
-                    "realistic_net_cloud_token_delta_est": 0,
-                    "realistic_savings_usd": 0.0,
-                    "estimated_savings_usd": 0.0
+                    "net_cloud_token_delta_est": 0
                 }
             });
             let output = crate::run_ui_frame(&ctx, input(egui::vec2(390.0, 620.0), vec![]), |ui| {
@@ -2671,6 +2730,7 @@ mod tests {
 
     fn app(snapshot: Value) -> Desktop {
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.auto_probe = false;
         app.install.root = "/nonexistent-observability-test-installation".into();
         (app.page, app.view) = view_destination("Runtime health").unwrap();

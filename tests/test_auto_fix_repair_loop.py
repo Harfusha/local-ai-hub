@@ -746,23 +746,32 @@ def test_benevolent_command_classification(tmp_path: Path):
 
 def test_benevolent_command_execution(temp_dir: Path):
     broker = make_broker(temp_dir)
+    root = temp_dir / "command-repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True, timeout=15)
+    (root / "commands.py").write_text("# command fixture\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "commands.py"], check=True, timeout=15)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "commit", "-qm", "fixture"], check=True, timeout=15,
+    )
 
     # 1. Read-only git worktree list execution
-    res_wt = broker.run("git worktree list", cwd=str(Path.cwd()))
+    res_wt = broker.run("git worktree list", cwd=str(root))
     assert res_wt["success"] is True
     assert res_wt["exit_code"] == 0
 
     # 2. Compound command execution
-    res_compound = broker.run("git status --short --branch; git rev-parse --show-toplevel", cwd=str(Path.cwd()))
-    assert res_compound["success"] is True
+    res_compound = broker.run("git status --short --branch; git rev-parse --show-toplevel", cwd=str(root))
+    assert res_compound["success"] is True, res_compound
     assert res_compound["exit_code"] == 0
     assert len(res_compound["stdout"]) > 0
 
     # 3. Pipeline execution
     if os.name == "nt":
-        res_pipe = broker.run("git ls-files | Select-String 'commands.py'", cwd=str(Path.cwd()))
+        res_pipe = broker.run("git ls-files | Select-String 'commands.py'", cwd=str(root))
     else:
-        res_pipe = broker.run("git ls-files | grep 'commands.py'", cwd=str(Path.cwd()))
+        res_pipe = broker.run("git ls-files | grep 'commands.py'", cwd=str(root))
     assert res_pipe["success"] is True
     assert res_pipe["exit_code"] == 0
     assert "commands.py" in res_pipe["stdout"]

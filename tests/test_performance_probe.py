@@ -35,7 +35,7 @@ def test_performance_probe_uses_hidden_windows_process_options(monkeypatch):
         return subprocess.CompletedProcess(args[0], 0)
 
     monkeypatch.setattr(performance_probe, "hidden_run_kwargs", lambda: {"creationflags": 123}, raising=False)
-    monkeypatch.setattr(performance_probe.subprocess, "run", fake_run)
+    monkeypatch.setattr(performance_probe, "run_hidden", fake_run)
 
     result = performance_probe.run_probe("http", ["python", "-V"], iterations=1, warmup=1)
 

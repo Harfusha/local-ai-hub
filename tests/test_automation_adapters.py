@@ -120,6 +120,74 @@ def test_sandbox_resolves_guest_identity_and_never_falls_back_to_host(tmp_path):
     assert calls[2][calls[2].index("--on") + 1] == "sandbox"
 
 
+@pytest.mark.parametrize("mode,selector,code,expected", [
+    ("desktop", "", "TypeInitialization_Type_NoTypeAvailable", True),
+    ("desktop", "field", "TypeInitialization_Type_NoTypeAvailable", False),
+    ("desktop_sandbox", "", "TypeInitialization_Type_NoTypeAvailable", False),
+    ("desktop", "", "window unavailable", False),
+])
+def test_window_png_recovery_stays_within_original_scope(tmp_path, mode, selector, code, expected):
+    exe = tmp_path / "fixture.exe"
+    exe.touch()
+    config = {"winapp_executable": str(exe), "sandbox_enabled": True,
+              "allowed_sandbox_applications": {"app": str(exe)}, "allowed_applications": {"app": str(exe)}}
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1, stdout="", stderr=json.dumps({"error": {
+                "code": "internal_error", "message": code, "details": "TypeInitializationException",
+            }}))
+        assert argv[-2] == "123"
+        from pathlib import Path
+        Path(argv[-1]).write_bytes(b"fixture")
+        return SimpleNamespace(returncode=0, stdout="")
+
+    backend = WinAppAdapter(mode, config, {"application": "app", "window_id": 123}, tmp_path,
+                            resolver=lambda hwnd: {"exe": str(exe), "pid": 42}, runner=runner,
+                            persist_binary=lambda data, mime: {"size": len(data)})
+    request = {"command": "screenshot", "selector": selector}
+    if expected:
+        assert backend.execute(request, 3)["size"] == 7
+        assert len(calls) == 2
+    else:
+        with pytest.raises(RuntimeError):
+            backend.execute(request, 3)
+        assert len(calls) == 1
+    assert not list(tmp_path.glob("*.png"))
+
+
+@pytest.mark.parametrize("change_after", [1, 2])
+def test_window_capture_discards_output_on_identity_change(tmp_path, change_after):
+    from pathlib import Path
+
+    exe = tmp_path / "fixture.exe"
+    exe.touch()
+    calls = []
+
+    def runner(argv, **kwargs):
+        calls.append(argv)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1, stderr=json.dumps({"error": {
+                "code": "internal_error", "message": "TypeInitialization_Type_NoTypeAvailable",
+                "details": "TypeInitializationException",
+            }}))
+        Path(argv[-1]).write_bytes(b"discard")
+        return SimpleNamespace(returncode=0)
+
+    backend = WinAppAdapter(
+        "desktop", {"winapp_executable": str(exe), "allowed_applications": {"app": str(exe)}},
+        {"application": "app", "window_id": 123}, tmp_path, runner=runner,
+        resolver=lambda hwnd: {"exe": str(exe), "pid": 42, "creation_identity": len(calls) >= change_after},
+        persist_binary=lambda *args: pytest.fail("captured a replaced window"),
+    )
+    with pytest.raises(PermissionError, match="identity changed"):
+        backend.execute({"command": "screenshot"}, 3)
+    assert len(calls) == change_after
+    assert not list(tmp_path.glob("*.png"))
+
+
 def test_file_artifact_storage_preserves_image_only_contract(tmp_path):
     from local_ai_hub.artifacts import ArtifactStore, ArtifactTransportError
     store = ArtifactStore(tmp_path)

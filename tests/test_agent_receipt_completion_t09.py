@@ -29,6 +29,15 @@ from local_ai_hub.work_fencing import FencingLeaseStore, LeaseLostError, LeaseUn
 def stores(tmp_path: Path):
     state = AgentStateStore(tmp_path / "agent-state.sqlite3", enabled=True)
     tasks = TaskStore(state)
+    class _GitRevisionReader:
+        def fingerprint(self, root, force=False):
+            revision = subprocess.run(
+                ["git", "rev-parse", "HEAD"], cwd=root, check=True,
+                text=True, capture_output=True,
+            ).stdout.strip()
+            return {"success": True, "kind": "git", "fingerprint": revision}
+
+    tasks.repo_state = _GitRevisionReader()
     artifacts = ArtifactStore(tmp_path / "artifacts")
     verifier = VerificationStore(state, task_store=tasks, artifact_store=artifacts)
     return tasks, verifier, artifacts
@@ -571,6 +580,7 @@ def test_completion_fence_is_task_scoped_across_independent_stores(stores, monke
         verifier.record(passing_receipt(tasks, verifier, artifacts, task.task_id))
 
     second_store = TaskStore(AgentStateStore(tasks.state_store.db_path, enabled=True))
+    second_store.repo_state = tasks.repo_state
     second_store.verification_store = VerificationStore(
         second_store.state_store, task_store=second_store, artifact_store=artifacts
     )
@@ -747,6 +757,23 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
     tasks, verifier, artifacts = stores
     task_id = "task-documentation-review"
     owner = "documentation-reviewer"
+    root = Path(tasks.state_store.db_path).parent / "documentation-repository"
+    hub = root / ".local-ai-hub"
+    hub.mkdir(parents=True)
+    project_id = str(uuid.uuid4())
+    (hub / "project.json").write_text(
+        json.dumps({"schema_version": 1, "project_id": project_id, "mode": "shared"}),
+        encoding="utf-8",
+    )
+    (hub / ".gitignore").write_text("local/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "--quiet"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=root, check=True)
+    subprocess.run(["git", "add", ".local-ai-hub"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "Initialize docs"], cwd=root, check=True)
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True,
+    ).stdout.strip()
     tasks.create(
         GoalContract(
             goal="Document release evidence",
@@ -757,9 +784,11 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
                 "units": {"documentation review": {"evidence_type": "source_review"}},
             }},
         ),
-        ScopeContext(repository_id="repo-documentation", task_id=task_id),
+        ScopeContext(repository_id=project_id, task_id=task_id),
         task_id=task_id,
         actor=owner,
+        repo_root=str(root),
+        repository_revision=revision,
     )
     tasks.transition(
         task_id,
@@ -777,7 +806,7 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
     )
     tasks.checkpoint(
         task_id,
-        TaskCheckpoint(state_data={"repository_revision": "rev-docs", "mutation_generation": 0}),
+        TaskCheckpoint(state_data={"repository_revision": revision, "mutation_generation": 0}),
         actor=owner,
         idempotency_key="documentation-revision",
     )
@@ -788,7 +817,7 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
             "task_id": task_id,
             "owner": owner,
             "criteria": ["documentation review"],
-            "repository_revision": "rev-docs",
+            "repository_revision": revision,
             "mutation_generation": 0,
             "review_summary": "release docs checked against acceptance criteria",
         },
@@ -800,7 +829,7 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
         passed=True,
         evidence_id=evidence_id,
         evidence_type="source_review",
-        repository_revision="rev-docs",
+        repository_revision=revision,
         owner=owner,
         mutation_generation=0,
     )
@@ -815,7 +844,7 @@ def test_source_review_receipt_without_command_completes_documentation_task(stor
     )
 
     assert completed.status is TaskStatus.COMPLETED
-    assert verifier.completion(task_id, current_revision="rev-docs").complete is True
+    assert verifier.completion(task_id, current_revision=revision).complete is True
 
 
 def test_model_assessment_artifact_cannot_satisfy_test_receipt(stores):

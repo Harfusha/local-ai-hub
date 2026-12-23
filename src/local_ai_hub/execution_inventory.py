@@ -51,14 +51,15 @@ def execution_exclusion_signing_payload(root: str, *, path: str, reason: str, re
     if not isinstance(reviewer_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", reviewer_id):
         raise ValueError("invalid exclusion reviewer id")
     base = Path(root).resolve(strict=True)
-    from .process_utils import hidden_run_kwargs
+    from .process_utils import hidden_run_kwargs, run_hidden
 
-    remote = subprocess.run(
+    remote = run_hidden(
         ["git", "-C", str(base), "config", "--get", "remote.origin.url"],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-        timeout=3.0, check=False, **hidden_run_kwargs(),
+        timeout=3.0, check=False, max_output_bytes=8_000, **hidden_run_kwargs(),
     )
-    if remote.returncode not in (0, 1):
+    if (remote.returncode not in (0, 1) or getattr(remote, "stdout_truncated", False)
+            or getattr(remote, "stderr_truncated", False)):
         raise ValueError("repository identity is unavailable")
     remote_url = remote.stdout.decode("utf-8", errors="strict").strip() if remote.returncode == 0 else None
     from .agent_identity import RepositoryIdentity
@@ -79,7 +80,7 @@ def change_resources(root: str, base_revision: str = "") -> list[str]:
     Optional pinned base includes committed changes as well as the worktree.
     No Git ref expression or caller-supplied command is accepted.
     """
-    from .process_utils import hidden_run_kwargs
+    from .process_utils import hidden_run_kwargs, run_hidden
     from .repo_state import RepoStateTracker
 
     if not root or not Path(root).is_absolute() or not Path(root).is_dir():
@@ -87,12 +88,12 @@ def change_resources(root: str, base_revision: str = "") -> list[str]:
     base = Path(root).resolve(strict=True)
 
     def git(*args: str) -> bytes:
-        result = subprocess.run(
+        result = run_hidden(
             ["git", "-C", str(base), *args], stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5.0,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5.0, max_output_bytes=8_000_000,
             check=False, **hidden_run_kwargs(),
         )
-        if result.returncode or len(result.stdout) > 8_000_000:
+        if result.returncode or getattr(result, "stdout_truncated", False):
             raise ValueError("Git change inventory unavailable or exceeds byte limit")
         return result.stdout
 
@@ -389,27 +390,29 @@ def _resources(
     paths = {item["path"] for item in exclusions}
     if exclusions:
         from .project_config import resolve_project_config
-        from .process_utils import hidden_run_kwargs
+        from .process_utils import hidden_run_kwargs, run_hidden
 
         base = Path(root).resolve(strict=True)
         policy_path = base / ".local-ai.toml"
         if not policy_path.is_file() or policy_path.is_symlink():
             raise ValueError("inventory exclusions require committed project policy")
         try:
-            tracked = subprocess.run(
+            tracked = run_hidden(
                 ["git", "-C", str(base), "ls-files", "--error-unmatch", "--", ".local-ai.toml"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=3.0, check=False, **hidden_run_kwargs(),
+                timeout=3.0, check=False, max_output_bytes=8_000, **hidden_run_kwargs(),
             )
-            status = subprocess.run(
+            status = run_hidden(
                 ["git", "-C", str(base), "status", "--porcelain=v1", "-z", "--", ".local-ai.toml", ".local-ai.worktree.toml"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                timeout=3.0, check=False, **hidden_run_kwargs(),
+                timeout=3.0, check=False, max_output_bytes=8_000, **hidden_run_kwargs(),
             )
             project_policy = tomllib.loads(policy_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, subprocess.TimeoutExpired, tomllib.TOMLDecodeError) as exc:
             raise ValueError("inventory exclusion project policy is unavailable") from exc
-        if tracked.returncode or status.returncode or status.stdout:
+        if (tracked.returncode or status.returncode or status.stdout
+                or getattr(tracked, "stdout_truncated", False)
+                or getattr(status, "stdout_truncated", False)):
             raise ValueError("inventory exclusion project policy must be committed and unchanged")
         approved = project_policy.get("verified_execution_exclusions", [])
         if isinstance(approved, list) and any(

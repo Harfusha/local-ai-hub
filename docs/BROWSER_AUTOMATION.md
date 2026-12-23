@@ -124,7 +124,10 @@ Commands: `snapshot`, `navigate` (`url`), `click`, `fill` (`text`), `press` (`ke
 
 Snapshot output is a bounded accessibility tree. Screenshots mask every iframe.
 Navigation guards apply before and after operations and intercept document
-requests through CDP, including HTTP redirects. An unexpected target or uncertain
+requests through CDP, including HTTP redirects. Normal document navigations
+that return a redirect are blocked, including same-origin redirects. Navigate
+directly to an allowed final URL. Isolated Chrome sessions use a temporary,
+session-owned profile that is removed on close. An unexpected target or uncertain
 execution fences the session. Cached request IDs never execute the mutation again;
 reusing an ID with different arguments rejects. The journal is bounded to 256
 operations per session, without eviction that could accidentally permit replay.
@@ -162,11 +165,21 @@ guesses a window or launches an arbitrary executable supplied by an agent.
 
 Desktop commands: `inspect`, `invoke`, `set_value` (`text`), `get_value`, `screenshot`.
 `click`, `hover`, `focus`, `press` additionally require `allow_physical_input=true`.
-Press supports ordinary navigation/edit keys, not system shortcuts. Selectors
+Press accepts Enter, Escape, Tab, Space, Up, Down, Left, Right, Backspace and
+Delete. Invalid input and disabled physical actions return
+`operation_not_started=true` before UI dispatch. Use a new request ID for a
+corrected command. An uncertain result after dispatch still fences the session.
+Selectors
 come from winapp inspection. Window executable, PID and process lifetime are
 checked before and after each operation. Known browsers and shells reject as
 desktop targets; use browser sessions for Chrome. User-owned applications are
 never killed when a session closes. The broker serializes desktop operations.
+
+If WinApp 0.8.0 reports its PNG encoder initialization error on a host window,
+the adapter can capture that window's client area using Pillow under the same
+deadline. The result reports `capture_backend="pillow_window"`. The adapter
+never widens an element capture to the entire window or captures a guest
+window through the host.
 
 For an operator-prepared Windows Sandbox, set `sandbox_enabled=true`, configure
 `allowed_sandbox_applications` with absolute **guest** executable paths, and open
@@ -187,6 +200,15 @@ and reports `network_egress_policy.status="isolation_not_proven"` with
 is never inferred from an origin filter.
 
 ## Validation
+
+On Windows, set `LOCAL_AI_AUTOMATION_WINAPP` to the absolute installed
+`winapp.exe` path and run `python -m pytest -q tests/test_automation_windows_runtime.py`.
+The test uses the .NET Framework C# compiler to build a temporary non-activating
+Windows Forms fixture. It leaves physical input disabled.
+Set `LOCAL_AI_AUTOMATION_PHYSICAL=1` only on an idle interactive desktop to
+also run the foreground test. It focuses the fixture, sends Right, moves the
+pointer to the button and clicks it. It skips if input occurred in the prior
+15 seconds. The fixture closes itself at the end.
 
 Focused tests:
 `python -m pytest -q tests/test_automation_broker.py tests/test_automation_adapters.py tests/test_automation_integration.py`.

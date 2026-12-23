@@ -17,10 +17,49 @@ from local_ai_hub.operation_contracts import (
     OPERATION_CONTRACTS,
     capability_definition,
     capability_minimum_profile,
-    capability_profile_available,
     operation_actions,
     operation_enabled,
 )
+
+
+def evaluation_routes(cell: Any) -> list[dict[str, Any]]:
+    """Keep optional evaluation metadata out of the dispatch path."""
+    routes = cell.get("routes") if isinstance(cell, dict) else None
+    if not isinstance(routes, (list, tuple)):
+        return []
+    return [route for route in routes if isinstance(route, dict)]
+
+
+def project_runtime_capabilities(capabilities: dict[str, dict[str, Any]], reranker: Any) -> dict[str, dict[str, Any]]:
+    """Project the configured reranker against the existing runtime without loading it."""
+    reranking = capabilities.get("reranking")
+    if reranking is None:
+        return capabilities
+    if reranking.get("operational_state") == "feature_disabled":
+        reranking["provider_readiness"] = "disabled"
+        return capabilities
+    is_enabled = getattr(reranker, "is_enabled", None)
+    try:
+        enabled = callable(is_enabled) and is_enabled()
+    except Exception:
+        enabled = False
+        is_enabled = None
+    available = bool(reranking.get("available")) and enabled
+    is_loaded = getattr(reranker, "is_loaded", None)
+    readiness = "not_checked"
+    if enabled and callable(is_loaded):
+        try:
+            readiness = "loaded" if is_loaded() else "not_checked"
+        except Exception:
+            readiness = "unknown"
+    missing = bool(reranking.get("available")) and not callable(is_enabled)
+    reranking.update(
+        available=available,
+        operational_state="available" if available else "backend_unavailable" if missing else "feature_disabled",
+        reason=None if available else "reranker_backend_unavailable" if missing else reranking.get("reason") or "reranker_disabled",
+        provider_readiness=readiness if enabled else "unavailable" if missing else "disabled",
+    )
+    return capabilities
 
 
 def rollout_feature_enabled(config: dict[str, Any], name: str) -> bool:
@@ -29,6 +68,14 @@ def rollout_feature_enabled(config: dict[str, Any], name: str) -> bool:
         return False
     features = config.get("features", {})
     return isinstance(features, dict) and features.get(name) is True
+
+
+def feature_allowed(config: dict[str, Any], name: str) -> bool:
+    """Default-on feature with an explicit operator opt-out."""
+    if not isinstance(config, dict) or not isinstance(name, str) or not name:
+        return False
+    features = config.get("features", {})
+    return isinstance(features, dict) and features.get(name, True) is True
 
 
 class FeatureSet:
@@ -50,7 +97,6 @@ class FeatureSet:
         mdl = _tbl("models")
         sub = _tbl("ollama_subagents")
         cmd = _tbl("commands")
-        tok = _tbl("token_saving")
         art = _tbl("artifacts")
         prep = _tbl("preprocessing")
         work = _tbl("work_orchestrator")
@@ -64,9 +110,7 @@ class FeatureSet:
         self.commands: bool = bool(feat.get("commands", True)) and bool(cmd.get("enabled", True))
         self.coord: bool = bool(feat.get("coord", True))
         self.artifacts: bool = (
-            bool(feat.get("artifacts", True))
-            and bool(art.get("enabled", True))
-            and bool(tok.get("compact_responses", True))
+            bool(feat.get("artifacts", True)) and bool(art.get("enabled", True))
         )
         self.rag: bool = bool(feat.get("rag", True))
         self.async_jobs: bool = _tbl("async_jobs").get("enabled", True) is True
@@ -83,17 +127,17 @@ class FeatureSet:
         # An explicitly configured external auto route is hardware independent;
         # endpoint validity and health are checked by LlamaCppRouter at use time.
         self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
-        self.task_tools_enabled: bool = bool(feat.get("tasks", True)) and bool(feat.get("local_models", True))
-        self.task_tool_available: bool = self.task_tools_enabled
+        self.task_tool_available: bool = bool(feat.get("tasks", True))
+        self.task_tools_enabled: bool = self.task_tool_available and bool(feat.get("local_models", True))
         self.tasks: bool = self.task_tools_enabled and (self.ollama or self.llama_cpp)
-        vision_model = mdl.get("vision", "qwen3-vl:4b")
+        vision_model = mdl.get("vision", "" if "models" in clean_cfg else "qwen3-vl:4b")
         vision_model_is_valid = (
             type(vision_model) is str
             and bool(vision_model)
             and vision_model.strip() == vision_model
             and "\x00" not in vision_model
         )
-        self.vision: bool = self.tasks and bool(feat.get("vision", True)) and vision_model_is_valid
+        self.vision: bool = self.tasks and bool(feat.get("vision", True))
 
         # Code-intelligence backends
         self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))
@@ -102,7 +146,9 @@ class FeatureSet:
         self.preprocessing: bool = self.repo and bool(feat.get("preprocessing", True)) and bool(prep.get("enabled", True))
         self.subagents: bool = self.tasks and bool(feat.get("subagents", True)) and bool(sub.get("enabled", True))
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
-        self.work_orchestrator: bool = self.tasks and self.commands and self.coord and bool(feat.get("work_orchestrator", True)) and bool(work.get("enabled", True))
+        # Existing work orders remain inspectable and cancellable when new
+        # model or command execution is disabled.
+        self.work_orchestrator: bool = bool(feat.get("work_orchestrator", True)) and bool(work.get("enabled", True))
         laya_cfg = _tbl("laya")
         self.laya_enabled: bool = bool(laya_cfg.get("enabled", True))
         self.laya: bool = self.laya_enabled
@@ -111,37 +157,59 @@ class FeatureSet:
         # fallback for isolated builders and hand-authored test fixtures.
         profile = detected_hardware.get("profile", hardware.get("profile", "low"))
         self.hardware_profile: str = profile if type(profile) is str and profile in HARDWARE_PROFILE_ORDER else "low"
-        self.local_semantic_analysis: bool = rollout_feature_enabled(clean_cfg, "local_semantic_analysis")
         self.semantic_capability: dict[str, Any] = {"state": "grey", "routes": []}
         self.semantic_qualified_actions: tuple[str, ...] = ()
-        self.local_code_generation_qualified: bool = rollout_feature_enabled(clean_cfg, "local_code_generation")
-        self.local_code_generation_opt_in: bool = self.local_code_generation_qualified
         self.code_generation_enabled: bool = self.tasks
         self.code_generation_actions: tuple[str, ...] = (
             ("complete_code", "scaffold", "speculative_draft") if self.code_generation_enabled else ()
         )
         automation_cfg = _tbl("automation")
-        self.automation_enabled: bool = self.tasks and automation_cfg.get("enabled", False) is True
+        self.automation_enabled: bool = self.task_tool_available and automation_cfg.get("enabled", False) is True
         self.vision_capability: dict[str, Any] = {"state": "grey", "routes": []}
         transcription_cfg = _tbl("transcription")
         self.transcription_enabled: bool = transcription_cfg.get("enabled", True) is not False
+        # Whisper has its own runtime and does not require a text-model backend.
         self.transcription_task_enabled: bool = self.task_tools_enabled
+        # Cancellation remains reachable for an existing job after its
+        # execution backend or new-job submission has been disabled.
         self.transcription_capability: dict[str, Any] = {"state": "grey", "routes": []}
-        self.embedding_retrieval_enabled: bool = self.rag and feat.get("local_models", True) is not False
+        embedding_value = mdl.get("embedding", "configured")
+        reranker_value = mdl.get("reranker", "configured")
+        embedding_configured = isinstance(embedding_value, str) and bool(embedding_value.strip()) and "\x00" not in embedding_value
+        reranker_configured = isinstance(reranker_value, str) and bool(reranker_value.strip()) and "\x00" not in reranker_value
+        retrieval_disabled = None
+        if not self.rag:
+            retrieval_disabled = "rag_disabled"
+        elif feat.get("local_models", True) is False:
+            retrieval_disabled = "local_models_disabled"
+        self.embedding_disabled_reason = retrieval_disabled
+        if not retrieval_disabled and not embedding_configured:
+            self.embedding_disabled_reason = "embedding_model_unconfigured"
+        self.embedding_retrieval_enabled = self.embedding_disabled_reason is None
         self.embedding_retrieval_capability: dict[str, Any] = {"state": "grey", "routes": []}
-        self.reranking_enabled: bool = self.rag and feat.get("reranker", True) is not False
+        self.reranking_disabled_reason = retrieval_disabled
+        if not retrieval_disabled:
+            if feat.get("reranker", True) is False:
+                self.reranking_disabled_reason = "reranker_disabled"
+            elif not reranker_configured:
+                self.reranking_disabled_reason = "reranker_model_unconfigured"
+        self.reranking_enabled = self.reranking_disabled_reason is None
         self.reranking_capability: dict[str, Any] = {"state": "grey", "reason": "insufficient_retrieval_evidence", "routes": []}
-        self.bounded_work_opt_in: bool = rollout_feature_enabled(clean_cfg, "bounded_local_work")
+        # This is an operator opt-out. The orchestrator's own enablement and
+        # per-request scope/permissions still apply when the flag is absent.
+        self.bounded_work_allowed: bool = feature_allowed(clean_cfg, "bounded_local_work")
         self.bounded_work_enabled: bool = False
         self.search_summaries: bool = self.repo and self.tasks
 
-        # Cost-bearing rollout capabilities start disabled. Use strict identity so
-        # malformed config values cannot accidentally enable writes or persistence.
-        self.enriched_search: bool = rollout_feature_enabled(cfg, "enriched_search")
-        self.batch_replacement: bool = rollout_feature_enabled(cfg, "batch_replacement")
+        # Explicit requests can use these features unless the operator disabled
+        # them. Mutation authorization is still checked by the write service.
+        self.enriched_search: bool = feature_allowed(cfg, "enriched_search")
+        self.batch_replacement: bool = feature_allowed(cfg, "batch_replacement")
         self.diagnostic_artifacts: bool = rollout_feature_enabled(cfg, "diagnostic_artifacts")
         self.local_diagnostic_dispatch: bool = rollout_feature_enabled(cfg, "local_diagnostic_dispatch")
-        self.speculative_lint: bool = bool(speculative.get("enabled", False)) if isinstance(speculative, dict) else False
+        self.speculative_lint: bool = (
+            speculative.get("enabled", False) is True and feature_allowed(clean_cfg, "speculative_lint")
+        )
 
         def _model_str(val: Any, default: str) -> str:
             if type(val) is not str or not val or val.strip() != val or "\x00" in val:
@@ -153,8 +221,6 @@ class FeatureSet:
         # an execution prerequisite for an advisory response.
         manifest = clean_cfg.get("_assist_manifest", {})
         self.assist_manifest: dict[str, Any] = dict(manifest) if isinstance(manifest, dict) else {}
-        manifest_tasks = self.assist_manifest.get("tasks", {})
-        manifest_tasks = manifest_tasks if isinstance(manifest_tasks, dict) else {}
         self.assist_kinds: tuple[str, ...] = (
             ("classify", "extract", "summarize") if self.tasks else ()
         )
@@ -162,37 +228,41 @@ class FeatureSet:
         self.execution_manifest: dict[str, Any] | None = (
             dict(execution_manifest) if isinstance(execution_manifest, dict) else None
         )
-        self.bounded_work_enabled = bool(self.work_orchestrator and self.bounded_work_opt_in)
+        self.bounded_work_enabled = bool(
+            self.work_orchestrator and self.tasks and self.bounded_work_allowed
+        )
         self.capability_generation = (
             str(self.execution_manifest.get("generation_id", ""))
             if self.execution_manifest is not None else "portable"
         )
         if self.execution_manifest is not None:
-            self.assist_manifest = self.execution_manifest
-            self.assist_kinds = ("classify", "extract", "summarize") if self.tasks else ()
+            # Older callers may supply only the execution projection.
+            # A separately resolved assist projection contains different cells.
+            if not isinstance(clean_cfg.get("_assist_manifest"), dict):
+                self.assist_manifest = self.execution_manifest
 
         # Model names — used in descriptions and routing
-        self.fast_model: str = _model_str(mdl.get("fast_code"), "qwen2.5-coder:3b")
-        self.smart_model: str = _model_str(mdl.get("heavy_code"), "qwen2.5-coder:3b")
-        self.reasoning_model: str = _model_str(mdl.get("reasoning"), "qwen2.5-coder:7b")
+        self.fast_model: str = _model_str(mdl.get("fast_code"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:3b")
+        self.smart_model: str = _model_str(mdl.get("heavy_code"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:3b")
+        self.reasoning_model: str = _model_str(mdl.get("reasoning"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:7b")
         self.general_model: str = _model_str(mdl.get("general"), self.smart_model)
-        self.background_model: str = _model_str(mdl.get("background_code"), "qwen2.5-coder:0.5b")
-        self.vision_model: str = vision_model if self.vision else ""
-        self.embedding_model: str = _model_str(mdl.get("embedding"), "BAAI/bge-small-en-v1.5")
-        self.reranker_model: str = _model_str(mdl.get("reranker"), "BAAI/bge-reranker-v2-m3")
+        self.background_model: str = _model_str(mdl.get("background_code"), "" if isinstance(clean_cfg.get("models"), dict) else "qwen2.5-coder:0.5b")
+        self.vision_model: str = vision_model if self.vision and vision_model_is_valid else ""
+        self.embedding_model: str = _model_str(mdl.get("embedding"), "" if "embedding" in mdl else "BAAI/bge-small-en-v1.5")
+        self.reranker_model: str = _model_str(mdl.get("reranker"), "" if "reranker" in mdl else "BAAI/bge-reranker-v2-m3")
         manifest_capabilities = self.assist_manifest.get("capabilities", {})
         manifest_capabilities = manifest_capabilities if isinstance(manifest_capabilities, dict) else {}
         semantic_cell = manifest_capabilities.get("semantic_analysis", {})
         self.semantic_capability = semantic_cell if isinstance(semantic_cell, dict) else self.semantic_capability
-        semantic_routes = self.semantic_capability.get("routes", [])
+        semantic_routes = evaluation_routes(self.semantic_capability)
         semantic_tasks = {"local_ai_repo:delegate": "delegate",
                           "local_ai_task:reason": "reason",
                           "local_ai_repo:review_diff": "review_diff",
                           "local_ai_repo:solve": "solve"}
         self.semantic_qualified_actions = tuple(
             operation for operation, task_kind in semantic_tasks.items()
-            if self.semantic_capability.get("state") == "green" and isinstance(semantic_routes, list)
-            and any(isinstance(route, dict) and route.get("action") == task_kind for route in semantic_routes)
+            if self.semantic_capability.get("state") == "green"
+            and any(route.get("action") == task_kind for route in semantic_routes)
         )
         vision_cell = manifest_capabilities.get("vision", {})
         if isinstance(vision_cell, dict) and vision_cell:
@@ -203,20 +273,18 @@ class FeatureSet:
         self.embedding_retrieval_capability = embedding_cell if isinstance(embedding_cell, dict) else self.embedding_retrieval_capability
         reranking_cell = manifest_capabilities.get("reranking", {})
         self.reranking_capability = reranking_cell if isinstance(reranking_cell, dict) else self.reranking_capability
-        summarize_cell = manifest_tasks.get("summarize", {})
-        summarize_routes = summarize_cell.get("routes", []) if isinstance(summarize_cell, dict) else []
+        manifest_tasks = self.assist_manifest.get("tasks", {})
+        summarize_cell = manifest_tasks.get("summarize", {}) if isinstance(manifest_tasks, dict) else {}
         self.repository_search_summary_qualified: bool = bool(
-            self.tasks and isinstance(summarize_cell, dict) and summarize_cell.get("state") == "green"
+            isinstance(summarize_cell, dict) and summarize_cell.get("state") == "green"
             and any(
-                isinstance(route, dict)
-                and route.get("purpose") == REPOSITORY_SEARCH_PURPOSE
+                route.get("purpose") == REPOSITORY_SEARCH_PURPOSE
                 and route.get("language") == "*"
                 and route.get("output_schema_id") == ASSIST_OUTPUT_SCHEMAS["summarize"]
                 and route.get("prompt_contract_id") == ASSIST_PROMPT_CONTRACT_ID
-                for route in summarize_routes
+                for route in evaluation_routes(summarize_cell)
             )
         )
-        self.search_summaries = self.repo and self.tasks
 
         # Named advisory subagent profiles defined in config
         profiles_cfg = sub.get("profiles")
@@ -239,36 +307,72 @@ class FeatureSet:
 
     def has_any_model(self) -> bool:
         """True if any local-model execution is possible."""
-        return (self.ollama or self.llama_cpp) and bool(self.fast_model)
+        return (self.ollama or self.llama_cpp) and any((
+            self.fast_model, self.smart_model, self.reasoning_model,
+            self.general_model, self.background_model,
+        ))
 
     def model_task_available(self, kind: str, *, purpose: str = "") -> bool:
         """Report configured model availability; runtime checks the actual route."""
+        independent = {
+            "embedding": self.embedding_retrieval_enabled,
+            "reranking": self.reranking_enabled,
+            "transcription": self.transcription_task_enabled and self.transcription_enabled,
+            "laya_advice": self.laya_enabled,
+            "speculative_lint": self.speculative_lint and self.commands,
+            "bounded_local_work": self.bounded_work_enabled,
+            "vision": self.vision,
+            "code_generation": self.code_generation_enabled,
+        }
+        if kind in independent:
+            return bool(independent[kind])
         return self.tasks
 
-    def operation_qualified(self, tool: str, action: str) -> bool:
-        if tool == "local_ai_task" and action in {"status", "wait", "result", "cancel"}:
-            return self.task_tools_enabled
-        if tool == "local_ai_task" and action != "transcribe" and not self.tasks:
-            return False
-        if tool == "local_ai_task" and action == "submit":
-            return self.tasks and self.async_jobs
+    def operation_enabled(self, tool: str, action: str) -> bool:
         if tool == "local_ai_task" and action == "automation":
             # The broker enforces operator enablement and the concrete target,
             # session and action policy; model evaluation is not authorization.
             return self.automation_enabled
+        if tool == "local_ai_task" and action == "vision":
+            # Explicit model selection is validated at dispatch; only the
+            # operator feature switch controls whether the action is exposed.
+            return self.vision
         if tool == "local_ai_task" and action == "transcribe":
             # Whisper verifies its installed local model and enforces request
             # resource limits at execution time. Evaluation receipts report
             # quality; they do not decide whether transcription is available.
             return self.transcription_task_enabled and self.transcription_enabled
+        if tool == "local_ai_task" and action in {"status", "wait", "result", "cancel"}:
+            # Disabling new submissions must leave existing jobs manageable.
+            return self.task_tool_available
+        if tool == "local_ai_task" and action == "browser":
+            # Capture uses the browser bridge and its network policy.
+            return self.task_tool_available
+        if tool == "local_ai_task" and action in {
+            "evaluation_record", "evaluation_report",
+            "candidate_create", "candidate_advance", "candidate_promote",
+        }:
+            # Stored evidence and signed candidate decisions do not run a model.
+            return self.task_tool_available
+        if tool == "local_ai_task" and action in {"submit", "retry"}:
+            # The submitted job has its own capability and resource checks.
+            return self.task_tool_available and self.async_jobs
+        if tool == "local_ai_task" and action == "speculative_lint":
+            # Local validation uses the command runner, not a text model.
+            return self.speculative_lint and self.commands
+        if tool == "local_ai_task" and not self.tasks:
+            return False
         if tool == "local_ai_task" and action in {"complete_code", "scaffold", "speculative_draft"}:
             return self.code_generation_enabled
-        if tool == "local_ai_task" and action == "speculative_lint":
-            return self.speculative_lint
         if tool == "local_ai_repo" and action in {"delegate", "review_diff", "solve"}:
             return self.repo and self.tasks
-        if tool == "local_ai_work" and action in {"submit", "continue"}:
-            return self.bounded_work_enabled
+        if tool == "local_ai_repo" and action in {"generate_tests", "generate_tests_for_diff"}:
+            return self.repo and self.code_generation_enabled
+        if tool == "local_ai_work":
+            if action in {"submit", "continue"}:
+                return self.bounded_work_enabled
+            # Existing orders can still be inspected or cancelled.
+            return action in {"status", "wait", "get", "cancel"}
         if capability_definition(tool, action).get("advisory_only") is True:
             return self.tasks
         if self.execution_manifest is None:
@@ -280,6 +384,17 @@ class FeatureSet:
             return True
         purpose = "" if action == "assist" else f"{tool}.{action}"
         return any(self.model_task_available(kind, purpose=purpose) for kind in kinds)
+
+    def async_job_action_enabled(self, action: str) -> bool:
+        """Check the capability used by an asynchronous job, including local-only jobs."""
+        if action == "rag_index":
+            return self.rag
+        if action == "review_diff":
+            return self.operation_enabled("local_ai_repo", action)
+        if action in {"delegate", "reason", "review", "second_opinion", "compress",
+                      "route", "batch", "speculative_lint"}:
+            return self.operation_enabled("local_ai_task", action)
+        return False
 
     def capability_status(self) -> dict[str, dict[str, Any]]:
         """Return evidence states separately from current operational availability."""
@@ -318,76 +433,16 @@ class FeatureSet:
         for capability_id, (tool, action, enabled) in declarations.items():
             minimum = capability_minimum_profile(tool, action)
             definition = capability_definition(tool, action)
-            tier_ok = capability_profile_available(self.hardware_profile, minimum)
-            qualified = self.operation_qualified(tool, action)
-            if capability_id == "code_generation":
-                # Generated code is advisory output. Evaluation evidence is
-                # informative and does not decide whether this action exists.
-                qualified = self.code_generation_enabled
-            if capability_id == "advisory_text":
-                # Ordinary generated text is available without a model-quality receipt.
-                qualified = False
-            if capability_id == "transcription":
-                # Transcription is user-requested output; runtime verifies its
-                # local model and bounds the actual audio request.
-                qualified = False
-            if capability_id == "automation":
-                # The enabled browser broker and each concrete operation carry
-                # the relevant authorization; a model score is descriptive only.
-                qualified = False
-            if capability_id == "bounded_local_work":
-                qualified = self.bounded_work_enabled
             semantic_capability = capability_id in {"semantic_analysis", "repository_review", "cross_file_design"}
-            vision_capability = capability_id == "vision"
-            transcription_capability = capability_id == "transcription"
             semantic_action = {
                 "semantic_analysis": "local_ai_repo:delegate",
                 "repository_review": "local_ai_repo:review_diff",
                 "cross_file_design": "local_ai_repo:solve",
             }.get(capability_id)
-            if semantic_capability and (
-                self.execution_manifest is not None or self.semantic_capability.get("state") != "grey"
-                or self.semantic_capability.get("routes")
-            ):
-                qualified = qualified and semantic_action in self.semantic_qualified_actions
-            elif vision_capability:
-                # Image analysis is an advisory local operation. Evaluation
-                # evidence remains visible below but does not gate availability.
-                qualified = False
-            elif transcription_capability:
-                # Local transcription uses its installed model check at runtime.
-                qualified = False
-            if semantic_capability:
-                qualified = bool(qualified and semantic_action in self.semantic_qualified_actions)
-            # Advisory reason/solve can be attempted without quality evidence.
-            # Availability is not a measured model route: keep qualified and
-            # provider_readiness independent.
-            evidence_optional = capability_id in {
-                "semantic_analysis", "repository_review", "cross_file_design",
-                "advisory_text", "code_generation", "bounded_local_work", "search_summaries", "vision",
-                "transcription",
-                "automation",
-            }
-            usable = bool(enabled and tier_ok and (qualified or evidence_optional))
-            reason = None if usable else (
-                f"requires_{minimum}_profile" if not tier_ok else
-                "qualification_or_feature_gate_disabled" if (
-                    not enabled or (not semantic_capability and qualified)
-                ) else "no_qualified_installed_route"
-            )
-            configured = {
-                "search_summaries": self.repo and self.tasks,
-                "semantic_analysis": self.repo and self.tasks,
-                "advisory_text": self.tasks,
-                "repository_review": self.repo and self.tasks,
-                "cross_file_design": self.repo and self.tasks,
-                "vision": self.vision,
-                "transcription": self.transcription_enabled,
-                "code_generation": self.code_generation_enabled,
-                "automation": self.automation_enabled,
-                "reranking": self.reranking_enabled,
-                "bounded_local_work": self.bounded_work_enabled,
-            }[capability_id]
+            # Evaluation describes prior output quality; feature availability is
+            # configuration, and actual provider/resources are checked at dispatch.
+            usable = bool(enabled)
+            reason = None if usable else "feature_disabled"
             evidence_reason: str | None = None
             if semantic_capability:
                 cell_state = _state_from_cell(self.semantic_capability)
@@ -421,12 +476,7 @@ class FeatureSet:
                 evidence_reason = _red_reason(work_cell) if isinstance(work_cell, dict) else None
             elif capability_id == "reranking":
                 evidence_state = _state_from_cell(self.reranking_capability)
-            elif capability_id == "embedding_retrieval":
-                evidence_state = "grey"
-            elif capability_id == "code_generation":
-                # Offline code-generation evaluations may inform operators,
-                # but a failed or missing score does not suppress proposals.
-                evidence_state = "grey"
+                evidence_reason = _red_reason(self.reranking_capability)
             else:
                 evidence_state = "grey"
             if evidence_state not in {"green", "amber", "red", "grey"}:
@@ -434,57 +484,40 @@ class FeatureSet:
             result[capability_id] = {
                 "available": usable,
                 "state": evidence_state,
-                "operational_state": (
-                    "available" if usable else "profile_blocked" if not tier_ok else
-                    "feature_disabled" if not configured else "unqualified"
-                ),
-                "qualified": bool(qualified),
+                "operational_state": "available" if usable else "feature_disabled",
                 "minimum_profile": minimum,
                 "reason": reason,
+                # Historical evaluation is independent of operational availability.
                 "evidence_reason": evidence_reason,
                 "backend": definition.get("backend", "local_model"),
                 "feature_gate": definition.get("feature_gate"),
+                # Evaluation receipts describe prior quality; they do not prove
+                # that the provider/model is ready on this request.
                 "provider_readiness": "not_checked",
                 "authority": definition.get("authority", "advisory"),
-                "quality_gate": (None if capability_id in {
-                    "semantic_analysis", "repository_review", "cross_file_design",
-                    "code_generation", "advisory_text", "search_summaries", "vision", "transcription",
-                    "automation",
-                }
-                                 else definition.get("quality_gate", "task_specific_review")),
                 "generation_id": self.capability_generation,
             }
-        result["reranking"].update(
-            available=self.reranking_enabled,
-            qualified=False,
-            state="grey",
-            qualification_state="grey",
-            operational_state="available" if self.reranking_enabled else "feature_disabled",
-            reason=None if self.reranking_enabled else "reranker_disabled",
-            provider_readiness="not_checked",
-            quality_gate=None,
-        )
+        if not self.reranking_enabled:
+            result["reranking"]["reason"] = self.reranking_disabled_reason or "reranker_disabled"
         result["embedding_retrieval"] = {
             "available": self.embedding_retrieval_enabled,
-            "state": "grey",
+            "state": _state_from_cell(self.embedding_retrieval_capability),
+            "evidence_reason": _red_reason(self.embedding_retrieval_capability),
+            "generation_id": self.capability_generation,
             "operational_state": "available" if self.embedding_retrieval_enabled else "feature_disabled",
-            "reason": None if self.embedding_retrieval_enabled else "rag_disabled",
+            "reason": self.embedding_disabled_reason,
             "backend": "embedding_model",
             "feature_gate": "features.rag",
             "provider_readiness": "not_checked",
             "authority": "advisory",
-            "quality_gate": None,
         }
         codegen = result["code_generation"]
         codegen.update(
             available=self.code_generation_enabled,
             state="grey",
             operational_state="available" if self.code_generation_enabled else "feature_disabled",
-            qualified=False,
-            qualification_required=False,
             eligible_actions=list(self.code_generation_actions),
             feature_gate=None,
-            quality_gate=None,
             provider_readiness="not_checked",
             reason=None if self.code_generation_enabled else "tasks_disabled",
         )
@@ -497,24 +530,14 @@ class FeatureSet:
             available=self.tasks and bool(advisory_actions),
             state="grey",
             operational_state="available" if self.tasks else "feature_disabled",
-            qualified=False,
-            qualification_required=False,
             eligible_actions=advisory_actions,
             feature_gate=None,
-            quality_gate=None,
             provider_readiness="not_checked",
             reason=None if self.tasks else "tasks_disabled",
         )
         bounded = result["bounded_local_work"]
         bounded.update(
-            available=self.bounded_work_enabled,
-            state="grey",
-            operational_state="available" if self.bounded_work_enabled else "feature_disabled",
-            qualified=False,
-            qualification_required=False,
-            eligible_actions=( ["submit", "continue"] if self.bounded_work_enabled else [] ),
-            quality_gate=None,
-            provider_readiness="not_checked",
+            eligible_actions=["submit", "continue"] if self.bounded_work_enabled else [],
             reason=None if self.bounded_work_enabled else "bounded_local_work_disabled",
         )
         assist_available = bool(self.tasks and self.has_any_model())
@@ -546,9 +569,6 @@ class FeatureSet:
             "reason": assist_reason,
             "authority": "advisory",
             "backend": "local_model", "feature_gate": None,
-            "qualified": False,
-            "qualification_required": False,
-            "quality_gate": None,
             "generation_id": self.capability_generation,
         }
         return result
@@ -610,7 +630,9 @@ class FeatureSet:
         if self.rag:
             parts.append("-> RAG")
         if self.tasks and self.has_any_model():
-            parts.append(f"-> {self.fast_model} last")
+            model = (self.fast_model or self.general_model or self.smart_model
+                     or self.reasoning_model or self.background_model)
+            parts.append(f"-> {model} last")
         return " ".join(parts)
 
     def trigger_map_lines(self) -> list[str]:
@@ -619,15 +641,14 @@ class FeatureSet:
         if self.status:
             lines.append("- local inference readiness: call `local_ai_status` once when it affects the next step")
         if self.repo:
-            lines.append("- repository evidence: use bounded `local_ai_repo` when useful; native source reads are also appropriate")
+            lines.append("- `local_ai_repo`: use bounded repository evidence when it saves effort; exact native source reads are also fine")
         if self.artifacts:
             lines.append("- exact located source or stored evidence: bounded `local_ai_artifact` slice/get")
         if self.coord:
             lines.append("- durable task state, shared findings, memory, or overlapping edits: `local_ai_coord`")
             if self.agent_os:
-                lines.append("- when task tracking, coordination, or verification is requested or otherwise applicable, create an Agent OS task; for non-trivial tracked work, initialize/checkpoint it and verify before completion")
-                lines.append("- reusable project facts: find scoped memory; record only verified findings")
-                lines.append("- before repeating a failure: check scoped negative knowledge")
+                lines.append("- use Agent OS for requested tracking, cross-owner coordination or formal acceptance; routine solo work needs no task lifecycle")
+                lines.append("- use scoped memory or negative knowledge when it helps resume work or avoid a repeated failure")
         if self.rag:
             lines.append("- `local_ai_rag` only after indexed repository evidence is insufficient")
         work_actions = set(self.supported_work_actions())
@@ -661,7 +682,7 @@ class FeatureSet:
             lines.append("- Search summaries: set `summarize_results=true` only when an advisory summary is useful; exact search results remain authoritative.")
         if repo & {"patch", "revert", "batch_replace", "ast_refactor", "generate_tests", "generate_tests_for_diff", "generate_mocks", "generate_types", "type_stubs", "synthesize_rules", "split_changes", "resolve_imports", "delegate"}:
             lines.append("- `local_ai_repo` generation/mutation: explicit scoped requests only; preserve approval/review gates.")
-        if repo & {"preprocess", "preprocess_status", "preprocess_refresh", "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister"}:
+        if repo & {"preprocess", "preprocess_status", "preprocess_refresh", "preprocess_business_logic_refresh", "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister"}:
             lines.append("- `local_ai_repo` preprocessing: register unindexed roots once; maintenance actions only on request, never retries.")
 
         task = set(self.supported_task_actions())
@@ -684,11 +705,11 @@ class FeatureSet:
             specialties.append("candidate workflows")
         if task & {"route", "batch"}:
             specialties.append("routing/batch")
-        if task & {"submit", "status", "wait", "result", "cancel", "continue"}:
+        if task & {"submit", "status", "wait", "result", "cancel", "retry", "continue"}:
             specialties.append("async jobs")
         if specialties:
             lines.append(f"- `local_ai_task` specialized work ({', '.join(specialties)}): matching requests and exposed actions only.")
-        async_jobs = [action for action in ("status", "wait", "result", "cancel", "continue") if action in task]
+        async_jobs = [action for action in ("status", "wait", "result", "cancel", "retry", "continue") if action in task]
         if async_jobs:
             readiness = "; readiness uses `local_ai_status`" if self.status else ""
             lines.append(f"- `local_ai_task` async jobs ({'/'.join(async_jobs)}): require a known job ID{readiness}.")
@@ -754,7 +775,7 @@ class FeatureSet:
             actions = set(self.supported_repo_actions())
             review = "including `review_diff` and `security_audit`" if "review_diff" in actions else "including `security_audit`"
             parts.append(f"`local_ai_repo` for bounded repository facts and checks ({review})")
-        if self.tasks and self.has_any_model():
+        if self.task_tool_available:
             if include_task_actions:
                 actions = self.supported_task_actions()
                 parts.append(f"`local_ai_task` for exposed bounded local actions ({'|'.join(actions)})")
@@ -788,14 +809,26 @@ class FeatureSet:
             return cls(cfg)
         updates = {}
         evidence_path = cfg.get("_assist_evidence_path")
+        need_execution = execution_manifest is None and (
+            refresh_execution_manifest or (evidence_path and not isinstance(cfg.get("_execution_manifest"), dict))
+        )
+        need_assist = bool(evidence_path and not isinstance(cfg.get("_assist_manifest"), dict))
         if execution_manifest is not None:
             updates["_execution_manifest"] = execution_manifest
-        elif refresh_execution_manifest or (evidence_path and not isinstance(cfg.get("_execution_manifest"), dict)):
-            from .model_capability_matrix import load_execution_manifest
+        if need_execution or need_assist:
+            from .model_capability_matrix import (
+                load_capability_evidence, load_capability_projections,
+                load_execution_manifest, load_assist_manifest,
+            )
 
-            updates["_execution_manifest"] = load_execution_manifest(cfg)
-        if evidence_path and not isinstance(cfg.get("_assist_manifest"), dict):
-            from .model_capability_matrix import load_assist_manifest
-
-            updates["_assist_manifest"] = load_assist_manifest(cfg)
+            # Resolve the shared matrix once when both projections are missing.
+            evidence = load_capability_evidence(cfg)
+            if need_execution and need_assist:
+                updates["_execution_manifest"], updates["_assist_manifest"] = load_capability_projections(
+                    cfg, evidence=evidence,
+                )
+            elif need_execution:
+                updates["_execution_manifest"] = load_execution_manifest(cfg, evidence=evidence)
+            else:
+                updates["_assist_manifest"] = load_assist_manifest(cfg, evidence=evidence)
         return cls({**cfg, **updates} if updates else cfg)

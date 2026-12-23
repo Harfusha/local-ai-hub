@@ -16,6 +16,7 @@ from local_ai_hub.scheduler import (
 
 def _scheduler(*, max_queue: int = 1) -> AffinityScheduler:
     scheduler = object.__new__(AffinityScheduler)
+    scheduler.runtime = SimpleNamespace()
     scheduler._cond = threading.Condition()
     scheduler._pending = []
     scheduler._job_id = 0
@@ -134,7 +135,8 @@ def test_cancelled_interactive_wait_releases_bounded_queue_capacity() -> None:
 
     assert time.monotonic() - started < 0.25
     assert scheduler.pending_count() == 0
-    assert scheduler._stats["cancelled_pending"] == 1
+    # A caller cancelled before admission never enters the pending queue.
+    assert scheduler._stats["cancelled_pending"] == 0
     background = _queue(scheduler, source="preprocess:draft-card", background=True)
     assert scheduler._pending == [background]
 
@@ -160,11 +162,19 @@ def test_interactive_wait_timeout_releases_queue_capacity() -> None:
     assert scheduler._pending == [background]
 
 
+@pytest.mark.parametrize("state", ["pending", "dispatching", "running"])
+def test_timeout_retry_metadata_reflects_dispatch_state(state: str) -> None:
+    error = SchedulerTimeoutError(SimpleNamespace(id=12), state, 0.1)
+    assert error.retryable is (state == "pending")
+    assert error.terminal is (state == "pending")
+    assert error.outcome_unknown is (state != "pending")
+
+
 def test_dispatcher_displaces_queued_maintenance_for_interactive_work(tmp_path) -> None:
     scheduler = AffinityScheduler(
         SimpleNamespace(
             loaded_models=lambda: ["model"],
-            loaded_model_details=lambda: [{"name": "model", "context_length": 131072}],
+            loaded_model_details=lambda **_kwargs: [{"name": "model", "context_length": 131072}],
         ),
         {
             "server": {"state_dir": str(tmp_path)},
@@ -254,3 +264,19 @@ def test_dispatcher_displaces_queued_maintenance_for_interactive_work(tmp_path) 
         for caller in (first_caller, maintenance_caller, interactive_caller):
             if caller.ident is not None:
                 caller.join(1)
+
+
+def test_displaced_job_keeps_gpu_lease_until_preparation_finishes() -> None:
+    scheduler = _scheduler()
+    releases = []
+    scheduler.release_gpu_capacity_lease = lambda *args: releases.append(args) or True
+    draft = _queue(scheduler, source="preprocess:draft-card", background=True)
+    draft.gpu_capacity_lease = {"lease_id": "lease", "owner": "job", "generation": "generation"}
+    scheduler._preparing_gpu_job = draft
+    interactive = _queue(scheduler, source="interactive", background=False)
+    assert scheduler._pending == [interactive] and draft.done.is_set()
+    assert releases == [] and draft.gpu_capacity_lease is not None
+    scheduler._preparing_gpu_job = None
+    scheduler._release_unstarted_gpu_capacity_locked(draft)
+    assert releases == [("lease", "job", "generation")]
+    assert draft.gpu_capacity_lease is None

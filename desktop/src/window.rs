@@ -186,6 +186,9 @@ fn transfer_tab_scroll_id(ctx: &egui::Context, scope_id: u64) -> egui::Id {
 }
 
 fn results_content_scroll_id(app: &Desktop, ctx: &egui::Context) -> egui::Id {
+    if app.raw_view {
+        return egui::Id::unique(("technical_content", app.scope_id, app.page, app.view));
+    }
     let view = app.current();
     if view == "Memory" {
         return egui::Id::unique(("results_content", app.scope_id, app.page, app.view,
@@ -429,6 +432,43 @@ struct RecordFocusRenderGateProbe {
     table_present: bool,
     records_available: bool,
     filtered_request_ids: Vec<String>,
+}
+
+#[cfg(test)]
+fn assert_record_focus_probes(
+    index: Option<RecordFocusIndexProbe>,
+    gate: Option<RecordFocusRenderGateProbe>,
+    view: &str,
+    repo: &str,
+    target: &str,
+) {
+    let index = index.expect("request row focus index probe should be recorded");
+    assert_eq!(index.view, view);
+    assert_eq!(index.target, target);
+    assert_eq!(index.repo, repo);
+    assert_eq!(index.expected_repo.as_deref(), Some(repo));
+    assert_eq!(index.matching_indexes.len(), 1);
+    let matching_index = index.matching_indexes[0];
+    assert_eq!(
+        index
+            .row_identities
+            .get(matching_index)
+            .and_then(|identity| identity.as_deref()),
+        Some(target),
+    );
+
+    let gate = gate.expect("request row render gate probe should be recorded");
+    assert_eq!(gate.current, view);
+    assert_eq!(gate.snapshot_view, view);
+    assert!(gate.snapshot_matches);
+    assert!(!gate.pending_read);
+    assert!(!gate.response_error_present);
+    assert!(gate.table_present);
+    assert!(gate.records_available);
+    assert!(gate
+        .filtered_request_ids
+        .iter()
+        .any(|request_id| request_id == target));
 }
 
 #[cfg(test)]
@@ -735,6 +775,9 @@ impl Desktop {
     }
 
     pub(super) fn render_ui(&mut self, ui: &mut egui::Ui) {
+        // Keep long status lists readable on large displays while leaving
+        // room above or below the trigger on short windows.
+        ui.spacing_mut().combo_height = (ui.available_height() * 0.46).clamp(120.0, 480.0);
         let ctx_handle = ui.ctx().clone();
         let ctx = &ctx_handle;
         let route_at_frame_start = (self.page, self.view);
@@ -893,10 +936,11 @@ impl Desktop {
         egui::Panel::bottom("status")
             .frame(
                 egui::Frame::new()
-                    .fill(ui.visuals().window_fill)
+                    .fill(theme::sidebar_fill(ui))
                     .inner_margin(egui::Margin::symmetric(14, 5)),
             )
             .show(ui, |ui| {
+                theme::navigation_visuals(ui);
                 let draft_count = self.draft_inventory().len();
                 if self.drafts.tray_unavailable_close_warning {
                     ui.horizontal_wrapped(|ui| {
@@ -1009,10 +1053,10 @@ impl Desktop {
                         } else {
                             translations::text(self.locale, "Downloading archive")
                         };
-                        ui.add(egui::ProgressBar::new(progress.fraction()).text(format!(
+                        theme::meter(ui, progress.fraction(), Some(&format!(
                             "{direction}: {} / {} B",
                             progress.completed, progress.total
-                        )));
+                        )), 220.0, theme::accent(ui));
                     }
                 }
             });
@@ -1050,6 +1094,13 @@ impl Desktop {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(workspace_margin))
             .show(ui, |ui| {
+            const MAX_CONTENT_WIDTH: f32 = 1520.0;
+            let available_width = ui.available_width();
+            let available_height = ui.available_height();
+            let content_width = available_width.min(MAX_CONTENT_WIDTH);
+            let content_side_margin = ((available_width - content_width) * 0.5).max(0.0);
+            {
+            let mut render_content = |ui: &mut egui::Ui| {
             if let Some(record) = record_detail.as_ref() {
                 ui.horizontal_wrapped(|ui| {
                     if theme::quiet_button(ui, &format!("{} {}", translations::text(self.locale, "Back to"), localized_view_label(self.locale, self.current()))).clicked() {
@@ -1285,8 +1336,6 @@ impl Desktop {
             let compact_selected_trace = self.uses_compact_trace_toolbar(ctx);
             if self.current() == "Trace index" && !compact_selected_trace {
                 let refresh = translations::text(self.locale, "Refresh");
-                let display = translations::text(self.locale, "Data");
-                let technical_data = translations::text(self.locale, "Technical data");
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::Label::new(theme::title(
@@ -1298,12 +1347,7 @@ impl Desktop {
                     ui.with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            ui.menu_button(display, |ui| {
-                                if ui.button(technical_data).clicked() {
-                                    self.raw_view = true;
-                                    ui.close();
-                                }
-                            });
+                            self.shell_view_controls(ui);
                             if (!self.has_selected_trace()
                                 || self.raw_view
                                 || self.shell.expanded_actions)
@@ -1323,14 +1367,19 @@ impl Desktop {
             } else if self.current() != "Trace index" {
                 self.shell_page_heading(ui, ctx);
             }
-            if self.current() == "Trace index" && !self.has_selected_trace() {
+            if !self.raw_view && self.current() == "Trace index" && !self.has_selected_trace() {
                 ui.add_enabled_ui(self.can_edit_context(), |ui| self.operations(ui, ctx));
                 ui.add_space(8.0);
             }
             if self.current() == "Overview" && !self.raw_view {
                 egui::ScrollArea::vertical().id_salt("home_content").show(ui, |ui| {
                     if let Some(error) = &self.response_error {
-                        if error.render(self.locale, ui, self.can_edit_context()) { self.refresh(ctx); }
+                        if error.render(self.locale, ui, self.can_edit_context()) {
+                            self.refresh(ctx);
+                        } else if let Some((page, view)) = error.recovery_link(ui, self.current(), self.locale, can_navigate) {
+                            self.open_destination(ctx, page, view);
+                            return;
+                        }
                         ui.add_space(8.0);
                     }
                     self.home_with_heading(ui, ctx, !self.overview_toolbar_controls(ctx));
@@ -1402,6 +1451,12 @@ impl Desktop {
                         && self.current() == "Requests"
                         && error.detailed_telemetry_disabled();
                     let reload = error.render(self.locale, ui, self.can_edit_context());
+                    if !self.raw_view && !reload {
+                        if let Some((page, view)) = error.recovery_link(ui, self.current(), self.locale, can_navigate) {
+                            self.open_destination(ctx, page, view);
+                            return;
+                        }
+                    }
                     let open_incident_knowledge = !reload
                         && !self.raw_view
                         && self.current() == "Incidents"
@@ -1483,7 +1538,7 @@ impl Desktop {
                     if self.metrics_period != previous { self.clear_response(); self.refresh(ctx); }
                 });
             }
-            if self.shell.expanded_actions || (form_first && show_workspace && !self.raw_view) {
+            if !self.raw_view && (self.shell.expanded_actions || (form_first && show_workspace)) {
                 if self.task_editor_visible(ctx) {
                     self.task_editor_header(ui);
                     if !self.shell.expanded_actions {
@@ -1537,7 +1592,7 @@ impl Desktop {
                 .auto_shrink([false, false])
                 .show_viewport(ui, |ui, viewport| {
             let has_controls = !matches!(self.current(), "Models & search" | "Hardware" | "GPU" | "Model inventory" | "Resident inventory" | "Telemetry report" | "Model statistics" | "Execution profiles" | "Cache layers" | "Agent statistics" | "Execution routes" | "Laya" | "Laya capture" | "Active requests" | "Scheduler queue" | "Scheduler running" | "Session briefing" | "Plan board" | "Diagnostics" | "Trace index");
-            if !form_first && !self.is_task_result() && has_controls && self.current() != "Tasks" {
+            if !self.raw_view && !form_first && !self.is_task_result() && has_controls && self.current() != "Tasks" {
                 ui.add_enabled_ui(self.can_edit_context(), |ui| {
                     if matches!(self.current(), "Requests" | "Endpoint analytics" | "Incidents" | "Plans" | "Semaphores" | "File leases" | "Worktrees" | "Work Center" | "Plan execution" | "Telemetry history") {
                         self.operations(ui, ctx);
@@ -1588,7 +1643,7 @@ impl Desktop {
                 });
             }
             if self.current() == "Active requests" {
-                ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.small(translations::text(self.locale, "Across all projects"));
                     ui.checkbox(&mut self.active_requests_follow, translations::text(self.locale, "Follow live"))
                         .on_hover_text(translations::text(
@@ -1778,9 +1833,12 @@ impl Desktop {
                         }
                     }
                 }
-                if self.can_edit_context() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) { response.request_focus(); }
+                if self.can_edit_context() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                    response.request_focus();
+                    response.scroll_to_me(None);
+                }
                 if response.changed() { self.refilter(); }
-                if is_endpoint_analytics && !self.filter.is_empty() {
+                if !self.filter.is_empty() {
                     let clear_response = ui.small_button(translations::text(self.locale, "Clear search"));
                     #[cfg(test)]
                     record_pointer_widget_probe(
@@ -1842,7 +1900,10 @@ impl Desktop {
                 if self.current_read_is_pending() {
                     ui.horizontal(|ui| { ui.spinner(); ui.label(translations::text(self.locale, "Loading current state…")); });
                 } else if self.current() != "Agent event stream" {
-                    theme::empty_state(ui, translations::text(self.locale, "No data loaded"), translations::text(self.locale, "Use Refresh to load data for this view."));
+                    let purpose = localized_view_description(self.locale, self.current());
+                    let hint = translations::text(self.locale, "Use Refresh to load data for this view.");
+                    theme::empty_state(ui, translations::text(self.locale, "No data loaded"),
+                        &format!("{purpose} {hint}"));
                 }
             }
             if self.current() == "Instruction compression" && self.snapshot_view == "Instruction review" && !self.raw_view {
@@ -1853,7 +1914,7 @@ impl Desktop {
                         records::display(&receipt["original_bytes"]), records::display(&receipt["candidate_bytes"])));
                     ui.small(format!("{} {}", translations::text(self.locale, "Manifest SHA-256:"), records::display(&receipt["manifest_sha256"])));
                     ui.small(translations::text(self.locale, "Local semantic review is advisory. Compare actual text before approving; no new inference occurs on apply."));
-                    let narrow = ui.available_width() < 760.0;
+                    let narrow = ui.available_width() < 800.0;
                     let render_text = |ui: &mut egui::Ui, key: &str, heading: &str, copy_label: &str| {
                         ui.heading(heading);
                         let text = receipt[key].as_str().unwrap_or("");
@@ -2137,7 +2198,7 @@ impl Desktop {
                         if !plan_list && self.current() != "Endpoint analytics" {
                         let compact_request_reset = self.current() == "Requests"
                             && !self.raw_view
-                            && ui.available_width() < 600.0;
+                            && ui.available_width() < 640.0;
                         let compact_active_filter_count = if compact_request_reset {
                             crate::views::request_history_filter_count(
                                 &self.request_fields,
@@ -2171,6 +2232,8 @@ impl Desktop {
                                 translations::text(self.locale, "Records unavailable").to_owned()
                             } else if compact_request_summary && compact_active_filter_count > 0 {
                                 format!("{}/{}", filtered.len(), loaded_count)
+                            } else if filtered.len() == loaded_count && self.locale == settings::Locale::Czech {
+                                format!("Načteno {loaded_count}")
                             } else if filtered.len() == loaded_count {
                                 format!("{} {}", loaded_count, translations::text(self.locale, "loaded"))
                             } else {
@@ -2191,7 +2254,7 @@ impl Desktop {
                                 if self.current() == "Requests" {
                                     let page_scope = translations::text(
                                         self.locale,
-                                        "Search and filters apply to this page.",
+                                        "Search covers retained history; other filters apply to the loaded page.",
                                     );
                                     let tooltip = if compact_request_summary
                                         && compact_active_filter_count > 0
@@ -2302,7 +2365,7 @@ impl Desktop {
                                 } else {
                                     translations::text(self.locale, "No worktrees in this list.")
                                 };
-                                ui.label(theme::title(title, 16.0));
+                                theme::empty_state(ui, title, localized_view_description(self.locale, self.current()));
                                 if incident_server_filter_active {
                                     if ui.button(translations::text(self.locale, "List incidents in all states")).clicked() {
                                         list_incidents_all_states = true;
@@ -2372,6 +2435,19 @@ impl Desktop {
                                     "Scheduler running" if scheduler_enabled && running_count == Some(0) => Some(("No running scheduler jobs", "The scheduler reports no running jobs.")),
                                     "Scheduler running" => Some(("No running scheduler rows returned", "No running job rows are listed in this response.")),
                                     "Run history" => Some(("No run events recorded for this task", "The selected task has no run events in this response.")),
+                                    "Endpoint analytics" if snapshot["success"] == true
+                                        && snapshot["partial"] != true
+                                        && snapshot["degraded"] != true
+                                        && snapshot["outcome_unknown"] != true
+                                        && snapshot["snapshot_stale"] != true
+                                        && snapshot["snapshot_warming"] != true =>
+                                        Some(("No endpoint rows returned", "The endpoint report returned no rows. Change the project scope or refresh to check again.")),
+                                    "Endpoint analytics" =>
+                                        Some(("Endpoint results are incomplete", "The response is partial or its freshness is unverified; an empty endpoint list does not confirm that no endpoint records exist.")),
+                                    "Recent errors" if snapshot["success"] == true && snapshot["partial"] != true
+                                        && snapshot["snapshot_stale"] != true && snapshot["degraded"] != true
+                                        && snapshot["snapshot_warming"] != true && snapshot["outcome_unknown"] != true =>
+                                        Some(("No errors in this response", "Refresh to check for new entries or open Service logs for earlier events.")),
                                     _ => None,
                                 }
                             } else {
@@ -2384,11 +2460,16 @@ impl Desktop {
                                 || snapshot["outcome_unknown"] == true
                                 || snapshot["snapshot_stale"] == true
                                 || snapshot["snapshot_warming"] == true;
+                            let request_search_empty = self.current() == "Requests"
+                                && !self.filter.trim().is_empty()
+                                && loaded_count == 0;
                             let task_inventory_loading = self.task_inventory_loading();
                             theme::card(ui).show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.label(theme::title(if task_inventory {
                                     if task_search_active || loaded_count > 0 { translations::text(self.locale, "No tasks match this search") } else { translations::text(self.locale, "Start with a clear outcome") }
+                                } else if request_search_empty && response_incomplete {
+                                    translations::text(self.locale, "Records unavailable")
                                 } else if let Some((title, _)) = route_empty_copy {
                                     translations::text(self.locale, title)
                                 } else if local_filter_active {
@@ -2398,6 +2479,10 @@ impl Desktop {
                                     translations::text(self.locale, "Choose New task to describe what you want to achieve and how you will check the result.")
                                 } else if task_inventory {
                                     translations::text(self.locale, "Try a different goal, choose another state, or clear the search.")
+                                } else if request_search_empty && response_incomplete {
+                                    translations::text(self.locale, "The response is partial or its freshness is unverified; an empty list does not confirm that no records exist.")
+                                } else if request_search_empty {
+                                    translations::text(self.locale, "This request returned an empty list. Review the search and filters, or refresh for current data.")
                                 } else if let Some((_, detail)) = route_empty_copy {
                                     translations::text(self.locale, detail)
                                 } else if local_filter_active {
@@ -2502,7 +2587,7 @@ impl Desktop {
                                     let (action_width, outcome_width, age_width, duration_width, trace_width) =
                                         mid_request_row_widths.expect("Mid-width request columns are measured before rendering rows");
                                     ui.push_id(("request_history_row", self.scope_id, index, request_id.unwrap_or("")), |ui| {
-                                        ui.horizontal(|ui| {
+                                        ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing.x = 6.0;
                                             let mut details = vec![action.clone()];
                                             for (label, value) in [
@@ -2793,10 +2878,14 @@ impl Desktop {
                             for item in &filtered {
                                 let displayed = inspector::sanitized_record(item);
                                 let incident_id = item["incident_id"].as_str().unwrap_or("");
-                                let error_class = records::display(records::field(&displayed, "error_class"));
+                                let fact = |key| match records::field(&displayed, key) {
+                                    Value::Null => "—".to_owned(),
+                                    value => records::display(value),
+                                };
+                                let error_class = fact("error_class");
                                 let status = views::incident_cell(self.locale, "status", &displayed)
                                     .unwrap_or_else(|| records::display(records::field(&displayed, "status")));
-                                let message = records::display(records::field(&displayed, "redacted_message"));
+                                let message = fact("redacted_message");
                                 let summary = format!("{error_class} · {status} · {message}");
                                 let visible = if row_width >= 760.0 && !incident_id.is_empty() {
                                     format!("{} · {summary}", compact_trace_identifier(incident_id, 120.0))
@@ -2867,7 +2956,9 @@ impl Desktop {
                                 let outcome = records::telemetry_outcome(self.locale, item);
                                 let timestamp = records::localized_relative_time(
                                     self.locale, "timestamp", &item["timestamp"], now,
-                                ).unwrap_or_else(|| records::display(&item["timestamp"]));
+                                ).unwrap_or_else(|| if item["timestamp"].is_null() {
+                                    "—".to_owned()
+                                } else { records::display(&item["timestamp"]) });
                                 let duration = item["duration_ms"].as_f64()
                                     .filter(|duration| duration.is_finite())
                                     .map(|_| format!("{} ms", concise_duration_ms(&item["duration_ms"])));
@@ -2887,8 +2978,8 @@ impl Desktop {
                                 let enabled = self.can_edit_context();
                                 let outcome_width = 155.0;
                                 let timestamp_width = 96.0;
-                                let duration_width = if wide_rows && duration.is_some() { 78.0 } else { 0.0 };
-                                let agent_width = if wide_rows && agent.is_some() { 132.0 } else { 0.0 };
+                                let duration_width = if wide_rows { 78.0 } else { 0.0 };
+                                let agent_width = if wide_rows { 132.0 } else { 0.0 };
                                 let field_count = 3 + usize::from(duration_width > 0.0) + usize::from(agent_width > 0.0);
                                 let spacing = 6.0;
                                 let action_width = (row_width - outcome_width - timestamp_width - duration_width
@@ -2899,13 +2990,14 @@ impl Desktop {
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |row_ui| {
                                             let row_rect = row_ui.max_rect();
-                                            let (action_rect, background_shape, border_shape, painter) = row_ui.horizontal(|ui| {
+                                            let (background_shape, border_shape, painter) = row_ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = spacing;
                                                 let action_cell = ui.allocate_ui_with_layout(
                                                     egui::vec2(action_width, 40.0),
                                                     egui::Layout::left_to_right(egui::Align::Center),
                                                     |cell_ui| {
-                                                        let rect = cell_ui.max_rect();
+                                                        cell_ui.set_width(action_width);
+                                                        cell_ui.add_space(8.0);
                                                         let painter = cell_ui.painter().clone();
                                                         let background_shape = painter.add(egui::Shape::Noop);
                                                         let border_shape = painter.add(egui::Shape::Noop);
@@ -2914,7 +3006,7 @@ impl Desktop {
                                                                 .halign(egui::Align::LEFT)
                                                                 .truncate(),
                                                         );
-                                                        (rect, background_shape, border_shape, painter)
+                                                        (background_shape, border_shape, painter)
                                                     },
                                                 ).inner;
                                                 ui.add_sized(
@@ -2925,13 +3017,15 @@ impl Desktop {
                                                     [timestamp_width, 40.0],
                                                     egui::Label::new(egui::RichText::new(&timestamp).size(12.0)).truncate(),
                                                 ).on_hover_text(&timestamp);
-                                                if let Some(duration) = duration.as_deref().filter(|_| wide_rows) {
+                                                if wide_rows {
+                                                    let duration = duration.as_deref().unwrap_or("—");
                                                     ui.add_sized(
                                                         [duration_width, 40.0],
                                                         egui::Label::new(egui::RichText::new(duration).monospace().size(11.0)).truncate(),
                                                     ).on_hover_text(duration);
                                                 }
-                                                if let Some(agent) = agent.filter(|_| wide_rows) {
+                                                if wide_rows {
+                                                    let agent = agent.unwrap_or("—");
                                                     ui.add_sized(
                                                         [agent_width, 40.0],
                                                         egui::Label::new(egui::RichText::new(agent).size(12.0)).truncate(),
@@ -2961,12 +3055,12 @@ impl Desktop {
                                                 &row_ui.visuals().widgets.inactive
                                             };
                                             painter.set(background_shape, egui::Shape::rect_filled(
-                                                action_rect,
+                                                row_rect,
                                                 4.0,
                                                 visuals.bg_fill,
                                             ));
                                             painter.set(border_shape, egui::Shape::rect_stroke(
-                                                action_rect,
+                                                row_rect,
                                                 4.0,
                                                 visuals.bg_stroke,
                                                 egui::StrokeKind::Inside,
@@ -3031,12 +3125,19 @@ impl Desktop {
                             "Trace index" if compact_trace_index_table => {
                                 &["trace_id", "action", "status", "duration_ms"]
                             },
+                            "Trace index" => table.columns,
                             "Agent event stream" if compact_agent_event_stream_table => {
                                 records::AGENT_EVENT_STREAM_COMPACT_COLUMNS
                             },
                             "Active requests" if ui.available_width() >= 720.0 && has_active_request_ids => &["action", "agent", "age_ms", "request_id"],
                             "Active requests" if ui.available_width() >= 720.0 => &["action", "agent", "age_ms"],
                             "Active requests" => &["action", "age_ms"],
+                            _ if table.columns.iter().map(|column| records::column_width(column)).sum::<f32>()
+                                + 10.0 * table.columns.len().saturating_sub(1) as f32 > ui.available_width() =>
+                            {
+                                // Keep the leading fields readable. The record detail retains every field.
+                                &table.columns[..table.columns.len().min(3)]
+                            },
                             _ => table.columns,
                         };
                         let request_table = matches!(self.current(), "Requests" | "Active requests");
@@ -3047,10 +3148,7 @@ impl Desktop {
                         } else {
                             10.0
                         };
-                        let fit_table_width = request_table
-                            || self.current() == "Endpoint analytics"
-                            || self.current() == "Trace index"
-                            || compact_agent_event_stream_table;
+                        let fit_table_width = true;
                         let table_available_width = ui.available_width();
                         let compact_trace_width_scale = if compact_trace_index_columns {
                             ((table_available_width - 30.0) / 460.0).clamp(0.35, 1.0)
@@ -3075,7 +3173,9 @@ impl Desktop {
                             };
                             let gaps = column_spacing * columns.len().saturating_sub(1) as f32
                                 + trace_action_width;
-                            ((ui.available_width() - gaps) / preferred_width).clamp(0.35, 1.0)
+                            // Short inventories used to stop halfway across the workspace.
+                            // Use the same proportions for headers, cells and selection.
+                            ((ui.available_width() - gaps) / preferred_width.max(1.0)).max(0.35)
                         } else { 1.0 };
                         let compact_width_scale = if compact_request_history_table {
                             ((ui.available_width() - 100.0) / 586.0).clamp(0.0, 1.0)
@@ -3117,7 +3217,8 @@ impl Desktop {
                             if self.current() == "Endpoint analytics" {
                                 ui.spacing_mut().item_spacing.y = 4.0;
                             }
-                            ui.horizontal(|ui| {
+                            let header_bg = ui.painter().add(egui::Shape::Noop);
+                            let header = ui.horizontal(|ui| {
                                 if fit_table_width { ui.spacing_mut().item_spacing.x = column_spacing; }
                                 for column in columns {
                                     let full_label = records::localized_column_label(self.locale, column);
@@ -3184,7 +3285,10 @@ impl Desktop {
                                     );
                                 }
                             });
-                            ui.separator();
+                            ui.painter().set(header_bg, egui::Shape::rect_filled(
+                                header.response.rect, 5.0, ui.visuals().widgets.inactive.weak_bg_fill,
+                            ));
+                            ui.add_space(1.0);
                             let height = if request_table {
                                 28.0
                             } else if self.current() == "Endpoint analytics" {
@@ -3205,6 +3309,9 @@ impl Desktop {
                                     focus_restore_scroll_target = Some(target);
                                 }
                             }
+                            let call_peak = if columns.contains(&"calls") && (2..=5000).contains(&filtered.len()) {
+                                filtered.iter().filter_map(|row| row["calls"].as_u64()).max().filter(|n| *n > 0)
+                            } else { None };
                             show_virtual_rows(ui, viewport, content_viewport_top, height, filtered.len(), |ui, range| {
                                 for index in range {
                                     let item = filtered[index];
@@ -3275,7 +3382,7 @@ impl Desktop {
                                             } else if self.current() == "Trace index" && matches!(*field, "trace_id" | "request_id") {
                                                 compact_trace_identifier(&value, column_width(field))
                                             } else if self.current() == "Endpoint analytics" {
-                                                records::endpoint_value(field, records::field(&displayed, field))
+                                                records::endpoint_row_value(field, &displayed)
                                             } else if request_table && records::field(&displayed, field).is_null() {
                                                 "—".to_owned()
                                             } else if matches!(*field, "request_id" | "trace_id")
@@ -3286,6 +3393,24 @@ impl Desktop {
                                                 records::localized_relative_time(self.locale, field, records::field(&displayed, field), now)
                                                     .unwrap_or_else(|| value.clone())
                                             };
+                                            let presented = if presented == "Unavailable" && records::field(&displayed, field).is_null() {
+                                                "—".to_owned()
+                                            } else if matches!(*field, "state" | "status" | "health") && self.locale == settings::Locale::Czech {
+                                                match presented.as_str() {
+                                                    "running" => "Běží".to_owned(),
+                                                    "queued" => "Ve frontě".to_owned(),
+                                                    "active" => "Aktivní".to_owned(),
+                                                    "failed" => "Selhalo".to_owned(),
+                                                    "blocked" => "Blokováno".to_owned(),
+                                                    "completed" => "Dokončeno".to_owned(),
+                                                    "pending" => "Čeká".to_owned(),
+                                    "planned" => "Naplánováno".to_owned(),
+                                    "clean_stop" => "Řádně ukončeno".to_owned(),
+                                    "done" => "Hotovo".to_owned(),
+                                    "cancelled" => "Zrušeno".to_owned(),
+                                                    _ => presented,
+                                                }
+                                            } else { presented };
                                             if col == 0 {
                                                 let enabled = if request_table {
                                                     self.can_navigate()
@@ -3336,6 +3461,11 @@ impl Desktop {
                                                     })
                                                     .inner
                                                     .on_hover_text(hover);
+                                                if endpoint_name {
+                                                    response.widget_info(|| egui::WidgetInfo::labeled(
+                                                        egui::Role::Button, enabled, &value,
+                                                    ));
+                                                }
                                                 if matches!(self.current(), "Requests" | "Active requests") && *field == "action" {
                                                     if let Some(request_id) = records::recovery_request_id(item) {
                                                         let accessible = request_detail_accessible_label(self.locale, &presented, request_id);
@@ -3419,13 +3549,41 @@ impl Desktop {
                                                 ));
                                             } else if matches!(*field, "state" | "status" | "outcome" | "health" | "root_availability") {
                                                 ui.allocate_ui_with_layout(egui::vec2(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                ui.set_width(width);
+                                                let label_width = ui.fonts_mut(|fonts| {
+                                                    fonts.layout_no_wrap(presented.clone(), egui::FontId::proportional(12.0),
+                                                        ui.visuals().text_color()).size().x
+                                                });
+                                                ui.add_space(((width - label_width - 16.0) / 2.0).max(0.0));
                                                     theme::badge(ui, &presented, theme::state_color(ui, &value)).on_hover_text(&value);
                                                 });
                                             } else {
                                                 let text = if field.contains("duration") || field.contains("latency") || field.ends_with("_ms") || field.ends_with("_count") {
                                                     egui::RichText::new(&presented).monospace().size(12.0)
                                                 } else { egui::RichText::new(&presented).size(13.0) };
-                                                ui.add_sized([width, height], egui::Label::new(text).truncate()).on_hover_text(&value);
+                                                let number = records::field(&displayed, field);
+                                                let failed = matches!(*field, "failures" | "fail_calls") && number.as_u64().is_some_and(|n| n > 0);
+                                                let text = if failed { text.strong().color(ui.visuals().error_fg_color) } else { text };
+                                                let cell = ui.add_sized([width, height], egui::Label::new(text).truncate());
+                                                let fraction = match *field {
+                                                    "success_rate" if self.current() == "Endpoint analytics" => number.as_f64()
+                                                        .filter(|n| (0.0..=100.0).contains(n)).map(|n| n / 100.0),
+                                                    "calls" => number.as_u64().zip(call_peak).map(|(n, peak)| n as f64 / peak as f64),
+                                                    _ => None,
+                                                };
+                                                if let Some(fraction) = fraction.filter(|_| width > 28.0 && height >= 32.0) {
+                                                    let start = cell.rect.left_bottom() + egui::vec2(6.0, -3.0);
+                                                    let span = egui::vec2(width - 12.0, 0.0);
+                                                    let color = if *field == "calls" { theme::series_color(ui, 2) } else { theme::accent(ui) };
+                                                    ui.painter().line_segment([start, start + span], egui::Stroke::new(3.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
+                                                    if fraction > 0.0 {
+                                                        ui.painter().line_segment([start, start + span * fraction as f32], egui::Stroke::new(3.0, color));
+                                                    }
+                                                }
+                                                if let ("calls", Some(peak)) = (*field, call_peak) {
+                                                    let max = if self.locale == settings::Locale::Czech { "Maximum ve výběru" } else { "Largest filtered count" };
+                                                    cell.on_hover_text(format!("{value} · {max} {peak}"));
+                                                } else { cell.on_hover_text(&value); }
                                             }
                                         }
                                         if has_request_ids {
@@ -3577,6 +3735,20 @@ impl Desktop {
                 }
             });
             });
+            };
+            if content_side_margin > 0.0 {
+                ui.horizontal(|ui| {
+                    ui.add_space(content_side_margin);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(content_width, available_height),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| render_content(ui),
+                    );
+                });
+            } else {
+                render_content(ui);
+            }
+            }
         });
         if review_raster {
             self.open_raster_review(ctx);
@@ -4190,17 +4362,16 @@ impl Desktop {
         let workspace_form_open = !self.raw_view
             && ctx.data_mut(|data| data.get_temp::<bool>(workspace_panel))
                 .unwrap_or(true);
-        let current_receipt_is_target = self.snapshot_view == "Export project"
-            && self.snapshot.as_ref().is_some_and(|receipt| {
-                views::should_auto_open_project_export_receipt(
-                    "Export project",
-                    self.current(),
-                    scope_id == self.scope_id,
-                    view_id == self.view_id,
-                    workspace_form_open,
-                    receipt,
-                )
-            });
+        let current_receipt_is_target = self.snapshot.as_ref().is_some_and(|receipt| {
+            views::should_auto_open_archive_receipt(
+                &self.snapshot_view,
+                self.current(),
+                scope_id == self.scope_id,
+                view_id == self.view_id,
+                workspace_form_open,
+                receipt,
+            )
+        });
         if current_receipt_is_target {
             ctx.data_mut(|data| data.insert_temp(workspace_panel, false));
         }
@@ -4318,7 +4489,7 @@ mod unified_results_scroll_tests {
 
     #[test]
     fn results_scroll_reaches_first_and_last_request_and_preserves_filter_focus_and_selection() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Requests").unwrap();
         app.navigate(page, view);
@@ -4596,13 +4767,13 @@ mod record_scroll_isolation_tests {
     #[test]
     fn results_scroll_isolated_by_scope_and_task_list_or_detail() {
         let ctx = egui::Context::default();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         let (page, view) = view_destination("Projects").unwrap();
         app.navigate(page, view);
         let projects = results_content_scroll_id(&app, &ctx);
         assert_eq!(projects, results_content_scroll_id(&app, &ctx));
 
-        let mut another_scope = Desktop::new();
+        let mut another_scope = Desktop::ready_for_test();
         another_scope.page = app.page;
         another_scope.view = app.view;
         another_scope.scope_id = app.scope_id.wrapping_add(1);
@@ -4638,7 +4809,7 @@ mod record_scroll_isolation_tests {
         let ctx = egui::Context::default();
         let (page, view) = view_destination("Requests").unwrap();
         let list_app = {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.navigate(page, view);
             app
         };
@@ -4735,7 +4906,7 @@ mod event_follow_tests {
             ("Agent event stream", settings::Locale::Czech, "Toto je snímek. Automatické sledování se po návratu obnoví."),
             ("Active requests", settings::Locale::English, "This is a snapshot. Automatic following will resume when you return."),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             let (page, view_id) = view_destination(view).unwrap();
             app.navigate(page, view_id);
             app.auto_probe = false;
@@ -4772,7 +4943,7 @@ mod event_follow_tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = std::env::temp_dir().to_string_lossy().into_owned();
         (app.page, app.view) = view_destination("Tasks").unwrap();
@@ -4812,7 +4983,7 @@ mod event_follow_tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/plan-detail-fixture".into();
         (app.page, app.view) = view_destination("Plan board").unwrap();
@@ -4892,7 +5063,7 @@ mod event_follow_tests {
     #[test]
     fn tray_startup_hides_only_on_the_first_ui_pass() {
         let ctx = egui::Context::default();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.hide_on_first_paint = true;
         (app.page, app.view) = view_destination("Settings").expect("Settings view");
@@ -4916,7 +5087,7 @@ mod event_follow_tests {
 
     #[test]
     fn missing_install_probe_uses_one_recovery_prompt_and_clears_stale_results() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_prompted = false;
         app.response_error = Some(feedback::Failure::new("Projects", "old error"));
@@ -4943,7 +5114,7 @@ mod event_follow_tests {
             egui::vec2(800.0, 760.0),
             egui::vec2(1200.0, 760.0),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.install.root = std::path::PathBuf::new();
             app.installation_error = app.install.root_error();
@@ -5000,7 +5171,7 @@ mod event_follow_tests {
 
     #[test]
     fn tray_failure_keeps_an_accessible_persistent_warning_and_explicit_exit() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.drafts.tray_unavailable_close_warning = true;
         let (tx, receiver) = mpsc::channel();
@@ -5095,7 +5266,7 @@ mod event_follow_tests {
 
     #[test]
     fn tray_failure_warning_and_exit_action_use_czech_copy() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = settings::Locale::Czech;
         app.drafts.tray_unavailable_close_warning = true;
@@ -5144,7 +5315,7 @@ mod event_follow_tests {
                 "Aktualizace stavu na liště selhala. Ikona i její akce zůstávají dostupné.",
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.tray_status_warning = true;
@@ -5174,7 +5345,7 @@ mod event_follow_tests {
 
     #[test]
     fn missing_install_recovery_uses_czech_copy_when_selected() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = settings::Locale::Czech;
         app.install.root = std::path::PathBuf::new();
@@ -5213,6 +5384,16 @@ mod event_follow_tests {
             ("Metrics period", "Období metrik"),
             ("No data loaded", "Nejsou načtena žádná data"),
             ("No matching records", "Žádné odpovídající záznamy"),
+            ("No endpoint rows returned", "Nebyla vrácena žádná data endpointů"),
+            (
+                "The endpoint report returned no rows. Change the project scope or refresh to check again.",
+                "Přehled endpointů nevrátil žádné řádky. Změňte rozsah projektu nebo obnovte data.",
+            ),
+            ("Endpoint results are incomplete", "Výsledky endpointů nejsou úplné"),
+            (
+                "The response is partial or its freshness is unverified; an empty endpoint list does not confirm that no endpoint records exist.",
+                "Odpověď je částečná nebo její aktuálnost není ověřená; prázdný seznam nepotvrzuje, že neexistují žádné záznamy endpointů.",
+            ),
             ("Confirm operation", "Potvrdit operaci"),
             ("Select registered project…", "Vybrat registrovaný projekt…"),
             ("Manage projects", "Spravovat projekty"),
@@ -5223,7 +5404,7 @@ mod event_follow_tests {
 
     #[test]
     fn raster_review_prefills_a_prompt_without_overwriting_existing_text() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Vision review").unwrap();
         app.snapshot = Some(json!({"success": true, "artifacts": []}));
@@ -5240,7 +5421,7 @@ mod event_follow_tests {
 
     #[test]
     fn confirmed_trace_content_is_visible_without_a_second_reveal_step() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Trace index").unwrap();
         assert!(app.navigate(page, view));
@@ -5292,7 +5473,7 @@ mod event_follow_tests {
     }
 
     fn check_telemetry_settings_link(source: &str, disabled_error: bool) {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = PathBuf::from("/nonexistent-telemetry-link-test-installation");
         let (page, view) = view_destination(source).unwrap();
@@ -5414,7 +5595,7 @@ mod event_follow_tests {
 
     #[test]
     fn selected_record_replaces_workspace_with_readable_details() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Activity").unwrap();
         assert!(app.navigate(page, view));
@@ -5503,7 +5684,7 @@ mod event_follow_tests {
 
     #[test]
     fn empty_activity_does_not_show_successful_response_as_an_event() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Activity").unwrap();
         assert!(app.navigate(page, view));
@@ -5539,7 +5720,7 @@ mod event_follow_tests {
 
     #[test]
     fn task_payload_actions_are_directly_available_from_activity_detail() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Activity").unwrap();
         assert!(app.navigate(page, view));
@@ -5617,7 +5798,7 @@ mod event_follow_tests {
         assert_eq!(pending.label, "Read locally retained task input");
         assert_eq!(pending.payload["args"]["field"], "request");
 
-        let mut output_app = Desktop::new();
+        let mut output_app = Desktop::ready_for_test();
         output_app.auto_probe = false;
         let (page, view) = view_destination("Activity").unwrap();
         assert!(output_app.navigate(page, view));
@@ -5631,7 +5812,7 @@ mod event_follow_tests {
 
     #[test]
     fn a_background_read_does_not_make_another_view_look_like_it_is_loading() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Endpoint analytics").unwrap();
         app.navigate(page, view);
@@ -5664,7 +5845,7 @@ mod event_follow_tests {
     fn summary_views_keep_period_selection_with_label_before_control() {
         for target in ["Telemetry report", "Laya", "Models & search"] {
             for loaded in [false, true] {
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.service = Some(true);
                 let (page, view) = view_destination(target).unwrap();
@@ -5730,7 +5911,7 @@ mod event_follow_tests {
 
     #[test]
     fn workspace_tab_exits_technical_results_and_preserves_project_draft() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         let (page, view) = view_destination("Project config").unwrap();
@@ -5801,7 +5982,7 @@ mod event_follow_tests {
     #[test]
     fn board_cards_stack_vertically_inside_separate_columns() {
         for (width, height) in [(1200.0, 1000.0), (800.0, 500.0)] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "/repo".into();
             let (page, view) = view_destination("Plan board").unwrap();
@@ -5854,7 +6035,7 @@ mod event_follow_tests {
     #[test]
     fn overview_drilldowns_do_not_escape_pending_confirmation() {
         for root in ["", "/repo"] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = root.into();
             app.busy = Some("Loading Overview".into());
@@ -5938,7 +6119,7 @@ mod event_follow_tests {
 
     #[test]
     fn escape_cancels_pending_confirmation_without_dispatch() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.pending = Some(Pending {
             label: "Delete project".into(),
@@ -5969,7 +6150,7 @@ mod event_follow_tests {
 
     #[test]
     fn project_export_confirmation_warns_when_exact_project_index_is_partial() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         let (page, view) = view_destination("Project and diagnostics archives").unwrap();
@@ -6026,7 +6207,7 @@ mod event_follow_tests {
 
     #[test]
     fn confirmations_summarize_knowledge_initialization_and_incident_without_changing_payloads() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = settings::Locale::Czech;
         let ctx = egui::Context::default();
@@ -6214,7 +6395,7 @@ mod event_follow_tests {
                 ],
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             let payload = request(
@@ -6330,7 +6511,7 @@ mod event_follow_tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         theme::install(&ctx);
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Tasks").unwrap();
         app.shell.expanded_actions = true;
@@ -6359,10 +6540,10 @@ mod event_follow_tests {
             .nodes
             .iter()
             .find(|(_, node)| {
-                node.role() == egui::accesskit::Role::Button && node.label() == Some("Data")
+                node.role() == egui::accesskit::Role::Button && node.label() == Some("Details")
             })
             .and_then(|(_, node)| node.bounds())
-            .expect("Data menu button is accessible");
+            .expect("Details menu button is accessible");
         let data_position = egui::pos2(
             ((data_bounds.x0 + data_bounds.x1) * 0.5) as f32,
             ((data_bounds.y0 + data_bounds.y1) * 0.5) as f32,
@@ -6408,7 +6589,7 @@ mod event_follow_tests {
 
     #[test]
     fn ui_async_close_without_tray_is_vetoed_while_operation_is_busy() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (tx, receiver) = mpsc::channel();
         app.operations.push(RunningOperation {
@@ -6443,7 +6624,7 @@ mod event_follow_tests {
 
     #[test]
     fn project_inventory_paging_responds_to_next_and_previous_clicks() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Projects").unwrap();
         app.navigate(page, view);
@@ -6528,7 +6709,7 @@ mod event_follow_tests {
 
     #[test]
     fn endpoint_analytics_rankings_show_only_selected_presentation() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Endpoint analytics").unwrap();
         app.page = page;
@@ -6578,7 +6759,7 @@ mod event_follow_tests {
 
     #[test]
     fn endpoint_analytics_defaults_to_list_and_unused_hides_rankings() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Endpoint analytics").unwrap();
         app.page = page;
@@ -6696,7 +6877,7 @@ mod event_follow_tests {
 
     #[test]
     fn endpoint_analytics_clear_search_refilters_and_restores_text_focus() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_open = false;
         app.installation_error = None;
@@ -6791,7 +6972,7 @@ mod event_follow_tests {
     #[test]
     fn stop_and_restart_require_explicit_lifecycle_confirmation() {
         for action in ["stop", "restart"] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.lifecycle(&egui::Context::default(), action);
 
@@ -6807,7 +6988,7 @@ mod event_follow_tests {
 
     #[test]
     fn task_contract_inputs_expose_accesskit_names() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         let (page, view) = view_destination("Tasks").unwrap();
@@ -6860,7 +7041,7 @@ mod event_follow_tests {
 
     #[test]
     fn project_config_inputs_expose_accesskit_names() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         let (page, view) = view_destination("Project config").unwrap();
@@ -6902,7 +7083,7 @@ mod event_follow_tests {
     #[test]
     fn instruction_review_copy_controls_identify_their_content_at_each_width() {
         for size in [egui::vec2(800.0, 500.0), egui::vec2(1200.0, 760.0)] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "/repo".into();
             let (page, view) = view_destination("Instruction compression").unwrap();
@@ -6977,7 +7158,7 @@ mod event_follow_tests {
     #[test]
     fn request_history_without_ids_uses_action_and_keeps_model_on_both_layouts() {
         for width in [640.0, 1200.0] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = settings::Locale::Czech;
             let (page, view) = view_destination("Requests").unwrap();
@@ -7007,7 +7188,7 @@ mod event_follow_tests {
 
     #[test]
     fn medium_request_history_uses_aligned_single_line_rows_with_exact_trace_targets() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = settings::Locale::Czech;
         let (page, view) = view_destination("Requests").unwrap();
@@ -7118,7 +7299,7 @@ mod event_follow_tests {
 
     #[test]
     fn wide_request_history_shows_only_safe_recorded_project_names() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Requests").unwrap();
         assert!(app.navigate(page, view));
@@ -7210,7 +7391,7 @@ mod event_follow_tests {
             (settings::Locale::Czech, "Stav Hubu", "Selhalo"),
         ] {
           for width in [390.0, 800.0, 1200.0] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             let (page, view) = view_destination("Requests").unwrap();
@@ -7254,11 +7435,8 @@ mod event_follow_tests {
             let expected_time = records::localized_relative_time(
                 locale, "created_at", &json!(now - 86_400 * 3), Some(now as f64),
             ).unwrap();
-            let loaded_summary = format!(
-                "1 {} · {}",
-                translations::text(locale, "loaded"),
-                translations::text(locale, "Across all projects")
-            );
+            let count = if locale == settings::Locale::Czech { "Načteno 1" } else { "1 loaded" };
+            let loaded_summary = format!("{count} · {}", translations::text(locale, "Across all projects"));
             assert!(text.contains(&translations::text(locale, "Request history")));
             assert!(text.contains(&expected_detail.as_str()));
             assert!(text.contains(&expected_trace.as_str()));
@@ -7283,7 +7461,7 @@ mod event_follow_tests {
     fn request_detail_keeps_failure_readable_and_labels_exact_trace_actions() {
         let request_id = "request-exact-422";
         let trace_id = "trace-exact-422";
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Requests").unwrap();
         app.navigate(page, view);
@@ -7357,7 +7535,7 @@ mod event_follow_tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64;
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Requests").unwrap();
         app.navigate(page, view);
@@ -7457,7 +7635,7 @@ mod event_follow_tests {
             (crate::settings::Locale::Czech, "Hledat požadavky"),
         ] {
             for query in ["req-123", "/api/infer", "local-inference", "alpha", "codex-worker", "backend unavailable"] {
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 let (page, view) = view_destination("Requests").unwrap();
@@ -7521,7 +7699,7 @@ mod event_follow_tests {
                 "Doba trvání (ms)",
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.installation_open = false;
             app.installation_error = None;
@@ -7605,7 +7783,7 @@ mod event_follow_tests {
             .unwrap()
             .as_secs() as i64;
         let request_id = "request-failed-503";
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_open = false;
         let (page, view) = view_destination("Requests").unwrap();
@@ -7696,7 +7874,7 @@ mod event_follow_tests {
     fn request_trace_action_is_visible_and_targets_the_exact_search_on_wide_and_narrow_rows() {
         let request_id = "0123456789ab00000000000000000002";
         for width in [390.0, 800.0, 1200.0] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.installation_open = false;
             app.installation_error = None;
@@ -7844,6 +8022,7 @@ mod event_follow_tests {
             let focus_probe = focus_probe.expect("exact request row focus probe should be recorded");
             assert!(focus_probe.matches_pending && focus_probe.enabled,
                 "exact request row should match pending ID and be enabled: {focus_probe:?}");
+            assert_record_focus_probes(index_probe, gate_probe, "Requests", &app.repo, request_id);
             assert_eq!(ctx.memory(|memory| memory.focused()), focus_id,
                 "{width}px return should focus exact request row");
             assert!(returned.platform_output.accesskit_update.as_ref().unwrap().nodes.iter()
@@ -7856,7 +8035,7 @@ mod event_follow_tests {
     #[test]
     fn clicking_request_trace_action_opens_request_id_filtered_trace_index() {
         let request_id = "0123456789ab00000000000000000003";
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_open = false;
         app.installation_error = None;
@@ -7964,7 +8143,7 @@ mod event_follow_tests {
             ("Active requests", "Search trace events for this request", "Trace index"),
             ("Active requests", "Filter service logs by request ID", "Service health"),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.installation_open = false;
             app.installation_error = None;
@@ -8077,6 +8256,7 @@ mod event_follow_tests {
                 app.repo, app.snapshot_view, app.current_read_is_pending(), app.response_error.is_some(),
                 ctx.memory(|memory| memory.focused()),
             );
+            assert_record_focus_probes(index_probe, gate_probe, source, &app.repo, request_id);
             assert_eq!(ctx.memory(|memory| memory.focused()), row_focus);
             assert!(returned.platform_output.accesskit_update.unwrap().nodes.iter()
                 .any(|(_, node)| node.role() == egui::Role::Button
@@ -8091,7 +8271,7 @@ mod event_follow_tests {
         let trace_id = "trace-linked-390";
         for locale in [settings::Locale::English, settings::Locale::Czech] {
             for source in ["Requests", "Active requests"] {
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.installation_open = false;
                 app.locale = locale;
@@ -8218,7 +8398,7 @@ mod event_follow_tests {
                         Some("known-failed-row"),
                     ),
                 ] {
-                    let mut app = Desktop::new();
+                    let mut app = Desktop::ready_for_test();
                     app.auto_probe = false;
                     app.locale = locale;
                     let (page, view) = view_destination("Requests").unwrap();
@@ -8251,11 +8431,12 @@ mod event_follow_tests {
                     };
                     if records_available {
                         let count = if expected_row.is_some() { "1" } else { "0" };
-                        let summary = format!(
-                            "{count} {} · {}",
-                            translations::text(locale, "loaded"),
-                            translations::text(locale, "Across all projects")
-                        );
+                        let count = if locale == settings::Locale::Czech {
+                            format!("Načteno {count}")
+                        } else {
+                            format!("{count} loaded")
+                        };
+                        let summary = format!("{count} · {}", translations::text(locale, "Across all projects"));
                         assert!(contains(&summary));
                         if let Some(expected_row) = expected_row {
                             let trace_label = request_trace_accessible_label(locale, expected_row);
@@ -8268,13 +8449,61 @@ mod event_follow_tests {
                             translations::text(locale, "Across all projects")
                         );
                         assert!(contains(&unavailable_summary));
-                        let zero_loaded = format!("0 {}", translations::text(locale, "loaded"));
+                        let zero_loaded = if locale == settings::Locale::Czech { "Načteno 0" } else { "0 loaded" };
                         assert!(!update.nodes.iter().any(|(_, node)| {
-                            [node.label(), node.value()].into_iter().flatten().any(|label| label.starts_with(&zero_loaded))
+                            [node.label(), node.value()].into_iter().flatten().any(|label| label.starts_with(zero_loaded))
                         }));
                         assert!(!contains(translations::text(locale, "Select to open details")));
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn endpoint_table_empty_state_distinguishes_confirmed_empty_from_unverified() {
+        for locale in [settings::Locale::English, settings::Locale::Czech] {
+            for (snapshot, title, detail) in [
+                (
+                    json!({"success":true,"available":true,"items":[]}),
+                    "No endpoint rows returned",
+                    "The endpoint report returned no rows. Change the project scope or refresh to check again.",
+                ),
+                (
+                    json!({"success":true,"available":true,"items":[],"snapshot_stale":true}),
+                    "Endpoint results are incomplete",
+                    "The response is partial or its freshness is unverified; an empty endpoint list does not confirm that no endpoint records exist.",
+                ),
+            ] {
+                let context = egui::Context::default();
+                context.enable_accesskit();
+                context.memory_mut(|memory| memory.set_everything_is_visible(true));
+                let mut app = Desktop::ready_for_test();
+                app.auto_probe = false;
+                app.locale = locale;
+                let (page, view) = view_destination("Endpoint analytics").unwrap();
+                assert!(app.navigate(page, view));
+                app.snapshot_view = "Endpoint analytics".into();
+                app.snapshot = Some(snapshot);
+                let output = crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(920.0, 620.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| app.render_ui(ui),
+                );
+                let update = output.platform_output.accesskit_update.unwrap();
+                let labels = update
+                    .nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label().or_else(|| node.value()))
+                    .collect::<Vec<_>>();
+                assert!(labels.contains(&translations::text(locale, title)));
+                assert!(labels.contains(&translations::text(locale, detail)));
             }
         }
     }
@@ -8290,7 +8519,7 @@ mod event_follow_tests {
             ] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 app.repo = "C:/fixture".into();
@@ -8317,7 +8546,7 @@ mod event_follow_tests {
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "C:/fixture".into();
         let (page, index) = view_destination("Incidents").unwrap();
@@ -8346,7 +8575,7 @@ mod event_follow_tests {
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "C:/fixture".into();
         let (page, index) = view_destination("Incidents").unwrap();
@@ -8375,6 +8604,84 @@ mod event_follow_tests {
             settings::Locale::English,
             "List incidents in all states",
         )));
+    }
+
+    #[test]
+    fn request_search_empty_state_distinguishes_confirmed_and_incomplete_results() {
+        for locale in [settings::Locale::English, settings::Locale::Czech] {
+            let expected_scope = if locale == settings::Locale::Czech {
+                "Hledání prochází uchovanou historií; ostatní filtry platí pro načtenou stránku."
+            } else {
+                "Search covers retained history; other filters apply to the loaded page."
+            };
+            assert_eq!(
+                translations::text(
+                    locale,
+                    "Search covers retained history; other filters apply to the loaded page.",
+                ),
+                expected_scope
+            );
+            for width in [390.0, 1000.0] {
+                for (snapshot, title, detail) in [
+                (
+                    json!({"success":true,"enabled":true,"timeline":[],"has_more":false}),
+                    "No matching records",
+                    "This request returned an empty list. Review the search and filters, or refresh for current data.",
+                ),
+                (
+                    json!({"success":true,"partial":true,"enabled":true,"timeline":[],"has_more":false}),
+                    "Records unavailable",
+                    "The response is partial or its freshness is unverified; an empty list does not confirm that no records exist.",
+                ),
+                ] {
+                    let ctx = egui::Context::default();
+                    theme::install(&ctx);
+                    ctx.enable_accesskit();
+                    let mut app = Desktop::ready_for_test();
+                    app.auto_probe = false;
+                    app.locale = locale;
+                    let (page, view) = view_destination("Requests").unwrap();
+                    assert!(app.navigate(page, view));
+                    app.filter = "not-present".into();
+                    app.snapshot_view = "Requests".into();
+                    app.snapshot = Some(snapshot);
+
+                    let output = crate::run_ui_frame(
+                        &ctx,
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 700.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ui| app.render_ui(ui),
+                    );
+                    let labels: Vec<_> = output
+                        .platform_output
+                        .accesskit_update
+                        .unwrap()
+                        .nodes
+                        .iter()
+                        .filter_map(|(_, node)| {
+                            node.label()
+                                .or_else(|| node.value())
+                                .map(str::to_owned)
+                        })
+                        .collect();
+                    assert!(
+                        labels.contains(&translations::text(locale, title).to_owned()),
+                        "missing empty title at {width}px {locale:?}"
+                    );
+                    assert!(
+                        labels.contains(&translations::text(locale, detail).to_owned()),
+                        "missing empty detail at {width}px {locale:?}"
+                    );
+                    assert!(labels
+                        .contains(&translations::text(locale, "Clear text filter").to_owned()));
+                }
+            }
+        }
     }
 
     #[test]
@@ -8422,7 +8729,7 @@ mod event_follow_tests {
             ] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 app.repo = "C:/fixture".into();
@@ -8462,7 +8769,7 @@ mod event_follow_tests {
         for with_error in [false, true] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "C:/fixture".into();
             let (page, index) = view_destination("Agent event stream").unwrap();
@@ -8519,7 +8826,7 @@ mod event_follow_tests {
                 "Otevřením formuláře se nic nezmění. Inicializace proběhne až po vašem posouzení a potvrzení.",
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.repo = "C:\\Projects\\identity-project".into();
@@ -8628,7 +8935,7 @@ mod event_follow_tests {
             assert_eq!(app.repo, "C:\\Projects\\identity-project");
         }
 
-        let mut conflict = Desktop::new();
+        let mut conflict = Desktop::ready_for_test();
         conflict.auto_probe = false;
         conflict.repo = "C:\\Projects\\identity-project".into();
         let (page, view) = view_destination("Tasks").unwrap();
@@ -8665,7 +8972,7 @@ mod event_follow_tests {
         for width in [530.0, 920.0] {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.repo = "C:/fixture".into();
             let (page, index) = view_destination("Incidents").unwrap();
@@ -8698,7 +9005,7 @@ mod event_follow_tests {
             for width in [530.0, 1280.0] {
                 let ctx = egui::Context::default();
                 ctx.enable_accesskit();
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 let (page, index) = view_destination("Telemetry history").unwrap();
@@ -8772,7 +9079,7 @@ mod event_follow_tests {
                 settings::Locale::English,
                 if view_name == "Telemetry history" { "Newer" } else { "Newer requests" },
             );
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.installation_open = false;
             app.telemetry_limit = 50;
@@ -8890,7 +9197,7 @@ mod event_follow_tests {
         let event_id = 702_i64;
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_open = false;
         let (page, index) = view_destination("Telemetry history").unwrap();
@@ -8965,7 +9272,7 @@ mod event_follow_tests {
         let event_id_text = event_id.to_string();
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.installation_open = false;
         let (page, index) = view_destination("Telemetry history").unwrap();
@@ -9052,7 +9359,7 @@ mod event_follow_tests {
         appearance: settings::Appearance,
         locale: settings::Locale,
     ) {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         app.appearance = appearance;
@@ -9119,7 +9426,7 @@ mod event_follow_tests {
 
     #[test]
     fn live_sse_follow_is_opt_in_and_pauses_when_unfocused() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         let (page, view) = view_destination("Agent event stream").unwrap();
         app.navigate(page, view);
         app.auto_probe = false;
@@ -9150,7 +9457,7 @@ mod event_follow_tests {
 
     #[test]
     fn activity_follow_is_opt_in_and_pauses_when_unfocused() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         let (page, view) = view_destination("Activity").unwrap();
         app.navigate(page, view);
         app.auto_probe = false;
@@ -9184,7 +9491,7 @@ mod event_follow_tests {
 
     #[test]
     fn active_request_pager_requires_a_fresh_snapshot_and_another_page() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         let (page, view) = view_destination("Active requests").unwrap();
         app.navigate(page, view);
         app.auto_probe = false;
@@ -9414,7 +9721,7 @@ mod event_follow_tests {
 
     #[test]
     fn active_request_page_one_click_does_not_duplicate_due_follow() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         let (page, view) = view_destination("Active requests").unwrap();
         assert!(app.navigate(page, view));
         app.auto_probe = false;
@@ -9499,7 +9806,7 @@ mod event_follow_tests {
 
     #[test]
     fn active_requests_auto_refresh_is_focused_idle_and_keeps_the_current_read_page() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         assert!(app.active_requests_follow, "follow live defaults on");
         app.auto_probe = false;
         app.install.root = PathBuf::from("/nonexistent-active-requests-refresh-test-installation");
@@ -9561,7 +9868,7 @@ mod event_follow_tests {
         );
         assert!(app.deferred_read_refresh.is_none());
 
-        let mut disabled = Desktop::new();
+        let mut disabled = Desktop::ready_for_test();
         disabled.auto_probe = false;
         disabled.active_requests_follow = false;
         disabled.install.root =
@@ -9588,7 +9895,7 @@ mod event_follow_tests {
 
     #[test]
     fn due_active_requests_follow_precedes_due_generic_probe() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.install.root = PathBuf::from("/nonexistent-active-requests-priority-test-installation");
         app.service = Some(true);
         app.last_probe = Instant::now() - Duration::from_secs(31);
@@ -9622,7 +9929,8 @@ mod event_follow_tests {
 
     #[test]
     fn restoring_stale_offline_overview_dispatches_one_read_without_focus_race() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = true;
         app.install.root = PathBuf::from("/nonexistent-window-wake-probe-test-installation");
         app.service = Some(false);
         app.last_probe = Instant::now() - Duration::from_secs(2);

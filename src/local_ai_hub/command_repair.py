@@ -10,7 +10,7 @@ from typing import Any
 
 from .command_rollback import _close_rollback_root, _snapshot_rollback_scope
 from .json_utils import dumps as json_dumps
-from .process_utils import canonical_root, hidden_run_kwargs
+from .process_utils import canonical_root, hidden_run_kwargs, run_hidden
 
 class CommandRepairMixin:
     @staticmethod
@@ -274,16 +274,31 @@ class CommandRepairMixin:
 
         target_files = [p.replace("\\", "/").strip() for p in (paths or []) if p]
         if not target_files:
-            cp = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=str(cwd_path), capture_output=True, text=True, check=False,
-                timeout=5, **hidden_run_kwargs()
-            )
-            if cp.returncode == 0:
-                for line in cp.stdout.splitlines():
-                    parts = line.strip().split(None, 1)
-                    if len(parts) == 2:
-                        target_files.append(parts[1].replace("\\", "/").strip())
+            try:
+                cp = run_hidden(
+                    ["git", "status", "--porcelain"],
+                    cwd=str(cwd_path), capture_output=True, text=True, check=False,
+                    timeout=5, max_output_bytes=1_000_000, **hidden_run_kwargs(),
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                return {
+                    "success": False, "clean": False, "checker": "none",
+                    "error_code": "git_inventory_unavailable",
+                    "error": f"Git changed-file inventory unavailable; pass explicit paths to preflight: {exc}",
+                    "retryable": False, "errors": [],
+                }
+            if cp.returncode != 0 or getattr(cp, "stdout_truncated", False):
+                detail = "Git status output was truncated" if getattr(cp, "stdout_truncated", False) else "Git status failed"
+                return {
+                    "success": False, "clean": False, "checker": "none",
+                    "error_code": "git_inventory_incomplete",
+                    "error": f"{detail}; pass explicit paths to preflight",
+                    "retryable": False, "errors": [],
+                }
+            for line in cp.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2:
+                    target_files.append(parts[1].replace("\\", "/").strip())
 
         if not target_files:
             return {
@@ -468,7 +483,7 @@ class CommandRepairMixin:
             )
         initial = initial_result or self.run(
             command, str(cwd_path), timeout=timeout, force=True,
-            task_id=task_id, criterion=criterion, auto_fix=False,
+            task_id=task_id, criterion=criterion, auto_fix=False, record_incident=True,
             paths=paths, log_callback=log_callback,
             docker_image=docker_image, _transaction_context=_transaction_context,
             _work_attempt_fence=_work_attempt_fence,
@@ -668,7 +683,7 @@ class CommandRepairMixin:
 
                 re_result = self.run(
                     command, str(cwd_path), timeout=timeout, force=True,
-                    task_id=task_id, criterion=criterion, auto_fix=False,
+                    task_id=task_id, criterion=criterion, auto_fix=False, record_incident=True,
                     paths=paths, log_callback=log_callback,
                     docker_image=docker_image, _transaction_context=_transaction_context,
                     _work_attempt_fence=_work_attempt_fence,

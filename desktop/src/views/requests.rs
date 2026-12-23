@@ -1,4 +1,5 @@
 use super::super::*;
+use std::time::{Duration, Instant};
 
 #[path = "i18n/requests.rs"]
 mod translations;
@@ -7,6 +8,50 @@ mod translations;
 enum RequestPanel {
     Filters,
     Options,
+}
+
+const REQUEST_SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+
+#[derive(Clone)]
+struct PendingRequestSearch {
+    scope_id: u64,
+    query: String,
+    changed_at: Instant,
+    dispatched: bool,
+}
+
+fn schedule_request_search(
+    pending: &mut Option<PendingRequestSearch>,
+    scope_id: u64,
+    query: &str,
+    now: Instant,
+) {
+    *pending = Some(PendingRequestSearch {
+        scope_id,
+        query: query.to_owned(),
+        changed_at: now,
+        dispatched: false,
+    });
+}
+
+fn request_search_dispatch_due(
+    pending: &mut Option<PendingRequestSearch>,
+    scope_id: u64,
+    query: &str,
+    now: Instant,
+) -> bool {
+    let Some(search) = pending.as_mut() else {
+        return false;
+    };
+    if search.scope_id != scope_id || search.query != query {
+        *pending = None;
+        return false;
+    }
+    if search.dispatched || now.duration_since(search.changed_at) < REQUEST_SEARCH_DEBOUNCE {
+        return false;
+    }
+    search.dispatched = true;
+    true
 }
 
 pub(crate) fn request_history_filter_count(
@@ -121,11 +166,11 @@ fn render_endpoint_benchmark_group(
         let name = format!("{kind} · {name}");
         let (main_value, supporting_value) = if latency_table {
             (
-                format!("p95 {}", endpoint_latency_ms(locale, &item["p95_ms"])),
+                format!("p95 {}", endpoint_latency_ms(locale, item, "p95_ms")),
                 format!(
                     "p50 {} · p99 {}",
-                    endpoint_latency_ms(locale, &item["p50_ms"]),
-                    endpoint_latency_ms(locale, &item["p99_ms"]),
+                    endpoint_latency_ms(locale, item, "p50_ms"),
+                    endpoint_latency_ms(locale, item, "p99_ms"),
                 ),
             )
         } else {
@@ -199,6 +244,7 @@ fn request_action_label(locale: crate::settings::Locale, action: &str) -> String
 }
 
 const TRACE_SEARCH_SCOPE_NOTICE: &str = "Filters, including the selected request ID, apply before paging.";
+const TRACE_ACTION_FILTER_HELP: &str = "Action matches exactly; HTTP traces use the request path.";
 const TRACE_ACCESS_POLICY: &str = "Full inputs and outputs are captured only when detailed telemetry is enabled. Stored details appear as recorded; local access only; separate local retention policy.";
 
 fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static str {
@@ -212,12 +258,11 @@ fn trace_content_label(field: &str, locale: crate::settings::Locale) -> &'static
     }
 }
 
-fn endpoint_latency_ms(locale: crate::settings::Locale, value: &Value) -> String {
-    value
-        .as_f64()
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .map(|value| format!("{value:.1} ms"))
-        .unwrap_or_else(|| translations::text(locale, "unknown").into())
+fn endpoint_latency_ms(locale: crate::settings::Locale, item: &Value, key: &str) -> String {
+    records::endpoint_latency_value(key, item).map_or_else(
+        || translations::text(locale, "unknown").into(),
+        |value| format!("{value} ms"),
+    )
 }
 
 fn work_item_request(job: bool, id: &str, action: &str, answer: &str) -> Option<Value> {
@@ -235,6 +280,16 @@ fn work_item_request(job: bool, id: &str, action: &str, answer: &str) -> Option<
         _ => return None,
     }
     Some(request(if job { "async_job" } else { "work_order" }, args))
+}
+
+fn async_job_retry_request(job_id: &str, root: &str) -> Option<Value> {
+    if job_id.trim().is_empty() || job_id.trim() != job_id || job_id.chars().count() > 200 {
+        return None;
+    }
+    Some(request(
+        "async_job",
+        json!({"action":"retry","job_id":job_id,"root":root}),
+    ))
 }
 
 fn work_order_status_label(locale: crate::settings::Locale, status: &str) -> &'static str {
@@ -486,11 +541,36 @@ fn retained_result_summary_locale(
 }
 
 impl Desktop {
+    fn fence_request_search_read(&mut self) {
+        // Reserve a newer read identity so an older query cannot win during debounce.
+        self.next_request_id = self.next_request_id.wrapping_add(1);
+        self.latest_view_read = Some((self.scope_id, self.view_id, self.next_request_id));
+    }
+
     pub(crate) fn reset_request_history_controls(&mut self, ctx: &egui::Context) {
         let page_changed = self.telemetry_before != 0 || !self.telemetry_page_back.is_empty();
+        let filters_changed = request_history_filter_count(
+            &self.request_fields,
+            &self.filter,
+            &self.request_status,
+            &self.request_action,
+            &self.request_period,
+        ) > 0;
+        let pending_id = egui::Id::unique(("request_history_search_debounce", self.scope_id));
+        ctx.data_mut(|data| data.remove::<PendingRequestSearch>(pending_id));
         self.reset_request_filters();
-        if page_changed {
-            self.clear_response();
+        if page_changed || filters_changed {
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    pending_id,
+                    PendingRequestSearch {
+                        scope_id: self.scope_id,
+                        query: String::new(),
+                        changed_at: Instant::now(),
+                        dispatched: true,
+                    },
+                );
+            });
             self.refresh(ctx);
         } else {
             self.refilter();
@@ -531,9 +611,15 @@ impl Desktop {
     fn retained_result_rows(&self, ui: &mut egui::Ui) {
         ui.small(translations::text(
             self.locale,
-            "Showing up to eight recent results. Open Operations in the status bar to review more.",
+            "Shows up to eight results, with problems first. Open Operations in the status bar for the full list.",
         ));
-        for result in self.background_results.values().rev().take(8) {
+        let newest_first = self.background_results.values().rev();
+        let problems = newest_first
+            .clone()
+            .filter(|result| retained_result_outcome(&result.result) != "Succeeded");
+        let successes = newest_first
+            .filter(|result| retained_result_outcome(&result.result) == "Succeeded");
+        for result in problems.chain(successes).take(8) {
             let outcome = retained_result_outcome(&result.result);
             let scope = if result.scope_id != self.scope_id {
                 translations::text(self.locale, "previous repository scope")
@@ -567,7 +653,7 @@ impl Desktop {
             ui.small(
                 translations::text(
                     self.locale,
-                    "{} older results omitted from this panel.",
+                    "More results not shown: {}.",
                 )
                 .replace("{}", &remaining.to_string()),
             );
@@ -816,7 +902,7 @@ impl Desktop {
                 .filter(|_| self.snapshot_view == "Requests")
                 .map(request_action_counts)
                 .unwrap_or_default();
-            let reset_with_loaded_count = !self.raw_view && ui.available_width() < 600.0;
+                let reset_with_loaded_count = !self.raw_view && ui.available_width() < 640.0;
             let can_reset_request_filters = active_filter_count > 0
                 || self.telemetry_before != 0
                 || !self.telemetry_page_back.is_empty();
@@ -1010,9 +1096,10 @@ impl Desktop {
                         .add(
                             egui::TextEdit::singleline(&mut self.filter)
                                 .id(search_id)
+                                .char_limit(200)
                                 .hint_text(translations::text(
                                     self.locale,
-                                    "Search request ID, route, model, project, agent, or error…",
+                                    "Search retained requests by ID, route, model, project, agent, or error…",
                                 ))
                                 .desired_width(240.0),
                         )
@@ -1026,6 +1113,74 @@ impl Desktop {
                     }
                     if response.changed() {
                         self.refilter();
+                        self.reset_telemetry_paging();
+                        self.fence_request_search_read();
+                        let pending_id = egui::Id::unique((
+                            "request_history_search_debounce",
+                            self.scope_id,
+                        ));
+                        ctx.data_mut(|data| {
+                            let mut pending = data.get_temp::<PendingRequestSearch>(pending_id);
+                            schedule_request_search(
+                                &mut pending,
+                                self.scope_id,
+                                self.filter.trim(),
+                                Instant::now(),
+                            );
+                            data.insert_temp(
+                                pending_id,
+                                pending.expect("search scheduler creates pending state"),
+                            );
+                        });
+                        ctx.request_repaint_after(REQUEST_SEARCH_DEBOUNCE);
+                    }
+                    let pending_id = egui::Id::unique((
+                        "request_history_search_debounce",
+                        self.scope_id,
+                    ));
+                    let now = Instant::now();
+                    let latest_read_pending = self.latest_view_read.is_some_and(
+                        |(scope, view, request)| {
+                            scope == self.scope_id
+                                && view == self.view_id
+                                && self
+                                    .operations
+                                    .iter()
+                                    .any(|operation| operation.request_id == request)
+                        },
+                    );
+                    let dispatch_search = ctx.data_mut(|data| {
+                        let mut pending = data.get_temp::<PendingRequestSearch>(pending_id);
+                        if pending.as_ref().is_some_and(|search| search.dispatched)
+                            && !latest_read_pending
+                        {
+                            data.remove::<PendingRequestSearch>(pending_id);
+                            return false;
+                        }
+                        let dispatch = request_search_dispatch_due(
+                            &mut pending,
+                            self.scope_id,
+                            self.filter.trim(),
+                            now,
+                        );
+                        if dispatch {
+                            data.insert_temp(pending_id, pending.expect("pending search exists"));
+                        } else if let Some(pending) = pending {
+                            data.insert_temp(pending_id, pending);
+                        }
+                        dispatch
+                    });
+                    if dispatch_search {
+                        self.refresh(ctx);
+                    }
+                    let search_pending = ctx.data(|data| {
+                        data.get_temp::<PendingRequestSearch>(pending_id).is_some()
+                    });
+                    if search_pending {
+                        ui.small(translations::text(
+                            self.locale,
+                            "Updating search across retained history…",
+                        ));
                     }
                 }
                 for (panel, label, full_label) in [
@@ -1053,6 +1208,12 @@ impl Desktop {
                     }
                 }
             });
+            if !self.raw_view {
+                ui.small(translations::text(
+                    self.locale,
+                    "Search covers retained history; other filters apply to the loaded page.",
+                ));
+            }
             if active == Some(RequestPanel::Filters) {
                 let fields = &mut self.request_fields;
                 let columns = if ui.available_width() >= 760.0 {
@@ -1197,7 +1358,7 @@ impl Desktop {
         if self.current() == "Telemetry history" {
             ui.small(translations::text(
                 self.locale,
-                "All projects · Search and filters apply to this page.",
+                "Search and filters apply only to the loaded page.",
             ));
             ui.horizontal_wrapped(|ui| {
                 let previous = self.telemetry_limit;
@@ -1629,8 +1790,13 @@ impl Desktop {
                     let job_id = job["job_id"].as_str().unwrap_or("").to_owned();
                     let task_id = job["task_id"].as_str().unwrap_or("").to_owned();
                     ui.push_id((&job_id, index), |ui| {
-                        ui.separator();
-                        ui.scope(|ui| {
+                        let frame = if ui.available_width() >= 740.0 {
+                            theme::card(ui).inner_margin(egui::Margin::symmetric(12, 8))
+                        } else {
+                            ui.separator();
+                            egui::Frame::new()
+                        };
+                        frame.show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
                                 let action = job["action"].as_str().map(|name| translations::async_job_action_label(locale, name))
@@ -1658,12 +1824,7 @@ impl Desktop {
                                         })
                                     {
                                         let bar_width = ui.available_width().clamp(48.0, 88.0);
-                                        ui.add(
-                                            egui::ProgressBar::new(progress as f32 / 100.0)
-                                                .fill(theme::accent(ui))
-                                                .desired_width(bar_width)
-                                                .desired_height(7.0),
-                                        )
+                                        theme::meter(ui, progress as f32 / 100.0, None, bar_width, theme::accent(ui))
                                         .on_hover_text(format!("{progress:.0}%"));
                                         ui.small(format!("{progress:.0}%"));
                                     } else {
@@ -1715,7 +1876,10 @@ impl Desktop {
                                 if job["state"] == "failed" && !records::can_retry_async_job(&job) {
                                     ui.small(t("Retry requires a review rejected by a full queue and marked safe to retry."));
                                 }
-                                if !job_id.is_empty() && records::can_retry_async_job(&job)
+                                let exact_retry_id = !job_id.trim().is_empty()
+                                    && job_id.trim() == job_id
+                                    && job_id.chars().count() <= 200;
+                                if exact_retry_id && records::can_retry_async_job(&job)
                                     && ui
                                         .add_enabled(
                                             self.can_edit_context(),
@@ -1745,13 +1909,13 @@ impl Desktop {
                     return;
                 }
                 if let Some(job_id) = retry_job {
-                    self.confirm(
-                        translations::text(self.locale, "Retry safe review"),
-                        request(
-                            "async_job",
-                            json!({"action":"retry","id":job_id,"root":self.repo,"confirmed":true}),
-                        ),
-                    );
+                    if let Some(payload) = async_job_retry_request(&job_id, &self.repo) {
+                        self.submit(
+                            ctx,
+                            translations::text(self.locale, "Retry safe review").into(),
+                            payload,
+                        );
+                    }
                 }
             }
             if !async_job {
@@ -1768,10 +1932,8 @@ impl Desktop {
                 let previous_sort = self.work_order_sort.clone();
                 let previous_descending = self.work_order_descending;
                 ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_label(translations::text(
-                        self.locale,
-                        "Work order status",
-                    ))
+                    let status = ui.label(t("Work order status"));
+                    egui::ComboBox::from_id_salt("work_order_status")
                     .selected_text(work_order_status_label(
                         self.locale,
                         &self.work_order_status,
@@ -1796,11 +1958,9 @@ impl Desktop {
                                 work_order_status_label(self.locale, status),
                             );
                         }
-                    });
-                    egui::ComboBox::from_label(translations::text(
-                        self.locale,
-                        "Work order page size",
-                    ))
+                    }).response.labelled_by(status.id);
+                    let size = ui.label(t("Work order page size"));
+                    egui::ComboBox::from_id_salt("work_order_page_size")
                     .selected_text(format!(
                         "{} {}",
                         self.work_order_limit,
@@ -1814,8 +1974,11 @@ impl Desktop {
                                 format!("{} {}", limit, translations::text(self.locale, "rows")),
                             );
                         }
-                    });
-                    egui::ComboBox::from_label(translations::text(self.locale, "Work order sort"))
+                    }).response.labelled_by(size.id);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let order = ui.label(t("Work order sort"));
+                    egui::ComboBox::from_id_salt("work_order_sort")
                         .selected_text(match self.work_order_sort.as_str() {
                             "updated_at" => translations::text(self.locale, "Last updated"),
                             "state" => translations::text(self.locale, "State"),
@@ -1837,11 +2000,13 @@ impl Desktop {
                                 "state".into(),
                                 translations::text(self.locale, "State"),
                             );
-                        });
+                        }).response.labelled_by(order.id);
                     ui.checkbox(
                         &mut self.work_order_descending,
                         translations::text(self.locale, "Descending"),
                     );
+                });
+                ui.horizontal_wrapped(|ui| {
                     let next_offset = self
                         .snapshot
                         .as_ref()
@@ -2066,16 +2231,6 @@ impl Desktop {
                 {
                     ui.data_mut(|data| data.insert_temp(ranking_id, true));
                 }
-                if !compact_endpoint_filters
-                    && ui
-                        .selectable_label(
-                            options_open,
-                            translations::text(self.locale, "Manage statistics"),
-                        )
-                        .clicked()
-                {
-                    ui.data_mut(|data| data.insert_temp(options_id, !options_open));
-                }
                 let draw_type = |ui: &mut egui::Ui, selected_type: &mut String| {
                     let label = ui.label(translations::text(self.locale, "Kind"));
                     egui::ComboBox::from_id_salt(("endpoint_type", self.scope_id))
@@ -2112,42 +2267,41 @@ impl Desktop {
                                 draw_sort(ui, &mut self.endpoint_sort, &mut self.endpoint_desc)
                             });
                         }
-                        ui.separator();
-                        let options_open = ui.data_mut(|data| data.get_temp::<bool>(options_id).unwrap_or(false));
-                        if ui
-                            .selectable_label(
-                                options_open,
-                                translations::text(self.locale, "Manage statistics"),
-                            )
-                            .clicked()
-                        {
-                            ui.data_mut(|data| data.insert_temp(options_id, !options_open));
-                        }
                     })
                     .response
                     .on_hover_text(translations::text(
                         self.locale,
-                        "Filter, sort and manage endpoint statistics",
+                        "Choose endpoint type and sort order",
                     ));
-                    if reset_endpoint_filters
-                        && ui
-                            .button(translations::text(self.locale, "Reset filters"))
-                            .clicked()
-                    {
-                        self.endpoint_scope = "all".into();
-                        self.endpoint_type = "all".into();
-                        self.endpoint_sort = "calls".into();
-                        self.endpoint_desc = true;
-                        self.filter.clear();
-                        ui.data_mut(|data| data.insert_temp(options_id, false));
-                    }
                 } else {
                     draw_type(ui, &mut self.endpoint_type);
                     if !show_rankings && !narrow_endpoint_sort {
                         draw_sort(ui, &mut self.endpoint_sort, &mut self.endpoint_desc);
                     }
                 }
+                if reset_endpoint_filters
+                    && ui
+                        .button(translations::text(self.locale, "Reset filters"))
+                        .clicked()
+                {
+                    self.endpoint_scope = "all".into();
+                    self.endpoint_type = "all".into();
+                    self.endpoint_sort = "calls".into();
+                    self.endpoint_desc = true;
+                    self.filter.clear();
+                    ui.data_mut(|data| data.insert_temp(options_id, false));
+                }
             });
+            if compact_endpoint_filters
+                && ui
+                    .selectable_label(
+                        options_open,
+                        translations::text(self.locale, "Manage statistics"),
+                    )
+                    .clicked()
+            {
+                ui.data_mut(|data| data.insert_temp(options_id, !options_open));
+            }
             if !compact_endpoint_filters && !show_rankings && narrow_endpoint_sort {
                 ui.horizontal_wrapped(|ui| {
                     draw_sort(ui, &mut self.endpoint_sort, &mut self.endpoint_desc)
@@ -2335,6 +2489,7 @@ impl Desktop {
                         ui.add(egui::TextEdit::singleline(&mut self.trace_action).desired_width(ui.available_width()))
                             .labelled_by(label.id);
                     });
+                    ui.small(translations::text(self.locale, TRACE_ACTION_FILTER_HELP));
                     ui.horizontal(|ui| {
                         let label = ui.label(translations::text(self.locale, "Request ID"));
                         ui.add(egui::TextEdit::singleline(&mut self.trace_request_id).desired_width(ui.available_width()))
@@ -2530,7 +2685,7 @@ mod task_link_tests {
     use super::super::super::*;
 
     fn source_app(source: &str, dirty: bool) -> Desktop {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.repo = "/repo".into();
         app.install.root = PathBuf::from("/nonexistent-task-link-test-installation");
@@ -2649,6 +2804,15 @@ mod task_link_tests {
     }
 
     #[test]
+    fn safe_async_job_retry_uses_backend_contract_without_confirmation() {
+        let payload = super::async_job_retry_request("job-1", "/repo").unwrap();
+        assert_eq!(payload["op"], "async_job");
+        assert_eq!(payload["args"], json!({"action":"retry","job_id":"job-1","root":"/repo"}));
+        assert!(super::async_job_retry_request(" job-1", "/repo").is_none());
+        assert!(super::async_job_retry_request("   ", "/repo").is_none());
+    }
+
+    #[test]
     fn recorded_job_and_order_links_preserve_a_different_unsaved_task() {
         for source in ["Async jobs", "Work orders"] {
             let mut app = source_app(source, true);
@@ -2700,7 +2864,7 @@ mod endpoint_filter_label_tests {
 
     #[test]
     fn overview_endpoint_link_resets_rankings_to_the_default_list() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let scope_id = app.scope_id;
         let ctx = egui::Context::default();
@@ -2724,7 +2888,7 @@ mod endpoint_filter_label_tests {
             (
                 Locale::English,
                 [
-                    "p95 5.0 ms",
+                    "p95 ≈5.0 ms",
                     "p50 unknown · p99 unknown",
                     "2 calls",
                     "success unknown",
@@ -2733,14 +2897,14 @@ mod endpoint_filter_label_tests {
             (
                 Locale::Czech,
                 [
-                    "p95 5.0 ms",
+                    "p95 ≈5.0 ms",
                     "p50 neznámé · p99 neznámé",
                     "2 volání",
                     "úspěšnost neznámá",
                 ],
             ),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.locale = locale;
             app.snapshot_view = "Endpoint analytics".into();
             app.snapshot = Some(json!({"items": [
@@ -2774,7 +2938,7 @@ mod endpoint_filter_label_tests {
 
     #[test]
     fn endpoint_benchmarks_apply_failing_scope_before_ranking() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.snapshot_view = "Endpoint analytics".into();
         app.endpoint_scope = "failing".into();
         app.snapshot = Some(json!({"items": [
@@ -2916,7 +3080,7 @@ mod endpoint_filter_label_tests {
         assert!(!labels.iter().any(|label| label.contains("· 0")));
 
         for locale in [Locale::English, Locale::Czech] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.locale = locale;
             app.snapshot_view = "Endpoint analytics".into();
             app.snapshot = Some(json!({
@@ -3008,7 +3172,7 @@ mod endpoint_filter_label_tests {
             ),
             (Locale::Czech, "Hledání znalostí", "Jiná akce", "Požadavek"),
         ] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.locale = locale;
             assert_eq!(app.request_action_title("local_ai_rag"), knowledge);
             assert_eq!(app.request_action_title("future_action"), unknown);
@@ -3262,7 +3426,7 @@ mod trace_policy_disclosure_tests {
     #[test]
     fn trace_policy_is_visible_in_english_and_czech_when_tools_are_expanded() {
         for locale in [Locale::English, Locale::Czech] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             let (page, view) = crate::view_destination("Trace index").unwrap();
@@ -3310,7 +3474,7 @@ mod endpoint_filter_combo_accessibility_tests {
         options: &[&str],
         is_scope: bool,
     ) {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = locale;
         app.endpoint_scope = if is_scope { selected_key } else { "active" }.into();
@@ -3486,7 +3650,7 @@ mod endpoint_filter_combo_accessibility_tests {
     #[test]
     fn constrained_endpoint_options_collapse_controls_and_keep_reset_accessible() {
         for locale in [Locale::English, Locale::Czech] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             app.endpoint_type = "endpoint".into();
@@ -3554,9 +3718,10 @@ mod endpoint_filter_combo_accessibility_tests {
             let active_options = translations::text(locale, "Filter & sort · active");
             assert!(initial_labels.contains(&active_options));
             assert!(initial_labels.contains(&translations::text(locale, "Reset filters")));
-            for hidden in ["Kind", "Order by", "Manage statistics"] {
+            for hidden in ["Kind", "Order by"] {
                 assert!(!initial_labels.contains(&translations::text(locale, hidden)));
             }
+            assert!(initial_labels.contains(&translations::text(locale, "Manage statistics")));
 
             let options_bounds = bounds(&initial, &|node| {
                 node.label().or_else(|| node.value()) == Some(active_options)
@@ -3646,6 +3811,31 @@ mod endpoint_filter_combo_accessibility_tests {
             assert_eq!(app.endpoint_sort, "calls");
             assert!(app.endpoint_desc);
             assert!(app.filter.is_empty());
+
+            app.endpoint_type = "endpoint".into();
+            app.filter = "/api".into();
+            let wide = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 400.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &context),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes;
+            assert!(
+                wide.iter().any(|(_, node)| {
+                    node.label().or_else(|| node.value())
+                        == Some(translations::text(locale, "Reset filters"))
+                }),
+                "wide endpoint layout must expose reset for active filters: {locale:?}"
+            );
         }
     }
 }
@@ -3726,8 +3916,45 @@ mod retained_result_tests {
     }
 
     #[test]
+    fn retained_results_keep_an_older_warning_visible() {
+        let mut app = Desktop::ready_for_test();
+        for request_id in 1..=9 {
+            app.background_results.insert(
+                request_id,
+                Completed {
+                    request_id,
+                    scope_id: app.scope_id,
+                    view_id: app.view_id,
+                    label: format!("Background result {request_id}"),
+                    result: if request_id == 1 {
+                        Err("Outcome unknown".into())
+                    } else {
+                        Ok(json!({"success": true, "count": request_id}))
+                    },
+                    probe: false,
+                    live: false,
+                },
+            );
+        }
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let output = crate::run_ui_frame(&ctx, RawInput::default(), |ui| {
+            app.render_retained_results(ui)
+        });
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let has_label = |label| nodes.iter().any(|(_, node)| {
+            node.label().or_else(|| node.value()) == Some(label)
+        });
+        assert!(has_label("Background result 1"));
+        assert!(has_label("Background result 9"));
+        assert!(!has_label("Background result 2"));
+        assert!(has_label("More results not shown: 1."));
+    }
+
+    #[test]
     fn retained_results_do_not_add_a_small_nested_scroll_area() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         for request_id in 1..=8 {
             app.background_results.insert(
                 request_id,
@@ -3831,7 +4058,7 @@ mod request_history_filter_tests {
         for locale in [Locale::English, Locale::Czech] {
             let context = egui::Context::default();
             context.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             let (page, view) = super::view_destination("Requests").unwrap();
@@ -3858,7 +4085,7 @@ mod request_history_filter_tests {
         ] {
             let context = egui::Context::default();
             context.enable_accesskit();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             let (page, view) = super::view_destination("Requests").unwrap();
@@ -3897,7 +4124,7 @@ mod request_history_filter_tests {
             for locale in [Locale::English, Locale::Czech] {
                 let context = egui::Context::default();
                 context.enable_accesskit();
-                let mut app = Desktop::new();
+                let mut app = Desktop::ready_for_test();
                 app.auto_probe = false;
                 app.locale = locale;
                 app.repo = "/repo".into();
@@ -4162,7 +4389,7 @@ mod async_job_layout_tests {
     fn czech_async_job_view_keeps_two_rows_visible_in_compact_window() {
         let context = egui::Context::default();
         context.enable_accesskit();
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.locale = Locale::Czech;
         app.repo.clear();
@@ -4280,5 +4507,106 @@ mod async_job_layout_tests {
         assert_eq!(app.async_job_offset, 0, "reset returns to first page");
         assert!(app.async_job_state.is_empty());
         assert!(app.async_job_action.is_empty());
+    }
+
+    #[test]
+    fn async_job_reset_button_restores_defaults_and_refreshes_first_page() {
+        let context = egui::Context::default();
+        context.enable_accesskit();
+        context.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let mut app = Desktop::ready_for_test();
+        app.auto_probe = false;
+        app.repo = "/selected/repo".into();
+        let (page, view) = super::view_destination("Async jobs").unwrap();
+        app.page = page;
+        app.view = view;
+        app.snapshot_view = "Async jobs".into();
+        app.snapshot = Some(serde_json::json!({
+            "success": true,
+            "has_more": false,
+            "async_jobs": []
+        }));
+        app.async_job_state = "failed".into();
+        app.async_job_action = "review".into();
+        app.async_job_since_seconds = 86400;
+        app.async_job_limit = 25;
+        app.async_job_offset = 50;
+        app.async_job_sort = "updated_at".into();
+        app.async_job_descending = false;
+
+        let frame = |app: &mut Desktop, events: Vec<egui::Event>| {
+            crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 900.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.requests(ui, &context),
+            )
+            .platform_output
+            .accesskit_update
+            .unwrap()
+            .nodes
+        };
+        let _ = frame(&mut app, vec![]);
+        let nodes = frame(&mut app, vec![]);
+        let reset = nodes
+            .iter()
+            .find(|(_, node)| {
+                node.label().or_else(|| node.value())
+                    == Some(translations::text(app.locale, "Reset filters"))
+            })
+            .and_then(|(_, node)| node.bounds())
+            .expect("Async jobs reset button must be visible");
+        let reset_pos = egui::pos2(
+            ((reset.x0 + reset.x1) / 2.0) as f32,
+            ((reset.y0 + reset.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let _ = frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(reset_pos),
+                    egui::Event::PointerButton {
+                        pos: reset_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+
+        assert_eq!(app.repo, "/selected/repo");
+        assert!(app.async_job_state.is_empty());
+        assert!(app.async_job_action.is_empty());
+        assert_eq!(app.async_job_since_seconds, 0);
+        assert_eq!(app.async_job_limit, 50);
+        assert_eq!(app.async_job_offset, 0);
+        assert_eq!(app.async_job_sort, "created_at");
+        assert!(app.async_job_descending);
+        assert_eq!(app.operations.len(), 1);
+        let request = app.async_job_inventory_request();
+        assert_eq!(
+            request["args"],
+            serde_json::json!({
+                "action": "inventory",
+                "root": "/selected/repo",
+                "state": "",
+                "job_action": "",
+                "since_seconds": 0,
+                "limit": 50,
+                "offset": 0,
+                "sort": "created_at",
+                "descending": true,
+            })
+        );
+        let (expected_key, mutating) = crate::request_operation_key(&request);
+        assert!(!mutating);
+        assert_eq!(app.operations[0].key, expected_key);
     }
 }

@@ -121,7 +121,7 @@ _NEGATIVE_KNOWLEDGE_RECORD_SCHEMA = {
     "additionalProperties": False,
 }
 REPO_PIPELINE_MUTATING_ACTIONS = frozenset({
-    "batch_replace", "ast_refactor", "preprocess", "preprocess_refresh",
+    "batch_replace", "ast_refactor", "preprocess", "preprocess_refresh", "preprocess_business_logic_refresh",
     "preprocess_pause", "preprocess_resume", "preprocess_cancel", "preprocess_unregister",
 })
 
@@ -326,7 +326,7 @@ _CAPABILITY_BY_OPERATION = {
 }
 _TASK_LOW_TIER_ACTIONS = frozenset({
     "assist", "compress", "route", "benchmark", "hardware_benchmark", "evaluation_record",
-    "evaluation_report", "status", "wait", "result", "cancel", "transcribe",
+    "evaluation_report", "status", "wait", "result", "cancel", "retry", "transcribe",
     "browser", "candidate_create", "candidate_advance", "candidate_promote", "eval_suite", "prompt_eval", "eval_drift",
 })
 _TASK_BALANCED_TIER_ACTIONS = frozenset({
@@ -336,7 +336,7 @@ _TASK_BALANCED_TIER_ACTIONS = frozenset({
 
 
 def capability_minimum_profile(tool: str, action: str) -> str:
-    """Return the configured hardware ceiling for one operation action."""
+    """Return the advisory profile label for one operation action."""
     if tool == "local_ai_task":
         if action in _TASK_LOW_TIER_ACTIONS:
             return "cpu"
@@ -382,7 +382,7 @@ _REPO_ACTIONS = (
     "git_diff", "git_history_search", "hotspots", "generate_tests_for_diff", "cross_repo_contract",
     "reachability_dead_code", "mutation_test", "type_stubs", "skeletonize", "investigate", "diagnose",
     "briefing", "knowledge_query", "batch_replace", "semantic", "intelligence", "pipeline", "preprocess",
-    "preprocess_status", "preprocess_refresh", "preprocess_pause", "preprocess_resume", "preprocess_cancel",
+    "preprocess_status", "preprocess_refresh", "preprocess_business_logic_refresh", "preprocess_pause", "preprocess_resume", "preprocess_cancel",
     "preprocess_unregister", "call_graph_diff",
     "semantic_diff", "cross_project_graph", "cross_project_symbols", "cross_project_impact",
     "patch", "call_graph", "revert", "find_files", "git_log", "file_info", "source",
@@ -390,7 +390,7 @@ _REPO_ACTIONS = (
 _TASK_ACTIONS = (
     "delegate", "explore", "reason", "continue", "review", "second_opinion", "assist", "compress", "route", "batch",
     "benchmark", "hardware_benchmark", "evaluation_record", "evaluation_report", "submit", "status", "wait",
-    "result", "cancel", "candidate_create", "candidate_advance", "candidate_promote", "speculative_draft", "vision", "transcribe", "browser",
+    "result", "cancel", "retry", "candidate_create", "candidate_advance", "candidate_promote", "speculative_draft", "vision", "transcribe", "browser",
     "eval_suite", "prompt_eval", "eval_drift", "complete_code", "scaffold", "automation",
 )
 _RAG_ACTIONS = ("index", "search", "list", "docset_index", "docset_search", "ingest_document", "ingest_diagram")
@@ -489,7 +489,7 @@ def _tool_contract(
 
 
 _REPO_MUTATIONS = (
-    "batch_replace", "preprocess", "preprocess_refresh", "preprocess_pause", "preprocess_resume",
+    "batch_replace", "preprocess", "preprocess_refresh", "preprocess_business_logic_refresh", "preprocess_pause", "preprocess_resume",
     "preprocess_cancel", "preprocess_unregister", "patch", "revert",
 )
 _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
@@ -499,6 +499,7 @@ _REPO_CONDITIONS: dict[str, tuple[str, ...]] = {
     "preprocess": ("preprocessing",),
     "preprocess_status": ("preprocessing",),
     "preprocess_refresh": ("preprocessing",),
+    "preprocess_business_logic_refresh": ("preprocessing",),
     "preprocess_pause": ("preprocessing",),
     "preprocess_resume": ("preprocessing",),
     "preprocess_cancel": ("preprocessing",),
@@ -538,13 +539,15 @@ _ACTION_SCOPED_FIELDS = {
         "text": frozenset({"compress", "assist"}),
         "code": frozenset({"review", "code_review"}),
         **{
-            name: frozenset({"delegate", "explore", "reason", "review", "second_opinion", "compress"})
-            for name in ("phase", "focus", "preload_profile", "repository_revision", "changed_paths")
+            name: frozenset({"delegate", "explore", "reason", "review", "second_opinion", "compress", "submit"})
+            for name in ("phase", "focus", "preload_profile", "repository_revision")
         },
+        "changed_paths": frozenset({"delegate", "explore", "reason", "review", "second_opinion", "compress", "submit"}),
     },
     "local_ai_repo": {
         "execution_budget": EXECUTION_BUDGET_ACTIONS["local_ai_repo"],
         "evidence_gaps": frozenset({"solve"}),
+        "publish_task_products": frozenset({"solve"}),
         **{
             name: frozenset({"git_history_search", "git_log"})
             for name in ("max_commits", "author", "since", "until")
@@ -564,8 +567,11 @@ _ACTION_SCOPED_FIELDS = {
         "is_worktree": frozenset({"preprocess"}),
         "parent_root": frozenset({"preprocess"}),
         "path_hints": frozenset({"search", "context"}),
+        "source_offset": frozenset({"source"}),
+        "expected_file_sha256": frozenset({"source"}),
         "search_mode": frozenset({"search"}),
         "limit": frozenset({"search", "code_index", "callers", "callees", "implementations", "hotspots", "call_graph", "find_files", "git_log", "reachability_dead_code", "security_audit", "knowledge_query", "split_changes"}),
+        "max_results": frozenset({"structural_search"}),
         "offset": frozenset({"search", "code_index", "callers", "callees", "implementations", "find_files", "structural_search", "split_changes"}),
         "match_offset": frozenset({"structural_search"}),
         "file_offset": frozenset({"structural_search"}),
@@ -580,10 +586,10 @@ _ACTION_SCOPED_FIELDS = {
         "new_symbol": frozenset({"ast_refactor"}),
         "old_code": frozenset({"semantic_diff", "patch"}),
         "new_code": frozenset({"semantic_diff", "patch"}),
-        "depth": frozenset({"call_graph"}),
+        "depth": frozenset({"call_graph", "dependency_slice"}),
         "rev1": frozenset({"git_diff"}),
         "rev2": frozenset({"git_diff"}),
-        "base": frozenset({"git_diff", "context", "solve", "split_changes"}),
+        "base": frozenset({"git_diff", "context", "solve", "split_changes", "affected_tests"}),
         "head": frozenset({"git_diff", "split_changes"}),
         "start_line": frozenset({"source"}),
         "end_line": frozenset({"source"}),
@@ -591,7 +597,7 @@ _ACTION_SCOPED_FIELDS = {
         "line_end": frozenset({"source"}),
         "max_chars": frozenset({"source"}),
         "language": frozenset({"circular_dependencies", "resolve_imports"}),
-        "changed_paths": frozenset({"context", "split_changes"}),
+        "changed_paths": frozenset({"context", "split_changes", "affected_tests", "test_matrix"}),
     },
     "local_ai_coord": {
         "contract": frozenset({"task_create", "task_update"}),
@@ -736,7 +742,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "hotspots": ("root", "days", "limit"),
             "security_audit": ("root", "limit"),
             "ast_outline": ("root", "path"),
-            "affected_tests": ("root", "path"),
+            "affected_tests": ("root", "path", "changed_paths", "base"),
             "code_invariants": ("root", "path"),
             "profile_digest": ("root", "path", "max_tokens"),
             "schema_inspect": ("root", "path"),
@@ -747,7 +753,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "call_graph": ("root", "query", "path", "limit", "depth"),
             "ast_refactor": ("root", "path", "old_symbol", "new_symbol", "staged"),
             "context": ("root", "query", "workspace", "mode", "max_tokens", "token_budget", "task_id", "session_id", "phase", "focus", "preload_profile", "repository_revision", "changed_paths", "base", "staged", "guarded", "since_hash", "approval", "override_reason", "clone_id", "worktree_id", "branch", "repository_id", "include_diagnostics", "path_hints", "directory_hints", "exclude_paths", "force_include_paths"),
-            "solve": ("root", "task", "workspace", "mode", "max_tokens", "base", "staged", "task_id", "session_id", "evidence_gaps"),
+            "solve": ("root", "task", "workspace", "mode", "max_tokens", "base", "staged", "task_id", "session_id", "evidence_gaps", "publish_task_products"),
             "delegate": ("root", "task", "workspace", "profile", "max_tokens"),
             "investigate": ("root", "query", "path", "include_code"),
             "secret_scan": ("root", "path", "staged"),
@@ -768,13 +774,13 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "generate_dataset": ("root", "query", "max_tokens", "relation"),
             "explain_query": ("root", "query", "path"),
             "api_spec": ("root", "query"),
-            "dependency_slice": ("root", "query", "path", "max_tokens"),
-            "structural_search": ("root", "query", "path", "max_tokens", "offset", "match_offset", "file_offset", "expected_revision"),
+            "dependency_slice": ("root", "query", "path", "depth", "max_tokens"),
+            "structural_search": ("root", "query", "path", "max_results", "offset", "match_offset", "file_offset", "expected_revision"),
             "migration_drift": ("root", "path"),
             "package_audit": ("root", "path"),
             "git_diff": ("root", "path", "staged", "max_tokens", "rev1", "rev2", "base", "head"),
             "file_info": ("root", "path"),
-            "source": ("root", "path", "line_start", "line_end", "start_line", "end_line", "max_chars"),
+            "source": ("root", "path", "query", "line_start", "line_end", "start_line", "end_line", "max_chars", "source_offset", "expected_file_sha256"),
             "git_status": ("root", "path"),
             "revert": ("root", "path"),
             "find_files": ("root", "pattern", "limit", "offset"),
@@ -811,6 +817,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "start_line": {"type": "integer", "minimum": 1, "default": 1},
             "end_line": {"type": "integer", "minimum": 0, "default": 0},
             "line_start": {"type": "integer", "minimum": 1, "default": 1},
+            "source_offset": {"type": "integer", "minimum": 0, "maximum": 4194304, "default": 0,
+                              "description": "Use next_offset with the original line range and file hash."},
+            "expected_file_sha256": {"type": "string", "maxLength": 64, "default": ""},
             "line_end": {"type": "integer", "minimum": 0, "default": 0},
             "max_chars": {"type": "integer", "minimum": 1, "maximum": 50000, "default": 4000},
             "old_code": {"type": ["string", "null"], "default": None, "maxLength": 1_048_576},
@@ -821,14 +830,17 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task": {"type": "string", "default": ""},
             "task_id": {"type": "string", "default": ""},
             "evidence_gaps": EVIDENCE_GAPS_SCHEMA,
+            "publish_task_products": {"type": ["boolean", "null"], "default": None,
+                "description": "Optionally persist named source excerpts as reusable task products. Omitted by default."},
             "include_code": {"type": "boolean", "default": False},
             "search_mode": {
                 "type": "string", "enum": ["lexical", "rag", "hybrid"],
                 "description": "Omitted agent mode uses hybrid for natural-language queries and lexical for exact identifiers; lexical searches current source text, hybrid fuses bounded lexical and semantic candidates without an exact mixed total, and rag searches semantic candidates",
             },
             "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": 24},
+            "max_results": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 30},
             "days": {"type": "integer", "minimum": 1, "maximum": 3650, "default": 30},
-            "depth": {"type": "integer", "minimum": 1, "maximum": 5, "default": 1},
+            "depth": {"type": "integer", "minimum": 1, "maximum": 5},
             "offset": {"type": "integer", "minimum": 0, "maximum": MAX_PAGE_WINDOW - 1, "default": 0},
             "match_offset": {"type": "integer", "minimum": 0, "maximum": 100_000, "default": 0},
             "file_offset": {"type": ["integer", "null"], "minimum": 0, "maximum": 100_000, "default": None},
@@ -900,6 +912,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "branch": {"type": "string", "default": ""},
             "repository_id": {"type": "string", "default": ""},
             "repository_revision": {"type": "string", "default": ""},
+            "use_cascade": {"type": "boolean"},
+            "smart_review": {"type": "boolean"},
+            "verify_tests": {"type": "boolean"},
             "pattern": {"type": "string", "default": "*"},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
             "summarize_results": {"type": "boolean", "default": False},
@@ -922,6 +937,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "assist": ("task_kind", "purpose", "text"),
             "review": ("code",),
             "submit": ("task",),
+            "retry": ("root", "job_id"),
             "automation": ("root", "task_id", "automation"),
             "candidate_create": ("candidate_data",),
             "candidate_advance": ("candidate", "candidate_status"),
@@ -931,29 +947,33 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "assist": ("task_kind", "purpose", "text"),
             "review": ("code",),
             "submit": ("task",),
+            "retry": ("root", "job_id"),
             "automation": ("root", "task_id"),
             "candidate_advance": ("candidate", "candidate_status"),
             "candidate_promote": ("candidate",),
         },
         action_effects={
-            "submit": "durable_job", "cancel": "durable_job", "candidate_create": "candidate_store",
+            "submit": "durable_job", "cancel": "durable_job", "retry": "durable_job", "candidate_create": "candidate_store",
             "candidate_advance": "candidate_store", "candidate_promote": "candidate_store", "evaluation_record": "evaluation_store",
             "browser": "browser_capture",
             "automation": "browser_desktop_mutation",
         },
         allowed={
             "assist": ("task_kind", "purpose", "text", "labels", "fields", "language", "max_tokens", "model"),
+            "route": ("task", "context", "delivery", "latency_budget_ms", "execution_budget"),
             "benchmark": (),
+            "retry": ("root", "job_id"),
             "submit": (
                 "job_action", "task", "context", "candidate", "complexity", "max_tokens",
-                "tasks", "profile", "root", "workspace", "timeout_seconds", "request_id",
+                "tasks", "profile", "model", "root", "workspace", "timeout_seconds", "request_id", "changed_paths",
+                "task_id", "phase", "focus", "preload_profile", "repository_revision",
             ),
             "automation": ("root", "task_id", "automation"),
             "candidate_create": ("candidate_data",),
             "candidate_advance": ("candidate", "candidate_status"),
             "candidate_promote": ("candidate", "approval_receipt", "approver"),
             "hardware_benchmark": ("model", "prompt", "max_tokens", "context_tokens"),
-            "speculative_draft": ("task", "candidate", "context", "root"),
+            "speculative_draft": ("task", "candidate", "context", "root", "model", "use_cascade", "smart_review", "verify_tests"),
             "vision": (
                 "prompt", "candidate", "model", "image_artifact_id", "screenshot_artifact_id",
                 "baseline_screenshot_artifact_id", "bundle_artifact_id", "dom_artifact_id",
@@ -961,8 +981,8 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
                 "network_artifact_id", "source", "cloud_fallback", "root", "dom", "accessibility",
                 "computed_styles", "runtime", "viewport", "page", "bundle", "json_schema", "operation",
             ),
-            "eval_drift": ("task",),
-            "complete_code": ("prompt", "candidate", "max_tokens"),
+            "eval_drift": ("task", "model"),
+            "complete_code": ("prompt", "candidate", "max_tokens", "model"),
             "scaffold": ("prompt", "context", "language", "max_tokens", "model"),
             "transcribe": ("candidate", "model", "language"),
             "eval_suite": ("task", "model", "cases"),
@@ -981,6 +1001,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "focus": {"type": "array", "items": {"type": "string"}},
             "preload_profile": {"type": "string", "default": ""},
             "repository_revision": {"type": "string", "default": ""},
+            "use_cascade": {"type": "boolean"},
+            "smart_review": {"type": "boolean"},
+            "verify_tests": {"type": "boolean"},
             "changed_paths": {"type": "array", "items": {"type": "string"}},
             **{name: {"type": "string", "default": ""} for name in (
                 "task", "context", "root", "profile", "conversation_id", "prompt", "model", "candidate", "code", "problem", "question", "text",
@@ -1593,7 +1616,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "task_id": {"type": "string", "default": ""},
             "acceptance_criteria": {"type": "array", "items": {"type": "string"}},
             "constraints": {"type": "array", "items": {"type": "string"}},
-            "mode": {"type": "string", "enum": ["execute", "bounded", "plan", "plan_only", "dry_run"], "default": "bounded"},
+            "mode": {"type": "string", "enum": ["bounded"], "default": "bounded"},
             "allowed_paths": {"type": "array", "maxItems": 128, "items": {"type": "string"}, "description": "Optional narrower scope; otherwise edits stay inside root."},
             "approved_commands": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
             "permissions": {"type": "object"},
@@ -1621,90 +1644,6 @@ OPERATION_CONTRACTS["local_ai_repo"]["actions"]["pipeline"]["description"] = (
     "Client-side sequence of independent repository requests. Each cost-bearing step "
     "has its own bounded server allowance. An aggregate execution_budget is not accepted."
 )
-
-
-def _installed_assist_routes(features: Any) -> list[dict[str, Any]]:
-    """Keep exact qualified rows intact; never multiply independent enums."""
-    manifest = getattr(features, "assist_manifest", None)
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 2 or not manifest.get("generation_id"):
-        return []
-    tasks = manifest.get("tasks")
-    if not isinstance(tasks, dict):
-        return []
-    routes = []
-    for kind in ("classify", "extract", "summarize"):
-        cell = tasks.get(kind)
-        if not isinstance(cell, dict) or cell.get("state") != "green":
-            continue
-        for route in cell.get("routes", ()):
-            if not isinstance(route, dict) or route.get("task_kind") != kind:
-                continue
-            if route.get("domain") != "general" or route.get("modality") != "text":
-                continue
-            if not all(type(route.get(field)) is str and route[field] for field in ("purpose", "language", "model")):
-                continue
-            limits = route.get("limits")
-            if not isinstance(limits, dict) or any(
-                type(limits.get(field)) is not int or limits[field] < 1
-                for field in ("max_input_tokens", "max_output_tokens", "max_context_tokens")
-            ):
-                continue
-            if limits["max_output_tokens"] < 64:
-                continue
-            if kind == "classify" and (type(limits.get("max_labels")) is not int or limits["max_labels"] < 2):
-                continue
-            if kind == "extract" and (type(limits.get("max_fields")) is not int or limits["max_fields"] < 1):
-                continue
-            routes.append(route)
-    return sorted(routes, key=lambda route: (
-        *(str(route.get(field, "")) for field in (
-            "task_kind", "purpose", "language", "model", "model_digest", "provider", "receipt_id",
-        )),
-        json.dumps(route["limits"], sort_keys=True, separators=(",", ":")),
-    ))
-
-
-def _assist_variant_schema(route: dict[str, Any], generation: str) -> dict[str, Any]:
-    limits = route["limits"]
-    kind, language = route["task_kind"], route["language"]
-    maximum_output = min(512, limits["max_output_tokens"])
-    required = ["task_kind", "purpose", "text"]
-    if language != "en":
-        required.append("language")
-    if maximum_output < 256:
-        required.append("max_tokens")
-    fields = {
-        "task_kind": {"const": kind}, "purpose": {"const": route["purpose"]},
-        "language": {"enum": [language, "auto"] if language == "en" else [language]},
-        "model": {"enum": ["", route["model"]]},
-        "text": {"type": "string", "minLength": 1, "maxLength": 8192,
-                 "description": f"Full rendered input must fit {limits['max_input_tokens']} tokens; the server includes prompt overhead."},
-        "max_tokens": {"type": "integer", "minimum": 64, "maximum": maximum_output,
-                       "default": min(256, maximum_output)},
-        "labels": {"type": "array", "maxItems": 0},
-        "fields": {"type": "object", "maxProperties": 0},
-    }
-    if kind == "classify":
-        required.append("labels")
-        fields["labels"] = {"type": "array", "minItems": 2, "maxItems": min(12, limits["max_labels"]),
-                            "uniqueItems": True, "items": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}}
-    elif kind == "extract":
-        required.append("fields")
-        fields["fields"] = {"type": "object", "minProperties": 1, "maxProperties": min(8, limits["max_fields"]),
-                            "propertyNames": {"pattern": "^[A-Za-z_][A-Za-z0-9_]{0,63}$"},
-                            "additionalProperties": {"type": "string", "enum": ["string", "integer", "number", "boolean"]}}
-    return {
-        "required": required, "properties": fields,
-        "x-qualification": {
-            "generation_id": generation,
-            **{name: deepcopy(route.get(name)) for name in (
-                "task_kind", "purpose", "language", "domain", "modality", "model",
-                "model_digest", "provider", "tokenizer_digest", "template_digest", "prompt_contract",
-                "recipe_version", "execution_settings_hash", "stop_contract", "receipt_id", "limits",
-                "dataset_hash", "suite_version",
-            )},
-        },
-    }
 
 
 def _assist_route_constraint(features: Any) -> dict[str, Any]:
@@ -1857,14 +1796,7 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
         if _requirements_met(features, contract["actions"][action].get("requires", ()))
     )
     if features is not None:
-        profile = getattr(features, "hardware_profile", "cpu")
-        actions = tuple(
-            action for action in actions
-            if capability_profile_available(profile, capability_minimum_profile(tool, action))
-        )
         gate_attributes = {
-            "local_semantic_analysis": "tasks",
-            "local_code_generation": "code_generation_enabled",
             "bounded_local_work": "bounded_work_enabled",
         }
         actions = tuple(
@@ -1872,14 +1804,11 @@ def operation_actions(tool: str, features: Any = None) -> tuple[str, ...]:
             if not (gate := capability_feature_gate(tool, action))
             or bool(getattr(features, gate_attributes.get(gate, gate), False))
         )
-        qualification = getattr(features, "operation_qualified", None)
-        if callable(qualification):
+        is_operation_enabled = getattr(features, "operation_enabled", None)
+        if callable(is_operation_enabled):
             actions = tuple(
                 action for action in actions
-                if (
-                    capability_feature_gate(tool, action) == "local_semantic_analysis"
-                    and (tool == "local_ai_task" or (tool, action) == ("local_ai_repo", "solve"))
-                ) or qualification(tool, action)
+                if is_operation_enabled(tool, action)
             )
     return actions
 
@@ -2053,7 +1982,17 @@ def operation_action_guide(tool: str, action: str, features: Any = None) -> dict
     example[contract["selector_field"]] = action
     for name in ("root", "cwd"):
         if name in schema["properties"]:
-            example[name] = "/absolute/project"
+            example[name] = str(Path.cwd().resolve())
+    if tool == "local_ai_coord":
+        if action == "task_list":
+            example["limit"] = 50
+        elif action == "task_budget_increase":
+            example["budget"] = {"max_tokens": 100}
+        elif action == "ask":
+            example["question"] = "What should be checked?"
+            example["task_id"] = "example-task"
+        elif action == "negative_knowledge_preview":
+            example["record"]["signature_hash"] = "0" * 64
     return {"success": True, "tool": tool, "action": action, "input_schema": schema,
             "example": example, "examples_execute": False,
             "validation_note": "Server validation also enforces ownership, feature gates and cross-field constraints."}
@@ -2265,6 +2204,9 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
     }
     if tool == "local_ai_artifact":
         schema["anyOf"] = _artifact_output_variants(action)
+    elif tool == "local_ai_repo" and action == "source":
+        source, _, failure = _artifact_output_variants("source")
+        schema["anyOf"] = [source, failure]
     elif tool == "local_ai_task" and action == "automation":
         properties.update({
             "error_code": {"type": "string"}, "outcome_unknown": {"type": "boolean"},
@@ -2319,6 +2261,9 @@ def operation_output_schema(tool: str, action: str) -> dict[str, Any]:
             "retrieval_mode": {"type": "string"},
             "lexical_backend": {"type": "string"},
             "reason": {"type": "string"},
+            "embedding_error_code": {"type": "string"},
+            "embedding_retryable": {"type": "boolean"},
+            "embedding_failure_kind": {"type": "string"},
         })
     return schema
 
@@ -2350,23 +2295,23 @@ def _status_output_variants(action: str) -> list[dict[str, Any]]:
                     "required": ["available", "state", "operational_state"],
                     "properties": {
                         "available": {"type": "boolean"},
-                        "qualified": {"type": "boolean"},
                         "state": {"type": "string", "enum": ["green", "amber", "red", "grey"]},
                         "operational_state": {"type": "string", "enum": [
-                            "available", "profile_blocked", "feature_disabled", "unqualified", "runtime_not_ready",
+                            "available", "profile_blocked", "feature_disabled", "runtime_not_ready",
+                            "backend_unavailable", "model_unavailable",
                         ]},
                         "minimum_profile": {"type": "string", "enum": list(HARDWARE_PROFILE_ORDER)},
                         "reason": {"type": ["string", "null"]},
+                        "evidence_reason": {"type": ["string", "null"]},
                         "backend": {"type": "string"},
                         "feature_gate": {"type": ["string", "null"]},
                         "provider_readiness": {"type": "string", "enum": [
                             "not_checked", "measured", "verified_loaded", "warming", "not_ready",
+                            "loaded", "disabled", "unavailable",
                         ]},
                         "authority": {"type": "string"},
-                        "quality_gate": {"type": ["string", "null"]},
                         "eligible_actions": {"type": "array", "items": {"type": "string"}},
                         "eligible_kinds": {"type": "array", "items": {"type": "string"}},
-                        "qualification_state": {"type": "string", "enum": ["green", "amber", "red", "grey"]},
                         "model_digest": {"type": ["string", "null"]},
                         "receipt_id": {"type": ["string", "null"]},
                         "host_fingerprint": {"type": ["string", "null"]},
@@ -2376,7 +2321,7 @@ def _status_output_variants(action: str) -> list[dict[str, Any]]:
                 },
             },
             "vram_pressure": {"type": "string"},
-            "context_budget_factor": {"type": "number"},
+            "context_budget_factor": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
             "dependency_status": {"type": "object"},
         },
         "additionalProperties": True,
@@ -2399,8 +2344,11 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         "properties": {
             "success": {"const": True}, "action": {"const": "source"},
             **{key: {"type": "string"} for key in ("path", "relative_path", "file_sha256", "text")},
-            **{key: {"type": "integer"} for key in ("line_start", "line_end", "requested_line_end", "total_lines")},
+            **{key: {"type": "integer"} for key in ("line_start", "line_end", "requested_line_start", "requested_line_end", "total_lines")},
             "truncated": {"type": "boolean"}, "complete": {"type": "boolean"},
+            "query_match": {"type": "boolean"},
+            "offset": {"type": "integer", "minimum": 0},
+            "next_offset": {"type": ["integer", "null"], "minimum": 0},
         },
         "additionalProperties": True,
     }
@@ -2497,7 +2445,17 @@ def _artifact_output_variants(action: str) -> list[dict[str, Any]]:
         },
         "additionalProperties": True,
     }
-    return [text_result, multi_slice_result, evidence_result, binary_result, source_result, batch_source_result, failure]
+    evidence_multi_slice_result = {
+        "type": "object",
+        "required": ["success", "evidence_id", "root", "path", "file_sha256", "start_line", "end_line", "stale", "slices", "total_chars", "truncated"],
+        "properties": {
+            **{key: value for key, value in evidence_result["properties"].items() if key != "text"},
+            "slices": multi_slice_result["properties"]["slices"],
+            "total_chars": {"type": "integer"}, "truncated": {"type": "boolean"},
+        },
+        "additionalProperties": True,
+    }
+    return [text_result, multi_slice_result, evidence_result, evidence_multi_slice_result, binary_result, source_result, batch_source_result, failure]
 
 
 _OPEN_OUTPUT_OBJECT = {"type": "object", "additionalProperties": True}
@@ -2651,6 +2609,9 @@ def operation_enabled(features: Any, tool: str) -> bool:
     contract = operation_contract(tool)
     if not contract:
         return False
+    if tool == "local_ai_work":
+        # Stored orders remain manageable after new work is disabled.
+        return True
     gate = contract.get("feature_gate")
     if not gate or not _requirements_met(features, (str(gate),)):
         return False
@@ -2675,6 +2636,8 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
         return (), ()
 
     requirements = {str(value) for value in contract.get("feature_requirements", ())}
+    if tool == "local_ai_repo":
+        requirements.add("search_summaries")
     requirements.update(str(value) for value in contract.get("conditional_properties", {}))
     for action in contract["actions"].values():
         requirements.update(str(value) for value in action.get("requires", ()))
@@ -2684,22 +2647,11 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
         definition = CAPABILITY_REGISTRY.get(capability_id) if capability_id else None
         gate = definition.get("feature_gate") if isinstance(definition, dict) else None
         if gate and isinstance(gate, str):
-            requirements.add({
-                "local_code_generation": "local_code_generation_qualified",
-                "bounded_local_work": "bounded_work_enabled",
-            }.get(gate, gate))
+            requirements.add({"bounded_local_work": "bounded_work_enabled"}.get(gate, gate))
         has_profile_gates = has_profile_gates or capability_minimum_profile(tool, action) != "cpu"
     enabled = {
         name for name in requirements if _requirements_met(features, (name,))
     }
-    if tool == "local_ai_task":
-        manifest = getattr(features, "assist_manifest", {})
-        if isinstance(manifest, dict) and isinstance(manifest.get("generation_id"), str):
-            enabled.add(f"__assist_generation__:{manifest['generation_id']}")
-        enabled.update(
-            f"__assist_kind__:{kind}"
-            for kind in getattr(features, "assist_kinds", ())
-        )
     if has_profile_gates:
         enabled.add(f"__hardware_profile__:{getattr(features, 'hardware_profile', 'cpu')}")
     return operation_actions(tool, features), tuple(sorted(enabled))
@@ -2732,6 +2684,8 @@ def _cached_operation_parameters_schema(
             properties.update(deepcopy(conditional_properties))
 
     if tool == "local_ai_repo":
+        if "search_summaries" not in enabled_requirements:
+            properties.pop("summarize_results", None)
         properties["phase"] = {"type": "string", "enum": list(REPO_PHASES), "default": ""}
         for field in ("max_tokens", "token_budget"):
             properties[field].update(minimum=0, maximum=100000)
@@ -2763,6 +2717,7 @@ def _cached_operation_parameters_schema(
             "Canonical agent scope. Empty is only an absent filter where that action permits it."
         )
         checkpoint = properties["checkpoint"]
+        checkpoint["additionalProperties"] = False
         fields = checkpoint.setdefault("properties", {})
         fields.update({
             "phase": {"type": "string", "minLength": 1},
@@ -2865,11 +2820,11 @@ def _cached_operation_parameters_schema(
             "then": {
                 "properties": {"contract": {
                     "type": "object",
-                    "required": ["goal", "acceptance_criteria"],
+                    "required": ["goal"],
                     "properties": {
                         "goal": {"type": "string", "minLength": 1},
                         "acceptance_criteria": {
-                            "type": "array", "minItems": 1,
+                            "type": "array",
                             "items": {"type": "string", "minLength": 1},
                         },
                         "scope": {"type": "string", "enum": ["global", "repository", "clone", "worktree", "branch", "task", "session"]},
@@ -3073,20 +3028,6 @@ def _cached_operation_parameters_schema(
             },
             "then": {"properties": {"record": deepcopy(_NEGATIVE_KNOWLEDGE_RECORD_SCHEMA)}},
         })
-    if tool == "local_ai_task" and "assist" in available_actions:
-        task_kinds = properties.get("task_kind", {}).get("enum", ())
-        qualified_kinds = [
-            kind for kind in task_kinds
-            if f"__assist_kind__:{kind}" in enabled_requirements
-        ]
-        if qualified_kinds:
-            parameters.setdefault("allOf", []).append({
-                "if": {
-                    "properties": {selector_field: {"const": "assist"}},
-                    "required": [selector_field],
-                },
-                "then": {"properties": {"task_kind": {"enum": qualified_kinds}}},
-            })
     return parameters
 
 
@@ -3282,6 +3223,9 @@ def validate_operation_arguments(
         return f"max_response_tokens must be >= 128 for action='{action}'"
     if tool == "local_ai_work" and action == "submit" and arguments.get("mode", "bounded") != "bounded":
         return "local_ai_work submit requires mode='bounded'"
+    # MCP adapters may materialize optional Python signature defaults even
+    # when the caller omitted them. Treat None as absence; a supplied budget
+    # object remains action-scoped and is rejected where unsupported.
     if arguments.get("execution_budget") is not None:
         error = execution_budget_argument_error(tool, action, arguments["execution_budget"])
         if error:
@@ -3318,8 +3262,13 @@ def validate_operation_arguments(
     reserved_languages = {"*", "auto", "default", "unknown", "unspecified", "none"}
     if "language" in arguments:
         value = arguments["language"]
-        if (not isinstance(value, str) or not language_pattern.fullmatch(value)
-                or value.casefold() in reserved_languages):
+        # These operations infer a language when the caller omits it.
+        automatic_language = (tool == "local_ai_repo" and action in {"resolve_imports", "circular_dependencies"}
+                              and value == "auto")
+        assist_any_language = (tool == "local_ai_task" and action == "assist"
+                               and isinstance(value, str) and value in {"auto", "*"})
+        if not (assist_any_language or automatic_language) and (not isinstance(value, str) or not language_pattern.fullmatch(value)
+                                        or value.casefold() in reserved_languages):
             return "language must be an explicit language identifier"
     if "document_languages" in arguments:
         values = arguments["document_languages"]
@@ -3544,9 +3493,11 @@ def validate_operation_arguments(
         if not isinstance(task_contract, dict) or not isinstance(task_contract.get("goal"), str) or not task_contract["goal"].strip():
             return "task_create requires a contract with a non-empty goal"
         criteria = task_contract.get("acceptance_criteria")
-        if (not isinstance(criteria, list) or not criteria
-                or any(not isinstance(item, str) or not item.strip() for item in criteria)):
-            return "task_create requires at least one non-empty acceptance criterion"
+        if "acceptance_criteria" in task_contract and (
+            not isinstance(criteria, list)
+            or any(not isinstance(item, str) or not item.strip() for item in criteria)
+        ):
+            return "acceptance_criteria must contain non-empty strings"
         from .agent_task_models import GoalContract
 
         try:

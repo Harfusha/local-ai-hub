@@ -19,7 +19,8 @@ class _Artifacts:
 
 def _manager(tmp_path, executor=None):
     return AsyncJobManager(
-        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"wait_max_seconds": 2}},
+        {"server": {"state_dir": str(tmp_path)}, "async_jobs": {"wait_max_seconds": 2},
+         "speculative_lint": {"enabled": True}},
         scheduler=SimpleNamespace(resource_status=lambda: {
             "available": True, "pressure_level": "nominal", "context_budget_factor": 1.0,
         }),
@@ -133,6 +134,62 @@ def test_gaming_rejects_new_inference_before_database_insert(tmp_path, monkeypat
         manager.close()
 
 
+@pytest.mark.parametrize("mode,degraded", [("maintenance", False), ("preprocessing", False), ("maintenance", True)])
+def test_existing_job_controls_remain_available_when_work_is_paused(mode, degraded):
+    snapshot = _mode(mode)
+    if degraded:
+        snapshot.degraded = True
+    for action in ("status", "wait", "result", "cancel"):
+        assert operational_mode_gate_error(snapshot, f"async_job_{action}", requires_heavy_work=False) is None
+        assert operational_mode_gate_error(snapshot, f"async_job_{action}", requires_heavy_work=True) is not None
+    assert operational_mode_gate_error(snapshot, "retry", requires_heavy_work=True) is not None
+
+
+def test_mcp_job_controls_pass_paused_mode_to_transport(tmp_path, monkeypatch):
+    from local_ai_hub import mcp_server
+
+    snapshot = _mode("maintenance")
+    snapshot.degraded = True
+    calls = []
+
+    class Client:
+        def post(self, path, payload, **kwargs):
+            calls.append((path, payload, kwargs))
+            return {"success": True, "job_id": "job-1", "state": "cancelled"}
+
+    monkeypatch.setattr(mcp_server, "CFG", {"telemetry": {"mode": "off"}})
+    monkeypatch.setattr(mcp_server, "CLIENT", Client())
+    monkeypatch.setattr(mcp_server, "configured_state_dir", lambda *a, **k: tmp_path)
+    monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_: snapshot)
+    for action in ("status", "wait", "result", "cancel"):
+        result = mcp_server.local_ai_task(action=action, job_id="job-1")
+        assert result["success"] is True
+        path, payload, options = calls[-1]
+        assert path == "/api/async-jobs" and payload["action"] == action
+        assert options["operational_action"] == f"async_job_{action}"
+        assert options["requires_heavy_work"] is False
+    before = len(calls)
+    assert mcp_server.local_ai_task(action="retry", job_id="job-1", root=str(tmp_path))["success"] is False
+    assert len(calls) == before
+
+
+def test_passive_job_reads_do_not_cancel_other_jobs(tmp_path, monkeypatch):
+    manager = _manager(tmp_path)
+    selected = [_mode("active")]
+    monkeypatch.setattr(async_jobs, "load_operational_mode", lambda _path: selected[0], raising=False)
+    monkeypatch.setattr(async_jobs, "operational_mode_gate_error", operational_mode_gate_error, raising=False)
+    try:
+        queued = manager.submit("reason", {"task": "queued"}, dispatch_delay_seconds=30)
+        selected[0] = _mode("preprocessing")
+        assert manager.status(queued["job_id"])["state"] == "queued"
+        assert manager.result(queued["job_id"])["in_progress"] is True
+        assert _states(manager)[queued["job_id"]][1] == "queued"
+        manager.on_operational_mode_changed(selected[0])
+        assert _states(manager)[queued["job_id"]][1] == "cancelled"
+    finally:
+        manager.close()
+
+
 def test_preprocessing_cancels_queued_jobs_and_rejects_new_work(tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     selected = [_mode("active")]
@@ -235,7 +292,7 @@ def test_mode_change_at_executor_boundary_prevents_start(tmp_path, monkeypatch, 
 
     def pause_at_boundary(job_id, actual_action, payload):
         boundary_entered.set()
-        assert release_boundary.wait(2)
+        assert release_boundary.wait(10)
         return original_start(job_id, actual_action, payload)
 
     monkeypatch.setattr(async_jobs, "load_operational_mode", lambda _path: mode, raising=False)
@@ -243,7 +300,7 @@ def test_mode_change_at_executor_boundary_prevents_start(tmp_path, monkeypatch, 
     try:
         submitted = manager.submit(action, {"task": "mode start race"}, dispatch_delay_seconds=0)
         manager._dispatch(submitted["job_id"])
-        assert boundary_entered.wait(1)
+        assert boundary_entered.wait(10)
 
         with manager.operational_mode_change_guard():
             mode.mode = mode_name

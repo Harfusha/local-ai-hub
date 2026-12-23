@@ -11,18 +11,6 @@
         ]
       }
     ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python ${PLUGIN_ROOT}/hooks/codex_hook.py",
-            "timeout": 5,
-            "additionalContextLimit": 256
-          }
-        ]
-      }
-    ],
     "SubagentStart": [
       {
         "hooks": [
@@ -31,51 +19,6 @@
             "command": "python ${PLUGIN_ROOT}/hooks/codex_hook.py",
             "timeout": 5,
             "additionalContextLimit": 256
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python ${PLUGIN_ROOT}/hooks/codex_hook.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PermissionRequest": [
-      {
-        "matcher": "Bash|apply_patch",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python ${PLUGIN_ROOT}/hooks/codex_hook.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python ${PLUGIN_ROOT}/hooks/codex_hook.py",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python ${PLUGIN_ROOT}/hooks/codex_hook.py",
-            "timeout": 5
           }
         ]
       }

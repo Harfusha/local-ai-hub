@@ -130,10 +130,11 @@ def test_t12_prepare_model_forwards_deadline_and_stop_to_embedding_load() -> Non
     runtime._mixed_fallback_model = None
     runtime._mixed_fallback_guard = None
     runtime.timeout = 10.0
-    runtime.ensure_running = lambda: True
+    runtime.ensure_running = lambda **_kwargs: True
     calls: list[dict[str, Any]] = []
     runtime.loaded_model_details = lambda **_kwargs: ([
-        {"name": "reranker-model", "size_bytes": 100, "vram_bytes": 100, "cpu_bytes": 0}
+        {"name": "reranker-model", "size_bytes": 100, "vram_bytes": 100, "cpu_bytes": 0,
+         "placement_observed": True, "placement_source": "ollama_loaded_inventory"}
     ] if calls else [])
     runtime._is_embedding_model = lambda _model: True
     runtime._invalidate_loaded_cache = lambda: None

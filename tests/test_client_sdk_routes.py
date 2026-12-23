@@ -61,6 +61,9 @@ def live_client(tmp_path, monkeypatch, request):
     detailed_diagnostics = fixture_options.get(
         "detailed_diagnostics", getattr(request, "param", False) is True
     )
+    telemetry_mode = fixture_options.get(
+        "telemetry_mode", "full" if detailed_diagnostics else "minimal"
+    )
     hardware_profile = fixture_options.get("profile", "balanced")
     config.write_text(
         '[local_ai_hub]\nconfig_schema_version = 1\n\n'
@@ -74,7 +77,7 @@ def live_client(tmp_path, monkeypatch, request):
         '[features]\nlocal_semantic_analysis = true\n'
         '[security]\n'
         f'allowed_roots = ["{tmp_path.as_posix()}"]\n'
-        f'[telemetry]\nmode = "{"full" if detailed_diagnostics else "minimal"}"\n',
+        f'[telemetry]\nmode = "{telemetry_mode}"\n',
         encoding="utf-8",
     )
     app = LocalAIApp(str(config))
@@ -251,7 +254,7 @@ def test_complete_http_preemption_preserves_uncertain_backend_cause(live_client,
     assert result["preempted"] is True and result["timed_out"] is True
     assert result["outcome_unknown"] is True and result["cleanup_unconfirmed"] is True
     assert observed[0]["terminal"] is False and observed[0]["retryable"] is False
-    assert result["terminal"] is True and result["retryable"] is False
+    assert result["terminal"] is False and result["retryable"] is False
     assert "completion" not in result
 
 
@@ -264,7 +267,8 @@ def test_affected_tests_http_preserves_explicit_paths(live_client, monkeypatch, 
     app, client = live_client
     observed = []
 
-    def affected_tests(root, *, changed_paths):
+    def affected_tests(root, *, changed_paths, base="HEAD"):
+        assert base == "HEAD"
         observed.append(changed_paths)
         return {"success": True}
 
@@ -362,7 +366,7 @@ def test_http_search_finds_hinted_file_beyond_git_inventory_cap(live_client, tmp
 @pytest.mark.parametrize("live_client", [True], indirect=True)
 def test_telemetry_report_http_distinguishes_inference_and_all_events(live_client):
     app, client = live_client
-    app.telemetry.record(event_type="inference", success=True, duration_ms=1)
+    app.telemetry.record(event_type="inference", model="cached-model", cache_hit=True, success=True, duration_ms=1)
     app.telemetry.record_http(action="/api/example", success=True, duration_ms=2)
     flush_status = app.telemetry.flush_status(10)
     assert flush_status["durable"], flush_status
@@ -372,6 +376,186 @@ def test_telemetry_report_http_distinguishes_inference_and_all_events(live_clien
     assert report["window"]["events"] == report["counts"]["events"]
     assert report["window"]["inference_events"] == 1
     assert report["window"]["events"] >= 2
+    cached_row = next(item for item in report["by_model"] if item["model"] == "cached-model")
+    assert cached_row["calls"] == 1
+    assert cached_row["cache_or_coalesced_calls"] == 1
+    assert cached_row["inference_attempts"] == 0
+    assert cached_row["inference_attempts_status"] == "observed_zero"
+
+
+@pytest.mark.parametrize(
+    "live_client",
+    [{"telemetry_mode": "full", "detailed_diagnostics": False}],
+    indirect=True,
+)
+def test_telemetry_report_exposes_labeled_aggregate_scenario_without_diagnostics(live_client):
+    app, client = live_client
+    app.telemetry.record_tool_accounting({
+        "tool": "local_ai_repo",
+        "agent_tool_request_tokens_est": 100,
+        "agent_tool_response_tokens_est": 500,
+        "agent_protocol_tokens_est": 600,
+        "gross_cloud_tokens_avoided_est": 0,
+        "net_cloud_token_delta_est": -600,
+        "gross_input_tokens_avoided_est": 0,
+        "gross_output_tokens_avoided_est": 0,
+    })
+    assert app.telemetry.flush()
+
+    report = client.get("/api/telemetry/report?days=1")["report"]
+    scenario = report["summary"]["cloud_usage_scenario"]
+    assert scenario["interpretation"] == "modeled_not_measured"
+    assert scenario["discovery_events"] == 1
+    assert scenario["estimated_tokens"]["agent_output"] == 250
+    assert scenario["estimated_tokens"]["repository_slice"] == 600
+    assert scenario["assumptions"]["cache_read_tokens_per_event"] == 7_800
+    assert scenario["recorded_accounting"]["status"] == "available"
+    assert set(scenario["recorded_accounting"]["estimated_cost_delta_usd"]) == {"input", "output", "total"}
+    assert scenario["pricing"]["input_usd_per_million"] == report["summary"]["cloud_input_token_cost_usd_per_million"]
+    assert scenario["pricing"]["output_usd_per_million"] == report["summary"]["cloud_output_token_cost_usd_per_million"]
+    assert "realistic_savings_breakdown" not in report["summary"]
+    assert "realistic_savings_usd" not in report["summary"]
+
+
+@pytest.mark.parametrize("live_client", [True], indirect=True)
+def test_telemetry_report_http_links_only_safe_caller_route(live_client):
+    app, client = live_client
+    request_id = "0123456789abcdef0123456789abcdef"
+    app.telemetry.record(
+        event_type="inference", request_id=request_id, action="local_ai_task",
+        task_type="reasoning", model="synthetic-model", input_tokens=7, output_tokens=3,
+    )
+    app.telemetry.record_http(
+        request_id=request_id, action="/api/reason", status_code=422, success=False,
+    )
+    assert app.telemetry.flush(10)
+
+    response = client.get("/api/telemetry/report?days=1")
+    assert response["success"] is True
+    row = next(item for item in response["report"]["provider_token_usage"]
+               if item["model"] == "synthetic-model")
+    assert row["caller_route"] == "/api/reason"
+    assert row["caller_route_status"] == "linked"
+    assert row["input_tokens"] == 7 and row["output_tokens"] == 3
+    serialized = json.dumps(response)
+    assert request_id not in serialized
+    assert "private prompt" not in serialized
+
+
+@pytest.mark.parametrize("live_client", [False], indirect=True)
+def test_telemetry_report_http_keeps_attempt_counts_but_hides_last_attempt_detail_without_opt_in(live_client, tmp_path):
+    app, client = live_client
+    from local_ai_hub.telemetry import TelemetryStore
+
+    original_store = app.telemetry
+    app.telemetry = TelemetryStore(tmp_path / "telemetry", enabled=True, mode="full")
+    original_store.close()
+    app.telemetry.record_stage(
+        action="reason", stage="inference_attempt", model="synthetic-model",
+        success=False, error_type="http_503",
+    )
+    assert app.telemetry.flush(10)
+
+    report = client.get("/api/telemetry/report?days=1")["report"]
+    row = next(item for item in report["by_model"] if item["model"] == "synthetic-model")
+    assert row["inference_attempts"] == 1
+    assert row["cache_or_coalesced_calls"] == 0
+    assert row["inference_attempts_status"] == "observed"
+    assert report["by_model_page"] == {
+        "limit": 100, "returned_count": 1, "total": 1, "truncated": False,
+    }
+    assert not {"last_attempt_at", "last_attempt_status", "last_attempt_success", "last_attempt_error_type"}.intersection(row)
+
+
+@pytest.mark.parametrize("live_client", [False], indirect=True)
+def test_telemetry_report_http_exposes_auxiliary_counts_without_diagnostic_detail(live_client, tmp_path):
+    app, client = live_client
+    from local_ai_hub.telemetry import TelemetryStore
+
+    original_store = app.telemetry
+    app.telemetry = TelemetryStore(tmp_path / "telemetry", enabled=True, mode="full")
+    original_store.close()
+    app.telemetry.record_stage(
+        action="auxiliary.embedding", stage="auxiliary_inference_attempt",
+        model="synthetic-embedding", success=True,
+    )
+    assert app.telemetry.flush(10)
+
+    report = client.get("/api/telemetry/report?days=1")["report"]
+    assert report["auxiliary_attempts_status"] == "observed"
+    row = report["auxiliary_by_model"][0]
+    assert row["operation"] == "auxiliary.embedding"
+    assert row["model"] == "synthetic-embedding"
+    assert row["attempts"] == 1
+    assert not {"last_attempt_at", "last_attempt_status", "last_attempt_error_type"}.intersection(row)
+    assert report["by_model"] == []
+
+
+@pytest.mark.parametrize("live_client", [True], indirect=True)
+def test_telemetry_report_http_shows_auxiliary_outcome_with_diagnostic_detail(live_client):
+    app, client = live_client
+    app.telemetry.record_stage(
+        action="auxiliary.embedding", stage="auxiliary_inference_attempt",
+        model="synthetic-embedding", success=True,
+    )
+    assert app.telemetry.flush(10)
+
+    report = client.get("/api/telemetry/report?days=1")["report"]
+    row = report["auxiliary_by_model"][0]
+    assert row["attempts"] == 1
+    assert row["last_attempt_status"] == "success"
+    assert row["last_attempt_error_type"] is None
+
+
+@pytest.mark.parametrize("live_client", [False, True], indirect=True)
+def test_live_status_http_exposes_auxiliary_counts_and_gates_detail(live_client, tmp_path):
+    app, client = live_client
+    from local_ai_hub.telemetry import TelemetryStore
+
+    if app.telemetry.mode != "full":
+        original_store = app.telemetry
+        app.telemetry = TelemetryStore(tmp_path / "telemetry", enabled=True, mode="full")
+        original_store.close()
+        app._live_status_cache.clear()
+    app.telemetry.record_stage(
+        action="auxiliary.embedding", stage="auxiliary_inference_attempt",
+        model="synthetic-embedding", success=True,
+    )
+    assert app.telemetry.flush(10)
+
+    status = client.get("/api/live/status?scope=process")
+    assert status["success"] is True
+    observability = status["observability"]
+    if not observability["data_available"]:
+        assert observability["auxiliary_attempts_status"] == "unavailable"
+        assert observability["reason"] == "historical_summary_not_loaded"
+        assert observability["auxiliary_by_model"] == []
+    else:
+        assert observability["auxiliary_attempts_status"] == "observed"
+        row = observability["auxiliary_by_model"][0]
+        assert row["operation"] == "auxiliary.embedding"
+        assert row["attempts"] == 1
+        if app.debug_traces.enabled:
+            assert row["last_attempt_status"] == "success"
+        else:
+            assert not {"last_attempt_at", "last_attempt_status", "last_attempt_error_type"}.intersection(row)
+
+
+@pytest.mark.parametrize("live_client", [True], indirect=True)
+def test_telemetry_report_http_shows_last_attempt_detail_with_opt_in(live_client):
+    app, client = live_client
+    app.telemetry.record_stage(
+        action="reason", stage="inference_attempt", model="synthetic-model",
+        success=False, error_type="http_503",
+    )
+    assert app.telemetry.flush(10)
+
+    report = client.get("/api/telemetry/report?days=1")["report"]
+    row = next(item for item in report["by_model"] if item["model"] == "synthetic-model")
+    assert row["inference_attempts"] == 1
+    assert row["last_attempt_status"] == "failure"
+    assert row["last_attempt_success"] is False
+    assert row["last_attempt_error_type"] == "http_503"
 
 
 @pytest.mark.parametrize("live_client", [True], indirect=True)
@@ -402,11 +586,14 @@ def test_http_security_audit_marks_capped_inventory_incomplete(live_client, tmp_
     assert '_identity' not in result
 
 
-def test_http_security_audit_identifies_oversized_inventory_file(live_client, tmp_path):
+def test_http_security_audit_identifies_oversized_inventory_file(live_client, tmp_path, monkeypatch):
     app, client = live_client
+    from local_ai_hub import security_audit
+
     root = tmp_path / 'audit-oversized'
     root.mkdir()
     (root / 'large.py').write_text('x = 1\n' * 30, encoding='utf-8')
+    monkeypatch.setattr(security_audit, "_SECURITY_AUDIT_MAX_FILE_BYTES", 32)
     app.services.repo_tools.max_file_bytes = 32
     app.services.repo_tools.prefer_git = False
     result = client.post('/api/security_audit', {'root': str(root)})
@@ -1016,3 +1203,24 @@ def test_adaptive_context_pack_returns_grounded_indexed_evidence_offline(
     assert "adaptive_context_sentinel" in result["context"]
     assert "grounded adaptive value" in result["context"]
     assert any(str(item.get("path", "")).endswith(source.name) for item in result["evidence"])
+
+
+@pytest.mark.parametrize("live_client", [True], indirect=True)
+def test_live_status_exposes_sanitized_recent_http_route(live_client):
+    app, client = live_client
+    app.telemetry.record_http(
+        request_id="recent-route-contract",
+        action="/api/reason?caller=private",
+        route="/api/reason?token=private#fragment",
+        status_code=200,
+        success=True,
+    )
+    assert app.telemetry.flush(10)
+
+    response = client.get("/api/live/status?scope=window")
+    assert response["success"] is True
+    rows = response["observability"]["recent_http"]
+    row = next(item for item in rows if item["request_id"] == "recent-route-contract")
+    assert row["route"] == "/api/reason"
+    assert "token=private" not in str(row)
+    assert "caller=private" not in str(row)

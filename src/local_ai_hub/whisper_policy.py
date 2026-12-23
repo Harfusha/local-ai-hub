@@ -51,6 +51,7 @@ class WhisperModelPolicy:
     cached_model: str | None = None
     reason: str | None = None
     error: str | None = None
+    verification_deferred: bool = False
 
 
 def default_cache_dir() -> Path:
@@ -139,6 +140,7 @@ def prepare_whisper_model(
     device: object = "cpu",
     cancel_event: threading.Event | None = None,
     deadline: float | None = None,
+    _worker_verifies: bool = False,
 ) -> WhisperModelPolicy:
     """Validate model/device and require an official-hash cache hit by default."""
     from .monotonic_deadline import current_deadline
@@ -225,6 +227,17 @@ def prepare_whisper_model(
             reason="model_too_large",
             error="Cached Whisper model exceeds the maximum supported size.",
         )
+    if _worker_verifies:
+        # Only the isolated worker consumes this result. It hashes the opened
+        # file before loading from that same handle and checks for changes.
+        if cancel_event is not None and cancel_event.is_set():
+            return WhisperModelPolicy(False, model, str(root), reason="cancelled",
+                                      error="Whisper cache verification was cancelled.")
+        if time.monotonic() >= hash_deadline:
+            return WhisperModelPolicy(False, model, str(root), reason="model_verify_timeout",
+                                      error="Whisper cache verification exceeded its time limit.")
+        return WhisperModelPolicy(True, str(candidate), str(root), cached_model=str(candidate),
+                                  verification_deferred=True)
     try:
         actual = _sha256_file(
             candidate,
@@ -273,3 +286,12 @@ def prepare_whisper_model(
             error="Cached Whisper model failed the official SHA-256 check.",
         )
     return WhisperModelPolicy(True, str(candidate), str(root), cached_model=str(candidate))
+
+
+def locate_whisper_model_for_worker(
+    model: str, *, cache_dir: str | os.PathLike[str] | None = None, device: object = "cpu",
+    cancel_event: threading.Event | None = None, deadline: float | None = None,
+) -> WhisperModelPolicy:
+    """Locate a local checkpoint whose bytes the isolated worker must verify."""
+    return prepare_whisper_model(model, cache_dir=cache_dir, device=device, cancel_event=cancel_event,
+                                 deadline=deadline, allow_downloads=False, _worker_verifies=True)

@@ -88,6 +88,57 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
         if op == "operator_catalog":
             return catalog()
         argv, spec = build_argv(args)
+        if args.get("name") == "Inspect business test receipt":
+            fields = args["fields"]
+            payload = {"action": "inspect_test_receipt", "root": str(Path(args["root"]).expanduser().resolve(strict=True)),
+                       "kind": fields["kind"], "record_id": fields["record-id"],
+                       "task_id": fields["task-id"], "command_id": fields["command-id"]}
+            return bridge.checked_desktop_post(control, "/api/repo/knowledge/manage", payload, timeout=30)
+        if args.get("name") in {"Private chat list", "Private chat get", "Private chat ask", "Private chat delete"}:
+            name, fields = args["name"], args.get("fields", {})
+            action = {"Private chat list": "chat_list", "Private chat get": "chat_get",
+                      "Private chat ask": "save_chat_ask", "Private chat delete": "save_chat_delete"}[name]
+            payload = {"action": action, "root": str(Path(args["root"]).expanduser().resolve(strict=True))}
+            if name != "Private chat list":
+                payload["chat_id"] = fields["chat-id"]
+            if name == "Private chat get":
+                payload["offset"] = int(fields["offset"])
+            if name in {"Private chat ask", "Private chat delete"}:
+                payload.update(expected_revision=int(fields["expected-revision"]),
+                               operation_id=fields["operation-id"], apply=True)
+            if name == "Private chat ask":
+                payload.update(question=fields["question"], follow_up=fields.get("follow-up") is True)
+            return bridge.checked_desktop_post(control, "/api/repo/knowledge/manage", payload, timeout=spec.timeout)
+        if args.get("name") == "Refresh project business logic":
+            return bridge.checked_post(control, "/api/preprocess", {
+                "root": str(Path(args["root"]).expanduser().resolve(strict=True)),
+                "action": "refresh_business_logic",
+            }, timeout=spec.timeout)
+        if args.get("name") == "Export project business logic":
+            from local_ai_hub.business_logic_export import export_project_business_logic
+            from local_ai_hub.config import load_config
+            from local_ai_hub.repository_scope import authorized_repository_root
+            from local_ai_hub.state_paths import configured_state_dir
+
+            config = load_config(control.config, probe_hardware=False)
+            root = authorized_repository_root(config, args["root"])
+            output = Path(args["fields"]["output"])
+            if not output.is_absolute() or output.suffix.lower() != ".md" or not output.parent.is_dir():
+                raise ValueError("Choose a new absolute Markdown destination in an existing directory")
+            if output.exists():
+                raise ValueError("The destination already exists; choose a new file")
+            index = configured_state_dir(config, create=False) / "preprocess.sqlite3"
+            export_project_business_logic(Path(root), index, output)
+            return {"success": True, "output": str(output), "message": "Business logic exported"}
+        if args.get("name") == "Knowledge query":
+            # The live query also projects current preprocessing drafts and
+            # verifies source freshness. The offline CLI only reads declarations.
+            fields = args["fields"]
+            return bridge.checked_post(control, "/api/repo/knowledge/query", {
+                "root": str(Path(args["root"]).expanduser().resolve(strict=True)),
+                "query": fields["query"],
+                "limit": int(fields.get("limit") or 4),
+            }, timeout=spec.timeout)
         result = control._cli(argv, timeout=spec.timeout, structured=True)
         if (args.get("name") == "Knowledge sync status" and result.get("exit_code") == 1
                 and isinstance(result.get("report"), dict)
@@ -347,8 +398,10 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
                 cancel_on_disconnect=True,
             )
         page_args = (
-            {key: args[key] for key in ("limit", "offset") if key in args}
-            if view in {"Search workspaces", "Active requests"}
+            {key: args[key] for key in ("limit", "offset", "query") if key in args}
+            if view == "Search workspaces"
+            else {key: args[key] for key in ("limit", "offset") if key in args}
+            if view == "Active requests"
             else {"offset": args["offset"]} if view == "Trace index" and "offset" in args
             else {"before": args["before"]} if view == "Activity" and "before" in args
             else {}

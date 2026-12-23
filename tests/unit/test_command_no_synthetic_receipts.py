@@ -37,8 +37,8 @@ def _stub_patch_pipeline(monkeypatch: pytest.MonkeyPatch, broker: CommandBroker,
     monkeypatch.setattr(commands, "_snapshot_patch_targets", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(commands, "_assert_patch_root", lambda *_args: None)
     monkeypatch.setattr(
-        commands.subprocess,
-        "run",
+        commands,
+        "run_hidden",
         lambda *_args, **_kwargs: SimpleNamespace(returncode=0, stdout=b"", stderr=b""),
     )
     broker.run = lambda *_args, **_kwargs: dict(result)  # type: ignore[method-assign]

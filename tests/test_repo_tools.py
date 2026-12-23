@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.config import load_config
+import local_ai_hub.repo_tools_search_backend as repo_tools_search_backend
 import local_ai_hub.repo_tools as repo_tools_module
 from local_ai_hub.repo_tools import RepositoryTools
 
@@ -125,6 +126,32 @@ def test_inventory_path_safety_still_rejects_lstat_link_candidates(
         return real_lstat(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "lstat", link_target)
+
+    assert RepositoryTools._resolve_inventory_path_safe(
+        root, target, resolved_base=resolved_root,
+    ) is None
+
+
+def test_inventory_path_safety_rejects_lstat_symlink_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    root = tmp_path / "repo"
+    linked = root / "linked"
+    target = linked / "module.py"
+    root.mkdir()
+    resolved_root = root.resolve(strict=True)
+    real_lstat = Path.lstat
+
+    class LinkStat:
+        st_mode = stat.S_IFLNK
+        st_file_attributes = 0
+
+    def link_ancestor(path: Path, *args, **kwargs):
+        if path == linked:
+            return LinkStat()
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", link_ancestor)
 
     assert RepositoryTools._resolve_inventory_path_safe(
         root, target, resolved_base=resolved_root,
@@ -266,7 +293,7 @@ def test_ripgrep_project_candidates_stay_in_one_bounded_argument_batch(tmp_path:
         calls.append((cmd, kwargs))
         return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(repo_tools_search_backend, "run_hidden", fake_run)
     paths = [Path(f"src/module_{index}.py") for index in range(250)]
 
     matches, failed = tools._ripgrep_candidates(repo, ["needle"], 10, candidate_paths=paths)
@@ -621,9 +648,9 @@ def test_search_returns_bounded_retryable_result_after_accelerator_timeouts(tmp_
     def fake_terminate_tree(_pid, grace_seconds=1.0, process_handle=None):
         calls["killed"] += 1
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    monkeypatch.setattr(repo_tools_module, "popen_managed", fake_popen)
-    monkeypatch.setattr(repo_tools_module, "terminate_tree", fake_terminate_tree)
+    monkeypatch.setattr(repo_tools_search_backend, "run_hidden", fake_run)
+    monkeypatch.setattr(repo_tools_search_backend, "popen_managed", fake_popen)
+    monkeypatch.setattr(repo_tools_search_backend, "terminate_tree", fake_terminate_tree)
     monkeypatch.setattr(tools, "iter_files", lambda *_args: (_ for _ in ()).throw(AssertionError("unbounded scan")))
 
     result = tools.search(str(repo), "needle")
@@ -648,6 +675,10 @@ def test_git_grep_timeout_reaps_owned_process(tmp_path: Path, monkeypatch):
         def __iter__(self):
             time.sleep(0.6)
             yield "src/example.py:1:needle\n"
+
+        def readline(self, *_args):
+            time.sleep(0.6)
+            return "src/example.py:1:needle\n"
 
         def close(self):
             calls.append("stdout.close")

@@ -21,8 +21,8 @@ class CursorAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="cursor",
         display_name="Cursor IDE",
-        hook_support=HookSupport.SESSION_PRE_POST_TOOL,
-        hook_events=("sessionStart", "beforeShellExecution", "afterFileEdit"),
+        hook_support=HookSupport.SESSION_START,
+        hook_events=("sessionStart",),
         instruction_targets=(InstructionTarget.CURSORRULES, InstructionTarget.CURSOR_MDC),
         has_token_tracking=False,
         has_reasoning_tokens=False,
@@ -49,8 +49,8 @@ class WindsurfAdapter(BaseClientAdapter):
     capabilities = ClientCapabilities(
         client_id="windsurf",
         display_name="Windsurf IDE (Codeium)",
-        hook_support=HookSupport.PRE_POST_TOOL,
-        hook_events=("pre_run_command", "pre_read_code", "pre_mcp_tool_use"),
+        hook_support=HookSupport.NONE,
+        hook_events=(),
         instruction_targets=(InstructionTarget.WINDSURFRULES,),
         has_token_tracking=False,
         has_reasoning_tokens=False,

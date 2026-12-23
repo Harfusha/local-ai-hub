@@ -20,6 +20,9 @@ _PROFILE_FIELDS: dict[str, tuple[str, ...] | None] = {
     ),
     "debug": None,
 }
+_FAILURE_FIELDS = ("status_code", "error_code", "journal_reason_code", "terminal", "retryable")
+for _profile_name in ("minimal", "compact", "standard"):
+    _PROFILE_FIELDS[_profile_name] = (*_PROFILE_FIELDS[_profile_name], *_FAILURE_FIELDS)
 
 
 def _dense(value: str, limit: int) -> str:
@@ -88,7 +91,7 @@ def project_response(
     if fields:
         # Explicit projection is authoritative and may request fields outside the
         # profile's default surface. Profiles are defaults, not a second hidden deny-list.
-        always = {k for k in ("success", "status", "work_id", "task_id", "error", "needs_agent", "requires_primary_review", "outcome_unknown", "timed_out", "in_progress", "local_exploration_status", "rollback_status", "task_barrier_status", "task_barrier_error") if k in canonical}
+        always = {k for k in ("success", "status", "work_id", "task_id", "error", "needs_agent", "requires_primary_review", "outcome_unknown", "timed_out", "in_progress", "local_exploration_status", "rollback_status", "task_barrier_status", "task_barrier_error", *_FAILURE_FIELDS) if k in canonical}
         selected = {k: canonical[k] for k in canonical if k in set(fields) | always}
     else:
         allowed = _PROFILE_FIELDS[profile]
@@ -143,7 +146,10 @@ def project_response(
     # Last-resort envelope: drop the least decision-critical fields until the
     # requested wire budget is met. Full data remains in the canonical result or
     # artifact, so this never destroys stored evidence.
-    protected = {"success", "status", "work_id", "task_id", "error", "needs_agent", "handoff_id", "artifact_id", "requires_primary_review", "outcome_unknown", "timed_out", "in_progress", "local_exploration_status", "rollback_status", "task_barrier_status", "task_barrier_error"}
+    protected = {"success", "status", "status_code", "error_code", "journal_reason_code", "terminal", "retryable",
+                 "work_id", "task_id", "error", "needs_agent", "handoff_id", "artifact_id", "requires_primary_review",
+                 "outcome_unknown", "timed_out", "in_progress", "local_exploration_status", "rollback_status",
+                 "task_barrier_status", "task_barrier_error"}
     drop_order = [
         "steps", "plan", "verification", "decisions", "available_details", "changed_files",
         "validation", "risks", "progress", "question", "summary",

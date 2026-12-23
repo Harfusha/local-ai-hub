@@ -7,6 +7,13 @@ from .http_route_registry import is_desktop_monitor_get
 
 
 class HttpRequestMixin:
+    def end_headers(self) -> None:
+        # Each handler serves one request. Advertise the actual socket lifetime
+        # so HTTP/1.1 clients do not reuse a connection the server is closing.
+        self._headers_buffer = [line for line in self._headers_buffer
+                                if not line.lower().startswith(b"connection:")]
+        self.send_header("Connection", "close")
+        super().end_headers()
     def setup(self) -> None:
         super().setup()
         self._head_reader = None
@@ -237,7 +244,15 @@ class HttpRequestMixin:
         if not trace_id or store is None or getattr(self, "_debug_trace_finished", False):
             return
         try:
-            server_write_status = data.get("server_write_status") if isinstance(data, dict) else None
+            server_write_status = None
+            if isinstance(data, dict) and "server_write_status" in data:
+                reported_status = data["server_write_status"]
+                server_write_status = (
+                    reported_status
+                    if isinstance(reported_status, str)
+                    and reported_status in {"completed", "partial", "interrupted", "failed", "not_attempted", "unknown"}
+                    else "unknown"
+                )
             failed = (
                 status >= 400
                 or (isinstance(data, dict) and data.get("success") is False)
@@ -248,16 +263,27 @@ class HttpRequestMixin:
             else:
                 data = {"output": self._safe_debug_trace_request({"output": data}).get("output", "")}
             trace_response = dict(data)
+            if server_write_status is not None:
+                trace_response["server_write_status"] = server_write_status
             if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
                 trace_response["http_status_code"] = status
+            # The exception argument may contain source text or a traceback.
+            # Only the sanitized public response may be persisted.
             response_error = (data.get("error") or data.get("message")) if isinstance(data, dict) else None
-            detail = (
-                str(error)[:512]
-                if failed and isinstance(error, str) and error.strip()
-                else str(response_error)[:512]
-                if failed and isinstance(response_error, str) and response_error.strip()
-                else "request failed" if failed else ""
-            )
+            write_error = {
+                "interrupted": "server response write interrupted",
+                "failed": "server response write failed",
+                "partial": "server response write incomplete",
+                "not_attempted": "server response write not attempted",
+            }.get(server_write_status)
+            detail = ""
+            if failed:
+                if write_error:
+                    detail = write_error
+                elif isinstance(response_error, str) and response_error.strip():
+                    detail = response_error[:512]
+                else:
+                    detail = "request failed"
             state = "failed" if failed else "outcome_unknown" if server_write_status == "unknown" else "done"
             update = getattr(store, "update", None)
             if callable(update):

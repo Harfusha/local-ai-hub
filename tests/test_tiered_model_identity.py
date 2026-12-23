@@ -1,3 +1,5 @@
+import pytest
+
 from local_ai_hub.tiered_ollama import TieredOllamaRuntime
 
 
@@ -56,3 +58,257 @@ def test_fresh_digest_bypasses_cache_and_uses_selected_tier():
     tiered.smart = runtime
     assert tiered.model_digest("smart-model") == "a" * 64
     assert tiered.model_digest("smart-model", force_refresh=True) == "b" * 64
+
+
+def test_task_strategy_overrides_model_identity_for_runtime_selection():
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = object()
+    tiered.smart = object()
+    tiered._cpu_dispatch = {}
+    tiered._handoff = lambda *_args, **_kwargs: None
+
+    target, name = tiered._target("smart-model", task_strategy="fast")
+    assert (target, name) == (tiered.fast, "fast")
+
+    target, name = tiered._target("fast-model", task_strategy="smart")
+    assert (target, name) == (tiered.smart, "smart")
+
+    target, name = tiered._target("smart-model")
+    assert (target, name) == (tiered.smart, "smart")
+
+
+def test_model_listing_and_digest_follow_the_selected_tier():
+    class ListingRuntime:
+        def __init__(self, models, digest):
+            self.models = models
+            self.digest = digest
+
+        def model_listing_details(self):
+            return self.models
+
+        def model_listing_inventory(self):
+            return {
+                "complete": True,
+                "models": [
+                    {**row, "digest": self.digest.get(row["name"])}
+                    for row in self.models
+                ],
+            }
+
+        def model_listing_digest(self, model):
+            return self.digest.get(model)
+
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = ListingRuntime(
+        [{"name": "fast-model", "size_bytes": 100}, {"name": "smart-model", "size_bytes": 200}],
+        {"fast-model": "f" * 64, "smart-model": "wrong-fast-identity"},
+    )
+    tiered.smart = ListingRuntime(
+        [{"name": "smart-model", "size_bytes": 300}],
+        {"smart-model": "s" * 64},
+    )
+
+    inventory = tiered.model_listing_inventory()
+
+    assert inventory["complete"] is True
+    assert [
+        (row["name"], row["tier"], row["size_bytes"], row["digest"])
+        for row in inventory["models"]
+    ] == [
+        ("fast-model", "fast", 100, "f" * 64),
+        ("smart-model", "smart", 300, "s" * 64),
+    ]
+    assert tiered.model_listing_digest("smart-model") == "s" * 64
+
+
+def test_prepare_model_for_strategy_forwards_the_explicit_strategy():
+    tiered = object.__new__(TieredOllamaRuntime)
+    calls = []
+    tiered.prepare_model = lambda model, **kwargs: calls.append((model, kwargs)) or []
+
+    assert tiered.prepare_model_for_strategy("shared-model", task_strategy="fast", unload_others=False) == []
+    assert calls == [("shared-model", {"task_strategy": "fast", "unload_others": False})]
+
+
+def test_loaded_details_selects_one_runtime_for_model_and_strategy():
+    class DetailsRuntime:
+        def __init__(self, marker):
+            self.marker = marker
+            self.calls = []
+
+        def loaded_model_details(self, *, force_refresh=False):
+            self.calls.append(force_refresh)
+            return [{"name": "smart-model", "marker": self.marker}]
+
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = DetailsRuntime("fast")
+    tiered.smart = DetailsRuntime("smart")
+
+    assert tiered.loaded_model_details_for_strategy("smart-model", task_strategy="fast", force_refresh=True) == [
+        {"name": "smart-model", "marker": "fast", "endpoint": "fast"},
+    ]
+    assert tiered.fast.calls == [True]
+    assert tiered.smart.calls == []
+
+    assert tiered.loaded_model_details_for_strategy("smart-model", force_refresh=True) == [
+        {"name": "smart-model", "marker": "smart", "endpoint": "smart"},
+    ]
+    assert tiered.smart.calls == [True]
+
+
+def test_dispatch_rechecks_digest_on_the_runtime_selected_by_strategy():
+    import threading
+
+    from local_ai_hub.ollama import OllamaRuntime
+
+    class DispatchRuntime:
+        def __init__(self, digest):
+            self.digest = digest
+            self.digest_calls = []
+            self.sent = []
+            self.strategies = []
+
+        def model_digest(self, model, *, force_refresh=False):
+            self.digest_calls.append((model, force_refresh))
+            return self.digest
+
+        def request(self, endpoint, payload=None, timeout=None, **kwargs):
+            self.strategies.append(kwargs.get("task_strategy"))
+            checked, error = OllamaRuntime._recheck_expected_model_digest(self, endpoint, payload)
+            if error is not None:
+                return error
+            self.sent.append((endpoint, checked))
+            return {"success": True}
+
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = DispatchRuntime("a" * 64)
+    tiered.smart = DispatchRuntime("b" * 64)
+    tiered._lock = threading.RLock()
+    tiered._cpu_dispatch = {}
+    tiered._handoff = lambda *_args, **_kwargs: None
+
+    result = tiered.request("/api/chat", {
+        "model": "smart-model", "expected_model_digest": "a" * 64,
+        "messages": [{"role": "user", "content": "fixture"}],
+    }, timeout=1.0, task_strategy="fast")
+
+    assert result == {"success": True}
+    assert tiered.fast.digest_calls == [("smart-model", True)]
+    assert tiered.fast.sent == [("/api/chat", {
+        "model": "smart-model", "messages": [{"role": "user", "content": "fixture"}],
+    })]
+    assert tiered.fast.strategies == ["fast"]
+    assert tiered.smart.digest_calls == []
+    assert tiered.smart.sent == []
+
+
+@pytest.mark.parametrize("entrypoint", ["request_stream", "request_interruptible"])
+def test_stream_dispatch_forwards_task_strategy_to_selected_runtime(entrypoint):
+    import threading
+
+    class StreamRuntime:
+        def __init__(self):
+            self.calls = []
+
+        def request_stream(self, *args, **kwargs):
+            self.calls.append(("stream", kwargs.get("task_strategy")))
+            return {"success": True}
+
+        def request_interruptible(self, *args, **kwargs):
+            self.calls.append(("interruptible", kwargs.get("task_strategy")))
+            return {"success": True}
+
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = StreamRuntime()
+    tiered.smart = StreamRuntime()
+    tiered._lock = threading.RLock()
+    tiered._cpu_dispatch = {}
+    tiered._handoff = lambda *_args, **_kwargs: None
+
+    payload = {"model": "smart-model"}
+    if entrypoint == "request_stream":
+        result = tiered.request_stream("/api/generate", payload, None, timeout=1, task_strategy="fast")
+        expected_call = "stream"
+    else:
+        result = tiered.request_interruptible(
+            "/api/generate", payload, lambda: False, timeout=1, task_strategy="fast",
+        )
+        expected_call = "interruptible"
+
+    assert result == {"success": True}
+    assert tiered.fast.calls == [(expected_call, "fast")]
+    assert tiered.smart.calls == []
+
+
+def test_tiered_preparation_passes_strategy_into_selected_runtime():
+    import threading
+
+    class PreparationRuntime:
+        def __init__(self):
+            self.preparations = []
+
+        def prepare_model(self, model, **kwargs):
+            self.preparations.append((model, kwargs))
+            return []
+
+    tiered = object.__new__(TieredOllamaRuntime)
+    tiered.policy = _Policy()
+    tiered.fast = PreparationRuntime()
+    tiered.smart = PreparationRuntime()
+    tiered._lock = threading.RLock()
+    tiered._cpu_dispatch = {}
+    tiered._handoff = lambda *_args, **_kwargs: None
+
+    assert tiered.prepare_model("smart-model", task_strategy="fast", unload_others=False) == []
+    assert tiered.fast.preparations == [
+        ("smart-model", {"unload_others": False, "task_strategy": "fast"}),
+    ]
+    assert tiered.smart.preparations == []
+
+
+def test_model_preparation_uses_task_strategy_context_for_shared_identity():
+    from types import SimpleNamespace
+
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from local_ai_hub.ollama import OllamaRuntime
+
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {
+        "llama_cpp": {"mode": "off", "fallback_to_ollama": True},
+        "ollama": {"enabled": True, "keep_alive": "5m"},
+        "models": {"fast_code": "shared-model", "heavy_code": "shared-model"},
+        "model_execution": {
+            "fast": {"context_tokens": 8192, "large_context_tokens": 8192},
+            "smart": {"context_tokens": 16384, "large_context_tokens": 16384},
+        },
+    }
+    runtime.model_policy = ModelExecutionPolicy(runtime.config)
+    runtime.llama_cpp = SimpleNamespace(supports_model=lambda _model: False, ensure_model=lambda *_args, **_kwargs: False)
+    runtime.timeout = 1.0
+    runtime.ensure_running = lambda **_kwargs: True
+    runtime._is_embedding_model = lambda _model: False
+    runtime._invalidate_loaded_cache = lambda: None
+    requests = []
+    runtime.request = lambda endpoint, payload, **_kwargs: requests.append((endpoint, payload)) or {"done": True}
+    loaded_reads = []
+
+    def loaded_model_details(**_kwargs):
+        loaded_reads.append(True)
+        if len(loaded_reads) == 1:
+            return []
+        return [{
+            "name": "shared-model", "size_bytes": 6 * 1024**3,
+            "vram_bytes": 6 * 1024**3, "cpu_bytes": 0,
+            "context_length": 8192, "placement_observed": True,
+        }]
+
+    runtime.loaded_model_details = loaded_model_details
+
+    assert runtime.prepare_model("shared-model", task_strategy="fast") == []
+    assert requests[0][0] == "/api/generate"
+    assert requests[0][1]["options"]["num_ctx"] == 8192

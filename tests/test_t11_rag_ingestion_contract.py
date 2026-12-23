@@ -254,7 +254,7 @@ def test_document_ingest_indexes_title_and_metadata(tmp_path):
     assert "Content:\nThe system rotates service credentials weekly." in indexed
 
 
-def test_document_ingest_rejects_incomplete_embedding_batch_without_publish(tmp_path):
+def test_document_ingest_keeps_lexical_content_on_incomplete_embedding_batch(tmp_path):
     store = _store(tmp_path)
 
     class _OneVectorServices:
@@ -264,11 +264,11 @@ def test_document_ingest_rejects_incomplete_embedding_batch_without_publish(tmp_
     _install_test_embedding_route(store, _OneVectorServices())
     result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title="Long document", workspace="specs", content="x" * 1200)
 
-    assert result["success"] is False
-    assert result["error_code"] == "embedding_count_mismatch"
-    assert result["retryable"] is True
+    assert result["success"] and result["degraded"] and not result["embedded"]
+    assert result["fallback"] == "embedding_count_mismatch"
+    assert result["embedding_retryable"] is True
     files, chunks, fts, *_ = _rag_snapshot(store, "specs")
-    assert files == [] and chunks == [] and fts == []
+    assert files and chunks and all(not row[4] for row in chunks)
 
 
 def test_document_ingest_reports_real_embedding_success(tmp_path):
@@ -549,6 +549,15 @@ def test_document_ingest_fts_write_failure_keeps_previous_snapshot(
     tmp_path, monkeypatch, failed_statement
 ):
     store = _store(tmp_path)
+    class _VectorServices:
+        def embed(self, texts, **_kwargs):
+            return {
+                "success": True,
+                "embedding_space_id": "atomic-document-test-space",
+                "embeddings": [[0.25, 0.75] for _ in texts],
+            }
+
+    _install_test_embedding_route(store, _VectorServices())
     title = "Atomic FTS Document"
     assert store.ingest_document(root=str(tmp_path),  title=title, workspace="specs", content="before snapshot")["success"] is True
     previous = _rag_snapshot(store, "specs")
@@ -595,6 +604,15 @@ def test_exhausted_publish_busy_retries_preserve_snapshot_and_report_retryable(
         expected_error = "publish_failed"
     else:
         title = "Busy Document"
+        class _DocumentVectorServices:
+            def embed(self, texts, **_kwargs):
+                return {
+                    "success": True,
+                    "embedding_space_id": "busy-document-test-space",
+                    "embeddings": [[0.5, 0.5] for _ in texts],
+                }
+
+        _install_test_embedding_route(store, _DocumentVectorServices())
         assert store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content="before snapshot")["success"] is True
         previous = _rag_snapshot(store, "specs")
         invoke = lambda: store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content="after snapshot")
@@ -612,6 +630,10 @@ def test_exhausted_publish_busy_retries_preserve_snapshot_and_report_retryable(
     assert result["success"] is False
     assert result["error"] == expected_error
     assert result["retryable"] is True
+    assert result["status_code"] == 503
+    assert result["error_code"] == "rag_workspace_busy"
+    assert result["terminal"] is False
+    assert result["retry_after_seconds"] == 5
     assert 1 < injected["attempts"] <= store._sqlite_write_retries + 1
     assert _rag_snapshot(
         store,
@@ -619,6 +641,123 @@ def test_exhausted_publish_busy_retries_preserve_snapshot_and_report_retryable(
     ) == previous
     if operation == "incremental_index":
         assert services.calls == 2
+
+
+def test_full_index_busy_publish_returns_retryable_status_and_preserves_snapshot(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    path = root / "module.py"
+    path.write_text("before = 'old snapshot'\n", encoding="utf-8")
+
+    class _VectorServices:
+        def embed(self, texts, **_kwargs):
+            return {
+                "success": True,
+                "embedding_space_id": "busy-full-index-test-space",
+                "embeddings": [[0.5, 0.5] for _ in texts],
+            }
+
+    _install_test_embedding_route(store, _VectorServices())
+    workspace = "busy-full-index-workspace"
+    assert store.index(root=str(root), document_languages={"module.py": "en"}, workspace=workspace)["success"] is True
+    previous = _rag_snapshot(store, workspace)
+    path.write_text("after = 'new snapshot'\n", encoding="utf-8")
+
+    injected = _inject_sqlite_write_failure(
+        store, monkeypatch, "BEGIN IMMEDIATE", max_failures=None, error_message="database is locked",
+    )
+    result = store.index(root=str(root), document_languages={"module.py": "en"}, workspace=workspace)
+
+    assert result["success"] is False
+    assert result["error_code"] == "rag_workspace_busy"
+    assert result["status_code"] == 503
+    assert result["terminal"] is False
+    assert result["retryable"] is True
+    assert result["retry_after_seconds"] == 5
+    assert injected["attempts"] > 1
+    assert _rag_snapshot(store, workspace) == previous
+
+
+def test_full_index_embedder_failure_is_sanitized_and_does_not_publish(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "module.py").write_text("def sample(): return 1\n", encoding="utf-8")
+
+    class _FailingServices:
+        def embed(self, _texts, **_kwargs):
+            raise RuntimeError("C:/private/project/embedding.sqlite")
+
+    _install_test_embedding_route(store, _FailingServices())
+    result = store.index(root=str(root), document_languages={"module.py": "en"}, workspace="embed-failure")
+
+    assert result["success"] is False
+    assert result["error_code"] == "document_embedding_failed"
+    assert result["status_code"] == 502
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert result["failure_kind"] == "RuntimeError"
+    assert "embedding.sqlite" not in str(result)
+    assert _rag_snapshot(store, "embed-failure")[0] == []
+
+
+def test_background_index_defers_queue_rejection_without_claiming_success(tmp_path, monkeypatch):
+    from local_ai_hub.scheduler import QueueFullError
+
+    store = _store(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "module.py").write_text("def sample(): return 1\n", encoding="utf-8")
+
+    class _BusyServices:
+        def embed(self, _texts, **_kwargs):
+            raise QueueFullError("private scheduler details", reason="vram_budget", retryable=True)
+
+    _install_test_embedding_route(store, _BusyServices())
+    result = store.index_paths_step(
+        root=str(root), workspace="background-busy", paths=["module.py"],
+        document_languages={"module.py": "en"},
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "vram_budget"
+    assert result["status_code"] == 503
+    assert result["operation_not_started"] is True
+    assert result["request_not_sent"] is True
+    assert result["terminal"] is False
+    assert result["retryable"] is True
+    assert result["retry_after_seconds"] == 5
+    assert "private scheduler details" not in str(result)
+    assert _rag_snapshot(store, "background-busy")[0] == []
+
+
+def test_background_index_timeout_is_unknown_and_sanitized(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "module.py").write_text("def sample(): return 1\n", encoding="utf-8")
+
+    class _TimedOutServices:
+        def embed(self, _texts, **_kwargs):
+            raise TimeoutError("C:/private/project/provider.log")
+
+    _install_test_embedding_route(store, _TimedOutServices())
+    result = store.index_paths_step(
+        root=str(root), workspace="background-timeout", paths=["module.py"],
+        document_languages={"module.py": "en"},
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "embedding_timeout"
+    assert result["status_code"] == 503
+    assert result["failure_kind"] == "TimeoutError"
+    assert result["timed_out"] is True
+    assert result["outcome_unknown"] is True
+    assert result["terminal"] is True
+    assert result["retryable"] is False
+    assert "provider.log" not in str(result)
+    assert _rag_snapshot(store, "background-timeout")[0] == []
 
 
 def test_index_paths_step_rejects_missing_embedding_space_without_inference(tmp_path):
@@ -775,7 +914,7 @@ def test_document_ingest_bounds_batches_and_preserves_long_document_order(tmp_pa
     ]
 
 
-def test_document_ingest_rejects_failed_later_embedding_batch_without_partial_publish(tmp_path):
+def test_document_ingest_keeps_lexical_content_on_failed_later_embedding_batch(tmp_path):
     store = _store(tmp_path)
     title = "Partial Ordered Document"
     content = " ".join(
@@ -806,15 +945,15 @@ def test_document_ingest_rejects_failed_later_embedding_batch_without_partial_pu
 
     result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content=content)
 
-    assert result["success"] is False
-    assert result["error"] == "backend unavailable"
+    assert result["success"] and result["degraded"] and not result["embedded"]
+    assert result["fallback"] == "document_embedding_failed"
     assert [len(batch) for batch in services.calls] == [64, len(expected_chunks) - 64]
     assert [text for batch in services.calls for text in batch] == expected_chunks
     files, chunks, fts, *_ = _rag_snapshot(store, "specs")
-    assert files == [] and chunks == [] and fts == []
+    assert files and chunks and all(not row[4] for row in chunks)
 
 
-def test_document_ingest_rejects_overlong_later_batch_without_publish(tmp_path):
+def test_document_ingest_keeps_lexical_content_on_overlong_later_batch(tmp_path):
     store = _store(tmp_path)
     title = "Overlong Ordered Document"
     content = " ".join(
@@ -850,13 +989,12 @@ def test_document_ingest_rejects_overlong_later_batch_without_publish(tmp_path):
 
     result = store.ingest_document(root=str(tmp_path),  metadata={"language": "en"}, title=title, workspace="specs", content=content)
 
-    assert result["success"] is False
-    assert result["error_code"] == "embedding_count_mismatch"
-    assert result["retryable"] is True
+    assert result["success"] and result["degraded"] and not result["embedded"]
+    assert result["fallback"] == "embedding_count_mismatch"
     assert [len(batch) for batch in services.calls] == [64, len(expected_chunks) - 64]
     assert [text for batch in services.calls for text in batch] == expected_chunks
     files, chunks, fts, *_ = _rag_snapshot(store, "specs")
-    assert files == [] and chunks == [] and fts == []
+    assert files and chunks and all(not row[4] for row in chunks)
 
 
 def test_heuristic_rerank_scores_and_orders_every_candidate(tmp_path):
@@ -981,7 +1119,16 @@ def test_mcp_rag_ingest_accepts_explicit_document_and_diagram_fields(monkeypatch
 
 
 @pytest.mark.skipif(os.environ.get("T11_REAL_OLLAMA") != "1", reason="set T11_REAL_OLLAMA=1 for isolated live Ollama verification")
-def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
+@pytest.mark.parametrize("embedding_backend", ["auto", "ollama"])
+def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path, embedding_backend):
+    from urllib.parse import urlsplit
+
+    ollama_url = os.environ.get("T11_OLLAMA_URL", "")
+    parsed = urlsplit(ollama_url)
+    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
+            or parsed.port is None or parsed.port == 11434 or parsed.username
+            or parsed.password or parsed.path or parsed.query or parsed.fragment):
+        pytest.fail("T11_OLLAMA_URL must identify an isolated loopback Ollama port")
     real_reranker = os.environ.get("T11_REAL_RERANKER") == "1"
     if real_reranker:
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -995,14 +1142,18 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
         '[local_ai_hub]\nconfig_schema_version = 1\n' + "\n".join((
             "[server]",
             f"state_dir = {json.dumps(state_dir)}",
-            'ollama_url = "http://127.0.0.1:11434"',
+            f"ollama_url = {json.dumps(ollama_url)}",
+            "auto_start_ollama = false",
+            "[mcp_http]",
+            "enabled = false",
             "[ollama]",
             "enabled = true",
             "[llama_cpp]",
             "fallback_to_ollama = true",
             "[models]",
             'embedding = "qwen3-embedding:0.6b"',
-            'embedding_backend = "ollama"',
+            f'embedding_backend = "{embedding_backend}"',
+            f'reranker_device = {json.dumps(os.environ.get("T11_RERANKER_DEVICE", "auto"))}',
             "[features]",
             "rag = true",
             f"reranker = {'true' if real_reranker else 'false'}",
@@ -1015,6 +1166,12 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
 
     app = LocalAIApp(str(config_path))
     try:
+        if real_reranker and os.environ.get("T11_RERANKER_DEVICE") == "cpu":
+            assert app.rag.reranker.prewarm(), {
+                "status": {key: app.rag.reranker.status().get(key) for key in ("model", "load_error")},
+                "revision": app.config["models"].get("reranker_revision"),
+                "sha256": app.config["models"].get("reranker_sha256"),
+            }
         workspace = "t11-live-embedding"
         embedding_results = []
         embed = app.services.embed
@@ -1058,7 +1215,14 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
         assert result["success"] is True
         assert result["results"][0]["path"] == "doc:Credential Rotation Plan"
         if real_reranker:
-            assert result["reranked"] is True
+            if not result["reranked"]:
+                status = app.rag.reranker.status()
+                pytest.fail(json.dumps({
+                    "fallback": result.get("fallback"), "components": result.get("component_status"),
+                    "gpu_reservation": app.scheduler.gpu_reservation_snapshot(),
+                    "reranker": {key: status.get(key) for key in
+                                 ("enabled", "model", "backend", "device", "loaded", "load_error", "fallback_reason")},
+                }))
             assert result["degraded"] is False
             assert result["fallback"] is None
 
@@ -1115,14 +1279,7 @@ def test_t11_live_ollama_rag_ingest_and_reranker_truthfulness(tmp_path):
         app.close()
 
 
-def test_unqualified_reranker_fails_closed_before_offline_weight_load(tmp_path, monkeypatch):
-    loader_attempts = []
-
-    def forbidden_load(*_args, **_kwargs):
-        loader_attempts.append(True)
-        raise AssertionError("unqualified reranker must not load weights")
-
-    monkeypatch.setattr(reranker_module, "load_model", forbidden_load)
+def test_configured_reranker_reaches_runtime_admission_without_quality_receipt(tmp_path, monkeypatch):
     reranker = Reranker({
         "server": {"state_dir": str(tmp_path / "state")},
         "models": {
@@ -1132,6 +1289,13 @@ def test_unqualified_reranker_fails_closed_before_offline_weight_load(tmp_path, 
         },
         "features": {"reranker": True, "rag": True, "local_reranking": True},
     })
+    runtime_admissions = []
+
+    def unavailable(**kwargs):
+        runtime_admissions.append(kwargs)
+        return False
+
+    monkeypatch.setattr(reranker, "_ensure_model", unavailable)
 
     result = reranker.rerank(
         "authenticate token", ["def authenticate_token(token): return token"],
@@ -1139,9 +1303,10 @@ def test_unqualified_reranker_fails_closed_before_offline_weight_load(tmp_path, 
     )
 
     assert result["success"] is False
-    assert result["error_code"] == "reranker_unqualified"
+    assert result.get("error_code") != "reranker_unqualified"
     assert result["results"] == []
-    assert loader_attempts == []
+    assert len(runtime_admissions) == 1
+    assert runtime_admissions[0]["qualification"] is None
     assert reranker.status()["loaded"] is False
 
 

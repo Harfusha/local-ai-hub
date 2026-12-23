@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from .telemetry_modes import telemetry_mode_settings
+
 
 def local_ai_status(
     detail: Literal["brief"] = "brief",
@@ -10,7 +12,7 @@ def local_ai_status(
     response_profile: str = "",
     reuse_key: str = "",
 ) -> dict[str, Any]:
-    """MCP public tool entrypoint. Compact Hub and local-model readiness: availability, active model, and VRAM pressure."""
+    """Report compact Hub health; transport status and degraded health stay distinct."""
     from . import mcp_server as services_module
 
     if detail != "brief":
@@ -22,18 +24,22 @@ def local_ai_status(
         return services_module.contract_error("live status endpoint returned an invalid payload", status_code=502)
     scheduler = status.get("scheduler")
     scheduler = scheduler if isinstance(scheduler, dict) else {}
+    success = status.get("success", status.get("hub_online") is True)
     raw_capabilities = status.get("capabilities")
     if not isinstance(raw_capabilities, dict):
-        raw_capabilities = services_module.FEATURES.capability_status()
+        # A failed read is no evidence that configured actions are available.
+        raw_capabilities = services_module.FEATURES.capability_status() if success is True else {}
     else:
         raw_capabilities = services_module._effective_mcp_capabilities(raw_capabilities, services_module.FEATURES.capability_status())
+    valid_capabilities = {
+        name: item for name, item in raw_capabilities.items()
+        if isinstance(name, str) and isinstance(item, dict) and type(item.get("available")) is bool
+    }
     compact_profile = not response_profile or response_profile in ("compact", "minimal")
-    if compact_profile and isinstance(raw_capabilities, dict):
+    if compact_profile:
         capabilities = {}
-        for name, item in raw_capabilities.items():
-            if not (isinstance(name, str) and isinstance(item, dict)):
-                continue
-            is_avail = bool(item.get("available", False))
+        for name, item in valid_capabilities.items():
+            is_avail = item["available"]
             cap: dict[str, Any] = {"available": is_avail}
             for k in ("state", "operational_state"):
                 if isinstance(item.get(k), str):
@@ -42,22 +48,21 @@ def local_ai_status(
                 for k in ("reason", "minimum_profile"):
                     if k in item and item[k] is not None:
                         cap[k] = item[k]
-            capabilities[str(name)] = cap
+            capabilities[name] = cap
     else:
         capabilities = {
-            str(name): {
+            name: {
                 key: item[key]
                 for key in (
-                    "available", "qualified", "state", "operational_state", "minimum_profile",
-                    "reason", "backend", "feature_gate", "provider_readiness", "authority",
-                    "quality_gate", "eligible_actions", "eligible_kinds", "qualification_state",
+                    "available", "state", "operational_state", "minimum_profile",
+                    "reason", "evidence_reason", "backend", "feature_gate", "provider_readiness", "authority",
+                    "eligible_actions", "eligible_kinds",
                     "model_digest", "receipt_id", "host_fingerprint",
                 )
-                if key in item
+                if key in item and (key != "evidence_reason" or item[key] is not None)
             }
-            for name, item in raw_capabilities.items()
-            if isinstance(name, str) and isinstance(item, dict)
-        } if isinstance(raw_capabilities, dict) else {}
+            for name, item in valid_capabilities.items()
+        }
     gpu_admission_state = status.get("gpu_admission_state")
     if not isinstance(gpu_admission_state, str) or gpu_admission_state not in {
         "available", "external_reservation", "background_lease",
@@ -68,12 +73,12 @@ def local_ai_status(
     if not isinstance(hardware_profile, str) or hardware_profile not in services_module.HARDWARE_PROFILE_ORDER:
         hardware_profile = services_module.FEATURES.hardware_profile
     result: dict[str, Any] = {
-        "success": status.get("success", bool(status.get("hub_online", False))),
+        "success": success,
         "version": status.get("version"),
         "ollama_online": status.get("ollama_online"),
         "active_model": scheduler.get("active_model"),
         "gpu_admission_state": gpu_admission_state,
-        "degraded": status.get("degraded") is True,
+        "degraded": status.get("degraded") is True or len(valid_capabilities) != len(raw_capabilities),
         "hardware_profile": hardware_profile,
         "capabilities": capabilities,
     }
@@ -88,9 +93,16 @@ def local_ai_status(
     }:
         vram_pressure = "unknown"
     result["vram_pressure"] = vram_pressure
+    if services_module.detailed_diagnostics_enabled(services_module.CFG):
+        result["mcp_accounting"] = services_module._ACCOUNTING_REPORTER.diagnostic_snapshot(
+            enabled=telemetry_mode_settings(services_module.CFG)[1],
+        )
     vram = status.get("vram_balancer")
     if isinstance(vram, dict):
-        result["context_budget_factor"] = vram.get("context_budget_factor", 1.0)
+        factor = vram.get("context_budget_factor")
+        result["context_budget_factor"] = (
+            float(factor) if type(factor) in (int, float) and 0 <= factor <= 1 else None
+        )
         telemetry_error = vram.get("telemetry_error")
         safe_telemetry_error = (
             telemetry_error
@@ -125,4 +137,15 @@ def local_ai_status(
         result["endpoint_stats"] = services_module._compact_endpoint_stats(raw_endpoint_stats)
     if isinstance(extra_fields, list) and "scheduler" in extra_fields:
         result["scheduler"] = services_module._compact_scheduler_status(scheduler)
-    return services_module._preserve_contract_state(status, result)
+    projected = services_module._preserve_contract_state(status, result)
+    if (
+        isinstance(projected, dict)
+        and "status_code" not in projected
+        and status.get("hub_online") is True
+        and isinstance(status.get("version"), str)
+        and bool(status["version"])
+    ):
+        # A valid status payload can report degraded service health while the
+        # read-only HTTP request itself completed successfully.
+        projected["status_code"] = 200
+    return projected

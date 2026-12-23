@@ -72,6 +72,86 @@ def test_get_many_preserves_healthy_entries_across_corrupt_rows_and_query_chunks
         }
 
 
+def test_batch_pruning_does_not_promote_evicted_entries(tmp_path):
+    l2 = SQLiteCache(tmp_path / "cache.sqlite", "generation", max_entries=2)
+    cache = cache_module.TieredCache(l2)
+    cache.set_many({"old": 1, "middle": 2, "new": 3})
+    assert l2.get_many(["old", "middle", "new"]) == {"middle": 2, "new": 3}
+    assert cache.get_many(["old", "middle", "new"]) == {"middle": 2, "new": 3}
+
+
+def test_pruning_removes_previously_cached_entries(tmp_path):
+    l2 = SQLiteCache(tmp_path / "cache.sqlite", "generation", max_entries=2)
+    cache = cache_module.TieredCache(l2)
+    cache.set_many({"old": 1, "middle": 2})
+    cache.set_many({"new": 3, "newest": 4})
+    assert cache.get_many(["old", "middle", "new", "newest"]) == {"new": 3, "newest": 4}
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_busy_write_does_not_publish_uncommitted_ram_values(tmp_path, batch):
+    l2 = SQLiteCache(tmp_path / "cache.sqlite", "generation", busy_timeout_seconds=0.02)
+    cache = cache_module.TieredCache(l2)
+    cache.set("key", "committed")
+    with closing(sqlite3.connect(l2.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        if batch:
+            cache.set_many({"key": "uncommitted", "new": "uncommitted"})
+        else:
+            cache.set("key", "uncommitted")
+        assert cache.get("key") == "committed"
+        assert cache.get("new") is None
+    assert l2.get("key") == "committed"
+
+
+def test_busy_recency_update_does_not_trigger_recomputation(tmp_path):
+    cache = SQLiteCache(tmp_path / "cache.sqlite", "generation", busy_timeout_seconds=0.02, busy_retries=1)
+    original = {"success": True, "text": "committed"}
+    cache.set("key", original)
+    flight = cache_module.SingleFlightCache(cache_module.TieredCache(cache))
+    compute = Mock(return_value={"success": True, "text": "unexpected recomputation"})
+    with closing(sqlite3.connect(cache.path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        result, hit, shared = flight.get_or_compute("key", compute)
+    assert (result, hit, shared) == (original, True, False)
+    compute.assert_not_called()
+    assert cache.busy_fallbacks == 1
+    assert cache.get("key") == original
+    assert cache.stats()["hits"] == 1
+
+
+def test_busy_batch_cleanup_keeps_healthy_vectors_and_retries_cleanup_on_next_read(tmp_path):
+    cache = SQLiteCache(tmp_path / "cache.sqlite", "embeddings", busy_timeout_seconds=0.02, busy_retries=1)
+    cache.set_many({"broken": [], "valid": [0.1, 0.9]})
+    with closing(sqlite3.connect(cache.path)) as writer:
+        writer.execute("UPDATE cache_entries SET value_json='{' WHERE cache_key='broken'")
+        writer.commit()
+        writer.execute("BEGIN IMMEDIATE")
+        assert cache.get_many(["broken", "valid"]) == {"valid": [0.1, 0.9]}
+    assert cache.busy_fallbacks == 1
+    assert cache.get_many(["broken", "valid"]) == {"valid": [0.1, 0.9]}
+    assert cache.stats()["entries"] == 1
+
+
+def test_cleanup_never_deletes_a_concurrently_repaired_value(tmp_path, monkeypatch):
+    cache = SQLiteCache(tmp_path / "cache.sqlite", "generation")
+    cache.set("key", "initial")
+    with closing(sqlite3.connect(cache.path)) as writer:
+        writer.execute("UPDATE cache_entries SET value_json='{' WHERE cache_key='key'")
+        writer.commit()
+        decode = cache_module.json_loads
+
+        def repair_during_decode(payload):
+            if payload == "{":
+                writer.execute("UPDATE cache_entries SET value_json=? WHERE cache_key='key'", ('"repaired"',))
+                writer.commit()
+            return decode(payload)
+
+        monkeypatch.setattr(cache_module, "json_loads", repair_during_decode)
+        assert cache.get("key") is None
+        assert cache.get("key") == "repaired"
+
+
 def test_stats_without_a_snapshot_reports_current_busy_fallbacks_as_degraded(tmp_path, monkeypatch):
     cache = SQLiteCache(tmp_path / "cache.sqlite", "stats", busy_retries=1)
     with monkeypatch.context() as busy:
@@ -80,9 +160,9 @@ def test_stats_without_a_snapshot_reports_current_busy_fallbacks_as_degraded(tmp
             result = cache.stats()
             assert result["degraded"] is True
             assert result["stale"] is False
-            assert result["entries"] == result["hits"] == 0
+            assert result["entries"] is None and result["hits"] is None
             assert result["busy_fallbacks"] == cache.busy_fallbacks == expected_busy
-            assert all(type(result[key]) is int for key in ("entries", "hits", "busy_fallbacks"))
+            assert type(result["busy_fallbacks"]) is int
 
     recovered = cache.stats()
     assert recovered.get("degraded", False) is False
@@ -181,8 +261,8 @@ def test_stats_with_invalid_aggregate_timestamps_degrade_without_recovering_data
     assert result["degraded"] is True
     assert result["stale"] is has_snapshot
     assert result["busy_fallbacks"] == 0
-    assert result["entries"] == int(has_snapshot)
-    assert result["hits"] == 0
+    assert result["entries"] == (1 if has_snapshot else None)
+    assert result["hits"] == (0 if has_snapshot else None)
     if original is not None:
         assert result["oldest_created_at"] == original["oldest_created_at"]
         assert result["latest_accessed_at"] == original["latest_accessed_at"]

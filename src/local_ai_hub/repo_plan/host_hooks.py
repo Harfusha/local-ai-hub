@@ -14,7 +14,6 @@ import copy
 import hashlib
 import json
 import os
-import re
 import shlex
 import sys
 import uuid
@@ -149,7 +148,7 @@ class ManagedHostInstallation:
         if events is None:
             events = ["SessionStart"]
             if self.host == "codex":
-                events.extend(("SubagentStart", "PreToolUse", "PermissionRequest"))
+                events.append("SubagentStart")
         registrations: dict[str, list[dict[str, Any]]] = {}
         for event in events:
             group: dict[str, Any] = {"hooks": [copy.deepcopy(handler)]}
@@ -164,7 +163,8 @@ class ManagedHostInstallation:
         required = {"SessionStart"}
         optional = {HOSTS[self.host][1]}
         if self.host == "codex":
-            required.update(("SubagentStart", "PreToolUse", "PermissionRequest"))
+            required.add("SubagentStart")
+            optional.update(("PreToolUse", "PermissionRequest"))
             optional.update(("PostToolUse", "Stop"))
         return (required <= set(groups) <= required | optional
                 and groups == self._registrations(events=list(groups)))
@@ -532,7 +532,7 @@ def _host_context_guidance() -> str:
         from local_ai_hub.config import load_config
         from local_ai_hub.features import FeatureSet
 
-        features = FeatureSet(load_config(probe_hardware=False))
+        features = FeatureSet(load_config(probe_hardware=False, include_capability_evidence=False))
         laya_available = "laya_decision" in features.supported_coord_actions()
     except (OSError, ValueError, TypeError):
         laya_available = False
@@ -544,116 +544,6 @@ def _host_context_guidance() -> str:
     return guidance
 
 
-
-
-def _check_codex_tool_use(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
-    name = (tool_name or "").lower().strip()
-    cmd = str(args.get("command") or args.get("CommandLine") or "").strip()
-
-
-    # 0. Token Economy: Check verbose / unconstrained git commands
-    if cmd:
-        clean_cmd = " ".join(cmd.split())
-        if re.match(r"^git\s+status(?:\s+\.)?\s*$", clean_cmd, re.IGNORECASE):
-            return {
-                "decision": "deny",
-                "reason": f"Verbose '{cmd}' is blocked by Token Economy. Use 'git status -s' instead.",
-            }
-        if re.match(r"^git\s+log\b", clean_cmd, re.IGNORECASE) and not re.search(
-            r"(?:-n\s*\d+|--max-count\b|-\d+\b|--oneline\b|Select-Object\s+-First|\|\s*head)",
-            clean_cmd,
-            re.IGNORECASE,
-        ):
-            return {
-                "decision": "deny",
-                "reason": f"Unconstrained '{cmd}' is blocked by Token Economy. Use 'git log --oneline -n 10' instead.",
-            }
-        if re.match(r"^git\s+diff\s*$", clean_cmd, re.IGNORECASE):
-            return {
-                "decision": "deny",
-                "reason": "Unconstrained repository 'git diff' is blocked by Token Economy. Use 'git diff --stat' or specify file paths.",
-            }
-        if re.match(r"^git\s+branch\s*$", clean_cmd, re.IGNORECASE):
-            return {
-                "decision": "deny",
-                "reason": "Verbose 'git branch' is blocked by Token Economy. Use 'git branch -v' instead.",
-            }
-        if re.match(r"^git\s+branch\s+(?:-a|--all)\s*$", clean_cmd, re.IGNORECASE):
-            return {
-                "decision": "deny",
-                "reason": "Verbose 'git branch -a' is blocked by Token Economy. Use 'git branch -a --column' instead.",
-            }
-        if re.match(r"^git\s+show\s*$", clean_cmd, re.IGNORECASE):
-            return {
-                "decision": "deny",
-                "reason": "Verbose 'git show' is blocked by Token Economy. Use 'git show --stat -n 1' instead.",
-            }
-        if re.search(r"\bpython\s+(?:-m\s+)?compileall\b", clean_cmd, re.IGNORECASE) and not re.search(r"\s-q\b", clean_cmd):
-            return {
-                "decision": "deny",
-                "reason": f"Verbose compileall '{cmd}' is blocked by Token Economy. Append '-q' (e.g. '{cmd} -q').",
-            }
-
-    # 1. Bare pytest check across 17,500+ tests
-    if cmd and re.search(r"\b(?:python\s+(?:-m\s+)?pytest|pytest)\b", cmd, re.IGNORECASE):
-        parts = cmd.split()
-        try:
-            pt_idx = next(i for i, part in enumerate(parts) if "pytest" in part.lower())
-            subargs = parts[pt_idx + 1:]
-            has_selector = any(not a.startswith("-") or a in ("-m", "-k", "--run-all") for a in subargs)
-            if not has_selector and subargs in ([], ["-q"], ["-v"], ["-s"]):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Unconstrained bare pytest '{cmd}' across 17,500+ tests is blocked to prevent freezing. "
-                        f"Use targeted selectors (e.g. pytest -m 'fast' or a specific test file path)."
-                    ),
-                }
-        except Exception:
-            pass
-
-    # 2. Unconstrained grep/find/search check
-    if cmd:
-        unconstrained = [
-            re.compile(r"\bdir\s+.*(?:\/s|\/S)", re.IGNORECASE),
-            re.compile(r"\bfindstr\s+.*(?:\/s|\/S)", re.IGNORECASE),
-            re.compile(r"\bfind\s+(?:\.|\/|[a-zA-Z]:)[^\n|;]*\s+-name\b", re.IGNORECASE),
-            re.compile(r"\bgrep\s+-[a-zA-Z]*[rR]\b"),
-        ]
-        for p in unconstrained:
-            if p.search(cmd):
-                return {
-                    "decision": "deny",
-                    "reason": (
-                        f"Unconstrained repository search '{cmd}' is blocked by Token Economy. "
-                        f"Use local_ai_repo(action='search'|'code_index') instead."
-                    ),
-                }
-
-    # 3. Direct full-file read check (> 80 lines)
-    path_str = str(args.get("path") or args.get("file_path") or args.get("Path") or "")
-    if name in ("view_file", "read_file", "read") and path_str:
-        p = Path(path_str)
-        if p.is_file() and p.name.lower() not in {"agents.md", "pyproject.toml", ".gitignore"}:
-            start = args.get("start_line") or args.get("line_start")
-            end = args.get("end_line") or args.get("line_end")
-            if start is None and end is None:
-                try:
-                    with p.open("r", encoding="utf-8", errors="ignore") as f:
-                        lines = sum(1 for _ in zip(f, range(81)))
-                        if lines > 80:
-                            return {
-                                "decision": "deny",
-                                "reason": (
-                                    f"Direct full read of '{p.name}' (> 80 lines) is blocked by Token Economy. "
-                                    f"Specify a targeted slice or use local_ai_repo(action='context')."
-                                ),
-                            }
-                except Exception:
-                    pass
-
-    # Empty output leaves the host's own approval and permission flow intact.
-    return {}
 
 
 def _normalize_cursor_event(payload: Any) -> Any:
@@ -832,35 +722,8 @@ def _normalize_opencode_event(payload: Any) -> Any:
     }
 
 
-def _format_host_tool_decision(host: str, decision: dict[str, Any]) -> dict[str, Any]:
-    """Translate internal policy results without emitting implicit host approvals."""
-    if host == "cursor":
-        if decision.get("decision") == "deny":
-            reason = str(decision.get("reason") or "Blocked by Local AI Hub policy.")
-            return {"permission": "deny", "user_message": reason, "agent_message": reason}
-        return {
-            "permission": "ask",
-            "user_message": "Local AI Hub policy passed; confirm shell execution in Cursor.",
-            "agent_message": "The Hub found no bounded-policy violation; host approval is still required.",
-        }
-    if decision.get("decision") != "deny":
-        return {}
-    reason = str(decision.get("reason") or "Blocked by Local AI Hub policy.")
-    if host in {"codex", "claude"}:
-        return {"hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": reason,
-        }}
-    if host == "copilot":
-        return {"permissionDecision": "deny", "permissionDecisionReason": reason}
-    if host == "devin":
-        return {"decision": "block", "reason": reason}
-    return decision
-
-
 def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[str, Any]:
-    """Validate hook envelope and enforce project and token-economy safety policies."""
+    """Validate hook envelopes and enforce project write boundaries."""
     if host == "cursor":
         payload = _normalize_cursor_event(payload)
     elif host == "gemini_cli":
@@ -913,27 +776,10 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         }}
 
     if host in {"codex", "claude"} and event == "PermissionRequest":
-        tool_args = payload.get("tool_input")
-        if not isinstance(tool_args, dict):
-            tool_args = {}
-        decision = _check_codex_tool_use(str(payload.get("tool_name") or ""), tool_args)
-        if decision.get("decision") == "deny":
-            return {"hookSpecificOutput": {
-                "hookEventName": event,
-                "decision": {
-                    "behavior": "deny",
-                    "message": str(decision.get("reason") or "Blocked by Local AI Hub policy."),
-                },
-            }}
-        # Never approve here: Codex's own approval flow remains authoritative.
+        # The host owns its approval flow.
         return {}
 
     if host == "opencode" and event == "PermissionRequest":
-        tool_args = payload["tool_input"]
-        decision = _check_codex_tool_use("Bash", tool_args)
-        if decision.get("decision") == "deny":
-            return {"decision": "deny", "reason": str(decision.get("reason") or "Blocked by Local AI Hub policy.")}
-        # OpenCode retains its configured allow/ask flow for all other commands.
         return {}
 
     if host == "opencode" and event == "SessionStart":
@@ -953,9 +799,6 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
         tool_args = payload.get("tool_input") or {}
         if not isinstance(tool_args, dict):
             tool_args = {}
-        decision = _check_codex_tool_use(tool_name, tool_args)
-        if decision.get("decision") == "deny":
-            return {"decision": "deny", "reason": str(decision.get("reason") or "Blocked by Local AI Hub policy.")}
         name_l = tool_name.lower().strip()
         if name_l in ("edit", "write", "apply_patch", "edit_file", "write_file", "replace"):
             path_val = next((tool_args[k] for k in ("file_path", "filePath", "path", "target")
@@ -977,13 +820,6 @@ def handle_host_event(repo_root: str | Path, host: str, payload: Any) -> dict[st
             }}
         return {}
 
-    if host not in HOOK_ONLY_HOSTS and event in (HOSTS[host][2], "PreToolUse", "BeforeTool"):
-        tool_call = payload.get("tool_call") or payload.get("toolCall") or payload.get("tool") or {}
-        tool_name = str(tool_call.get("name") or payload.get("tool_name") or "")
-        tool_args = tool_call.get("args") or payload.get("tool_args") or payload.get("tool_input") or {}
-        if not isinstance(tool_args, dict):
-            tool_args = {}
-        return _format_host_tool_decision(host, _check_codex_tool_use(tool_name, tool_args))
 
     if event == "PostToolUse":
         # Explicit diagnostics remain available; routine edits do not create receipts.

@@ -170,7 +170,7 @@ def test_workload_metrics_separate_executions_and_cached_repeats() -> None:
     assert metrics["same_revision"] is True
 
 
-def test_command_broker_reports_latency_throughput_and_failure_behavior(tmp_path: Path) -> None:
+def _benchmark_worktree(tmp_path: Path) -> Path:
     worktree = tmp_path / "benchmark-repo"
     worktree.mkdir()
     subprocess.run(["git", "init", str(worktree)], check=True, capture_output=True, text=True)
@@ -179,6 +179,11 @@ def test_command_broker_reports_latency_throughput_and_failure_behavior(tmp_path
     (worktree / "README.md").write_text("stable command benchmark\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(worktree), "add", "README.md"], check=True)
     subprocess.run(["git", "-C", str(worktree), "commit", "-m", "benchmark baseline"], check=True, capture_output=True, text=True)
+    return worktree
+
+
+def test_command_broker_reports_latency_throughput_and_failure_behavior(tmp_path: Path) -> None:
+    worktree = _benchmark_worktree(tmp_path)
     broker = _command_broker(tmp_path)
     cold_elapsed: list[float] = []
     warm_elapsed: list[float] = []
@@ -435,8 +440,9 @@ def test_command_broker_reports_latency_throughput_and_failure_behavior(tmp_path
 
 
 def test_command_broker_benchmarks_cpu_and_dual_stream_workloads(tmp_path: Path) -> None:
-    worktree = Path(__file__).resolve().parents[1]
-    assert (worktree / ".git").exists(), "benchmark must run inside a Git worktree"
+    # Other sessions may modify the development checkout during the benchmark.
+    # Measure against a real, isolated Git repository with a stable revision.
+    worktree = _benchmark_worktree(tmp_path)
     broker = _command_broker(tmp_path)
     # Keep the API compaction layer from replacing raw tail evidence with a stdout prefix.
     broker.inline_chars = broker.max_output_chars * 2

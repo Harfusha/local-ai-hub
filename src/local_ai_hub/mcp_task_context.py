@@ -36,7 +36,7 @@ def _load_task_context(
         return "", {
             "success": False,
             "terminal": True,
-            "retryable": True,
+            "retryable": False,
             "error": "task context response must be a JSON object",
         }
     task_context = raw.get("task_context")
@@ -51,7 +51,7 @@ def _load_task_context(
         return "", {
             "success": False,
             "terminal": bool(raw.get("terminal", False)),
-            "retryable": bool(raw.get("retryable", True)),
+            "retryable": False if raw.get("terminal") is True else bool(raw.get("retryable", True)),
             "error": str(raw.get("error") or "task context is incomplete"),
             "task_context": task_context if isinstance(task_context, dict) else {},
         }
@@ -80,11 +80,10 @@ def _load_task_context(
     context_id = str(task_context.get("context_id") or "")[:80]
     context_etag = str(task_context.get("etag") or "")[:80]
     evidence_ids = [str(item)[:120] for item in (task_context.get("evidence_ids") or [])[:64] if str(item)]
-    receipt = (
-        f"Task context receipt: context_id={context_id or 'unknown'} "
-        f"etag={context_etag or 'unknown'} evidence_ids={','.join(evidence_ids) or 'none'}"
-    )
-    merged = "\n\n".join(part for part in (context.strip(), "Task-scoped context:\n" + task_text, receipt) if part)
+    # Identity belongs in the response metadata. Only source IDs, when present,
+    # are useful to the model for referring back to evidence.
+    evidence = "Evidence IDs: " + ", ".join(evidence_ids) if evidence_ids else ""
+    merged = "\n\n".join(part for part in (context.strip(), "Task-scoped context:\n" + task_text, evidence) if part)
     return merged, {
         "success": True,
         "context_id": context_id,
@@ -110,6 +109,9 @@ def _quality_check_semantic_result(
     task: str,
     context: str,
     changed_paths: list[str] | None = None,
+    review_source: str | None = None,
+    allow_text_review: bool = False,
+    custom_review_format: bool = False,
 ) -> Any:
     from . import mcp_server as services_module
     if not isinstance(result, dict) or type(result.get("success")) is not bool:
@@ -120,39 +122,81 @@ def _quality_check_semantic_result(
         }
     if result["success"] is False:
         return result
+    from .semantic_quality import reject_invalid_semantic_output, semantic_job_pending
+
+    uncertain = any(result.get(key) is True for key in ("outcome_unknown", "cleanup_unconfirmed", "_lah_partial_response"))
+    if semantic_job_pending(result) and not uncertain:
+        # A queued job has no model output to assess yet.
+        return {**result, "advisory_only": True, **({"review_status": "pending"} if review_source is not None else {})}
+    pending_state = bool(result.get("job_id")) and result.get("state") in ("queued", "running", "cancelling")
+    if (uncertain or pending_state or any(result.get(key) is True for key in (
+            "in_progress", "timed_out", "cancelled", "preempted", "partial", "output_truncated", "incomplete", "operation_not_started",
+    )) or result.get("complete") is False or result.get("stop_reason") == "length" or result.get("final_response_produced") is False
+            or result.get("final_response_status") in ("empty", "truncated", "incomplete")):
+        return {**result, "success": False, "incomplete": True, "retryable": False,
+                "error_code": result.get("error_code") or "semantic_result_incomplete",
+                "error": result.get("error") or "Local semantic result is incomplete."}
     # A semantic success is only meaningful when it carries a usable payload.
     # Empty model output used to leak through as success=true and poisoned
     # caches/async handoffs with no evidence for the caller.
-    content_keys = ("text", "summary", "artifact_id", "job_id", "result", "results", "task_context", "candidate")
-    has_content = any(
-        key in result and result.get(key) not in (None, "", [], {})
-        for key in content_keys
-    )
+    content_keys = ("text", "summary", "artifact_id", "result", "results", "task_context", "candidate")
+    def has_payload(key: str) -> bool:
+        value = result.get(key)
+        if isinstance(value, str):
+            return bool(value.strip())
+        if key in {"text", "summary", "artifact_id"}:
+            return False
+        if isinstance(value, (dict, list)):
+            return bool(value)
+        return key == "result" and type(value) in (int, float)
+
+    has_content = any(has_payload(key) for key in content_keys)
     if not has_content:
         result = dict(result)
         result.update({
             "success": False,
-            "terminal": False,
-            "retryable": True,
+            "terminal": True,
+            "retryable": False,
+            "incomplete": True,
             "error_code": "empty_semantic_result",
             "error": "Local semantic backend returned success without text, summary, result, or artifact reference.",
         })
         return result
+    if review_source is None:
+        # Do not generate a generic assessment. Preserve explicit upstream
+        # rejections and normalize malformed annotations without changing success.
+        if not any(key in result for key in ("semantic_quality", "review_consistency")):
+            return result
+        result = {**result, "advisory_only": True}
+        prior = result.get("semantic_quality", result.get("review_consistency"))
+        base = prior if isinstance(prior, dict) else {}
+        result["semantic_quality"] = services_module.constrain_semantic_quality(base, result)
+        return reject_invalid_semantic_output(result, result["semantic_quality"])
     evidence_paths = [str(path) for path in (changed_paths or []) if str(path).strip()]
     if not evidence_paths:
         evidence_paths = list(dict.fromkeys(services_module._SEMANTIC_PATH_RE.findall(context)))[:64]
-    if not evidence_paths:
-        if "semantic_quality" not in result and "review_consistency" not in result:
-            return result
-        quality = services_module.constrain_semantic_quality(
-            {"usable": False, "reason": "source_evidence_unavailable"}, result,
+    if review_source is not None and "review_consistency" not in result:
+        from .semantic_quality import assess_review_consistency, optional_advisory_assessment
+        result = dict(result)
+        review_quality = optional_advisory_assessment(
+            assess_review_consistency, result, evidence_paths, source_diff=review_source,
         )
-    else:
-        quality = services_module.constrain_semantic_quality(services_module.assess_semantic_result(task, evidence_paths, result), result)
+        review_quality = services_module.constrain_semantic_quality(review_quality, result)
+        result["review_consistency"] = review_quality
+    # Explicit reviews already carry a source-grounded consistency result.
+    # Do not run a second generic path-overlap assessment on that report.
+    prior = result.get("semantic_quality", result.get("review_consistency"))
+    base = prior if isinstance(prior, dict) else {"usable": False, "reason": "review_assessment_unavailable"}
+    quality = services_module.constrain_semantic_quality(base, result)
     result["advisory_only"] = True
     result["semantic_quality"] = quality
+    if review_source is not None:
+        # Transport success cannot establish that a review is usable.
+        result["review_status"] = "usable_advisory" if quality.get("usable") else "requires_verification"
     if not quality.get("usable", False):
         reason = quality.get("bypass_reason", quality.get("reason", "quality_gate"))
         result["quality_warning"] = f"advisory semantic output requires verification: {reason}"
         result["bypass_reason"] = reason
-    return result
+    return reject_invalid_semantic_output(result, quality,
+                                          require_structured=review_source is not None and not allow_text_review,
+                                          custom_format=custom_review_format)

@@ -41,6 +41,7 @@ def test_exact_git_inventory_closes_pipe_on_success_and_bound_failure(
         assert inventory is not None
         assert inventory.complete is (not exceed_inventory_bound)
         assert len(inventory) == (1 if exceed_inventory_bound else 2)
-    assert len(processes) == 1
-    assert processes[0].poll() is not None
-    assert processes[0].stdout.closed
+    expected_processes = 3 if not exact and not exceed_inventory_bound else 1
+    assert len(processes) == expected_processes
+    assert all(process.poll() is not None for process in processes)
+    assert all(process.stdout.closed for process in processes)

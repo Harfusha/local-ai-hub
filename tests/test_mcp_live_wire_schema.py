@@ -265,14 +265,13 @@ def test_stdio_auto_profile_exposes_manual_model_field_for_semantic_actions(tmp_
     tools = {tool["name"]: tool for tool in catalog["tools"]}
     actions = tools["local_ai_task"]["inputSchema"]["properties"]["action"]["enum"]
     task_schema = tools["local_ai_task"]["inputSchema"]
-    # Public semantic actions expose the model override. Automatic-route
-    # qualification is covered by
-    # test_reason_automatic_route_requires_qualification_but_explicit_same_model_override_does_not.
+    # Public semantic actions expose an optional configured model override.
+    # Model-quality receipts do not control whether these actions are advertised.
     assert {"review", "reason", "second_opinion"}.issubset(actions)
     assert "model" in task_schema["properties"]
 
 
-def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None:
+def test_mcp_adapter_leaves_cold_start_to_hub_client() -> None:
     from local_ai_hub.mcp_server import _MCPHubClientAdapter
 
     class Client:
@@ -295,8 +294,8 @@ def test_mcp_adapter_reserves_configured_cold_start_budget_before_read() -> None
     result = _MCPHubClientAdapter(client).get("/api/live/status")
 
     assert result == {"success": True}
-    assert client.startup_timeout == 20.0
-    assert 14.0 <= client.request_kwargs["timeout"] <= 15.0
+    assert not hasattr(client, "startup_timeout")
+    assert "startup_preflight_complete" not in client.request_kwargs
 
 
 def test_mcp_sdk_absence_keeps_importable_fallback(tmp_path: Path) -> None:

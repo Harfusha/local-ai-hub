@@ -39,7 +39,8 @@ def auxiliary_boundary(config: Mapping[str, Any], purpose: str) -> Iterator[None
         _AUXILIARY_BOUNDARY.reset(token)
 
 
-def admit_auxiliary_attempt(runtime: Any, payload: Mapping[str, Any], attempt: int) -> dict[str, Any] | None:
+def admit_auxiliary_attempt(runtime: Any, payload: Mapping[str, Any], attempt: int, *,
+                            observed_identity: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Final Ollama /api/embed handoff. Return None on admission, otherwise a result."""
     boundary = _AUXILIARY_BOUNDARY.get()
     config = boundary[0] if boundary else getattr(runtime, "config", {})
@@ -85,11 +86,14 @@ def admit_auxiliary_attempt(runtime: Any, payload: Mapping[str, Any], attempt: i
         admit_auxiliary(config, kind="embedding", model=model, purpose=boundary[1],
             payload=payload, execution=execution, input_tokens=input_tokens,
             resource_counts={"items": len(texts)})
+        if observed_identity is not None:
+            observed_identity["model_digest"] = execution.get("model_digest")
         if attempt > 1:
             budget = current_execution_budget()
-            if budget is None:
-                return _auxiliary_rejection("The auxiliary retry budget is unavailable.", "auxiliary_budget_unavailable")
-            budget.reserve(model, input_tokens, 0, kind="embedding", retry=True).complete()
+            # Ordinary requests use the transport's bounded attempts/deadline.
+            # Charge retries only when an enclosing caller supplied a budget.
+            if budget is not None:
+                budget.reserve(model, input_tokens, 0, kind="embedding", retry=True).complete()
         return None
     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
         return error.result()
@@ -283,7 +287,11 @@ def admit_auxiliary(
     if not isinstance(execution, Mapping):
         _reject_auxiliary("Actual auxiliary execution identity is unavailable.", "auxiliary_identity_unavailable")
     for key in ("provider", "device", "runtime_version"):
-        if key == "device" and kind == "embedding" and execution.get("provider") == "ollama" and execution.get(key) == "":
+        # Ollama selects its device when loading the model. A cold embedding
+        # request has no placement to observe yet; the model digest still
+        # identifies the vector space and Ollama owns resource admission.
+        if (key == "device" and kind == "embedding" and execution.get("provider") == "ollama"
+                and execution.get("device") == ""):
             continue
         if not _bounded_text(execution.get(key)):
             _reject_auxiliary("Actual auxiliary model identity or device is unavailable.", "auxiliary_identity_unavailable")
@@ -400,10 +408,55 @@ def run_auxiliary_shared(
     from .async_jobs import capture_job_cancellation
     from .monotonic_deadline import MonotonicDeadline, deadline_scope
     from .request_budget import execution_budget_scope
+    from .trace_context import current as current_trace_context
+
+    inherited_cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
+    job_cancel = capture_job_cancellation()
+
+    class SubscriptionCancellation:
+        def is_set(self) -> bool:
+            return bool(
+                (inherited_cancel is not None and inherited_cancel.is_set())
+                or (cancel_event is not None and cancel_event.is_set())
+                or (job_cancel is not None and job_cancel())
+            )
 
     budget = current_execution_budget()
     if budget is None:
-        result, _ = flight_group.do(key, operation, timeout_seconds=wait_timeout, cancel_event=cancel_event)
+        # Even direct callers need a bounded subscription and an owned worker.
+        # The first subscriber must not run the operation synchronously.
+        from .monotonic_deadline import current_deadline
+        check_auxiliary_budget(kind + " subscription")
+        deadline = current_deadline()
+        wait = flight_group.default_timeout if wait_timeout is None else wait_timeout
+        if deadline is not None:
+            wait = min(wait, deadline.remaining_seconds)
+        if wait <= 0:
+            raise BudgetExceededError("deadline", None)
+
+        def compute_unbudgeted(work: Any) -> dict[str, Any]:
+            token = CURRENT_REQUEST_CANCEL_EVENT.set(work.cancel_event)
+            try:
+                with deadline_scope(MonotonicDeadline.from_deadline(work.deadline)):
+                    try:
+                        result = operation()
+                    except (AuxiliaryAdmissionError, BudgetExceededError) as error:
+                        result = error.result()
+                    if not isinstance(result, dict):
+                        return {"success": False, "error": "auxiliary backend returned an invalid result"}
+                    if any(result.get(flag) for flag in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")) and callable(drain_event):
+                        event = drain_event()
+                        if callable(getattr(event, "is_set", None)):
+                            work.retain_until(event)
+                    return result
+            finally:
+                CURRENT_REQUEST_CANCEL_EVENT.reset(token)
+
+        result, _, _ = flight_group.get_or_compute_shared(
+            key, compute_unbudgeted, work_timeout_seconds=flight_group.default_timeout,
+            subscriber_timeout_seconds=wait, cancel_event=SubscriptionCancellation(),
+            on_subscribe=lambda work: work.capture_trace_identity(current_trace_context()),
+        )
         return result
     budget.check(kind + " subscription")
     compute_budget = budget.clone_for_compute()
@@ -415,6 +468,7 @@ def run_auxiliary_shared(
 
     def subscribe(work: Any) -> None:
         tickets.extend(budget.reserve_auxiliary_batches(model, batch_input_tokens, kind=kind, shared_work_id=work.work_id))
+        work.capture_trace_identity(current_trace_context())
 
     def compute(work: Any) -> dict[str, Any]:
         token = CURRENT_REQUEST_CANCEL_EVENT.set(work.cancel_event)
@@ -437,17 +491,6 @@ def run_auxiliary_shared(
                 return {"success": False, "error": "auxiliary backend returned an invalid result"}
         finally:
             CURRENT_REQUEST_CANCEL_EVENT.reset(token)
-
-    inherited_cancel = CURRENT_REQUEST_CANCEL_EVENT.get()
-    job_cancel = capture_job_cancellation()
-
-    class SubscriptionCancellation:
-        def is_set(self) -> bool:
-            return bool(
-                (inherited_cancel is not None and inherited_cancel.is_set())
-                or (cancel_event is not None and cancel_event.is_set())
-                or (job_cancel is not None and job_cancel())
-            )
 
     result, _, _ = flight_group.get_or_compute_shared(
         key, compute, work_timeout_seconds=compute_budget.deadline.remaining_seconds,

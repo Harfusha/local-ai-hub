@@ -8,8 +8,8 @@ def test_realtime_status_exposes_laya_runtime_and_features():
     assert "laya_runtime" in status
     assert status["laya_runtime"]["available"] is False
     assert status["laya_runtime"]["model_configuration"] == "unconfigured"
-    # Configuration enablement does not qualify the Laya runtime route.
-    assert status["features"]["laya"] is False
+    # Feature enablement is separate from actual runtime readiness.
+    assert status["features"]["laya"] is True
     assert "mode" not in status["laya"]
     assert status["laya"]["enabled"] is True
 

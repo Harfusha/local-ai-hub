@@ -19,7 +19,7 @@ def route(model, *, grounded=1.0, latency=100, cases=200):
 def test_quality_prefers_demonstrated_improvement_but_fast_and_adaptive_keep_lower_cost():
     quick, strong = route("quick", grounded=0.94), route("strong", latency=200)
     assert demonstrated_quality_advantage(strong, quick)
-    assert rank_qualified_routes([quick, strong], "quality") == [strong]
+    assert rank_qualified_routes([quick, strong], "quality") == [strong, quick]
     for preference in ("fast", "adaptive"):
         assert rank_qualified_routes([strong, quick], preference) == [quick, strong]
 
@@ -47,3 +47,10 @@ def test_malformed_quality_is_not_an_advantage(bad):
     changed = deepcopy(strong)
     changed["quality_metrics"]["grounded_rate"] = bad
     assert not demonstrated_quality_advantage(changed, quick)
+
+@pytest.mark.parametrize("latency", [None, True, float("nan"), float("inf"), "100", -1, 0])
+def test_unmeasured_latency_does_not_remove_or_break_eligible_routes(latency):
+    known = route("known", latency=100)
+    unknown = route("unknown", latency=latency)
+    assert rank_qualified_routes([unknown, known], "adaptive") == [known, unknown]
+    assert rank_qualified_routes([unknown, known], "quality") == [known, unknown]

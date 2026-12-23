@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 from local_ai_hub import http_server
 from local_ai_hub.http_server import Handler
 from local_ai_hub.sqlite_support import retry_busy, connect_sqlite
+from local_ai_hub.resilience import RecoveryJournal
 
 
 class _LockedDatabase:
@@ -66,6 +67,52 @@ def _qualify_async_reason(monkeypatch):
 
     manifest = execution_manifest_for_task_actions(("reason",))
     monkeypatch.setattr(model_capability_matrix, "load_execution_manifest", lambda _config: manifest)
+
+
+def test_unavailable_recovery_journal_status_routes_use_real_loopback_without_database_creation(
+    api, tmp_path, monkeypatch,
+):
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "recovery.unavailable").touch()
+    recovery = RecoveryJournal(state_dir)
+    database = state_dir / "recovery.sqlite3"
+    assert database.exists() is False
+
+    def degraded_status(**_kwargs):
+        return {
+            "success": False,
+            "degraded": True,
+            "recovery": recovery.status(limit=8),
+        }
+
+    app = SimpleNamespace(
+        config={},
+        debug_traces=None,
+        recovery=recovery,
+        _closed=False,
+        realtime_status=degraded_status,
+        status=degraded_status,
+    )
+    for name in http_server.READINESS_COMPONENTS:
+        setattr(app, name, object())
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
+
+    for path in ("/api/status?scope=process", "/api/live/status?light=1"):
+        status, body = _request(api, path)
+        assert status == 200
+        assert body["success"] is False
+        assert body["degraded"] is True
+        assert body["recovery"]["journal_available"] is False
+        assert body["recovery"]["counts"] == {}
+        assert body["recovery"]["recent"] == []
+
+    ready_status, ready = _request(api, "/ready")
+    assert ready_status == 503
+    assert ready["ready"] is False
+    assert ready["reason"] == "recovery_journal_unavailable"
+    assert database.exists() is False
 
 
 def test_retry_busy_raises_on_persistent_lock_when_fallback_disabled():

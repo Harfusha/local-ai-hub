@@ -61,7 +61,7 @@ def test_semantic_critic_seeded_cases_cover_required_defect_families():
     first = _seeded_critic_cases(17)
     assert first == _seeded_critic_cases(17)
     assert first != _seeded_critic_cases(18)
-    assert len(first) == 24
+    assert len(first) == 32
     assert {case["category"] for case in first} == {
         "missing_validation",
         "api_contract_mismatch",
@@ -75,13 +75,17 @@ def test_semantic_critic_seeded_cases_cover_required_defect_families():
         "indirect_dependency",
         "interrupted_migration",
         "incorrectly_rejected_finding",
+        "refund_boundary",
+        "currency_rounding",
+        "reservation_release",
+        "discount_tax_order",
     }
     assert all(len(case["sources"]) >= 2 for case in first)
     assert all(case["task"].strip() and case["focus"].strip() for case in first)
     assert {case["expected"] for case in first} == {False, True}
 
 
-def test_critic_benchmark_measures_service_generation_with_stub_postprocessor():
+def test_critic_benchmark_measures_service_generation_with_stub_postprocessor(tmp_path):
     from types import SimpleNamespace
 
     from local_ai_hub.services import LocalAIServices
@@ -147,7 +151,7 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor():
                 )
             )
         else:
-            response = "ordinary review complete"
+            response = '{"defect":true}' if "positive-source-0" in prompt else '{"defect":false}'
         return {
             "success": True,
             "text": response,
@@ -161,11 +165,11 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor():
     service._generate = generate
     cases = [
         {
-            "id": "negative", "category": "api_contract_mismatch", "expected": False,
+            "id": "negative", "category": "api_contract_mismatch", "expected": True,
             "task": "Review the checkout response contract.", "focus": "Checkout client and server response fields agree.",
             "sources": [
                 {"path": "server.py", "text": "GET /checkout returns field x."},
-                {"path": "client.ts", "text": "GET /checkout expects field x."},
+                {"path": "client.ts", "text": "GET /checkout expects field y."},
             ],
         },
         {
@@ -205,7 +209,14 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor():
         "precision_ppm": 1_000_000,
         "recall_ppm": 1_000_000,
     }
+    assert result["metrics"]["critic_quality_coverage"] == {
+        "verified_cases": 2, "unverified_cases": 1, "unverified_positive_cases": 1,
+    }
     comparison = result["metrics"]["ordinary_workflow_comparison"]
+    paired = result["metrics"]["paired_quality"]
+    assert paired["measured_cases"] == 2 and paired["total_cases"] == 3
+    assert paired["baseline"]["true_positive"] == 1
+    assert paired["critic"]["true_positive"] == 1
     assert comparison["critic_generation_cases"] == 3
     assert comparison["critic_cases"] == 2
     assert comparison["baseline_tokens"] == 45
@@ -222,12 +233,12 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor():
     assert result["raw_cases"][0]["critic_model_output"]
     assert result["raw_cases"][0]["critic_identity_verified"] is False
     assert result["raw_cases"][0]["critic_findings"] == []
-    assert result["raw_cases"][0]["observed_defect"] is False
+    assert result["raw_cases"][0]["observed_defect"] is None
     assert result["raw_cases"][1]["critic_identity_verified"] is True
     assert result["raw_cases"][1]["critic_findings"]
     assert result["raw_cases"][2]["critic_findings"] == []
     assert result["raw_cases"][2]["observed_defect"] is False
-    assert result["benchmark"] == "production_semantic_critic_v2"
+    assert result["benchmark"] == "production_semantic_critic_v3"
     assert result["metrics"]["by_category"]["api_contract_mismatch"] == {
         "true_positive": 1,
         "false_positive": 0,
@@ -236,9 +247,53 @@ def test_critic_benchmark_measures_service_generation_with_stub_postprocessor():
         "recall_ppm": 1_000_000,
     }
     assert result["metadata"]["model_digest"] == "a" * 64
+    assert result["metadata"]["review_independence"] == "same_model_refinement"
     assert result["metadata"]["critic_identity_policy"].startswith("Only successful reviews")
     assert "Paired scope or frontend/backend paths do not prove a relationship" in semantic_prompts[0]
     assert "cross-file findings require a shared route, operation ID, DTO/type reference, or import proven by source" in semantic_prompts[0]
+
+    def unverified_generate(*args, **kwargs):
+        return {**generate(*args, **kwargs), "_lah_provider": "unverified"}
+
+    service._generate = unverified_generate
+    unverified = run_critic_benchmark(
+        service=service, root=str(Path(__file__).resolve().parents[2]),
+        cases=cases, revision="revision-1", seed=17,
+    )
+    assert unverified["metrics"]["semantic_critic"] is None
+    assert unverified["metrics"]["by_category"]["api_contract_mismatch"] is None
+    assert unverified["metrics"]["paired_quality"]["measured_cases"] == 0
+    assert unverified["metrics"]["critic_quality_coverage"]["unverified_cases"] == 3
+
+    import shutil
+    import pytest
+
+    root = Path(__file__).resolve().parents[2]
+    paths = ("src/local_ai_hub/agent_consistency.py", "src/local_ai_hub/service_context.py",
+             "tools/benchmark_semantic_consistency.py")
+    for relative in paths:
+        destination = tmp_path / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / relative, destination)
+
+    def drifting_generate(*args, **kwargs):
+        (tmp_path / paths[0]).write_text("changed", encoding="utf-8")
+        return unverified_generate(*args, **kwargs)
+
+    service._generate = drifting_generate
+    with pytest.raises(RuntimeError, match="benchmark source changed"):
+        run_critic_benchmark(service=service, root=str(tmp_path), cases=cases, revision="revision-1")
+
+
+def test_baseline_verdict_requires_verified_provider_and_boolean_json():
+    from tools.benchmark_semantic_consistency import _baseline_defect
+
+    call = {"success": True, "provider_verified": True, "response": '{"defect":false}'}
+    assert _baseline_defect(call) is False
+    assert _baseline_defect({**call, "response": '{"defect":true}'}) is True
+    assert _baseline_defect({**call, "provider_verified": False}) is None
+    assert _baseline_defect({**call, "response": '{"defect":"false"}'}) is None
+    assert _baseline_defect({**call, "response": "unstructured"}) is None
 
 
 def test_critic_benchmark_rejects_unverifiable_model_digest():

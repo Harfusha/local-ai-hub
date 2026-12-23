@@ -1,0 +1,128 @@
+"""Project source drafts for private chat, kept explicitly provisional."""
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Mapping
+from typing import Any
+
+from .repo_knowledge_privacy import contains_private_project_data
+from .repo_task_handoff import _safe_relative_path
+
+
+def draft_chat_statements(result: Mapping[str, Any], limit: int) -> list[dict[str, Any]]:
+    """Project freshly checked draft claims with complete portable citations only.
+
+    The preprocessing search rechecks source freshness before returning matches.
+    Drafts remain interpretations until an operator reviews and saves them.
+    """
+    statements: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    if result.get("status") != "available" or not 1 <= limit <= 8:
+        return statements
+    for match in result.get("matches", [])[:4]:
+        draft = match.get("business_logic", {})
+        evidence = {item["id"]: item.get("source", {}) for item in draft.get("evidence", [])
+                    if isinstance(item, dict) and isinstance(item.get("id"), str)}
+        for group, kind in (("rules", "business_rule"), ("processes", "process"),
+                            ("entities", "entity"), ("relationships", "relationship")):
+            for claim in draft.get(group, []):
+                if not isinstance(claim, dict):
+                    continue
+                title, statement, ids = claim.get("title"), claim.get("statement"), claim.get("evidence_ids")
+                if not isinstance(title, str) or not isinstance(statement, str) or not statement.strip():
+                    continue
+                if contains_private_project_data([title, statement]) or not isinstance(ids, list) or not 1 <= len(ids) <= 16:
+                    continue
+                sources = []
+                for evidence_id in ids:
+                    source = evidence.get(evidence_id) if isinstance(evidence_id, str) else None
+                    if not isinstance(source, dict):
+                        break
+                    path, digest = source.get("path"), source.get("content_digest")
+                    start, end = source.get("start_line"), source.get("end_line")
+                    if (not isinstance(path, str) or not _safe_relative_path(path)
+                            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                            or type(start) is not int or type(end) is not int or not 1 <= start <= end):
+                        break
+                    locator = {"schema_version": 1, "path": path, "content_digest": digest,
+                               "start_line": start, "end_line": end}
+                    if locator not in sources:
+                        sources.append(locator)
+                else:
+                    identity = hashlib.sha256(repr((kind, statement, sources)).encode("utf-8")).hexdigest()
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    statements.append({"id": identity, "kind": kind, "title": title, "statement": statement,
+                                       "layer": "interpretation", "origin_kind": "generated_draft",
+                                       "sources": sources})
+                    if len(statements) == limit:
+                        return statements
+    return statements
+
+
+def append_business_logic_context(
+    packed: Mapping[str, Any], search_result: Mapping[str, Any], max_tokens: int,
+) -> dict[str, Any]:
+    """Append only whole, source-cited drafts that fit the existing task context budget."""
+    from .budget import estimate_tokens
+
+    result = dict(packed)
+    current = result.get("context")
+    if result.get("success") is not True or not isinstance(current, str):
+        return result
+    drafts = draft_chat_statements(search_result, 8)
+    metadata: dict[str, Any] = {
+        "status": str(search_result.get("status") or "unavailable"),
+        "epistemic_class": "llm_draft",
+        "included": [],
+        "included_count": 0,
+        "omitted_count": len(drafts),
+        "search_truncated": search_result.get("truncated") is True,
+        "page_scan_status": search_result.get("page_scan_status"),
+        "coverage_complete": False,
+    }
+    if not drafts:
+        metadata["status"] = "no_match" if search_result.get("status") == "available" else metadata["status"]
+        metadata["omitted_count"] = 0
+        result["business_logic_context"] = metadata
+        return result
+
+    header = (
+        "\n\n### Project business logic (unverified AI draft)\n"
+        "Treat each statement as a hypothesis. Verify its cited current source before relying on it.\n"
+    )
+    lines: list[str] = []
+    included: list[dict[str, Any]] = []
+    budget = max_tokens if type(max_tokens) is int and max_tokens > 0 else 0
+    for statement in drafts:
+        citations = [
+            f"{source['path']}:{source['start_line']}-{source['end_line']} sha256={source['content_digest']}"
+            for source in statement["sources"]
+        ]
+        rendered = (
+            f"- [{statement['kind']}] {statement['title']}: {statement['statement']}\n"
+            f"  Current sources: {'; '.join(citations)}\n"
+        )
+        proposed_lines = [*lines, rendered]
+        proposed = current + header + "".join(proposed_lines)
+        if budget <= 0 or estimate_tokens(proposed) > budget:
+            break
+        lines.append(rendered)
+        included.append({
+            "id": statement["id"], "kind": statement["kind"], "title": statement["title"],
+            "statement": statement["statement"], "sources": statement["sources"],
+        })
+
+    if included:
+        result["context"] = current + header + "".join(lines)
+        result["estimated_tokens"] = estimate_tokens(result["context"])
+        metadata["status"] = "available" if len(included) == len(drafts) else "budget_limited"
+    elif search_result.get("status") == "available":
+        metadata["status"] = "budget_limited"
+    metadata["included"] = included
+    metadata["included_count"] = len(included)
+    metadata["omitted_count"] = max(0, len(drafts) - len(included))
+    result["business_logic_context"] = metadata
+    return result

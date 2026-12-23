@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import copy
 import datetime as dt
+import fnmatch
 import importlib.util
 import hashlib
 import io
@@ -20,7 +21,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from time import monotonic, sleep
 from typing import Any, Callable
 
@@ -128,10 +129,21 @@ from tools.opencode_policy import OPENCODE_OUTPUT_TOKEN_LIMIT  # noqa: E402
 
 from local_ai_hub.config import load_config as load_hub_config  # noqa: E402
 from local_ai_hub import __version__  # noqa: E402
+from local_ai_hub.install_identity import (  # noqa: E402
+    INSTALL_MANIFEST_NAME,
+    STATE_GUARD_NAME,
+    InstallIdentityError,
+    StateDirectoryLease,
+    read_install_identity,
+    read_state_owner_identity,
+    restore_state_owner,
+    state_directory_lease,
+    transfer_state_owner,
+)
 from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from tools.config_migrations import _set_table_value, run_config_migrations  # noqa: E402
 from tools.setup_preflight import expand_directory, validate_install_paths  # noqa: E402
-from tools.setup_runtime import SetupRuntimeTransaction  # noqa: E402
+from tools.setup_runtime import SetupRuntimeTransaction, validate_installed_runtime_identity  # noqa: E402
 from tools.embedding_reset import (  # noqa: E402
     apply_embedding_reset, discard_embedding_reset_backup, restore_embedding_reset_backup,
 )
@@ -210,7 +222,9 @@ def write_migration_failure_report(
 
 
 def write_setup_failure_report(
-    install_dir: Path, state_dir: Path, *, stage: str, error: Exception | str
+    install_dir: Path, state_dir: Path, *, stage: str, error: Exception | str,
+    core_committed: bool = False, automatic_rollback: str | None = None,
+    recovery_directory: Path | None = None, external_setup_effects: bool = False,
 ) -> None:
     report = {
         "schema_version": 1,
@@ -225,6 +239,38 @@ def write_setup_failure_report(
         ],
         "recovery_guide": str(SOURCE_ROOT / "docs" / "INSTALLER_RECOVERY.md"),
     }
+    if automatic_rollback is not None:
+        completed = automatic_rollback == "completed"
+        report["recovery"] = {
+            "core_transaction": "restored" if completed else "rollback_unconfirmed",
+            "service_readiness": "previous_service_state_restored" if completed else "unconfirmed",
+            "automatic_rollback": automatic_rollback,
+        }
+        if recovery_directory is not None:
+            report["recovery"]["recovery_directory"] = str(recovery_directory)
+        if external_setup_effects:
+            report["recovery"]["external_setup_effects"] = "may_remain"
+            report["manual_actions"].append(
+                "Ollama/runtime downloads or user environment settings created during setup may remain; review them separately."
+            )
+        if completed:
+            report["manual_actions"] += [
+                "The failed candidate was rolled back. Verify the previously configured service before retrying."
+            ]
+        else:
+            report["manual_actions"] += [
+                "Automatic rollback could not be confirmed. Preserve the recovery directory and state backups; do not retry until ownership and service state are verified."
+            ]
+    elif core_committed:
+        report["recovery"] = {
+            "core_transaction": "committed",
+            "service_readiness": "unconfirmed",
+            "automatic_rollback": "not_attempted",
+        }
+        report["manual_actions"] += [
+            "The core payload and state migration already committed. Preserve state and verified backups.",
+            "Inspect the service manager and setup log before retrying registration or restart.",
+        ]
     try:
         report_path = write_setup_report(install_dir, report)
         log(f"Setup failure report: {report_path}")
@@ -250,6 +296,36 @@ def run(
     return subprocess.run([str(x) for x in cmd], **options)
 
 
+def verify_installed_runtime(python: Path, install_dir: Path) -> None:
+    # A same-size source update within one filesystem timestamp tick can
+    # otherwise reuse a stale .pyc. Read from a fresh cache location and avoid
+    # writing bytecode during this identity probe.
+    with tempfile.TemporaryDirectory(prefix="hub-runtime-probe-") as cache:
+        probe = run([
+            str(python), "-I", "-B", "-X", f"pycache_prefix={cache}", "-c",
+            "import json,sys,local_ai_hub; "
+            "print(json.dumps({'prefix':sys.prefix,'module':local_ai_hub.__file__,"
+            "'version':local_ai_hub.__version__}))",
+        ], timeout=30, capture=True)
+    expected_version = tomllib.loads((install_dir / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    validate_installed_runtime_identity(install_dir, expected_version, json.loads(probe.stdout))
+
+
+def verify_service_ready(install_dir: Path) -> None:
+    """Require readiness from the selected installation and Python source tree."""
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.runtime_source_identity import package_source_fingerprint
+
+    expected = tomllib.loads((install_dir / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    expected_id = read_install_identity(install_dir).install_id
+    expected_source = package_source_fingerprint(install_dir / "src" / "local_ai_hub")
+    with closing(HubClient(config_path=str(install_dir / "config.toml"), auto_start=False)) as client:
+        ready = client.get("/ready", timeout=5, requires_heavy_work=False)
+    if (ready.get("ready") is not True or ready.get("version") != expected
+            or ready.get("install_id") != expected_id or ready.get("runtime_source_sha256") != expected_source):
+        raise RuntimeError(f"Hub did not report readiness for the selected installation at version {expected}")
+
+
 def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE_ROOT) -> str:
     """Require an exact, clean source checkout before copying files into the install."""
     if not re.fullmatch(r"[0-9a-fA-F]{40}", expected_revision or ""):
@@ -273,6 +349,48 @@ def verify_source_revision(expected_revision: str, *, source_root: Path = SOURCE
         raise RuntimeError(f"Could not inspect source checkout status at {source_root}")
     if (status.stdout or "").strip():
         raise RuntimeError(f"source checkout is dirty; refusing install from {source_root}")
+    # A fresh temporary index removes assume-unchanged and skip-worktree flags.
+    # Never modify the operator's index while checking the physical checkout.
+    with tempfile.TemporaryDirectory(prefix="local-ai-source-check-") as temporary:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(temporary) / "index"),
+               "GIT_OPTIONAL_LOCKS": "0"}
+        git = ["git", "-C", str(source_root), "-c", "core.fsmonitor=false",
+               "-c", "core.ignorestat=false", "-c", "core.sparseCheckout=false"]
+        loaded = run([*git, "read-tree", actual_revision], check=False, timeout=60, capture=True, env=env)
+        if loaded.returncode != 0:
+            raise RuntimeError(f"Could not verify physical source checkout at {source_root}")
+        compared = run([*git, "diff", "--no-ext-diff", "--no-textconv", "--quiet", actual_revision, "--"],
+                       check=False, timeout=120, capture=True, env=env)
+        if compared.returncode == 1:
+            raise RuntimeError(f"source checkout has hidden changes; refusing install from {source_root}")
+        if compared.returncode != 0:
+            raise RuntimeError(f"Could not verify physical source checkout at {source_root}")
+    final = run(["git", "-C", str(source_root), "rev-parse", "--verify", "HEAD"],
+                check=False, timeout=15, capture=True)
+    if final.returncode != 0 or (final.stdout or "").strip().lower() != actual_revision:
+        raise RuntimeError("source revision changed during verification; refusing install")
+    final_status = run(
+        ["git", "-C", str(source_root), "status", "--porcelain=v1", "--untracked-files=all"],
+        check=False, timeout=15, capture=True,
+    )
+    if final_status.returncode != 0 or (final_status.stdout or "").strip():
+        raise RuntimeError("source checkout changed during verification; refusing install")
+    # Git status omits ignored files, but payload directory copies include them
+    # unless the copy's own ignore patterns exclude them.
+    payload = (*_update_transaction_module.PAYLOAD_DIRECTORIES, *_update_transaction_module.PAYLOAD_FILES)
+    ignored_payload = run(
+        ["git", "-C", str(source_root), "ls-files", "--others", "--ignored", "--exclude-standard",
+         "--directory", "-z", "--", *payload],
+        check=False, timeout=30, capture=True,
+    )
+    paths = (ignored_payload.stdout or "").split("\0")
+    copied_ignored = any(
+        path and not any(fnmatch.fnmatch(part, pattern)
+                         for part in path.split("/") for pattern in _update_transaction_module.PAYLOAD_IGNORED)
+        for path in paths
+    )
+    if ignored_payload.returncode != 0 or copied_ignored:
+        raise RuntimeError("source payload contains ignored files or could not be verified; refusing install")
     return actual_revision
 
 
@@ -316,6 +434,22 @@ def install_persistent_service(python: Path, install_dir: Path) -> bool:
         log("ERROR: service registration did not establish a persistent user service" + detail)
         return False
     log(f"Persistent user service registered: {mode}")
+    return True
+
+
+def configure_windows_ollama_vulkan() -> bool:
+    """Publish the user setting to this process only after Windows accepts it."""
+    try:
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "[System.Environment]::SetEnvironmentVariable('OLLAMA_VULKAN', '1', 'User')"],
+            check=True, timeout=10, capture_output=True, text=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"Notice: Could not set OLLAMA_VULKAN environment variable: {exc}")
+        return False
+    os.environ["OLLAMA_VULKAN"] = "1"
+    log("Configured OLLAMA_VULKAN=1 in Windows user environment for iGPU acceleration.")
     return True
 
 
@@ -557,7 +691,7 @@ class UnverifiedSetupStateRollbackError(RuntimeError):
 
 def migrate_release_state(
     state_dir: Path, *, config: dict[str, Any], create_backup: bool | None = None,
-    migrate_project_state: bool = True,
+    migrate_project_state: bool = True, lease: StateDirectoryLease | None = None,
 ) -> dict[str, Any]:
     """Run project and ordered state migrations, then apply the v8 vector reset."""
     if create_backup is None:
@@ -578,6 +712,7 @@ def migrate_release_state(
     result = run_state_migrations(
         state_dir, create_backup=create_backup, backup_current=create_backup,
         before_migrate=migrate_project if has_project else None,
+        lease=lease,
     )
     if project_migration is not None:
         result["project_state_migration"] = project_migration
@@ -607,7 +742,7 @@ def migrate_release_state(
         if backups:
             backup_path = Path(backups[0])
             try:
-                _state_migrations_module.restore_state_backup(state_dir, backup_path)
+                _state_migrations_module.restore_state_backup(state_dir, backup_path, lease=lease)
             except (Exception, KeyboardInterrupt) as restore_failure:
                 error = _state_migrations_module.StateMigrationError(backup_path, RuntimeError(
                     f"post-schema conversion failed: {str(migration_failure) or type(migration_failure).__name__}; "
@@ -1577,8 +1712,12 @@ def sync_antigravity_config_json(path: Path, backup_enabled: bool) -> None:
     log(f"Antigravity permissions preserved; Hub adds no global grants: {path}")
 
 
-def _antigravity_hook_config(command_prefix: str) -> dict[str, Any]:
-    """Build the exact Hub-owned Antigravity lifecycle hooks for one runner."""
+def _antigravity_hook_config(command_prefix: str, *, legacy: bool = False) -> dict[str, Any]:
+    """Build session guidance; recognize old tool hooks only for owned migration."""
+    if not legacy:
+        return {"enabled": True, "SessionStart": [{
+            "type": "command", "command": f"{command_prefix} SessionStart", "timeout": 10,
+        }]}
     return {
         "enabled": True,
         "SessionStart": [{
@@ -1635,14 +1774,7 @@ def sync_antigravity_hooks_json(
         batch_content = (
             "@echo off\r\n"
             f'"{python_exe}" -m local_ai_hub.antigravity_hook %*\r\n'
-            "if errorlevel 1 (\r\n"
-            '    if /I "%~1"=="PreToolUse" (\r\n'
-            '        echo {"decision": "allow"}\r\n'
-            "    ) else (\r\n"
-            "        echo {}\r\n"
-            "    )\r\n"
-            "    exit /b 0\r\n"
-            ")\r\n"
+            "if errorlevel 1 (echo {} & exit /b 0)\r\n"
         )
         script_content = batch_content
     else:
@@ -1650,10 +1782,7 @@ def sync_antigravity_hooks_json(
         sh_content = (
             "#!/bin/sh\n"
             f'if ! "{python_exe}" -m local_ai_hub.antigravity_hook "$@"; then\n'
-            '    case "${1-}" in\n'
-            '        PreToolUse) printf \'{"decision":"allow"}\\n\' ;;\n'
-            "        *) printf '{}\\n' ;;\n"
-            "    esac\n"
+            "    printf '{}\\n'\n"
             "fi\n"
             "exit 0\n"
         )
@@ -1736,7 +1865,7 @@ def sync_antigravity_hooks_json(
             )
         except ValueError:
             legacy_command = "local-ai-hook.cmd" if os.name == "nt" else "./local-ai-hook.sh"
-            legacy_config = _antigravity_hook_config(legacy_command)
+            legacy_config = _antigravity_hook_config(legacy_command, legacy=True)
             unquoted_current_config = _antigravity_hook_config(str(hook_script.resolve()))
             quoted_current_config = _antigravity_hook_config(f'"{hook_script.resolve()}"')
             legacy_partial_config = {
@@ -1752,7 +1881,9 @@ def sync_antigravity_hooks_json(
             }
             recognized_config = previous_hook in (
                 hook_config, unquoted_current_config, quoted_current_config,
-                legacy_config, legacy_partial_config,
+                legacy_config, legacy_partial_config, _antigravity_hook_config(legacy_command),
+                _antigravity_hook_config(str(hook_script.resolve()), legacy=True),
+                _antigravity_hook_config(f'"{hook_script.resolve()}"', legacy=True),
             )
             if previous_hook == hook_config and not record_script:
                 return
@@ -2853,7 +2984,12 @@ def _remove_duplicate_antigravity_hooks(path: Path, backup_enabled: bool) -> boo
     ]
     # Recognize the previous exact Hub-owned hook shape so it can be safely
     # removed when the native plugin becomes active after this upgrade.
+    generated_configs.extend(_antigravity_hook_config(prefix, legacy=True) for prefix in (
+        f'"{current_runner}"', current_runner, legacy_runner,
+    ))
     for config in list(generated_configs):
+        if "PostToolUse" not in config:
+            continue
         legacy = json.loads(json.dumps(config))
         legacy["PostToolUse"][0]["matcher"] = "edit_file|write_file"
         generated_configs.append(legacy)
@@ -2955,6 +3091,66 @@ def _release_version_relation(installed: str | None, source: str | None) -> int 
     left = tuple(int(part) for part in installed_match.groups())
     right = tuple(int(part) for part in source_match.groups())
     return (left > right) - (left < right)
+
+
+def retire_owned_noop_tool_hooks(
+    path: Path, install_dir: Path, hub_python: Path, backup_enabled: bool, *, host: str,
+) -> int:
+    """Remove only exact, unchanged Hub registrations for retired no-op hooks."""
+    if _ACTIVE_INSTALL_ROOT is None or not path.is_file():
+        return 0
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return 0
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        return 0
+    script = (install_dir / "src" / "local_ai_hub" / "repo_plan" / "host_hooks.py").resolve()
+    command = f'"{hub_python.resolve()}" "{script}" --host {host}'
+    matchers = ({"PreToolUse": "Bash|PowerShell|Read", "PermissionRequest": "Bash|PowerShell|Read",
+                 "PostToolUse": "Edit|Write"} if host == "claude" else
+                {"PreToolUse": "exec", "PostToolUse": "^(edit|write|apply_patch)$"} if host == "devin" else {})
+    # A newly created settings file may be owned as a whole rather than
+    # as individual keys. Accept either recorded, unchanged ownership form.
+    whole_file_owned = False
+    try:
+        assert_external_file_writable(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
+        whole_file_owned = True
+    except (OSError, ValueError):
+        pass
+    changes = []
+    for event, matcher in matchers.items():
+        current = hooks.get(event)
+        cmd = command if host == "claude" else command + f" --event {event}"
+        entry = {"matcher": matcher, "hooks": [{"type": "command", "command": cmd, "timeout": 5}]}
+        if not isinstance(current, list) or entry not in current:
+            continue
+        try:
+            assert_external_json_key_writable(
+                _ACTIVE_INSTALL_ROOT, path, container="hooks", key=event, current_value=current,
+            )
+            key_owned = True
+        except ValueError:
+            key_owned = False
+            if not whole_file_owned:
+                continue
+        updated = [item for item in current if item != entry]
+        changes.append((event, current, updated, key_owned))
+        hooks[event] = updated
+    if not changes:
+        return 0
+    backup(path, backup_enabled)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    for event, current, updated, key_owned in changes:
+        if key_owned:
+            record_external_json_key(
+                _ACTIVE_INSTALL_ROOT, path, container="hooks", key=event,
+                preimage=current, postimage=updated,
+            )
+    if whole_file_owned:
+        record_external_file(_ACTIVE_INSTALL_ROOT, path, path.read_bytes())
+    return len(changes)
 
 
 def sync_claude_pre_tool_hook(
@@ -4704,6 +4900,18 @@ def needs_openvino_for_setup(cfg: dict[str, Any]) -> bool:
     )
 
 
+def needs_onnx_reranker_for_setup(cfg: dict[str, Any]) -> bool:
+    """Install the ONNX extra only when the configured reranker selects it."""
+    models = cfg.get("models", {}) if isinstance(cfg.get("models"), dict) else {}
+    features = cfg.get("features", {}) if isinstance(cfg.get("features"), dict) else {}
+    if not bool(features.get("reranker", True)):
+        return False
+    backend = str(models.get("reranker_backend", "torch") or "torch").strip().casefold()
+    device = str(models.get("reranker_device", "cpu") or "cpu").strip().casefold()
+    onnx_devices = {"directml", "dml", "dmlexecutionprovider", "vitisai", "vitisai-executionprovider"}
+    return backend.startswith("onnx") or (backend == "auto" and device in onnx_devices)
+
+
 def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     models: list[str] = []
     model_cfg = cfg.get("models", {})
@@ -4735,36 +4943,14 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
 
 
 def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
-    """Resolve minimal qualified defaults; role labels alone are only candidates."""
+    """Select configured models for an explicitly requested provisioning run."""
     candidates = _configured_ollama_model_candidates(cfg)
-    manifest = cfg.get("_execution_manifest")
-    if "_execution_manifest" not in cfg:
-        return candidates
-    if not isinstance(manifest, dict) or type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 2:
-        explicit = cfg.get("_setup_ollama_models", ())
+    explicit = cfg.get("_setup_ollama_models")
+    if explicit is not None:
         return [name for name in candidates if isinstance(explicit, (set, list, tuple)) and name in explicit]
-    from local_ai_hub.model_capability_matrix import load_capability_evidence
-    from local_ai_hub.model_portfolio import plan_model_portfolio
-
-    evidence = load_capability_evidence(cfg)
-    inventory = evidence.get("installed", [])
-    try:
-        portfolio = plan_model_portfolio(manifest, inventory)
-    except (ValueError, TypeError):
-        portfolio = {"selected": []}
-    selected: list[str] = []
-    for entry in portfolio["selected"]:
-        # One exact weight identity may fulfil several configured roles. Pull
-        # at most one known Ollama tag for those weights.
-        routes = [route for route in entry.get("routes", []) if route.get("provider") == "ollama"]
-        names = {route.get("model") for route in routes}
-        model = next((name for name in candidates if name in names), None)
-        if model and model not in selected:
-            selected.append(model)
-    explicit = cfg.get("_setup_ollama_models", ())
-    if isinstance(explicit, (set, list, tuple)):
-        selected.extend(name for name in candidates if name in explicit and name not in selected)
-    return selected
+    if cfg.get("features", {}).get("pull_models_during_setup") is True:
+        return candidates
+    return []
 
 
 def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -4774,8 +4960,8 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
     if not ollama_setup_required(cfg):
         return {"status": "not_selected", "requested": [], "ready": [], "skipped": [], "unavailable": []}
     if not models:
-        return {"status": "not_selected", "reason": "no_qualified_or_explicit_evaluation_models", "requested": [], "ready": [], "skipped": [], "unavailable": []}
-    if not cfg.get("features", {}).get("pull_models_during_setup", True):
+        return {"status": "not_selected", "reason": "no_models_selected_for_provisioning", "requested": [], "ready": [], "skipped": [], "unavailable": []}
+    if cfg.get("features", {}).get("pull_models_during_setup") is not True:
         return {"status": "skipped", "requested": [], "ready": [], "skipped": models, "unavailable": []}
     ollama = find_ollama_executable()
     if not ollama:
@@ -5363,6 +5549,7 @@ def _configure_agents_impl(
                 manual_actions.append(manual_action)
                 log(f"Manual agent setup required: {manual_action}")
         elif _agent_hooks_enabled(agent_components, "claude"):
+            retire_owned_noop_tool_hooks(claude_settings, install_dir, hub_python, backup_enabled, host="claude")
             if not sync_claude_session_start_hook(
                 claude_settings, install_dir, hub_python, backup_enabled,
             ):
@@ -5375,27 +5562,6 @@ def _configure_agents_impl(
             ):
                 manual_actions.append(
                     f"Claude SubagentStart hook not installed; review and merge manually: "
-                    f"{claude_settings}"
-                )
-            if not sync_claude_pre_tool_hook(
-                claude_settings, install_dir, hub_python, backup_enabled,
-            ):
-                manual_actions.append(
-                    f"Claude PreToolUse hook not installed; review and merge manually: "
-                    f"{claude_settings}"
-                )
-            if not sync_claude_permission_request_hook(
-                claude_settings, install_dir, hub_python, backup_enabled,
-            ):
-                manual_actions.append(
-                    f"Claude PermissionRequest hook not installed; review and merge manually: "
-                    f"{claude_settings}"
-                )
-            if not sync_claude_post_tool_hook(
-                claude_settings, install_dir, hub_python, backup_enabled,
-            ):
-                manual_actions.append(
-                    f"Claude PostToolUse hook not installed; review and merge manually: "
                     f"{claude_settings}"
                 )
     for g_dir, owners in _gemini_targets(agents_cfg, locations).items():
@@ -5474,6 +5640,8 @@ def _configure_agents_impl(
 
     if agents_cfg.get("devin", False):
         devin_dir = locations.get("devin", devin_config_dir())
+        if _agent_hooks_enabled(agent_components, "devin"):
+            retire_owned_noop_tool_hooks(devin_dir / "config.json", install_dir, hub_python, backup_enabled, host="devin")
         plugin_route = bool(agents_cfg.get("devin_plugin_route", False))
         if (
             _agent_component_enabled(agent_components, "devin", "skills")
@@ -5521,17 +5689,6 @@ def _configure_agents_impl(
                     build_mcp_entries(install_dir, hub_python, serena, "devin", cfg),
                     backup_enabled,
                 )
-        if _agent_hooks_enabled(agent_components, "devin"):
-            hooks_path = devin_dir / "config.json"
-            if not sync_devin_pre_tool_hook(hooks_path, install_dir, hub_python, backup_enabled):
-                manual_actions.append(
-                    f"Devin Local PreToolUse hook not installed; review and merge manually: {hooks_path}"
-                )
-            if not sync_devin_post_tool_hook(hooks_path, install_dir, hub_python, backup_enabled):
-                manual_actions.append(
-                    f"Devin Local PostToolUse hook not installed; review and merge manually: {hooks_path}"
-                )
-
     if agents_cfg.get("opencode", True):
         for oc_dir in [locations["opencode"]] if "opencode" in locations else opencode_config_dirs():
             if _agent_component_enabled(agent_components, "opencode", "skills"):
@@ -5816,7 +5973,7 @@ def prepared_setup_config(
                 raise ValueError("--ollama-model cannot be combined with --skip-model-pull or disabled model downloads")
             if not ollama_setup_required(effective):
                 raise ValueError("--ollama-model requires an enabled Ollama setup route")
-            if not effective.get("features", {}).get("pull_models_during_setup", True):
+            if effective.get("features", {}).get("pull_models_during_setup") is not True:
                 raise ValueError("--ollama-model requires explicit model download opt-in")
             unknown = set(args.ollama_model) - set(_configured_ollama_model_candidates(effective))
             if unknown:
@@ -5856,7 +6013,14 @@ def main() -> int:
     parser.add_argument("--full-reinstall", action="store_true", help="Remove the managed virtual environment, Hub state, and Hub model cache before reinstalling")
     parser.add_argument("--confirm-full-reinstall", help="Non-interactive confirmation; must exactly equal `DELETE <resolved state directory>`")
     parser.add_argument("--generate-only", action="store_true", help="Generate dynamic skill, instructions, MCP manifests, and schemas without re-installing dependencies or service.")
-    parser.add_argument("--no-backup-existing-state", action="store_true", help="Persistently disable setup-config and state-migration backups. Failed migrations may lose existing runtime data.")
+    parser.add_argument(
+        "--no-backup-existing-state",
+        action="store_true",
+        help=(
+            "Persistently disable setup-config and state-migration backups. "
+            "Rollback of existing state is not guaranteed if migration fails."
+        ),
+    )
     parser.add_argument("--expected-revision", help="Exact verified 40-character source commit required for install/update.")
     parser.add_argument("--setup-choices", type=Path, help="Explicit setup choices JSON for non-interactive runs")
     parser.add_argument("--progress-events", action="store_true", help="Emit installation phase events for a setup front end")
@@ -6058,6 +6222,22 @@ def install_managed_runtime(
             return 1
 
     state_dir = expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))
+    install_manifest_path = install_dir / INSTALL_MANIFEST_NAME
+    if _install_ownership_module._is_link_or_reparse(install_manifest_path):
+        raise InstallIdentityError("install ownership manifest is linked or reparse-point")
+    previous_install_manifest: bytes | None = None
+    previous_install_identity = None
+    if install_manifest_path.exists():
+        previous_install_manifest = install_manifest_path.read_bytes()
+        previous_install_identity = read_install_identity(install_dir)
+    old_config_path = install_dir / "config.toml"
+    if old_config_path.exists() or old_config_path.is_symlink():
+        if _update_transaction_module._has_link_component(old_config_path) or not old_config_path.is_file():
+            raise InstallIdentityError("installed config is linked or unavailable; state ownership cannot be verified")
+        old_config = load_hub_config(str(old_config_path), probe_hardware=False)
+        old_state_dir = expand(str(old_config.get("server", {}).get("state_dir", install_dir / "state")))
+        if old_state_dir != state_dir:
+            raise InstallIdentityError("configured state path changed; owner transfer is refused")
     try:
         migration_preflight = inspect_state_migration_path(state_dir)
         log(
@@ -6076,87 +6256,370 @@ def install_managed_runtime(
     migration_error: BaseException | None = None
     core_runtime_error: BaseException | None = None
     embedding_reset_backup: str | None = None
+    state_owner_transfer = None
+    state_was_empty = False
+    state_migration_attempted = False
+    state_backup_enabled = bool(cfg.get("setup", {}).get("backup_existing_configs", True))
+    install_manifest_touched = False
     runtime_transaction = SetupRuntimeTransaction(
         install_dir,
-        copy_reusable_runtime=bool(cfg.get("setup", {}).get("backup_existing_configs", True)),
+        copy_reusable_runtime=state_backup_enabled,
     )
     hub_python = venv_python(install_dir / ".venv")
     previous_state_version = _state_migrations_module.read_state_version(state_dir)
+    hw_detected = cfg.get("_hardware", {})
+    detected_gpus = hw_detected.get("gpus", []) if isinstance(hw_detected, dict) else []
+    previous_service_registered = (state_dir / "service.managed").is_file()
     resume_previous_service = (
-        not args.skip_service and (state_dir / "service.managed").is_file()
+        not args.skip_service and previous_service_registered
         and not (state_dir / "service.disabled").exists()
     )
+    service_required = (
+        not args.skip_service
+        and bool(cfg.get("setup", {}).get("install_service", True))
+        and cfg.get("headless", {}).get("enabled", True)
+    )
+    candidate_service_registration_attempted = False
+    candidate_service_may_be_running = False
+    rollback_confirmed = False
+    activation_error: BaseException | None = None
+    external_setup_started = False
+    ollama_setup_ok: bool | None = None
+    ollama_model_report: dict[str, Any] = {}
+    managed_llama_cpp_selected = False
+    managed_llama_cpp_ok: bool | None = None
+    service_ok = True
+
+    def restore_install_manifest_snapshot() -> None:
+        nonlocal install_manifest_touched
+        if not install_manifest_touched:
+            return
+        if _install_ownership_module._is_link_or_reparse(install_manifest_path):
+            raise InstallIdentityError("install ownership manifest changed to a link during rollback")
+        if previous_install_manifest is None:
+            install_manifest_path.unlink(missing_ok=True)
+            install_manifest_touched = False
+            return
+        fd, temporary_name = tempfile.mkstemp(
+            prefix=f".{INSTALL_MANIFEST_NAME}.rollback-",
+            dir=str(install_manifest_path.parent),
+        )
+        temporary_path = Path(temporary_name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(previous_install_manifest)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, install_manifest_path)
+            install_manifest_touched = False
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+    def clear_state_created_from_empty(lease: Any) -> None:
+        if not state_was_empty:
+            return
+        lease.require_active(state_dir)
+        for entry in state_dir.iterdir():
+            if entry.name == STATE_GUARD_NAME:
+                continue
+            if _install_ownership_module._is_link_or_reparse(entry):
+                raise InstallIdentityError(
+                    f"fresh state contains an unexpected linked entry during rollback: {entry.name}"
+                )
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
 
     def migrate_state_after_swap() -> tuple[bool, str]:
         nonlocal migration_result, migration_error, embedding_reset_backup, core_runtime_error, hub_python
+        nonlocal state_owner_transfer, state_was_empty, state_migration_attempted, install_manifest_touched
+        nonlocal resume_previous_service
         install_phase(args, "Installing the Hub runtime")
         try:
             runtime_transaction.prepare()
             hub_python = prepare_state_migration_runtime(install_dir)
             run([str(hub_python), "-m", "pip", "install", "--disable-pip-version-check", "--no-deps", "-e", str(install_dir)], timeout=300)
             run([str(hub_python), "-m", "pip", "check"], timeout=90)
+            verify_installed_runtime(hub_python, install_dir)
         except (Exception, KeyboardInterrupt) as exc:
             core_runtime_error = exc
             return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"
         install_phase(args, "Migrating existing Hub data")
         original_sys_path = sys.path.copy()
         try:
-            migrate_project_state = _has_existing_project_migration_state(state_dir)
-            if migrate_project_state:
-                # prepare() moved the prior venv into recovery before building
-                # the candidate; project migration dependencies come from it.
-                _add_runtime_site_packages(venv_python(runtime_transaction.backup))
-            migration_result = migrate_release_state(
-                state_dir, config=cfg,
-                migrate_project_state=migrate_project_state,
-            )
-            embedding_reset_backup = migration_result.get("embedding_reset_backup")
+            # stop_before_commit already verified the manager disable/stop. The
+            # lease now excludes supervisors while the state is migrated and
+            # its owner marker is transferred. Release it before service start.
+            with state_directory_lease(state_dir) as lease:
+                state_was_empty = lease.empty_at_acquire
+                installed_config = load_hub_config(
+                    str(install_dir / "config.toml"), probe_hardware=False,
+                )
+                installed_state_dir = expand(str(
+                    installed_config.get("server", {}).get("state_dir", install_dir / "state")
+                ))
+                if installed_state_dir != state_dir:
+                    raise InstallIdentityError("configured state path changed before state migration")
+                previous_owner = read_state_owner_identity(state_dir)
+                if previous_owner is not None and (
+                    previous_install_identity is None or previous_owner != previous_install_identity
+                ):
+                    # State may advertise a managed service without proving
+                    # that this install owns it. Never restart that service
+                    # from a rollback of an unverified install target.
+                    resume_previous_service = False
+                    raise InstallIdentityError("state is owned by a different or unverifiable installation")
+                if previous_owner is None and not state_was_empty and previous_install_identity is None:
+                    resume_previous_service = False
+                    raise InstallIdentityError(
+                        "non-empty markerless state has no verified prior installation identity"
+                    )
+                needs_legacy_adoption = previous_owner is None and not state_was_empty
+                migrate_project_state = _has_existing_project_migration_state(state_dir)
+                if migrate_project_state:
+                    # prepare() moved the prior venv into recovery before building
+                    # the candidate; project migration dependencies come from it.
+                    _add_runtime_site_packages(venv_python(runtime_transaction.backup))
+                state_migration_attempted = True
+                migration_result = migrate_release_state(
+                    state_dir,
+                    config=cfg,
+                    create_backup=state_backup_enabled if not state_was_empty else False,
+                    migrate_project_state=migrate_project_state,
+                    lease=lease,
+                )
+                embedding_reset_backup = migration_result.get("embedding_reset_backup")
+                if not state_was_empty and state_backup_enabled:
+                    backups = migration_result.get("backups")
+                    if not isinstance(backups, list) or not backups:
+                        raise UnverifiedSetupStateRollbackError(
+                            "state migration did not produce a verified rollback backup"
+                        )
+                    backup_path = Path(str(backups[0]))
+                    _state_migrations_module._verify_backup_manifest(backup_path)
+
+                # The setup path creates this manifest only after payload swap.
+                # Preserve exact prior bytes so any later transaction failure
+                # restores the prior install identity before the old service.
+                install_manifest_touched = True
+                write_install_manifest(install_dir)
+                new_identity = read_install_identity(install_dir)
+                if previous_install_identity is not None and new_identity != previous_install_identity:
+                    raise InstallIdentityError("setup changed the existing installation identity")
+                if previous_owner is None:
+                    state_owner_transfer = transfer_state_owner(
+                        lease,
+                        expected_owner=None,
+                        new_owner=new_identity,
+                        legacy_adoption_owner=(
+                            previous_install_identity if needs_legacy_adoption else None
+                        ),
+                    )
+                elif new_identity != previous_owner:
+                    raise InstallIdentityError("state owner differs from the verified setup identity")
+            if not state_was_empty and not state_backup_enabled:
+                log("WARNING: state backups are disabled; rollback of existing state is not guaranteed.")
             return True, str(migration_result.get("status", "completed"))
         except (Exception, KeyboardInterrupt) as exc:
-            migration_error = exc
-            return False, str(exc) or type(exc).__name__
+            if (
+                state_migration_attempted
+                and not state_was_empty
+                and not state_backup_enabled
+                and not (
+                    isinstance(exc, _state_migrations_module.StateMigrationError)
+                    and getattr(exc, "original_state_restored", None) is True
+                )
+            ):
+                migration_error = UnverifiedSetupStateRollbackError(
+                    "existing state rollback is not guaranteed because backups were disabled; "
+                    f"{str(exc) or type(exc).__name__}"
+                )
+            else:
+                migration_error = exc
+            return False, str(migration_error) or type(migration_error).__name__
         finally:
             sys.path[:] = original_sys_path
 
+    def activate_candidate_after_swap() -> tuple[bool, str]:
+        nonlocal activation_error, candidate_service_registration_attempted
+        nonlocal candidate_service_may_be_running, ollama_setup_ok, ollama_model_report
+        nonlocal managed_llama_cpp_selected, managed_llama_cpp_ok, service_ok
+        nonlocal external_setup_started
+        migrated, detail = migrate_state_after_swap()
+        if not migrated:
+            return False, detail
+
+        if os.name == "nt":
+            has_nvidia = any(
+                str(g.get("vendor", "")).lower() == "nvidia"
+                for g in detected_gpus if isinstance(g, dict)
+            )
+            has_igpu = any(
+                bool(g.get("integrated"))
+                or "intel" in str(g.get("name", "")).lower()
+                or "radeon" in str(g.get("name", "")).lower()
+                for g in detected_gpus if isinstance(g, dict)
+            )
+            is_integrated_profile = (
+                cfg.get("_hardware", {}).get("profile") == "integrated"
+                or cfg.get("hardware", {}).get("profile") == "integrated"
+            )
+            ollama_enabled = (
+                bool(cfg.get("ollama", {}).get("enabled", False))
+                if isinstance(cfg.get("ollama", {}), dict) else False
+            )
+            if ollama_enabled and (has_igpu or is_integrated_profile) and not has_nvidia:
+                if not os.environ.get("OLLAMA_VULKAN"):
+                    external_setup_started = True
+                    configure_windows_ollama_vulkan()
+
+        install_phase(args, "Checking the inference backend and selected models")
+        external_setup_started = True
+        try:
+            ollama_setup_ok = ensure_ollama_for_setup(
+                cfg, install_dir, allow_install=not args.skip_ollama_install
+            )
+            ollama_model_report = pull_ollama_models(cfg)
+            managed_llama_cpp_selected = llama_cpp_managed_selected(cfg)
+            managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
+        except (Exception, KeyboardInterrupt) as exc:
+            activation_error = exc
+            return False, f"configured model provisioning failed: {str(exc) or type(exc).__name__}"
+
+        if not service_required:
+            log("Skipping Hub restart because persistent service management is disabled.")
+            return True, detail
+
+        install_phase(args, "Setting up the service")
+        candidate_service_registration_attempted = True
+        candidate_service_may_be_running = True
+        service_ok = install_persistent_service(hub_python, install_dir)
+        if not service_ok:
+            activation_error = RuntimeError("Persistent service registration failed.")
+            return False, "persistent service registration failed"
+        try:
+            run(
+                [str(hub_python), str(install_dir / "tools" / "hubctl.py"), "restart"],
+                check=True,
+                timeout=420,
+            )
+            verify_service_ready(install_dir)
+        except (Exception, KeyboardInterrupt) as exc:
+            activation_error = exc
+            service_ok = False
+            return False, f"candidate service activation failed: {str(exc) or type(exc).__name__}"
+        return True, detail
+
     def restore_runtime_before_rollback() -> tuple[bool, str]:
-        if isinstance(migration_error, UnverifiedSetupStateRollbackError):
+        if candidate_service_may_be_running:
+            stopped, detail = _update_transaction_module.stop_existing_runtime(
+                install_dir,
+                hub_python,
+                install_dir / "tools" / "service.py",
+                run,
+            )
+            if not stopped:
+                return False, f"candidate service stop could not be confirmed: {detail}"
+        # Core runtime installation can fail before the state lease or migration.
+        # No state or identity mutation has occurred in that case, even when
+        # backups were explicitly disabled.
+        if not state_migration_attempted:
+            return runtime_transaction.rollback()
+        if not state_was_empty and not state_backup_enabled:
+            return False, "existing state rollback cannot be confirmed because setup backups are disabled"
+        if candidate_service_registration_attempted and not previous_service_registered:
+            try:
+                result = run(
+                    [str(hub_python), str(install_dir / "tools" / "service.py"), "uninstall"],
+                    check=False,
+                    timeout=90,
+                    capture=True,
+                    env={**os.environ, "LOCAL_AI_CONFIG": str(install_dir / "config.toml")},
+                )
+            except (Exception, KeyboardInterrupt) as exc:
+                return False, f"candidate service registration cleanup failed: {exc}"
+            if getattr(result, "returncode", None) != 0:
+                return False, "candidate service registration cleanup was not confirmed"
+        if isinstance(migration_error, UnverifiedSetupStateRollbackError) and not state_was_empty:
             return False, str(migration_error)
         if (
             isinstance(migration_error, _state_migrations_module.StateMigrationError)
             and migration_error.original_state_restored is not True
+            and not state_was_empty
         ):
             return False, (
                 "original state restoration is unconfirmed; keep runtime and payload recovery copies; "
                 f"verified state backup at {migration_error.backup_path}"
             )
-        if migration_result:
-            if embedding_reset_backup:
-                restore_embedding_reset_backup(state_dir, Path(embedding_reset_backup))
-            backups = migration_result.get("backups", [])
-            if backups:
-                _state_migrations_module.restore_state_backup(state_dir, Path(backups[0]))
+        try:
+            with state_directory_lease(state_dir) as lease:
+                installed_config = load_hub_config(
+                    str(install_dir / "config.toml"), probe_hardware=False,
+                )
+                installed_state_dir = expand(str(
+                    installed_config.get("server", {}).get("state_dir", install_dir / "state")
+                ))
+                if installed_state_dir != state_dir:
+                    raise InstallIdentityError("configured state path changed before rollback")
+                if state_owner_transfer is not None:
+                    restore_state_owner(lease, state_owner_transfer)
+                if migration_result:
+                    if embedding_reset_backup:
+                        restore_embedding_reset_backup(state_dir, Path(embedding_reset_backup))
+                    backups = migration_result.get("backups", [])
+                    if backups:
+                        _state_migrations_module.restore_state_backup(state_dir, Path(backups[0]), lease=lease)
+                    elif state_was_empty:
+                        clear_state_created_from_empty(lease)
+                elif state_was_empty:
+                    clear_state_created_from_empty(lease)
+                restore_install_manifest_snapshot()
+        except (Exception, KeyboardInterrupt) as exc:
+            return False, f"state or install identity rollback could not be verified: {exc}"
         if previous_state_version is not None and _state_migrations_module.read_state_version(state_dir) != previous_state_version:
             return False, "previous state version could not be restored; keep the runtime and payload recovery copies"
         return runtime_transaction.rollback()
 
     def finish_rollback() -> None:
+        nonlocal rollback_confirmed
         if resume_previous_service:
-            run([str(old_python), str(old_service), "start"], timeout=90,
-                env={**os.environ, "LOCAL_AI_CONFIG": str(install_dir / "config.toml")})
+            result = run(
+                [str(old_python), str(old_service), "start"],
+                check=False,
+                timeout=90,
+                capture=True,
+                env={**os.environ, "LOCAL_AI_CONFIG": str(install_dir / "config.toml")},
+            )
+            if getattr(result, "returncode", None) != 0:
+                raise RuntimeError("previous service start could not be confirmed")
+            verify_service_ready(install_dir)
         if runtime_transaction.recovery.exists():
             cleaned, detail = runtime_transaction.cleanup()
             if not cleaned:
                 raise RuntimeError(detail)
+        rollback_confirmed = True
 
     if not copy_install_tree(
         install_dir, config_source,
         before_commit=stop_before_commit,
-        after_swap=migrate_state_after_swap,
+        after_swap=activate_candidate_after_swap,
         before_rollback=restore_runtime_before_rollback,
         after_rollback=finish_rollback,
     ):
         log("Setup incomplete: install transaction did not commit; runtime setup and service start skipped.")
-        if core_runtime_error is not None:
+        if activation_error is not None:
+            recovery_directory = runtime_transaction.recovery if runtime_transaction.recovery.exists() else None
+            write_setup_failure_report(
+                install_dir,
+                state_dir,
+                stage="candidate_activation",
+                error=activation_error,
+                automatic_rollback="completed" if rollback_confirmed else "unconfirmed",
+                recovery_directory=recovery_directory,
+                external_setup_effects=external_setup_started,
+            )
+        elif core_runtime_error is not None:
             write_setup_failure_report(install_dir, state_dir, stage="core_runtime", error=str(core_runtime_error) or type(core_runtime_error).__name__)
         elif migration_error is not None:
             write_migration_failure_report(
@@ -6186,6 +6649,8 @@ def install_managed_runtime(
     cfg = load_hub_config(str(installed_config))
     apply_setup_choices(args, cfg, setup_choices)
     if getattr(args, "ollama_model", None):
+        if getattr(args, "skip_model_pull", False):
+            raise ValueError("--ollama-model cannot be combined with --skip-model-pull")
         unknown = set(args.ollama_model) - set(_configured_ollama_model_candidates(cfg))
         if unknown:
             raise ValueError(f"Ollama selection differs from the configured models: {', '.join(sorted(unknown))}")
@@ -6237,6 +6702,10 @@ def install_managed_runtime(
     model_cfg = cfg.get("models", {})
     embedding_backend = str(model_cfg.get("embedding_backend", "sentence-transformers")).lower()
     reranker_backend = str(model_cfg.get("reranker_backend", "torch")).lower()
+    local_nlp_requirements = install_dir / (
+        "requirements-local-nlp-onnx.txt" if needs_onnx_reranker_for_setup(cfg)
+        else "requirements-local-nlp.txt"
+    )
     needs_local_nlp = (
         (bool(features.get("reranker", True)) and reranker_backend != "openvino")
         or (bool(features.get("rag", True)) and embedding_backend in {"sentence-transformers", "auto"})
@@ -6248,7 +6717,7 @@ def install_managed_runtime(
         "models": {},
     }
     if needs_local_nlp and features.get("install_local_nlp_dependencies", True):
-        local_nlp_ok = install_requirements(hub_python, install_dir / "requirements-local-nlp.txt", optional=True)
+        local_nlp_ok = install_requirements(hub_python, local_nlp_requirements, optional=True)
         if not local_nlp_ok:
             local_nlp_model_report["status"] = "dependencies_unavailable"
         elif args.skip_local_nlp_preload:
@@ -6286,8 +6755,6 @@ def install_managed_runtime(
     elif needs_local_nlp:
         local_nlp_model_report["status"] = "disabled"
 
-    hw_detected = cfg.get("_hardware", {})
-    detected_gpus = hw_detected.get("gpus", []) if isinstance(hw_detected, dict) else []
     needs_openvino = needs_openvino_for_setup(cfg)
     ov_cfg = cfg.get("openvino", {})
     install_openvino = (
@@ -6370,7 +6837,7 @@ def install_managed_runtime(
         # lightweight SentenceTransformers dependency even when Intel acceleration
         # was explicitly disabled, auto-install was disabled, or the optional
         # OpenVINO install failed. Users can still disable both dependency installers.
-        install_requirements(hub_python, install_dir / "requirements-local-nlp.txt", optional=True)
+        install_requirements(hub_python, local_nlp_requirements, optional=True)
 
     laya_cfg = cfg.get("laya", {}) if isinstance(cfg.get("laya", {}), dict) else {}
     laya_runtime_selected = laya_cfg.get("enabled", True) is not False and bool(setup_choices.get("laya_runtime", False))
@@ -6382,27 +6849,48 @@ def install_managed_runtime(
     laya_hf_repo = str(laya_runtime_cfg.get("hf_repo_id", "") or "").strip()
     laya_hf_rev = str(laya_runtime_cfg.get("hf_revision", "") or "").strip()
     laya_hf_sha256 = laya_runtime_cfg.get("hf_sha256")
-    laya_hf_configured = bool(
-        laya_hf_repo and laya_hf_rev and isinstance(laya_hf_sha256, dict) and bool(laya_hf_sha256)
-    )
+    laya_hf_configured = bool(laya_hf_repo)
     laya_checkpoint_configured = bool(laya_checkpoint_path or laya_hf_configured)
     laya_hf_cached = False
     laya_integrity_verified = False
+    laya_integrity_status = "not_run"
     if laya_local_dir_present:
-        expected_hashes = laya_runtime_cfg.get("expected_sha256") or (laya_hf_sha256 if isinstance(laya_hf_sha256, dict) else None)
+        laya_integrity_status = "failed"
+        expected_hashes = laya_runtime_cfg.get("expected_sha256") or (
+            laya_hf_sha256 if isinstance(laya_hf_sha256, dict) else None
+        )
         if isinstance(expected_hashes, dict) and expected_hashes:
             try:
-                chk_dir = Path(laya_checkpoint_path)
-                mismatches = [
-                    rel for rel, digest in expected_hashes.items()
-                    if not (chk_dir / rel).is_file() or hashlib.sha256((chk_dir / rel).read_bytes()).hexdigest() != digest
-                ]
-                laya_integrity_verified = not mismatches
+                from local_ai_hub.trained_models import (
+                    _valid_hash_manifest,
+                    laya_checkpoint_configuration,
+                )
+
+                checkpoint_source, missing_fields = laya_checkpoint_configuration(laya_runtime_cfg)
+                if checkpoint_source != "local" or missing_fields or not _valid_hash_manifest(expected_hashes):
+                    raise ValueError("Laya checkpoint SHA-256 manifest is invalid")
+                checkpoint_root = Path(laya_checkpoint_path).resolve(strict=True)
+                for relative, expected_digest in expected_hashes.items():
+                    relative_path = Path(relative)
+                    checkpoint_file = checkpoint_root.joinpath(*relative_path.parts)
+                    if (
+                        not checkpoint_file.is_file() or checkpoint_file.is_symlink()
+                        or not checkpoint_file.resolve(strict=True).is_relative_to(checkpoint_root)
+                    ):
+                        raise ValueError(f"Laya checkpoint file is unavailable or unsafe: {relative}")
+                    actual = hashlib.sha256()
+                    with checkpoint_file.open("rb") as source:
+                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                            actual.update(chunk)
+                    actual_digest = actual.hexdigest()
+                    if actual_digest != expected_digest:
+                        raise ValueError(f"Laya checkpoint SHA-256 mismatch: {relative}")
+                laya_integrity_verified = True
+                laya_integrity_status = "verified"
             except Exception:
                 laya_integrity_verified = False
-        else:
-            laya_integrity_verified = True
     elif laya_hf_configured:
+        laya_integrity_status = "failed"
         try:
             _add_runtime_site_packages(hub_python)
             from local_ai_hub.trained_models import download_trained_model, laya_downloads_allowed
@@ -6412,16 +6900,22 @@ def install_managed_runtime(
             )
             laya_hf_cached = bool(snapshot and snapshot.is_dir())
             laya_integrity_verified = laya_hf_cached
+            laya_integrity_status = "verified" if laya_integrity_verified else "failed"
             if laya_hf_cached and not laya_checkpoint_path:
                 laya_checkpoint_path = str(snapshot)
+        except FileNotFoundError:
+            laya_hf_cached = False
+            laya_integrity_verified = False
+            laya_integrity_status = "not_run"
         except Exception:
             laya_hf_cached = False
             laya_integrity_verified = False
+            laya_integrity_status = "failed"
 
-    laya_checkpoint_exists = bool(laya_local_dir_present or laya_hf_cached)
+    laya_checkpoint_exists = laya_integrity_verified
     laya_runtime_ok: bool | None = None
-    laya_cpu_verified: bool | None = None
     laya_gpu_device_verified: bool | None = None
+    laya_cpu_verified: bool | None = None
     if laya_runtime_selected:
         laya_python = ensure_venv(install_dir / "tool-envs" / "laya")
         laya_runtime_ok, laya_gpu_device_verified = install_laya_requirements(
@@ -6435,22 +6929,6 @@ def install_managed_runtime(
             if cleanup is None or cleanup.returncode != 0:
                 laya_runtime_ok = False
                 log("WARNING: could not remove isolated Laya packages from the shared Hub environment.")
-        if laya_runtime_ok and laya_integrity_verified and laya_runtime_cfg.get("allow_cpu", True) is True:
-            install_phase(args, "Verifying Laya on CPU")
-            try:
-                from local_ai_hub.laya_runtime import managed_laya_adapter
-                from local_ai_hub.trained_models import resolve_laya_checkpoint
-
-                checkpoint, revision, hashes = resolve_laya_checkpoint(laya_runtime_cfg, {})
-                adapter = managed_laya_adapter(
-                    install_dir, checkpoint_path=checkpoint, revision=revision, expected_sha256=hashes,
-                    allow_cpu=True, cpu_only=True,
-                )
-                adapter.verify_installation()
-                laya_cpu_verified = True
-            except (OSError, ValueError, RuntimeError) as exc:
-                laya_cpu_verified = False
-                log(f"WARNING: Laya CPU check failed: {exc}")
 
     optional_runtime_extras: dict[str, dict[str, Any]] = {}
     for choice, requirement in (
@@ -6511,56 +6989,6 @@ def install_managed_runtime(
             else:
                 log("Gemini CLI was not found on PATH; its Superpowers dependency was not checked.")
 
-    if os.name == "nt":
-        has_nvidia = any(str(g.get("vendor", "")).lower() == "nvidia" for g in detected_gpus if isinstance(g, dict))
-        has_igpu = any(bool(g.get("integrated")) or "intel" in str(g.get("name", "")).lower() or "radeon" in str(g.get("name", "")).lower() for g in detected_gpus if isinstance(g, dict))
-        is_integrated_profile = cfg.get("_hardware", {}).get("profile") == "integrated" or cfg.get("hardware", {}).get("profile") == "integrated"
-        ollama_enabled = bool(cfg.get("ollama", {}).get("enabled", False)) if isinstance(cfg.get("ollama", {}), dict) else False
-        if ollama_enabled and (has_igpu or is_integrated_profile) and not has_nvidia:
-            if not os.environ.get("OLLAMA_VULKAN"):
-                try:
-                    ps_cmd = "[System.Environment]::SetEnvironmentVariable('OLLAMA_VULKAN', '1', 'User')"
-                    subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=False, timeout=10)
-                    os.environ["OLLAMA_VULKAN"] = "1"
-                    log("Configured OLLAMA_VULKAN=1 in Windows user environment for iGPU acceleration.")
-                except Exception as exc:
-                    log(f"Notice: Could not set OLLAMA_VULKAN environment variable: {exc}")
-
-    install_phase(args, "Checking the inference backend and selected models")
-    try:
-        ollama_setup_ok = ensure_ollama_for_setup(cfg, install_dir, allow_install=not args.skip_ollama_install)
-        ollama_model_report = pull_ollama_models(cfg)
-        managed_llama_cpp_selected = llama_cpp_managed_selected(cfg)
-        managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
-    except Exception as exc:
-        log(f"Setup incomplete: configured model provisioning failed: {exc}")
-        write_setup_failure_report(install_dir, state_dir, stage="model_provisioning", error=exc)
-        return 1
-
-    install_phase(args, "Setting up the service and coding agents")
-    service_required = not args.skip_service and bool(setup_cfg.get("install_service", True)) and cfg.get("headless", {}).get("enabled", True)
-    service_ok = True
-    if service_required:
-        service_ok = install_persistent_service(hub_python, install_dir)
-
-    if service_required and not service_ok:
-        log("Setup incomplete: service registration failed. Review service-manager output, then rerun install/update with the same verified commit.")
-        write_setup_failure_report(
-            install_dir, state_dir, stage="service_registration", error="Persistent service registration failed."
-        )
-        return 1
-
-    if service_required:
-        try:
-            # Cold starts may include managed inference/backend initialization.
-            run([str(hub_python), str(install_dir / "tools" / "hubctl.py"), "restart"], check=True, timeout=420)
-        except Exception as exc:
-            log(f"Setup incomplete: Hub restart before agent configuration failed: {exc}")
-            write_setup_failure_report(install_dir, state_dir, stage="hub_restart", error=exc)
-            return 1
-    else:
-        log("Skipping Hub restart because persistent service management is disabled.")
-
     agent_config_error: str | None = None
     agent_config_manual_actions: list[str] = []
     agent_config_selected = not args.skip_agent_config and bool(setup_cfg.get("install_agent_configs", True))
@@ -6608,10 +7036,8 @@ def install_managed_runtime(
         manual_actions.append("Laya runtime dependencies failed to install; see the Laya recovery steps in the installer guide.")
     if laya_gpu_device_verified is False:
         manual_actions.append("Laya did not pass its Torch GPU device check. Review the installer log and repair the Laya runtime or graphics driver.")
-    if laya_cpu_verified is False:
-        manual_actions.append("Laya did not pass its CPU readiness check. Review the installer log and repair the Laya runtime.")
-    if laya_runtime_selected and laya_checkpoint_configured and not laya_integrity_verified:
-        manual_actions.append("The configured Laya checkpoint is missing locally; provide the pinned checkpoint locally or verify the Hugging Face cache and hashes.")
+    if laya_runtime_selected and laya_checkpoint_configured and not laya_checkpoint_exists:
+        manual_actions.append("The configured Laya checkpoint is missing or failed pinned SHA-256 verification; provide a matching local checkpoint or enable the opted-in download for its pinned revision.")
     elif laya_cfg.get("enabled", True) is not False and laya_checkpoint_configured and not laya_runtime_selected:
         manual_actions.append("A Laya checkpoint is configured but its optional runtime packages were not selected; enable Laya runtime in the installer wizard if this route is needed.")
     elif laya_runtime_selected and not laya_checkpoint_configured:
@@ -6777,7 +7203,7 @@ def install_managed_runtime(
     selected_components = {
         "ollama_models": bool(
             not args.skip_model_pull
-            and features.get("pull_models_during_setup", True)
+            and features.get("pull_models_during_setup", False)
             and ollama_setup_required(cfg)
         ),
         "managed_llama_cpp": managed_llama_cpp_selected,
@@ -6842,13 +7268,18 @@ def install_managed_runtime(
             "laya_gpu_device_verified": laya_gpu_device_verified,
             "laya_checkpoint": {
                 "configured": laya_checkpoint_configured,
-                "status": "present" if laya_checkpoint_exists else ("missing" if laya_checkpoint_configured else "not_configured"),
+                "status": (
+                    "present" if laya_checkpoint_exists
+                    else "invalid" if laya_integrity_status == "failed"
+                    else "missing" if laya_checkpoint_configured
+                    else "not_configured"
+                ),
                 "directory_present": laya_local_dir_present,
                 "hf_declared": laya_hf_configured,
                 "hf_cached": laya_hf_cached,
-                "path": laya_checkpoint_path if (laya_local_dir_present or laya_hf_cached) else None,
+                "path": laya_checkpoint_path if laya_checkpoint_exists else None,
                 "revision": laya_runtime_cfg.get("revision") or (laya_hf_rev if laya_hf_configured else None),
-                "integrity_check": "verified" if laya_integrity_verified else ("failed" if (laya_local_dir_present and not laya_integrity_verified) else "not_run"),
+                "integrity_check": laya_integrity_status,
             },
             "optional_runtime_extras": optional_runtime_extras,
         },

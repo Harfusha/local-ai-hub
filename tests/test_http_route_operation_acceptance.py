@@ -14,6 +14,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.client import IncompleteRead
+from pathlib import Path
 from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
@@ -27,6 +28,7 @@ from local_ai_hub.agent_blackboard import scoped_board_id
 from local_ai_hub.app import LocalAIApp
 from local_ai_hub.agent_identity import ScopeContext
 from local_ai_hub.agent_tasks import GoalContract, TaskCheckpoint, TaskPage
+from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.client import HubClient
 from local_ai_hub.project_identity import project_scope_id, repository_snapshot_id, worktree_scope_id
 from local_ai_hub.scheduler import AffinityScheduler
@@ -133,6 +135,251 @@ def running_http_hub(tmp_path):
         app.close()
 
 
+def test_http_configured_capabilities_reach_only_enabled_services(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    calls = []
+
+    def transcribe(payload, **_kwargs):
+        calls.append(payload["candidate"])
+        return {"success": True, "text": "synthetic transcript"}
+
+    monkeypatch.setattr(app.services, "transcribe", transcribe)
+    monkeypatch.setitem(app.config, "features", {"tasks": False, "local_models": True})
+    monkeypatch.setitem(app.config, "ollama", {"enabled": False})
+    monkeypatch.setitem(app.config, "llama_cpp", {"mode": "off"})
+    monkeypatch.setitem(app.config, "transcription", {"enabled": True})
+
+    def post(path, payload):
+        request = urllib_request.Request(
+            base_url + path, data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            response = urllib_request.urlopen(request, timeout=15)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.status, json.load(response)
+
+    status, body = post("/api/reason", {"task": "fixture"})
+    assert status == 403 and body["error_code"] == "capability_feature_disabled"
+    status, body = post("/api/task/transcribe", {"candidate": "fixture.wav"})
+    assert status == 403 and not calls
+    monkeypatch.setitem(app.config, "features", {"tasks": True, "local_models": True})
+    status, body = post("/api/task/transcribe", {"candidate": "fixture.wav"})
+    assert status == 200 and body["text"] == "synthetic transcript"
+    assert calls == ["fixture.wav"]
+
+
+def test_http_review_diff_returns_context_budget_error_before_provider_dispatch(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    profile_calls = []
+    provider_calls = []
+
+    def profile(*_args, **_kwargs):
+        profile_calls.append(True)
+        raise ValueError("context cannot fit requested output, reserve and minimum prompt budget")
+
+    monkeypatch.setattr(
+        app.services.router,
+        "classify",
+        lambda *_args, **_kwargs: {"model": "fixture-model", "complexity": "fast"},
+    )
+    monkeypatch.setattr(app.services, "_resident_optimize", lambda route, *_args, **_kwargs: route)
+    monkeypatch.setattr(app.services.model_policy, "tier_for", lambda _model: "fast")
+    monkeypatch.setattr(app.services.model_policy, "profile", profile)
+    monkeypatch.setattr(app.services, "delegate", lambda *_args, **_kwargs: provider_calls.append(True))
+
+    request = urllib_request.Request(
+        f"{base_url}/api/review/diff",
+        data=json.dumps({
+            "diff": "diff --git a/file.py b/file.py\n--- a/file.py\n+++ b/file.py\n@@ -1 +1 @@\n-old\n+def changed(): pass\n",
+            "max_tokens": 4096,
+            "delivery": "sync",
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        response = urllib_request.urlopen(request, timeout=15)
+    except HTTPError as exc:
+        response = exc
+    with response:
+        body = json.load(response)
+        assert response.status == 422, body
+
+    assert body["error_code"] == "review_context_budget_too_small"
+    assert body["terminal"] is True
+    assert body["retryable"] is False
+    assert profile_calls
+    assert provider_calls == []
+
+
+def test_http_delegate_decides_delivery_once_and_excludes_replay(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    reads, calls, stages = [], [], []
+
+    def estimate(path):
+        reads.append(path)
+        return {"samples": 20, "p95_duration_ms": 10}
+
+    def delegate(payload, **_kwargs):
+        calls.append(payload["task"])
+        return {"success": True, "response": "fixture reply"}
+
+    monkeypatch.setattr(app.telemetry, "http_latency_estimate", estimate)
+    monkeypatch.setattr(app.telemetry, "record_http", lambda **event: stages.append(event["stage"]))
+    monkeypatch.setattr(app.services, "delegate", delegate)
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    for _ in range(2):
+        result = client.post("/api/delegate", {
+            "task": "fixture", "delivery": "auto", "latency_budget_ms": 100,
+        }, request_id="delegate-replay", timeout=5)
+        assert result.get("response") == "fixture reply", result
+    assert calls == ["fixture"]
+    assert reads == ["/api/delegate"]
+    assert stages == ["sync_completed", "journal_replayed"]
+
+
+def test_http_cancelled_job_replay_is_not_a_new_submission(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    manager = app.async_jobs
+    calls = []
+    monkeypatch.setattr(manager, "executor", lambda *args: calls.append(args) or {"success": True})
+    monkeypatch.setattr(manager, "enabled", True)
+    payload = {"action": "submit", "job_action": "reason", "task": "fixture", "request_id": "job-replay"}
+    monkeypatch.setattr(manager, "_dispatch_background", lambda _job_id: None)
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    first = client.post("/api/async-jobs", payload, request_id="submit-first", timeout=5)
+    assert first["state"] == "queued", first
+    job_id = first["job_id"]
+    assert manager.cancel(job_id)["state"] == "cancelled"
+    # A transport replay returns the original acknowledgement. A distinct
+    # HTTP request with the same job key exercises the manager's replay.
+    original = client.post("/api/async-jobs", payload, request_id="submit-first", timeout=5)
+    assert original["job_id"] == job_id and original["state"] == "queued", original
+    result = client.post("/api/async-jobs", payload, request_id="submit-again", timeout=5)
+    assert result["job_id"] == job_id and result["state"] == "cancelled", result
+    assert result["success"] is False and result["status_code"] == 409
+    assert result["idempotent_replay"] is True and result["coalesced"] is False
+    assert result["terminal"] is True and result["retryable"] is False
+    assert manager.stats()["submitted"] == 1 and calls == []
+
+
+def test_http_cancel_persists_after_new_jobs_are_disabled(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    manager = app.async_jobs
+    calls = []
+    monkeypatch.setattr(manager, "executor", lambda *args: calls.append(args) or {"success": True})
+    monkeypatch.setattr(manager, "enabled", True)
+    submitted = manager.submit("reason", {"task": "fixture"}, dispatch_delay_seconds=30)
+    assert submitted["success"] is True
+    job_id = submitted["job_id"]
+    monkeypatch.setattr(manager, "enabled", False)
+    monkeypatch.setitem(app.config, "features", {"tasks": False})
+    request = urllib_request.Request(
+        f"{base_url}/api/async-jobs",
+        data=json.dumps({"action": "cancel", "job_id": job_id}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib_request.urlopen(request, timeout=15) as response:
+        assert json.load(response)["state"] == "cancelled"
+    assert manager._row(job_id)["state"] == "cancelled"
+    assert calls == []
+
+
+def test_http_retry_rechecks_current_feature_before_dispatch(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    manager = app.async_jobs
+    calls = []
+    monkeypatch.setattr(manager, "executor", lambda action, _payload: calls.append(action) or {"success": True})
+    monkeypatch.setattr(manager, "enabled", True)
+    original = manager.submit("review", {"root": str(tmp_path), "input": "fixture"}, dispatch_delay_seconds=30)
+    job_id = original["job_id"]
+    timer = manager._delayed_dispatch.pop(job_id, None)
+    if timer is not None:
+        timer.cancel()
+    with closing(manager._connect()) as con:
+        con.execute(
+            "UPDATE async_jobs SET state='failed',result_json=?,lease_until=0 WHERE job_id=?",
+            (json.dumps({"success": False, "error_code": "scheduler_queue_full", "safe_to_retry": True}), job_id),
+        )
+        con.commit()
+
+    def retry():
+        request = urllib_request.Request(
+            f"{base_url}/api/async-jobs",
+            data=json.dumps({"action": "retry", "job_id": job_id, "root": str(tmp_path)}).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            response = urllib_request.urlopen(request, timeout=15)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.status, json.load(response)
+
+    monkeypatch.setitem(app.config, "features", {"tasks": False})
+    status, rejected = retry()
+    assert status == 403 and rejected["error_code"] == "capability_feature_disabled"
+    assert calls == []
+    monkeypatch.setitem(app.config, "features", {"tasks": True})
+    status, result = retry()
+    assert status == 200
+    assert result["retried_from_job_id"] == job_id
+    manager.wait(result["job_id"], 10)
+    assert manager._row(result["job_id"])["state"] == "done"
+    assert calls == ["review"]
+
+
+def test_http_hardware_benchmark_forwards_execution_budget_to_runner(running_http_hub, tmp_path):
+    base_url, app = running_http_hub
+    toggle = urllib_request.Request(
+        f"{base_url}/api/config/update",
+        data=b'{"settings":{"telemetry.mode":"full"}}',
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib_request.urlopen(toggle, timeout=15) as response:
+        assert json.load(response)["success"] is True
+
+    generated = []
+
+    class Runtime:
+        def generate_stream(self, model, prompt, options=None):
+            generated.append((model, prompt, options))
+            yield {"response": "OK", "eval_count": 1, "eval_duration": 1_000_000}
+
+    runner = HardwareBenchmarkRunner(
+        benchmarks_path=tmp_path / "benchmarks.json",
+        runtime=Runtime(),
+        config={},
+    )
+    app.benchmark_runner = runner
+    budget = {"timeout_seconds": 10.0, "max_model_calls": 1, "max_output_tokens": 3}
+    request = urllib_request.Request(
+        f"{base_url}/api/benchmark/run",
+        data=json.dumps({
+            "model": "fixture-model",
+            "prompt": "Reply exactly: OK",
+            "num_tokens": 3,
+            "execution_budget": budget,
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+
+    with _urlopen_with_error_body(request) as response:
+        result = json.load(response)
+
+    assert result["success"] is True, result
+    assert generated == [("fixture-model", "Reply exactly: OK", {"num_predict": 3, "think": False})]
+    assert result["execution_budget"]["limits"]["timeout_seconds"] == 10.0
+    assert result["execution_budget"]["limits"]["max_model_calls"] == 1
+
+
 def test_http_get_agent_state_blackboard_forwards_scoped_board_and_section(
     running_http_hub, monkeypatch, tmp_path
 ):
@@ -200,7 +447,7 @@ def test_http_laya_decision_is_taskless_and_independent_of_agent_os(
 
 
 def test_benchmark_http_route_runs_configured_service_without_model_inference(
-    running_http_hub, monkeypatch,
+    running_http_hub, monkeypatch, tmp_path, mcp_diagnostics_enabled,
 ):
     base_url, app = running_http_hub
     app.debug_traces.enabled = True
@@ -222,7 +469,7 @@ def test_benchmark_http_route_runs_configured_service_without_model_inference(
 
     def generate(model, prompt, context, max_tokens, temperature, **kwargs):
         generated.append((model, prompt, context, max_tokens, temperature, kwargs))
-        return {"success": True, "model": model, "eval_count": max_tokens}
+        return {"success": True, "model": model, "eval_count": max_tokens, "text": "benchmark output"}
 
     monkeypatch.setattr(app.services, "_generate", generate)
     request = urllib_request.Request(
@@ -241,6 +488,20 @@ def test_benchmark_http_route_runs_configured_service_without_model_inference(
                for row in generated)
     assert len(observed) == 2
     assert response["autotune"] == {"observations": 2}
+
+    # Exercise the real MCP adapter, HTTP client, handler and service together.
+    import asyncio
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = int(base_url.rsplit(":", 1)[1])
+    monkeypatch.setattr(mcp_server.CLIENT, "post", client.post)
+    result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {"action": "benchmark"}))
+    assert result[1]["success"] is True, result[1]
+    assert [row[0] for row in generated] == ["model-a", "model-b"] * 2
+    assert len(observed) == 4
 
 
 def test_http_post_declaration_not_found_returns_http_404(
@@ -479,8 +740,10 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
     monkeypatch.setitem(
         app.config,
         "features",
-        {**app.config.get("features", {}), "local_reranking": False},
+        {**app.config.get("features", {}), "reranker": False},
     )
+    # The reranker resolves its feature switch at construction time.
+    monkeypatch.setattr(app.rag.reranker, "enabled", False)
     monkeypatch.setitem(app.config, "hardware", {**app.config.get("hardware", {}), "profile": "low"})
     monkeypatch.setitem(app.config, "_hardware", {"profile": "low"})
     if configured_timeout is not None:
@@ -516,14 +779,86 @@ def test_http_rag_search_applies_deadline_and_reranker_capability_gate(
     assert started + semantic_timeout <= deadline <= handled_at + semantic_timeout
     assert (query, options) == (
         "needle",
-        {"workspace": "project:test", "top_k": 6, "use_reranker": True, "semantic_only": True},
+        {"workspace": "project:test", "top_k": 6, "use_reranker": False, "semantic_only": True},
     )
+
+
+def test_http_rerank_reports_candidate_limit_without_dispatch(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    app.config.setdefault("rag", {})["rerank_candidates"] = 2
+    calls = []
+    monkeypatch.setattr(app.reranker, "rerank", lambda *args: calls.append(args))
+    request = urllib_request.Request(
+        f"{base_url}/api/rerank",
+        data=json.dumps({"query": "needle", "documents": ["one", "two", "three"]}).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+
+    with pytest.raises(HTTPError) as exc:
+        urllib_request.urlopen(request)
+    assert exc.value.code == 413
+    response = json.loads(exc.value.read().decode("utf-8"))
+    assert response["error_code"] == "reranker_candidate_limit_exceeded"
+    assert response["candidate_limit"] == 2
+    assert response["results"] == []
+    assert calls == []
+    exc.value.close()
+
+
+@pytest.mark.parametrize("route", ["embed", "rerank"])
+def test_http_auxiliary_budget_bounds_cold_load(running_http_hub, monkeypatch, route):
+    base_url, app = running_http_hub
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def cold_load(*args, **kwargs):
+        started.set()
+        try:
+            release.wait(5)
+            return False
+        finally:
+            finished.set()
+
+    if route == "embed":
+        monkeypatch.setitem(app.services.config["models"], "embedding_backend", "auto")
+        monkeypatch.setitem(app.services.config["features"], "rag", True)
+        monkeypatch.setitem(app.services.config["features"], "local_models", True)
+        monkeypatch.setattr(app.services.embeddings, "backend", "sentence-transformers")
+        monkeypatch.setattr(app.services.embeddings, "_model", None)
+        monkeypatch.setattr(app.services.embeddings, "_ensure_model", cold_load)
+        payload = {"texts": ["synthetic text"]}
+    else:
+        monkeypatch.setattr(app.reranker, "_ensure_model", cold_load)
+        payload = {"query": "synthetic query", "documents": ["synthetic document"]}
+    payload["execution_budget"] = {"timeout_seconds": 0.3}
+    request = urllib_request.Request(
+        f"{base_url}/api/{route}", data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with pytest.raises(HTTPError) as response:
+            urllib_request.urlopen(request, timeout=4)
+        assert response.value.code == 504
+        result = json.loads(response.value.read().decode("utf-8"))
+        # A short budget can expire while the bounded rerank worker is already
+        # admitted but has not reached the model-load seam. In that case the
+        # response must report unresolved cleanup instead of claiming the
+        # cold load completed or was safely cancelled.
+        assert started.is_set() or result.get("cleanup_unconfirmed") is True, result
+        assert result["success"] is False
+        assert result.get("outcome_unknown") is True or result.get("in_progress") is True
+        assert result["retryable"] is False
+        response.value.close()
+    finally:
+        release.set()
+        if started.is_set():
+            assert finished.wait(5)
 
 
 @pytest.mark.parametrize(("fallback", "reason", "reindex_required"), [
     ("embedding_backend", "GPU admission is unavailable", False),
     ("embedding_route_unavailable", "configured embedding route is unavailable", False),
-    ("document_embedding_identity_mismatch", "indexed document space differs", True),
+    ("document_embedding_identity_mismatch",
+     "no indexed document route matches the configured query embedding space", True),
 ])
 def test_http_rag_search_falls_back_to_lexical_when_embedding_unavailable(
     running_http_hub, monkeypatch, tmp_path, fallback, reason, reindex_required
@@ -574,6 +909,7 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_unavailable(
     assert result["degraded"] is True
     assert result["semantic_fallback_used"] is True
     assert result["semantic_fallback"] == fallback
+    assert "laya_retrieval_fallback" not in result
     assert result["semantic_fallback_reason"] == reason
     assert result.get("reindex_required") is (True if reindex_required else None)
     if fallback == "embedding_backend":
@@ -584,6 +920,8 @@ def test_http_rag_search_falls_back_to_lexical_when_embedding_unavailable(
 
 @pytest.mark.parametrize("semantic_result", [
     {"success": True, "degraded": True, "fallback": "source_read_uncertain", "results": []},
+    {"success": False, "degraded": True, "fallback": "embedding_backend", "status_code": 403,
+     "terminal": True, "retryable": False, "error": "scope denied", "results": []},
     {"success": False, "cancelled": True, "terminal": True, "retryable": False,
      "error": "search cancelled", "results": []},
 ])
@@ -623,7 +961,77 @@ def test_http_rag_search_does_not_retry_unrelated_fallbacks_or_refusals(
     assert "semantic_fallback_used" not in result
 
 
-def test_http_rag_search_uses_one_semantic_request_without_advisory_preflight(
+def test_http_rag_search_empty_lexical_result_after_embedding_failure(
+    running_http_hub, monkeypatch, tmp_path,
+):
+    base_url, app = running_http_hub
+    modes = []
+
+    def search(query, **options):
+        modes.append(options.get("lexical_only", False))
+        if modes[-1]:
+            return {"success": True, "retrieval_mode": "lexical", "results": [], "fully_indexed": True}
+        return {"success": False, "degraded": True, "fallback": "embedding_backend", "results": []}
+
+    monkeypatch.setattr(app.rag, "require_workspace_root", lambda **kwargs: None)
+    monkeypatch.setattr(app.rag, "search", search)
+    request = urllib_request.Request(
+        f"{base_url}/api/rag/search",
+        data=json.dumps({"root": str(tmp_path.resolve()), "workspace": "project:test",
+                         "query": "absent", "top_k": 3}).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with _urlopen_with_error_body(request) as response:
+        result = json.loads(response.read())
+    assert modes == [False, True]
+    assert result["success"] is True and result["results"] == []
+    assert result["degraded"] is True and result["fully_indexed"] is False
+    assert result["semantic_fallback_used"] is True
+    assert result["semantic_fallback"] == "embedding_backend"
+
+
+@pytest.mark.parametrize(("diagnostics", "lexical"), [(False, False), (True, False), (False, True)])
+def test_http_rag_search_does_not_retry_a_second_publication(
+    running_http_hub, monkeypatch, tmp_path, diagnostics, lexical,
+):
+    base_url, app = running_http_hub
+    monkeypatch.setattr(app.debug_traces, "enabled", diagnostics)
+    root = str(tmp_path.resolve())
+    workspace = app.rag.workspace_id(root)
+    calls = []
+
+    def publish(_query, current_workspace, *_args, **_kwargs):
+        assert current_workspace == workspace
+        if lexical and _kwargs.get("semantic_only"):
+            return {"success": True, "degraded": True, "fallback": "embedding_backend", "results": []}
+        assert bool(_kwargs.get("lexical_only")) is lexical
+        with closing(app.rag._connect()) as con:
+            calls.append(app.rag._bump_workspace_index_generation(con, workspace))
+            con.commit()
+        return {"success": True, "results": [{"path": "stale.py"}]}
+
+    monkeypatch.setattr(app.rag, "_search_uncached", publish)
+    request = urllib_request.Request(
+        f"{base_url}/api/rag/search",
+        data=json.dumps({"root": root, "workspace": workspace, "query": "needle"}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with pytest.raises(HTTPError) as error:
+        urllib_request.urlopen(request, timeout=5)
+    with error.value as response:
+        result = json.load(response)
+        assert response.status == 409, result
+    assert len(calls) == 2 and result["results"] == []
+    assert result["error_code"] == "index_changed_during_search"
+    assert "semantic_fallback_used" not in result
+    assert result["retryable"] is True and result["terminal"] is False
+    if diagnostics:
+        assert result["index_revision"] == app.rag.revision(workspace=workspace)
+    else:
+        assert "index_revision" not in result
+
+
+def test_http_rag_search_skips_adaptive_preflight(
     running_http_hub, monkeypatch, tmp_path
 ):
     base_url, app = running_http_hub
@@ -631,22 +1039,71 @@ def test_http_rag_search_uses_one_semantic_request_without_advisory_preflight(
 
     def search(query, **kwargs):
         calls.append((query, kwargs))
+        if kwargs.get("lexical_only") is True:
+            return {"success": True, "results": []}
         return {"success": True, "results": [{"path": "src/auth.py", "text": "authenticate"}]}
 
     monkeypatch.setattr(app.rag, "require_workspace_root", lambda **_kwargs: None)
     monkeypatch.setattr(app.rag, "search", search)
-    monkeypatch.setattr(app.services, "recommend_direct_rag_strategy", lambda *_args, **_kwargs: pytest.fail("unexpected preflight"), raising=False)
+    def unexpected_preflight(*_args, **_kwargs):
+        pytest.fail("direct RAG search must not build an adaptive context pack")
+
+    monkeypatch.setattr(app.services, "adaptive_context_pack", unexpected_preflight)
     request = urllib_request.Request(
         f"{base_url}/api/rag/search",
-        data=json.dumps({"root": str(tmp_path.resolve()), "workspace": "project:test",
-                         "query": "authenticate", "top_k": 3}).encode("utf-8"),
-        headers={"Content-Type": "application/json"}, method="POST",
+        data=json.dumps({
+            "root": str(tmp_path.resolve()), "workspace": "project:test",
+            "query": "authenticate", "top_k": 3,
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
     )
+
     with _urlopen_with_error_body(request) as response:
         result = json.loads(response.read().decode("utf-8"))
-    assert result["success"] is True
+
     assert len(calls) == 1
     assert calls[0][1]["semantic_only"] is True
+    assert "lexical_only" not in calls[0][1]
+    assert result["success"] is True
+    assert "laya_retrieval_strategy" not in result
+
+
+@pytest.mark.parametrize("route", ["embed", "rerank"])
+def test_http_auxiliary_observes_client_disconnect(running_http_hub, monkeypatch, tmp_path, route):
+    base_url, app = running_http_hub
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    started, cancelled, release, cancel = (threading.Event() for _ in range(4))
+
+    def work(*args, cancel_event=None, **kwargs):
+        started.set()
+        if cancel_event is not None and cancel_event.wait(4):
+            cancelled.set()
+            return {"success": False, "cancelled": True}
+        release.wait(2)
+        return {"success": True}
+
+    if route == "embed":
+        monkeypatch.setattr(app.services, "embed", work)
+        payload = {"texts": ["synthetic"]}
+    else:
+        monkeypatch.setattr(app.reranker, "rerank", work)
+        payload = {"query": "synthetic", "documents": ["document"]}
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(client.post, f"/api/{route}", payload, timeout=8, cancel_event=cancel)
+            try:
+                assert started.wait(4)
+                cancel.set()
+                result = future.result(timeout=3)
+                assert result["cancelled"] and result["outcome_unknown"]
+                assert cancelled.wait(2)
+            finally:
+                release.set()
+    finally:
+        client.close()
 
 
 def test_http_rag_search_observes_client_disconnect_and_retains_unknown_outcome(
@@ -694,6 +1151,35 @@ def test_http_rag_search_observes_client_disconnect_and_retains_unknown_outcome(
         assert calls == ["cancel this search", "unknown model job"]
     finally:
         client.close()
+
+
+@pytest.mark.parametrize(("mode", "code"), [("rag", 403), ("hybrid", 409)])
+def test_http_repository_search_preserves_rag_refusal(running_http_hub, monkeypatch, tmp_path, mode, code):
+    base_url, app = running_http_hub
+    calls = []
+    reason = "scope_denied" if code == 403 else "index_changed_during_search"
+
+    def search(query, **_kwargs):
+        calls.append(query)
+        return {"success": False, "error": reason, "error_code": reason, "status_code": code,
+                "retryable": code == 409, "terminal": code == 403, "results": [{"path": "stale.py"}]}
+
+    monkeypatch.setattr(app.rag, "has_workspace_chunks", lambda **_kwargs: True)
+    monkeypatch.setattr(app.rag, "search", search)
+    monkeypatch.setattr(app.services, "_repo_search_lexical", lambda *_a, **_kw: pytest.fail("unexpected lexical search"))
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    try:
+        result = client.post("/api/search", {
+            "root": str(tmp_path.resolve()), "query": "deployment reference", "search_mode": mode,
+        }, timeout=4)
+    finally:
+        client.close()
+    assert len(calls) == 1, result
+    assert result["status_code"] == code and result["error_code"] == reason
+    assert result["success"] is False and result["results"] == []
+    assert result["retryable"] is (code == 409) and result["terminal"] is (code == 403)
 
 
 def test_http_repository_search_returns_rag_in_progress_without_client_replay(
@@ -786,7 +1272,7 @@ def test_http_get_agent_state_tasks_forwards_filters_and_serializes(running_http
         to_dict=lambda: {"task_id": "task-77", "status": "active", "summary": "T08 task"}
     )
 
-    def list_tasks(*, status=None, limit=100, offset=0, include_stale=False, query="", repo_root=None, include_counts=False, observed_scope=None):
+    def list_tasks(*, status=None, limit=100, offset=0, include_stale=False, query="", repo_root=None, include_counts=False, observed_scope=None, require_current_snapshot=False):
         assert observed_scope is not None and observed_scope.root == repo_root
         calls.append((getattr(status, "value", status), limit, offset, include_stale, query, repo_root))
         return TaskPage((task,), total_count=1, active_count=1)
@@ -923,6 +1409,7 @@ def _commit_task_page_fixture(root):
 def _task_page_row(root, index, scope):
     return SimpleNamespace(
         task_id=f"task-page-{index}",
+        contract=SimpleNamespace(slo_profile={"verified_execution": {}}),
         checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
             "version": 4, "repo_root": str(root), "project_id": scope.project_id,
             "snapshot_id": scope.snapshot_id, "worktree_id": scope.worktree_id,
@@ -955,7 +1442,7 @@ def test_http_run_history_preserves_old_snapshot_events_in_their_repository(runn
     ))
     _commit_task_page_fixture(root)
 
-    tasks_url = f"{base_url}/api/agent-state/tasks?root={quote(str(root))}"
+    tasks_url = f"{base_url}/api/agent-state/tasks?root={quote(str(root))}&current_snapshot=true"
     with _urlopen_with_error_body(tasks_url) as response:
         assert json.load(response)["tasks"] == []
     with monkeypatch.context() as history_only:
@@ -1001,7 +1488,7 @@ def test_http_task_page_bounds_git_processes_independently_of_page_size(running_
         return run(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", counted)
-    url = f"{base_url}/api/agent-state/tasks?limit=25&root={quote(str(root))}"
+    url = f"{base_url}/api/agent-state/tasks?limit=25&root={quote(str(root))}&current_snapshot=true"
     with _urlopen_with_error_body(url) as response:
         result = json.load(response)
     assert len(result["tasks"]) == 25
@@ -1056,7 +1543,7 @@ def test_http_task_page_revalidates_scope_after_serializing(running_http_hub, mo
     monkeypatch.setattr(app.agent_tasks, "list_tasks", lambda **_kwargs:
                         TaskPage((row,), total_count=1, active_count=0))
     with pytest.raises(HTTPError) as exc:
-        urllib_request.urlopen(f"{base_url}/api/agent-state/tasks?limit=25&root={quote(str(root))}", timeout=15)
+        urllib_request.urlopen(f"{base_url}/api/agent-state/tasks?limit=25&root={quote(str(root))}&current_snapshot=true", timeout=15)
     with exc.value as response:
         assert response.code == 409
         result = json.load(response)
@@ -1225,6 +1712,12 @@ def test_http_get_capabilities_returns_surface_and_features(running_http_hub):
     assert result["success"] is True
     assert result["mcp_surface"] == "compact"
     assert "features" in result
+    for kind in ("embedding_retrieval", "reranking"):
+        detail = result["model_capabilities"]["capabilities"][kind]
+        summary = result["capabilities"][kind]
+        for field in ("available", "state", "operational_state", "provider_readiness"):
+            assert detail[field] == summary[field]
+        assert detail.get("evidence_reason") == summary.get("evidence_reason")
 
 
 def test_http_get_audit_tail_forwards_limit(running_http_hub, monkeypatch):
@@ -1314,12 +1807,13 @@ def test_http_get_affected_tests_forwards_root_and_repeated_paths(
     assert result["affected"] == ["tests/test_routes.py"]
 
 
-def test_http_post_affected_tests_forwards_json_paths(running_http_hub, monkeypatch, tmp_path):
+@pytest.mark.parametrize("base", [None, "main~1"])
+def test_http_post_affected_tests_forwards_json_paths(running_http_hub, monkeypatch, tmp_path, base):
     base_url, app = running_http_hub
     calls = []
 
-    def affected_tests(root, *, changed_paths=None):
-        calls.append((root, changed_paths))
+    def affected_tests(root, *, changed_paths=None, base="HEAD"):
+        calls.append((root, changed_paths, base))
         return {"success": True, "affected": ["tests/test_agent_state.py"]}
 
     monkeypatch.setattr(app, "deterministic", SimpleNamespace())
@@ -1328,6 +1822,7 @@ def test_http_post_affected_tests_forwards_json_paths(running_http_hub, monkeypa
         {
             "root": str(tmp_path),
             "paths": ["src/agent_state.py"],
+            **({"base": base} if base is not None else {}),
         }
     ).encode("utf-8")
     url = f"{base_url}/api/repo/affected_tests"
@@ -1347,7 +1842,7 @@ def test_http_post_affected_tests_forwards_json_paths(running_http_hub, monkeypa
     assert request.get_method() == "POST"
     assert url == f"{base_url}/api/repo/affected_tests"
     assert status == 200
-    assert calls == [(str(tmp_path), ["src/agent_state.py"])]
+    assert calls == [(str(tmp_path), ["src/agent_state.py"], base or "HEAD")]
     assert result["success"] is True
     assert result["affected"] == ["tests/test_agent_state.py"]
 
@@ -1668,6 +2163,15 @@ def test_http_bundle_export_marks_interrupted_server_write_in_trace(
 
     original_export = app.export_bundle
     exported = []
+    http_events = []
+    original_record_http = app.telemetry.record_http
+
+    def record_http(**event):
+        if event.get("action") == "/api/bundle/export":
+            http_events.append(event)
+        return original_record_http(**event)
+
+    monkeypatch.setattr(app.telemetry, "record_http", record_http)
 
     def export_and_capture(root):
         bundle = original_export(root)
@@ -1778,6 +2282,11 @@ def test_http_bundle_export_marks_interrupted_server_write_in_trace(
     assert complete_detail["session"]["response"]["server_write_status"] == "completed"
     assert complete_detail["session"]["response"]["client_delivery"] == "unconfirmed"
     assert complete_detail["session"]["response"]["http_status_code"] == 200
+    by_request = {event["request_id"]: event for event in http_events}
+    assert by_request[request_id]["success"] is False
+    assert by_request[request_id]["error_type"] == "response_write_interrupted"
+    assert by_request[complete_request_id]["success"] is True
+    assert by_request[complete_request_id]["status_code"] == 200
     assert any(
         event["trace_id"] == complete_summary["trace_id"]
         and event["server_write_status"] == "completed"
@@ -1804,12 +2313,13 @@ def test_http_diagnostics_export_rejects_retired_laya_consent_and_forwards_snaps
     archive_path = tmp_path / "synthetic-diagnostics.zip"
     archive_bytes = b"synthetic encrypted zip bytes"
     archive_path.write_bytes(archive_bytes)
+    export_credential = "synthetic-" + "export-password"
     closed = threading.Event()
     export = SimpleNamespace(
         path=archive_path,
         size=len(archive_bytes),
         manifest={"included_files": 1},
-        password="synthetic-export-password",
+        password=export_credential,
         close=closed.set,
     )
     calls = []
@@ -2258,10 +2768,8 @@ def test_live_http_git_snapshot_projects_current_then_stale_agent_receipt(runnin
 
 def test_http_post_complete_acceptance(running_http_hub, monkeypatch, tmp_path):
     base_url, app = running_http_hub
-    # Positive generation requires BOTH hardware authorization and the
-    # explicit local_code_generation feature flag, disabled by default.
-    monkeypatch.setitem(app.config, "_hardware", {"profile": "medium"})
-    monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
+    # Proposal generation is exposed on the CPU profile; it does not apply output.
+    monkeypatch.setitem(app.config, "_hardware", {"profile": "cpu"})
     monkeypatch.setattr(
         app.services,
         "complete_code",
@@ -2285,7 +2793,6 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
     base_url, app = running_http_hub
     from capability_evidence_support import config as evidence_config
     monkeypatch.setitem(app.config, "_hardware", evidence_config()["_hardware"] | {"profile": "medium"})
-    monkeypatch.setitem(app.config.setdefault("features", {}), "local_code_generation", True)
     from tests.code_completion_test_support import qualify_http_completion
 
     qualified_identity = qualify_http_completion(
@@ -2294,7 +2801,8 @@ def test_http_code_completion_keeps_model_output_and_response_separate(running_h
 
     def fake_generation(endpoint, payload, *, timeout, should_stop, deadline):
         assert endpoint == "/api/generate"
-        assert payload["raw"] is True
+        assert payload.get("raw") is not True
+        assert "def answer():" in payload["prompt"]
         assert timeout > 0 and not should_stop() and deadline > 0
         return {"response": "return 42", "done": True}
 
@@ -2504,14 +3012,17 @@ def test_http_post_rag_ingest_acceptance(running_http_hub, monkeypatch, tmp_path
 
     req_doc_bad = urllib_request.Request(
         f"{base_url}/api/rag/ingest_document",
-        data=json.dumps({"root": str(outside_root), "content": "text"}).encode("utf-8"),
+        data=json.dumps({"root": str(tmp_path), "workspace": "\u0000bad", "content": "text"}).encode("utf-8"),
         headers={"Content-Type": "application/json", "Connection": "close"},
         method="POST",
     )
     with pytest.raises(HTTPError) as exc:
         urllib_request.urlopen(req_doc_bad)
+    bad_body = json.loads(exc.value.read().decode("utf-8"))
     exc.value.close()
-    assert exc.value.code in (400, 403)
+    assert exc.value.code == 400
+    assert bad_body["error_code"] == "invalid_rag_workspace"
+    assert bad_body["status_code"] == 400
 
     req_dia_bad = urllib_request.Request(
         f"{base_url}/api/rag/ingest_diagram",
@@ -2544,6 +3055,36 @@ def test_http_post_rag_ingest_acceptance(running_http_hub, monkeypatch, tmp_path
         assert resp.status == 200
         assert json.loads(resp.read().decode("utf-8"))["success"] is True
 
+    monkeypatch.setattr(
+        app.rag,
+        "ingest_document",
+        lambda **kwargs: {
+            "success": False,
+            "error_code": "gpu_capacity_deferred",
+            "error": "document embedding admission deferred",
+            "operation_not_started": True,
+            "request_not_sent": True,
+            "terminal": False,
+            "retryable": True,
+            "retry_after_seconds": 5,
+        },
+    )
+    req_doc_deferred = urllib_request.Request(
+        f"{base_url}/api/rag/ingest_document",
+        data=json.dumps({"root": str(tmp_path), "content": "deferred text", "title": "Deferred Doc"}).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Connection": "close"},
+        method="POST",
+    )
+    with pytest.raises(HTTPError) as deferred:
+        urllib_request.urlopen(req_doc_deferred)
+    try:
+        deferred_body = json.loads(deferred.value.read().decode("utf-8"))
+    finally:
+        deferred.value.close()
+    assert deferred.value.code == 503
+    assert deferred_body["operation_not_started"] is True
+    assert deferred_body["retry_after_seconds"] == 5
+
     req_dia = urllib_request.Request(
         f"{base_url}/api/rag/ingest_diagram",
         data=json.dumps({"root": str(tmp_path), "image_path": "diag.png", "caption": "Diagram 1"}).encode("utf-8"),
@@ -2553,6 +3094,53 @@ def test_http_post_rag_ingest_acceptance(running_http_hub, monkeypatch, tmp_path
     with urllib_request.urlopen(req_dia) as resp:
         assert resp.status == 200
         assert json.loads(resp.read().decode("utf-8"))["success"] is True
+
+
+def test_http_post_rag_ingest_publishes_lexically_on_scheduler_rejection(running_http_hub, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from local_ai_hub.scheduler import QueueFullError
+
+    base_url, app = running_http_hub
+    embed_calls = []
+
+    def reject_embedding(*_args, **_kwargs):
+        embed_calls.append(True)
+        raise QueueFullError(
+            "temporary GPU capacity pressure",
+            reason="gpu_capacity_deferred",
+            retryable=True,
+        )
+
+    route = {
+        "language": "en", "model": "fixture", "backend": "fixture", "device": "cpu",
+        "model_digest": "a" * 64,
+    }
+    monkeypatch.setattr(app.rag, "_embedding_document_route", lambda _language: ("en", route))
+    monkeypatch.setattr(app.rag, "services", SimpleNamespace(embed=reject_embedding))
+    request = urllib_request.Request(
+        f"{base_url}/api/rag/ingest_document",
+        data=json.dumps({
+            "root": str(tmp_path),
+            "workspace": app.rag.workspace_id(str(tmp_path.resolve())),
+            "content": "The document remains searchable when embedding admission is deferred.",
+            "title": "Admission deferred",
+        }).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Connection": "close"},
+        method="POST",
+    )
+    with urllib_request.urlopen(request) as response:
+        assert response.status == 200
+        body = json.loads(response.read().decode("utf-8"))
+
+    assert body["success"] is True
+    assert body["embedded"] is False
+    assert body["degraded"] is True
+    assert body["retrieval_mode"] == "lexical_only"
+    assert body["fallback"] == "embedding_admission_rejected"
+    assert body["embedding_failure_kind"] == "QueueFullError"
+    assert body["embedding_retryable"] is True
+    assert embed_calls == [True]
 
 
 def test_http_proxy_binds_authorized_repository_root_without_forwarding_it(
@@ -2609,3 +3197,543 @@ def test_http_proxy_rejects_unauthorized_repository_root_before_proxying(
 
     assert exc.value.code in (400, 403)
     assert calls == []
+
+
+def test_benchmark_http_preserves_confirmed_partial_results(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    app.debug_traces.enabled = True
+    app.config["models"] = {"fast_code": "a", "heavy_code": "b"}
+    app.services.tuner = None
+    calls = []
+
+    def generate(model, *_args, **_kwargs):
+        calls.append(model)
+        if model == "a":
+            return {"success": False, "operation_not_started": True, "error_code": "model_unavailable"}
+        return {"success": True, "model": model, "text": "benchmark output"}
+
+    monkeypatch.setattr(app.services, "_generate", generate)
+    request = urllib_request.Request(
+        f"{base_url}/api/benchmark", data=b"{}",
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with _urlopen_with_error_body(request) as response:
+        assert response.status == 200
+        body = json.loads(response.read().decode("utf-8"))
+    assert calls == ["a", "b"]
+    assert body["success"] is False and body["partial"] is True
+    assert "operation_not_started" not in body
+    assert [(row["model"], row["success"]) for row in body["results"]] == [("a", False), ("b", True)]
+
+
+def test_batch_http_returns_completed_items_when_another_item_fails(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    monkeypatch.setattr(app.services.router, "classify", lambda *_args: {"model": "same"})
+    monkeypatch.setattr(app.services, "delegate", lambda item: (
+        {"success": True, "text": "done"} if item["task"] == "first"
+        else {"success": False, "error": "model unavailable", "operation_not_started": True}
+    ))
+    request = urllib_request.Request(
+        f"{base_url}/api/delegate/batch",
+        data=json.dumps({"tasks": [{"id": "a", "task": "first"}, {"id": "b", "task": "second"}]}).encode(),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with _urlopen_with_error_body(request) as response:
+        assert response.status == 200
+        body = json.loads(response.read().decode("utf-8"))
+    assert body["success"] is False and body["partial"] is True
+    assert [(row["id"], row["success"]) for row in body["results"]] == [("a", True), ("b", False)]
+    assert body["results"][1]["operation_not_started"] is True
+
+def test_http_docset_search_passes_deadline_and_preserves_workspace(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    calls = []
+
+    def search(query, **options):
+        calls.append((query, options))
+        return {"success": True, "results": [{"path": "guide.md"}]}
+
+    monkeypatch.setattr(app.rag, "search", search)
+    request = urllib_request.Request(
+        base_url + "/api/rag/docset/search",
+        data=json.dumps({"name": "Developer Docs", "query": "setup", "top_k": 3}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    started = time.perf_counter()
+    with _urlopen_with_error_body(request) as response:
+        result = json.load(response)
+    assert result["results"][0]["path"] == "guide.md"
+    assert len(calls) == 1
+    query, options = calls[0]
+    assert query == "setup"
+    assert options["workspace"] == "docset:developer_docs"
+    assert options["top_k"] == 3
+    assert started < options["deadline"] < started + 300
+
+def test_http_docset_index_submits_canonical_workspace(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    submitted = []
+
+    def submit(action, payload):
+        submitted.append((action, payload))
+        return {"success": True, "job_id": "job-docset", "state": "queued"}
+
+    monkeypatch.setattr(app.async_jobs, "submit", submit)
+    request = urllib_request.Request(
+        base_url + "/api/rag/docset/index",
+        data=json.dumps({"name": "Developer Docs", "root": str(tmp_path), "delivery": "async"}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with _urlopen_with_error_body(request) as response:
+        result = json.load(response)
+    assert result["job_id"] == "job-docset"
+    assert len(submitted) == 1
+    action, payload = submitted[0]
+    assert action == "rag_index"
+    assert payload["workspace"] == "docset:developer_docs"
+    assert Path(payload["root"]).resolve() == tmp_path.resolve()
+    assert "name" not in payload
+    indexed = []
+
+    def index(root, *, workspace, document_languages=None):
+        indexed.append((root, workspace, document_languages))
+        return {"success": True, "indexed_files": 1}
+
+    monkeypatch.setattr(app.rag, "index", index)
+    result = app._execute_async_task(action, payload)
+    assert result == {"success": True, "indexed_files": 1}
+    assert indexed == [(str(tmp_path.resolve()), "docset:developer_docs", None)]
+
+
+def test_http_tool_accounting_preserves_unknown_endpoint_success(running_http_hub, monkeypatch):
+    base_url, app = running_http_hub
+    recorded = []
+    monkeypatch.setattr(app.telemetry, "record_tool_accounting", lambda event: True)
+    monkeypatch.setattr(app.endpoint_stats, "record_call", lambda **event: recorded.append(event))
+    payload = {"events": [
+        {"event_id": "pending", "tool": "local_ai_repo", "operation": "solve", "success": None},
+        {"event_id": "failed", "tool": "local_ai_repo", "operation": "solve", "success": False},
+        {"event_id": "used", "tool": "local_ai_repo", "operation": "solve", "success": True},
+    ]}
+    request = urllib_request.Request(
+        f"{base_url}/api/telemetry/tool-accounting", data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with _urlopen_with_error_body(request) as response:
+        assert response.status == 200
+        assert json.loads(response.read())["accepted"] == 3
+    assert [(e["event_id"], e["success"]) for e in recorded if e["item_type"] == "mcp"] == [
+        ("pending", None), ("failed", False), ("used", True),
+    ]
+
+
+def test_http_named_source_product_opt_in(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    received = []
+
+    def solve(payload):
+        received.append(payload)
+        return {"success": True}
+
+    monkeypatch.setattr(app.services, "solve_repo", solve)
+    for opt_in in (None, True):
+        payload = {"root": str(tmp_path), "task": "Explain the source"}
+        if opt_in is not None:
+            payload["publish_task_products"] = opt_in
+        request = urllib_request.Request(
+            f"{base_url}/api/solve/repo", data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        with urllib_request.urlopen(request, timeout=4) as response:
+            assert json.load(response)["success"] is True
+    assert "publish_task_products" not in received[0]
+    assert received[1]["publish_task_products"] is True
+
+
+def test_http_named_source_solve_with_pipeline_disabled(running_http_hub, monkeypatch, tmp_path):
+    base_url, app = running_http_hub
+    (tmp_path / "named.py").write_text("answer = 42\n", encoding="utf-8")
+    calls = []
+
+    def delegate(payload, **_kwargs):
+        calls.append(payload)
+        return {"success": True, "text": "synthetic answer"}
+
+    def no_broad_search(*_args, **_kwargs):
+        raise AssertionError("named source solve must not search the whole repository")
+
+    monkeypatch.setattr(app.pipeline, "enabled", False)
+    monkeypatch.setattr(app.services, "_hybrid_context", no_broad_search)
+    monkeypatch.setattr(app.services, "delegate", delegate)
+    payload = {"root": str(tmp_path), "task": "Explain the value",
+               "evidence_gaps": [{"name": "answer", "path": "named.py", "start_line": 1, "end_line": 1}]}
+    request = urllib_request.Request(
+        f"{base_url}/api/solve/repo", data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST",
+    )
+    with urllib_request.urlopen(request, timeout=4) as response:
+        result = json.load(response)
+    assert result["success"] and result["repo_context"]["context_source"] == "named_evidence"
+    assert len(calls) == 1 and "answer = 42" in calls[0]["context"]
+    assert "task_products" not in result.get("canonical", {})
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("anyio_backend", ["asyncio"])
+async def test_mcp_repository_navigation_reaches_real_index(running_http_hub, tmp_path, monkeypatch, anyio_backend):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from local_ai_hub import mcp_server
+    from local_ai_hub.client import HubClient
+    from local_ai_hub.features import FeatureSet
+
+    base_url, app = running_http_hub
+    (tmp_path / "math_core.py").write_text("from helper import increment\n\ndef calculate(value):\n    return increment(value)\n", encoding="utf-8")
+    (tmp_path / "helper.py").write_text("def increment(value):\n    return go(value)\n\ndef go(value):\n    return finish(value)\n\ndef finish(value):\n    return value + 1\n", encoding="utf-8")
+    (tmp_path / "consumer.py").write_text(
+        "from math_core import calculate\ndef run():\n    return calculate(2)\n", encoding="utf-8",
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_math_core.py").write_text(
+        "from math_core import calculate\n\ndef test_calculate():\n    assert calculate(2) == 3\n",
+        encoding="utf-8",
+    )
+    for path in ("math_core.py", "consumer.py", "tests/test_math_core.py"):
+        assert app.code_index.update_file(str(tmp_path), path)["success"]
+    client_config = tmp_path / "client.toml"
+    client_config.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n[server]\n'
+        + f'port={urlsplit(base_url).port}\nstate_dir={json.dumps((tmp_path / "client-state").as_posix())}\n',
+        encoding="utf-8",
+    )
+    client = HubClient(config_path=str(client_config), auto_start=False)
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet.from_config(app.config))
+
+    try:
+        async with create_connected_server_and_client_session(mcp_server.mcp) as session:
+            result = await session.call_tool("local_ai_repo", {
+                "action": "find_files", "root": str(tmp_path), "pattern": "math_core.py",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "math_core.py" in json.dumps(body)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "search", "root": str(tmp_path), "query": "calculate", "search_mode": "lexical",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "math_core.py" in json.dumps(body)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "callees", "root": str(tmp_path), "query": "run",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "calculate" in json.dumps(body)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "declaration", "root": str(tmp_path), "query": "calculate",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "math_core.py" in json.dumps(body)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "callers", "root": str(tmp_path), "query": "calculate",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "consumer.py" in json.dumps(body)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "resolve_imports", "root": str(tmp_path), "query": "calculate",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "from math_core import calculate" in body["import_statements"]
+            result = await session.call_tool("local_ai_repo", {
+                "action": "test_matrix", "root": str(tmp_path),
+                "changed_paths": ["tests/test_math_core.py"],
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "test_math_core.py" in json.dumps(body)
+            assert body["coverage"]["scope"] == "explicit caller-selected current paths"
+            assert body["coverage"]["scan_complete_within_scope"] is True
+            assert body["coverage"]["inventory_omissions_unknown"] is True
+            result = await session.call_tool("local_ai_repo", {
+                "action": "affected_tests", "root": str(tmp_path), "path": "math_core.py",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "test_math_core.py" in json.dumps(body["test_files"])
+            seen_selections = []
+            original_affected_tests = app.services.affected_tests
+
+            def capture_affected_tests(root, **kwargs):
+                seen_selections.append(kwargs)
+                return original_affected_tests(root, **kwargs)
+
+            monkeypatch.setattr(app.services, "affected_tests", capture_affected_tests)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "affected_tests", "root": str(tmp_path),
+                "changed_paths": ["math_core.py", "consumer.py"], "base": "release-tag",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert set(body["changed_files"]) == {"math_core.py", "consumer.py"}
+            assert seen_selections == [{"changed_paths": ["math_core.py", "consumer.py"], "base": "release-tag"}]
+            assert "test_math_core.py" in json.dumps(body["test_files"])
+            result = await session.call_tool("local_ai_repo", {
+                "action": "code_invariants", "root": str(tmp_path), "path": "math_core.py",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert body.get("files_checked") == 1 and body.get("violation_count") == 0
+            result = await session.call_tool("local_ai_repo", {
+                "action": "file_info", "root": str(tmp_path), "path": "math_core.py",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "math_core.py" in json.dumps(body)
+            result = await session.call_tool("local_ai_repo", {
+                "action": "ast_outline", "root": str(tmp_path), "path": "math_core.py",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "calculate" in body["outline"]
+            result = await session.call_tool("local_ai_repo", {
+                "action": "context_budget", "root": str(tmp_path),
+                "path": "math_core.py", "max_tokens": 200,
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "total_tokens" in body, ",".join(body)
+            assert body["total_tokens"] > 0
+            assert "math_core.py" in json.dumps(body["file_breakdown"])
+            from local_ai_hub import service_code_assist
+            monkeypatch.setattr(mcp_server.FEATURES, "code_generation_enabled", True)
+            monkeypatch.setattr(app.services.deterministic, "git_diff", lambda *args, **kwargs: {
+                "success": True, "truncated": True,
+                "diff": "diff --git a/math_core.py b/math_core.py\n--- a/math_core.py\n+++ b/math_core.py\n@@ -1 +1 @@\n-old\n+new",
+            })
+            monkeypatch.setattr(service_code_assist, "generate_tests", lambda *args, **kwargs: {
+                "success": True, "test_code": "def test_generated(): pass",
+            })
+            result = await session.call_tool("local_ai_repo", {
+                "action": "generate_tests_for_diff", "root": str(tmp_path), "path": "math_core.py",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert body.get("source_truncated") is True and body.get("complete") is False
+            assert "test_generated" in body["test_skeleton"]
+            for depth, expected in ((1, ["increment"]), (2, ["increment", "go"]), (3, ["increment", "go", "finish"])):
+                result = await session.call_tool("local_ai_repo", {
+                    "action": "dependency_slice", "root": str(tmp_path),
+                    "query": "calculate", "path": "math_core.py", "depth": depth,
+                })
+                assert not result.isError
+                body = result.structuredContent
+                assert isinstance(body, dict) and body.get("success") is True
+                assert body["dependencies_found"] == expected
+            result = await session.call_tool("local_ai_repo", {
+                "action": "dependency_slice", "root": str(tmp_path),
+                "query": "calculate", "path": "math_core.py", "depth": 6,
+            })
+            assert result.isError or result.structuredContent.get("success") is False
+            for invalid_depth in ("bad", True, 6):
+                request = urllib_request.Request(
+                    f"{base_url}/api/repo/dependency_slice",
+                    data=json.dumps({"root": str(tmp_path), "symbol": "calculate",
+                                     "path": "math_core.py", "depth": invalid_depth}).encode(),
+                    headers={"Content-Type": "application/json"}, method="POST",
+                )
+                with pytest.raises(HTTPError) as error:
+                    urllib_request.urlopen(request, timeout=15)
+                assert error.value.code == 400
+                error.value.close()
+
+            result = await session.call_tool("local_ai_repo", {
+                "action": "refactor_impact", "root": str(tmp_path),
+                "path": "math_core.py", "query": "calculate",
+            })
+            assert not result.isError
+            body = result.structuredContent
+            assert isinstance(body, dict) and body.get("success") is True
+            assert "consumer.py" in json.dumps(body)
+    finally:
+        client.close()
+
+
+def test_app_startup_reuses_configured_hardware_snapshot(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from local_ai_hub import hardware
+
+    previous_threads = set(threading.enumerate())
+    calls = []
+    def detect(profile="auto", **kwargs):
+        calls.append(profile)
+        return {"profile": "low", "gpus": [], "npus": []}
+
+    monkeypatch.setattr(hardware, "detect_hardware", detect)
+    # This fixture only starts the local server; no outbound provider is needed.
+    with patch("socket.socket.connect", side_effect=OSError("offline")):
+        fixture = running_http_hub.__wrapped__(tmp_path)
+        try:
+            _, app = next(fixture)
+            assert app.config["_hardware"]["profile"] == "low"
+            assert not any(t.name == "local-ai-status-ticker" for t in set(threading.enumerate()) - previous_threads)
+        finally:
+            fixture.close()
+    assert calls == ["auto"]
+
+
+@pytest.mark.parametrize(("path", "method", "payload"), [
+    ("/api/assist", "assist", {"task_kind": "classify", "purpose": "log_level",
+                               "text": "ERROR disk full", "labels": ["ERROR", "INFO"]}),
+    ("/api/task/vision", "vision", {"image": "fixture.png", "prompt": "Describe"}),
+    ("/api/task/scaffold", "task_scaffold", {"prompt": "Make a class", "language": "python"}),
+    ("/api/task/speculative_draft", "speculative_draft", {"task": "Make a class", "file": "fixture.py"}),
+    ("/api/task/transcribe", "transcribe", {"audio_path": "fixture.wav", "model": "base"}),
+])
+def test_http_supplied_task_without_replay_key_does_not_require_journal(
+    running_http_hub, monkeypatch, tmp_path, path, method, payload,
+):
+    base_url, app = running_http_hub
+    calls = []
+
+    def unavailable(*_args, **_kwargs):
+        raise sqlite3.DatabaseError("fixture journal unavailable")
+
+    monkeypatch.setattr(app.recovery, "begin", unavailable)
+    monkeypatch.setattr(app.services, method, lambda payload, **_kwargs: calls.append(payload) or {"success": True})
+    body = json.dumps(payload).encode()
+    headers = {"Content-Type": "application/json"}
+    request = urllib_request.Request(base_url + path, data=body, headers=headers)
+    with urllib_request.urlopen(request, timeout=10) as response:
+        assert json.load(response)["success"] is True
+        assert len(calls) == 1
+
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    try:
+        assert client.post(path, payload)["success"] is True
+    finally:
+        client.close()
+    assert len(calls) == 2
+
+    request = urllib_request.Request(
+        base_url + path, data=body,
+        headers={**headers, "X-LocalAI-Request-ID": "req_task_fixture"},
+    )
+    with pytest.raises(HTTPError) as error:
+        urllib_request.urlopen(request, timeout=10)
+    assert error.value.code == 503
+    error.value.close()
+    assert len(calls) == 2
+    if path == "/api/task/speculative_draft":
+        request = urllib_request.Request(
+            base_url + path, data=json.dumps({**payload, "verify_tests": True}).encode(), headers=headers,
+        )
+        with pytest.raises(HTTPError) as error:
+            urllib_request.urlopen(request, timeout=10)
+        assert error.value.code == 503
+        error.value.close()
+    if path == "/api/task/vision":
+        for extra in ({"cloud_fallback": True}, {"baseline_screenshot_artifact_id": "fixture"}):
+            request = urllib_request.Request(
+                base_url + path, data=json.dumps({**payload, **extra}).encode(), headers=headers,
+            )
+            with pytest.raises(HTTPError) as error:
+                urllib_request.urlopen(request, timeout=10)
+            assert error.value.code == 503
+            error.value.close()
+
+
+@pytest.mark.parametrize(("action", "method", "field", "arguments"), [
+    ("vision", "vision", "image", {"candidate": "fixture.media", "prompt": "Describe"}),
+    ("transcribe", "transcribe", "audio_path", {"candidate": "fixture.media"}),
+    ("scaffold", "task_scaffold", "prompt", {"prompt": "fixture.media"}),
+    ("speculative_draft", "speculative_draft", "task", {"task": "fixture.media", "model": "fixture-model"}),
+])
+def test_mcp_direct_supplied_without_journal(running_http_hub, monkeypatch, tmp_path, mcp_diagnostics_enabled, action, method, field, arguments):
+    import asyncio
+    from local_ai_hub import mcp_server
+
+    base_url, app = running_http_hub
+    calls = []
+
+    def unavailable(*_args, **_kwargs):
+        raise sqlite3.DatabaseError("fixture journal unavailable")
+
+    monkeypatch.setattr(app.recovery, "begin", unavailable)
+    monkeypatch.setattr(app.services, method, lambda payload, **_kwargs: calls.append(payload) or {"success": True, "summary": "fixture result"})
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    try:
+        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+            "action": action, **arguments,
+        }))
+        assert result[1]["success"] is True, result[1].get("error")
+        assert len(calls) == 1
+        assert calls[0][field] == "fixture.media"
+        if action == "speculative_draft":
+            assert calls[0]["model"] == "fixture-model"
+    finally:
+        client.close()
+
+
+def test_recovery_journal_unavailable_stays_http_200_over_loopback(running_http_hub):
+    base_url, app = running_http_hub
+    journal_bytes = app.recovery.path.read_bytes()
+    app.recovery._journal_unavailable_marker.touch()
+    app.recovery._journal_unavailable = True
+    app.recovery._journal_unavailable_reason = "request journal is unavailable"
+
+    for path in ("/api/status?scope=process", "/api/live/status?light=1"):
+        with urllib_request.urlopen(base_url + path, timeout=5) as response:
+            payload = json.load(response)
+            assert response.status == 200
+        assert payload["success"] is False
+        assert payload["degraded"] is True
+    assert app.recovery.path.read_bytes() == journal_bytes
+
+
+def test_mcp_status_over_loopback_reports_missing_reranker(running_http_hub, monkeypatch, tmp_path):
+    import asyncio
+    from local_ai_hub import mcp_server
+    from local_ai_hub.features import FeatureSet
+
+    base_url, app = running_http_hub
+    monkeypatch.setattr(app, "reranker", None)
+    monkeypatch.setitem(app.config["features"], "rag", True)
+    monkeypatch.setitem(app.config["features"], "reranker", True)
+    monkeypatch.setitem(app.config["features"], "local_models", True)
+    monkeypatch.setattr(mcp_server, "FEATURES", FeatureSet(app.config))
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    monkeypatch.setattr(mcp_server, "CLIENT", client)
+    try:
+        result = asyncio.run(mcp_server.mcp.call_tool("local_ai_status", {"response_profile": "standard"}))[1]
+    finally:
+        client.close()
+    assert result.get("failure_kind") != "output_contract_violation", result.get("error")
+    cell = result["capabilities"]["reranking"]
+    assert cell["available"] is False
+    assert cell["operational_state"] == "backend_unavailable"
+    assert cell["provider_readiness"] == "unavailable"
+    assert cell["reason"] == "reranker_backend_unavailable"

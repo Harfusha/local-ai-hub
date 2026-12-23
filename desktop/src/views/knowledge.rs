@@ -3,6 +3,8 @@ use crate::knowledge_workflow::{choice_labels, editor, Section, RESUMED_TASK_LAB
 
 #[path = "i18n/knowledge.rs"]
 mod translations;
+#[path = "knowledge_flow.rs"]
+mod knowledge_flow;
 
 #[derive(Clone, Copy)]
 enum KnowledgeEnum {
@@ -103,7 +105,12 @@ fn knowledge_heading(
     title: &'static str,
     description: &'static str,
 ) {
-    ui.label(theme::title(translations::text(locale, title), 18.0));
+    let heading = ui.label(theme::title(translations::text(locale, title), 18.0));
+    let rect = heading.rect;
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.left_bottom() + egui::vec2(rect.width().min(30.0), 0.0)],
+        egui::Stroke::new(2.0, theme::accent(ui)),
+    );
     if !description.is_empty() {
         ui.add(
             egui::Label::new(
@@ -114,6 +121,563 @@ fn knowledge_heading(
             .wrap(),
         );
     }
+}
+
+fn business_logic_omission_warning(locale: crate::settings::Locale, count: u64) -> Option<String> {
+    (count > 0).then(|| {
+        translations::text(locale, "Decision paths without process-flow graphs: {count}.")
+            .replace("{count}", &count.to_string())
+    })
+}
+
+fn project_business_logic_rows(rows: &[Value]) -> Vec<&Value> {
+    rows.iter()
+        .filter(|item| {
+            matches!(
+                item["record"]["kind"].as_str(),
+                Some("process" | "business_rule" | "entity" | "feature" | "integration")
+            ) || (item["record"]["kind"] == "observation"
+                && item["record"]["payload"]["domain"] == "business_logic")
+        })
+        .collect()
+}
+
+pub(super) fn project_business_logic_claim_sources(draft: &Value, claim: &Value) -> Vec<Value> {
+    let Some(ids) = claim["evidence_ids"].as_array() else {
+        return Vec::new();
+    };
+    let Some(evidence) = draft["evidence"].as_array() else {
+        return Vec::new();
+    };
+    let mut locators = Vec::new();
+    for id in ids {
+        let Some(id) = id.as_str() else { return Vec::new() };
+        let Some(item) = evidence.iter().find(|item| item["id"] == id) else {
+            return Vec::new();
+        };
+        let source = &item["source"];
+        let (Some(path), Some(content_digest), Some(start_line), Some(end_line)) = (
+            source["path"].as_str(),
+            source["content_digest"].as_str(),
+            source["start_line"].as_u64(),
+            source["end_line"].as_u64(),
+        ) else {
+            return Vec::new();
+        };
+        if path.is_empty()
+            || path.len() > 1024
+            || path.contains(['\\', ':'])
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".git"))
+            || content_digest.len() != 64
+            || !content_digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            || start_line == 0
+            || end_line < start_line
+        {
+            return Vec::new();
+        }
+        let locator = json!({
+            "schema_version":1,
+            "path":path,
+            "content_digest":content_digest,
+            "start_line":start_line,
+            "end_line":end_line,
+        });
+        if !locators.contains(&locator) {
+            locators.push(locator);
+        }
+    }
+    if locators.len() != ids.len() || locators.len() > 16 {
+        Vec::new()
+    } else {
+        locators
+    }
+}
+
+fn business_observation_label(kind: Option<&str>) -> Option<&'static str> {
+    match kind? {
+        "python_guard" | "parsed_guard" => Some("Source guard observation"),
+        "sql_constraint" => Some("SQL constraint observation"),
+        "sql_table" => Some("SQL table observation"),
+        "sql_foreign_key" => Some("SQL foreign key observation"),
+        "test_observation" => Some("Test source observation"),
+        "python_state_transition" => Some("Source state transition observation"),
+        "python_call_sequence" | "parsed_call_sequence" => Some("Source sequence observation"),
+        "python_return_decision" | "python_match_decision" | "parsed_return_decision" | "parsed_match_decision"
+        | "parsed_switch_decision" => Some("Source decision observation"),
+        "python_return_expression" | "parsed_return_expression" => Some("Source calculation observation"),
+        "scenario_expectation" => Some("Scenario expectation observation"),
+        "document_requirement" => Some("Documented requirement observation"),
+        _ => None,
+    }
+}
+
+fn show_project_business_logic_sources(ui: &mut egui::Ui, draft: &Value, ids: &Value) {
+    let Some(ids) = ids.as_array() else { return };
+    let Some(evidence) = draft["evidence"].as_array() else { return };
+    for item in evidence {
+        if !ids.iter().any(|id| id == &item["id"]) { continue; }
+        let source = &item["source"];
+        let path = source["path"].as_str().unwrap_or_default();
+        let first = source["start_line"].as_u64().unwrap_or(0);
+        let last = source["end_line"].as_u64().unwrap_or(first);
+        ui.small(format!("{}:{}–{}", path, first, last));
+        if let Some(quote) = source["quote"].as_str() {
+            ui.add(egui::Label::new(egui::RichText::new(quote).small().monospace()).wrap());
+        }
+    }
+}
+
+fn project_business_logic_claim_flow(draft: &Value, claim: &Value) -> Option<Value> {
+    let ids = claim["evidence_ids"].as_array()?;
+    if ids.len() != 1 { return None; }
+    let evidence = draft["evidence"].as_array()?.iter()
+        .find(|item| item["id"] == ids[0] && item["kind"] == "process")?;
+    let flow = evidence.get("flow")?.clone();
+    if project_process_flow_overview(&json!({"payload": {"flow": flow}})).is_some() {
+        Some(flow)
+    } else {
+        None
+    }
+}
+
+fn business_logic_review_available(app: &Desktop, locators: &[Value]) -> bool {
+    let editor = &app.knowledge_workflow.editor;
+    !locators.is_empty() && editor.can_start_business_review()
+}
+
+fn private_chat_source_locators(statement: &Value) -> Vec<Value> {
+    let Some(sources) = statement["sources"].as_array() else { return Vec::new() };
+    if sources.is_empty() || sources.len() > 16 { return Vec::new(); }
+    let mut locators = Vec::new();
+    for source in sources {
+        let (Some(path), Some(digest), Some(start), Some(end)) = (
+            source["path"].as_str(), source["content_digest"].as_str(),
+            source["start_line"].as_u64(), source["end_line"].as_u64(),
+        ) else { return Vec::new() };
+        if path.is_empty() || digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit())
+            || start == 0 || end < start {
+            return Vec::new();
+        }
+        let locator = json!({"schema_version":1,"path":path,"content_digest":digest,
+            "start_line":start,"end_line":end});
+        if !locators.contains(&locator) { locators.push(locator); }
+    }
+    locators
+}
+
+fn open_business_logic_review(
+    app: &mut Desktop, ctx: &egui::Context, kind: &str, title: &str,
+    statement: &str, locators: Vec<Value>, flow: Option<Value>,
+) {
+    let locale = app.locale;
+    if !business_logic_review_available(app, &locators) {
+        return;
+    }
+    app.knowledge_workflow.editor.new_record();
+    if let Some(edit) = app.knowledge_workflow.editor.draft.as_mut() {
+        edit.record["kind"] = json!(kind);
+        edit.record["payload"]["layer"] = json!("interpretation");
+        if kind == "observation" {
+            edit.record["payload"]["domain"] = json!("business_logic");
+        }
+        if kind == "process" {
+            if let Some(flow) = flow { edit.record["payload"]["flow"] = flow; }
+        }
+        edit.layer = "interpretation".to_owned();
+        edit.record["evidence"] = json!(locators);
+        edit.title = title.chars().take(160).collect();
+        edit.statement = statement.to_owned();
+    }
+    app.knowledge_workflow.section = Section::Records;
+    app.knowledge_workflow.editor.notice = Some(translations::text(
+        locale, "Review the wording and source before saving this interpretation.",
+    ).to_owned());
+    ctx.request_repaint();
+}
+
+fn project_business_logic_draft(
+    app: &mut Desktop,
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    draft: &Value,
+) {
+    if !draft.is_object() {
+        return;
+    }
+    let locale = app.locale;
+    egui::CollapsingHeader::new(translations::text(locale, "Generated business logic draft"))
+        .default_open(true)
+        .show(ui, |ui| {
+            if draft["generation_method"] == "go_graph_unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                    "Go calls could not be verified within the source scan limits."));
+                return;
+            }
+            if draft["generation_method"] == "rust_graph_unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                    "Rust calls could not be verified within the source scan limits."));
+                return;
+            }
+            if draft["generation_method"] == "csharp_graph_unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                    "C# calls could not be verified within the source scan limits."));
+                return;
+            }
+            if draft["generation_method"] == "javascript_graph_unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                    "Module calls could not be verified within the source scan limits."));
+                return;
+            }
+            if draft["generation_method"] == "python_graph_unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                    "Python calls could not be verified within the source scan limits."));
+                return;
+            }
+            if draft["generation_method"] == "sql_graph_unavailable" {
+                let message = match draft["status"].as_str() {
+                    Some("scan_limit") => "The SQL graph exceeded its scan limit. Export the project report for broader coverage.",
+                    _ => "The SQL graph could not verify all indexed SQL sources. Check preprocessing and refresh.",
+                };
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, message));
+                return;
+            }
+            if let Some(graph) = draft.get("sql_graph") {
+                ui.small(translations::text(locale, "SQL files checked: {count}")
+                    .replace("{count}", &graph["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved cross-file SQL relationships."));
+                }
+            }
+            if let Some(graph) = draft.get("python_graph") {
+                ui.small(translations::text(locale, "Python files checked: {count}")
+                    .replace("{count}", &graph["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if let Some(count) = graph["unparsed_files"].as_u64().filter(|count| *count > 0) {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        translations::text(locale, "Python files with syntax errors skipped: {count}")
+                            .replace("{count}", &count.to_string()));
+                }
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved direct imported calls."));
+                }
+            }
+            if let Some(graph) = draft.get("javascript_graph") {
+                ui.small(translations::text(locale, "JavaScript/TypeScript files checked: {count}")
+                    .replace("{count}", &graph["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if let Some(count) = graph["unparsed_files"].as_u64().filter(|count| *count > 0) {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        translations::text(locale, "JavaScript/TypeScript files with syntax errors skipped: {count}")
+                            .replace("{count}", &count.to_string()));
+                }
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved direct imported calls."));
+                }
+            }
+            if let Some(graph) = draft.get("csharp_graph") {
+                ui.small(translations::text(locale, "C# files checked: {count}")
+                    .replace("{count}", &graph["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if let Some(count) = graph["unparsed_files"].as_u64().filter(|count| *count > 0) {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        translations::text(locale, "C# files with syntax errors skipped: {count}")
+                            .replace("{count}", &count.to_string()));
+                }
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved direct imported calls."));
+                }
+            }
+            if let Some(graph) = draft.get("rust_graph") {
+                ui.small(translations::text(locale, "Rust files checked: {count}")
+                    .replace("{count}", &graph["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if let Some(count) = graph["unparsed_files"].as_u64().filter(|count| *count > 0) {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        translations::text(locale, "Rust files with syntax errors skipped: {count}")
+                            .replace("{count}", &count.to_string()));
+                }
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved direct imported calls."));
+                }
+            }
+            if let Some(graph) = draft.get("go_graph") {
+                ui.small(translations::text(locale, "Go files checked: {count}")
+                    .replace("{count}", &graph["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if draft["relationships"].as_array().is_some_and(|items| items.is_empty()) {
+                    ui.label(translations::text(locale, "No uniquely resolved direct imported calls."));
+                }
+            }
+            if draft["status"] == "catalog_changed" {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    translations::text(locale, "The business logic draft changed. Restart browsing to load the current claims."),
+                );
+                if let Some(query) = draft["restart_query"].as_str() {
+                    app.business_logic_draft_page_button(ui, ctx, "Restart business logic claims", query, true);
+                }
+                return;
+            }
+            if let Some(page) = draft.get("claim_page") {
+                let observations = page["kind"] == "observations";
+                if page["count"].as_u64().unwrap_or(0) > 0 {
+                    let range = if observations {
+                        "Source observations {shown}–{end} of {total}"
+                    } else {
+                        "Business logic claims {shown}–{end} of {total}"
+                    };
+                    ui.small(translations::text(locale, range)
+                        .replace("{shown}", &page["offset"].as_u64().unwrap_or(0).saturating_add(1).to_string())
+                        .replace("{end}", &page["offset"].as_u64().unwrap_or(0)
+                            .saturating_add(page["count"].as_u64().unwrap_or(0)).to_string())
+                        .replace("{total}", &page["total"].as_u64().unwrap_or(0).to_string()));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(query) = draft["previous_query"].as_str() {
+                        let label = if observations { "Previous source observations" } else { "Previous business logic claims" };
+                        app.business_logic_draft_page_button(ui, ctx, label, query, true);
+                    }
+                    if let Some(query) = draft["next_query"].as_str() {
+                        let label = if observations { "Next source observations" } else { "Next business logic claims" };
+                        app.business_logic_draft_page_button(ui, ctx, label, query, true);
+                    }
+                });
+                if draft["projection_status"] == "claim_too_large" {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "A claim and its citations exceed the safe page size; it is hidden rather than shown without sources."));
+                }
+            }
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                translations::text(locale, "Source observations and AI drafts are incomplete and not runtime-verified."),
+            );
+            if draft["synthesis_pending"] == true {
+                ui.label(translations::text(locale, "Model synthesis is waiting for GPU admission."));
+            }
+            if draft["generation_method"] == "source_candidates" {
+                ui.label(translations::text(locale, "These candidates come from source observations and need domain review."));
+            }
+            if draft["generation_method"] == "project_page_synthesis" {
+                ui.label(translations::text(locale, "This file's business logic is an AI draft requiring domain review."));
+            }
+            if draft["synthesis_error"].is_string() {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, "Source synthesis was incomplete. Refresh to retry."));
+            }
+            if let Some(scan) = draft.get("source_scan") {
+                ui.small(translations::text(locale, "Indexed paths scanned: {count}")
+                    .replace("{count}", &scan["scanned_files"].as_u64().unwrap_or(0).to_string()));
+                if scan["skipped_files"].as_u64().unwrap_or(0) > 0 {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source files exceeding the analysis limit: {count}")
+                        .replace("{count}", &scan["skipped_files"].as_u64().unwrap_or(0).to_string()));
+                }
+                if scan["limited_files"].as_u64().unwrap_or(0) > 0 {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source files reaching the observation limit: {count}")
+                        .replace("{count}", &scan["limited_files"].as_u64().unwrap_or(0).to_string()));
+                }
+                if scan["status"] == "pending" {
+                    ui.label(translations::text(locale, "Source publication scan is running."));
+                } else if scan["status"] == "authorization_unavailable" {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        "Source publication is waiting for project authorization."));
+                } else if scan["status"] == "publication_unavailable" {
+                    let message = match scan["last_failure_code"].as_str() {
+                        Some("source_unavailable") => "A source file is unavailable or outside the project root. Check project access and refresh.",
+                        Some("source_changed") => "A source file changed after indexing. Refresh the project scan.",
+                        Some("source_read_error") => "A source file could not be read. Check file access and refresh.",
+                        Some("writer_unavailable") => "Business records could not be saved for this source. Refresh to retry.",
+                        _ => "Source publication was incomplete. Refresh to retry.",
+                    };
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale,
+                        message));
+                }
+            }
+            if let Some(scan) = draft.get("page_scan") {
+                ui.small(translations::text(locale, "Source files processed: {count}; generated drafts: {generated}; failed: {failed}")
+                    .replace("{count}", &scan["processed_files"].as_u64().unwrap_or(0).to_string())
+                    .replace("{generated}", &scan["generated_pages"].as_u64().unwrap_or(0).to_string())
+                    .replace("{failed}", &scan["failed_pages"].as_u64().unwrap_or(0).to_string()));
+                if scan["status"] == "pending" {
+                    ui.label(translations::text(locale, "Source synthesis is still running."));
+                } else if scan["status"] == "partial" {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(locale, "Source synthesis is incomplete."));
+                    if scan["truncated_files"].as_u64().unwrap_or(0) > 0 {
+                        ui.label(translations::text(locale, "Some files exceeded the source evidence limit."));
+                    }
+                    if scan["uncited_evidence"].as_u64().unwrap_or(0) > 0 {
+                        ui.label(translations::text(locale, "Some source evidence was not cited by generated drafts."));
+                    }
+                    if scan["failed_pages"].as_u64().unwrap_or(0) > 0 {
+                        ui.label(translations::text(locale, "Some source synthesis pages failed. Refresh to retry."));
+                    }
+                } else if scan["status"] == "disabled" {
+                    ui.label(translations::text(locale, "Source synthesis is disabled in preprocessing settings."));
+                }
+            }
+            let coverage = &draft["coverage"];
+            ui.small(
+                translations::text(locale, "Evidence coverage: {covered} of {total} source files")
+                    .replace("{covered}", &coverage["files_with_business_evidence"].as_u64().unwrap_or(0).to_string())
+                    .replace("{total}", &coverage["source_files"].as_u64().unwrap_or(0).to_string()),
+            );
+            if coverage["parsed_guard_scan_truncated"] == true {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(
+                    locale, "Source guard scan was limited to a sample of files.",
+                ));
+            }
+            if coverage["document_scan_truncated"] == true {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(
+                    locale, "Document requirement scan was limited to a sample of files.",
+                ));
+            }
+            if coverage["source_check_limit_reached"] == true {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(
+                    locale, "Source rechecks reached their limit; some candidates were not checked.",
+                ));
+            }
+            if let Some(warning) = business_logic_omission_warning(
+                locale,
+                coverage["decision_paths_without_process_flow"].as_u64().unwrap_or(0),
+            ) {
+                ui.colored_label(ui.visuals().warn_fg_color, warning);
+            } else if coverage["truncated"] == true && !coverage["source_check_limit_reached"].as_bool().unwrap_or(false) {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(
+                    locale, "Evidence collection reached its candidate limit.",
+                ));
+            }
+            if draft["freshness"] != "matching_sources" {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    translations::text(locale, "Some source evidence changed or is unavailable; only currently supported claims are shown."),
+                );
+            }
+            if let Some(summary) = draft["summary"].as_str().filter(|value| !value.trim().is_empty()) {
+                ui.separator();
+                ui.strong(translations::text(locale, "Summary"));
+                ui.add(egui::Label::new(summary).wrap());
+                show_project_business_logic_sources(ui, draft, &draft["summary_evidence_ids"]);
+            } else if draft["status"] == "evidence_only" {
+                ui.label(translations::text(locale, "No synthesized claims passed evidence checks; showing source evidence only."));
+            }
+            let observations_only = draft["claim_page"]["kind"] == "observations" || draft["status"] == "evidence_only";
+            if let Some(evidence) = draft["evidence"].as_array() {
+                for item in evidence.iter().filter(|item| {
+                    let is_observation = business_observation_label(item["source_kind"].as_str()).is_some();
+                    let already_shown = draft["generation_method"] == "source_candidates" &&
+                        ["rules", "processes", "entities", "relationships"].iter().filter_map(|key| draft[*key].as_array()).flatten()
+                            .any(|claim| claim["evidence_ids"].as_array()
+                                .is_some_and(|ids| ids.contains(&item["id"])));
+                    (observations_only || is_observation) && !already_shown
+                }) {
+                    let Some(statement) = item["statement"].as_str().filter(|s| !s.is_empty()) else { continue; };
+                    ui.separator();
+                    ui.strong(translations::text(locale,
+                        business_observation_label(item["source_kind"].as_str()).unwrap_or("Source observation")));
+                    ui.add(egui::Label::new(statement).wrap());
+                    show_project_business_logic_sources(ui, draft, &json!([item["id"]]));
+                    let locators = project_business_logic_claim_sources(draft, &json!({"evidence_ids":[item["id"]]}));
+                    if ui.add_enabled(
+                        business_logic_review_available(app, &locators),
+                        egui::Button::new(translations::text(locale, "Review and correct this claim")),
+                    ).clicked() {
+                        let kind = if observations_only || item["source_kind"] == "test_observation" {
+                            "observation"
+                        } else {
+                            "business_rule"
+                        };
+                        open_business_logic_review(app, ctx, kind, statement, statement, locators, None);
+                    }
+                }
+            }
+            for (label, key) in [("Processes", "processes"), ("Business rule", "rules"), ("Entity", "entities")] {
+                let Some(claims) = draft[key].as_array() else { continue };
+                for claim in claims {
+                    let statement = claim["statement"].as_str().unwrap_or_default();
+                    if statement.is_empty() { continue; }
+                    ui.separator();
+                    let source_candidate = draft["generation_method"] == "source_candidates" || claim["source_candidate"] == true;
+                    if key == "processes" && source_candidate {
+                        ui.strong(translations::text(locale, "Source process candidate"));
+                    } else if key == "processes" || key == "entities" {
+                        ui.strong(claim["title"].as_str().filter(|title| !title.is_empty()).unwrap_or(translations::text(locale, label)));
+                    } else {
+                        ui.strong(translations::text(locale, if source_candidate {
+                            "Source rule candidate"
+                        } else { label }));
+                    }
+                    ui.add(egui::Label::new(statement).wrap());
+                    let flow = if key == "processes" { project_business_logic_claim_flow(draft, claim) } else { None };
+                    if let Some(ref flow) = flow {
+                        if let Some((entry, transitions)) = project_process_flow_overview(&json!({"payload": {"flow": flow}})) {
+                            knowledge_flow::show(ui, locale, flow, &claim.to_string());
+                            ui.small(translations::text(locale, "Declared process flow"));
+                            ui.small(entry);
+                            for (from, condition, to) in transitions {
+                                ui.small(format!("{from} → {to}  {condition}"));
+                            }
+                        }
+                    }
+                    show_project_business_logic_sources(ui, draft, &claim["evidence_ids"]);
+                    let locators = project_business_logic_claim_sources(draft, claim);
+                    if ui.add_enabled(
+                        business_logic_review_available(app, &locators),
+                        egui::Button::new(translations::text(locale, "Review and correct this claim")),
+                    ).clicked() {
+                        let kind = match key { "processes" => "process", "entities" => "entity", _ => "business_rule" };
+                        let title = if key == "processes" || key == "entities" {
+                            claim["title"].as_str().unwrap_or(label)
+                        } else { statement };
+                        open_business_logic_review(app, ctx, kind, title, statement, locators, flow);
+                    }
+                }
+            }
+            if let Some(relationships) = draft["relationships"].as_array() {
+                for relationship in relationships {
+                    let (Some(source), Some(target), Some(statement)) = (
+                        relationship["source_entity"].as_str(), relationship["target_entity"].as_str(),
+                        relationship["statement"].as_str(),
+                    ) else { continue; };
+                    ui.separator();
+                    ui.strong(translations::text(locale, "Relationship"));
+                    ui.label(format!("{source} → {target}"));
+                    ui.add(egui::Label::new(statement).wrap());
+                    show_project_business_logic_sources(ui, draft, &relationship["evidence_ids"]);
+                    let locators = project_business_logic_claim_sources(draft, relationship);
+                    if ui.add_enabled(
+                        business_logic_review_available(app, &locators),
+                        egui::Button::new(translations::text(locale, "Review and correct this claim")),
+                    ).clicked() {
+                        open_business_logic_review(app, ctx, "observation", &format!("{source} → {target}"),
+                            statement, locators, None);
+                    }
+                }
+            }
+        });
+}
+
+fn project_process_flow_overview(
+    record: &Value,
+) -> Option<(String, Vec<(String, String, String)>)> {
+    let flow = &record["payload"]["flow"];
+    let entry_id = flow["entry"].as_str()?;
+    let steps = flow["steps"].as_array()?;
+    let titles = steps
+        .iter()
+        .filter_map(|step| Some((step["id"].as_str()?, step["title"].as_str()?)))
+        .collect::<std::collections::HashMap<_, _>>();
+    let entry_title = titles.get(entry_id)?.to_string();
+    let transitions = flow["transitions"]
+        .as_array()?
+        .iter()
+        .map(|transition| {
+            Some((
+                titles.get(transition["from"].as_str()?)?.to_string(),
+                transition["condition"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                titles.get(transition["to"].as_str()?)?.to_string(),
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((entry_title, transitions))
 }
 
 fn knowledge_primary(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Response {
@@ -224,6 +788,107 @@ fn handoff_contract(locale: crate::settings::Locale, ui: &mut egui::Ui, contract
     );
     knowledge_list(locale, ui, "Constraints", &contract["constraints"]);
     knowledge_list(locale, ui, "Out of scope", &contract["non_goals"]);
+}
+
+fn knowledge_test_call_labels(item: &serde_json::Value) -> Vec<String> {
+    item["test_reference_candidates"].as_array().into_iter().flatten().take(4).filter_map(|candidate| {
+        let assertion = candidate["assertion_line"].as_u64().map(|line| format!(" · assert:{line}")).unwrap_or_default();
+        Some(format!("{}:{} · {}{assertion}", candidate["test_path"].as_str()?, candidate["line"].as_u64()?, candidate["test_symbol"].as_str()?))
+    }).collect()
+}
+
+fn edit_test_targets(locale: crate::settings::Locale, ui: &mut egui::Ui, record: &mut Value) -> bool {
+    let eligible = matches!(record["kind"].as_str(), Some("business_rule" | "requirement"));
+    let existing = record["payload"]["verification_targets"].as_array().cloned();
+    if !eligible && existing.is_none() { return false; }
+    let mut targets = existing.unwrap_or_default();
+    let mut changed = false;
+    let mut remove = None;
+    ui.collapsing(translations::text(locale, "Declared test mapping"), |ui| {
+        ui.small(translations::text(locale, "Static assertions do not establish test success or relevance."));
+        for (index, target) in targets.iter_mut().enumerate() {
+            ui.push_id(("test_target", index), |ui| {
+                for (field, label) in [("path", "Test file path"), ("symbol", "Test symbol"),
+                    ("assertion_digest", "Assertion digest (optional)")] {
+                    let mut value = target[field].as_str().unwrap_or_default().to_owned();
+                    ui.label(translations::text(locale, label));
+                    if ui.text_edit_singleline(&mut value).changed() {
+                        if field == "assertion_digest" && value.is_empty() {
+                            if let Some(object) = target.as_object_mut() { object.remove(field); }
+                        } else {
+                            target[field] = json!(value);
+                        }
+                        changed = true;
+                    }
+                }
+                if ui.button(translations::text(locale, "Remove test mapping")).clicked() {
+                    remove = Some(index);
+                }
+            });
+        }
+        if eligible && targets.len() < 4 && ui.button(translations::text(locale, "Add test mapping")).clicked() {
+            targets.push(json!({"path":"", "symbol":""}));
+            changed = true;
+        }
+    });
+    if let Some(index) = remove { targets.remove(index); changed = true; }
+    if changed {
+        if targets.is_empty() {
+            if let Some(payload) = record["payload"].as_object_mut() { payload.remove("verification_targets"); }
+        } else {
+            record["payload"]["verification_targets"] = json!(targets);
+        }
+    }
+    changed
+}
+
+fn knowledge_test_candidates(locale: crate::settings::Locale, ui: &mut egui::Ui, item: &serde_json::Value) {
+    if let Some(targets) = item["verification_targets"].as_array() {
+        ui.collapsing(translations::text(locale, "Declared test mapping"), |ui| {
+            ui.small(translations::text(locale, "Static assertions do not establish test success or relevance."));
+            for target in targets.iter().take(4) {
+                ui.monospace(format!("{} · {}", target["path"].as_str().unwrap_or_default(),
+                    target["symbol"].as_str().unwrap_or_default()));
+                let state = match target["test_state"].as_str() {
+                    Some("planned") => "Planned test",
+                    Some("skip_marked") => "Skip marked",
+                    Some("conditional_skip_marked") => "Conditional skip marked",
+                    Some("xfail_marked") => "Expected failure marked",
+                    Some("declared") => "Test declared",
+                    Some("not_declared") => "Test not declared",
+                    _ => "Unknown",
+                };
+                ui.small(translations::text(locale, state));
+                let assertion = match target["assertion_status"].as_str() {
+                    Some("selected") => "Selected assertion found",
+                    Some("missing") => "Selected assertion missing",
+                    Some("ambiguous") => "Selected assertion ambiguous",
+                    Some("not_selected") => "Assertion relevance unconfirmed",
+                    Some("no_assertions") => "No static assertions found",
+                    _ => "Unknown",
+                };
+                ui.small(translations::text(locale, assertion));
+                if let Some(assertions) = target["assertions"].as_array() {
+                    for entry in assertions.iter().take(8) {
+                        ui.monospace(format!("{}:{}–{} · {}", entry["source"]["path"].as_str().unwrap_or_default(),
+                            entry["source"]["start_line"], entry["source"]["end_line"],
+                            entry["digest"].as_str().unwrap_or_default()));
+                    }
+                }
+                ui.small(translations::text(locale, "Runtime result unknown"));
+            }
+        });
+    }
+    let Some(candidates) = item["test_reference_candidates"].as_array() else { return };
+    ui.collapsing(translations::text(locale, "Candidate test calls"), |ui| {
+        ui.small(translations::text(locale, "Static calls do not establish rule coverage or test success."));
+        if candidates.is_empty() {
+            ui.small(translations::text(locale, "No candidate calls returned."));
+        }
+        for label in knowledge_test_call_labels(item) {
+            ui.monospace(label);
+        }
+    });
 }
 
 fn knowledge_sources(
@@ -429,6 +1094,13 @@ fn knowledge_advanced_panel_id(scope_id: u64) -> egui::Id {
     egui::Id::unique(("knowledge_advanced_panel", scope_id))
 }
 
+fn compact_knowledge_search(ctx: &egui::Context) -> bool {
+    ctx.input(|input| {
+        let size = input.content_rect().size();
+        size.x < 650.0 || size.y < 560.0
+    })
+}
+
 fn knowledge_search_source_id(scope_id: u64) -> egui::Id {
     egui::Id::unique(("knowledge_search_indexed", scope_id))
 }
@@ -493,9 +1165,193 @@ fn knowledge_conflict_fields<'a>(
 }
 
 impl Desktop {
+    fn knowledge_test_receipt(&mut self, ui: &mut egui::Ui, item: &Value) {
+        let record = &item["record"];
+        let kind = record["kind"].as_str().unwrap_or_default();
+        let id = record["id"].as_str().unwrap_or_default();
+        if !matches!(kind, "business_rule" | "requirement") || id.is_empty()
+            || record["payload"]["verification_targets"].as_array().is_none_or(Vec::is_empty) { return; }
+        ui.push_id(("test_receipt", kind, id), |ui| {
+            ui.collapsing(translations::text(self.locale, "Inspect business test receipt"), |ui| {
+                ui.small(translations::text(self.locale, "Use the task and command IDs from a verification receipt."));
+                ui.label(translations::text(self.locale, "Task ID"));
+                ui.text_edit_singleline(&mut self.knowledge_workflow.test_task_id);
+                ui.label(translations::text(self.locale, "Command ID"));
+                ui.text_edit_singleline(&mut self.knowledge_workflow.test_command_id);
+                let task = self.knowledge_workflow.test_task_id.trim().to_owned();
+                let command = self.knowledge_workflow.test_command_id.trim().to_owned();
+                let available = self.operator_catalog.iter().any(|entry| entry["name"] == "Inspect business test receipt");
+                if ui.add_enabled(available && !task.is_empty() && command.len() == 32
+                    && command.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                    egui::Button::new(translations::text(self.locale, "Read test receipt"))).clicked() {
+                    let ctx = ui.ctx().clone();
+                    self.run_operator_operation(&ctx, "Inspect business test receipt", json!({
+                        "kind":kind, "record-id":id, "task-id":task, "command-id":command
+                    }));
+                }
+                if let Some(result) = &self.knowledge_workflow.test_receipt {
+                    if result["record_id"] == id && result["kind"] == kind
+                        && result["task_id"] == task && result["command_id"] == command {
+                        let receipt = &result["receipt"];
+                        let status = match receipt["status"].as_str() {
+                            Some("current_receipt") => "Current test receipt",
+                            Some("stale") => "Test receipt is stale",
+                            _ => "Test receipt unavailable",
+                        };
+                        ui.small(translations::text(self.locale, status));
+                        for target in receipt["targets"].as_array().into_iter().flatten() {
+                            ui.monospace(format!("{} · {}", target["path"].as_str().unwrap_or_default(),
+                                target["symbol"].as_str().unwrap_or_default()));
+                            if target["status"] == "unknown" { ui.small(translations::text(self.locale, "Runtime result unknown")); }
+                            if let Some(counts) = target["counts"].as_object() {
+                                for (status, count) in counts { ui.small(format!("{status}: {count}")); }
+                            }
+                        }
+                        ui.small(translations::text(self.locale, "A test result does not prove a specific assertion executed."));
+                    }
+                }
+            });
+        });
+    }
+
+    fn knowledge_private_chat(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let locale = self.locale;
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            theme::section(ui, translations::text(locale, "Private project chat"));
+            ui.small(translations::text(locale, "Stored locally. Answers quote declarations and provisional drafts at the time of the question."));
+            let ready = self.can_navigate() && !self.repo.trim().is_empty();
+            let available = |name: &str| self.operator_catalog.iter().any(|entry| entry["name"] == name);
+            let list_ready = ready && available("Private chat list");
+            ui.horizontal_wrapped(|ui| {
+                if ui.add_enabled(list_ready, egui::Button::new(translations::text(locale, "List private conversations"))).clicked() {
+                    self.run_operator_operation(ctx, "Private chat list", json!({}));
+                }
+                if ui.add_enabled(ready, egui::Button::new(translations::text(locale, "New private conversation"))).clicked() {
+                    self.knowledge_workflow.chat_id = crate::knowledge_workflow::private_chat_id();
+                    self.knowledge_workflow.chat_current = None;
+                    self.knowledge_workflow.chat_follow_up = false;
+                    self.knowledge_workflow.chat_notice = None;
+                }
+            });
+            if let Some(chats) = self.knowledge_workflow.chat_list.as_ref().and_then(Value::as_array).cloned() {
+                if chats.is_empty() {
+                    ui.small(translations::text(locale, "No private conversations in this project."));
+                } else {
+                    let enabled = ready && self.operator_catalog.iter().any(|entry| entry["name"] == "Private chat get");
+                    egui::ScrollArea::vertical()
+                        .id_salt(("private_conversations", self.scope_id))
+                        .max_height(144.0)
+                    .show(ui, |ui| {
+                        for chat in chats {
+                            if let Some(id) = chat["id"].as_str() {
+                                let title = chat["title"].as_str().unwrap_or(id);
+                                let button = egui::Button::new(format!("{title} · {}", chat["revision"]))
+                                    .selected(id == self.knowledge_workflow.chat_id)
+                                    .wrap_mode(egui::TextWrapMode::Wrap);
+                                if ui.add_enabled(enabled, button).on_hover_text(id).clicked() {
+                                    self.run_operator_operation(ctx, "Private chat get", json!({"chat-id":id, "offset":"-1"}));
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+            if let Some(notice) = &self.knowledge_workflow.chat_notice {
+                ui.colored_label(ui.visuals().warn_fg_color, notice);
+            }
+            let current = self.knowledge_workflow.chat_current.clone();
+            if let Some(chat) = current.as_ref() {
+                ui.small(chat["id"].as_str().unwrap_or_default());
+                ui.horizontal_wrapped(|ui| {
+                    for (field, label) in [("previous_offset", "Previous conversation turns"),
+                                           ("next_offset", "Next conversation turns")] {
+                        if let Some(offset) = chat[field].as_u64() {
+                            if ui.add_enabled(ready, egui::Button::new(translations::text(locale, label))).clicked() {
+                                self.run_operator_operation(ctx, "Private chat get", json!({
+                                    "chat-id":chat["id"], "offset":offset.to_string()
+                                }));
+                            }
+                        }
+                    }
+                });
+                if let Some(turns) = chat["turns"].as_array() {
+                    for turn in turns {
+                        ui.separator();
+                        ui.strong(turn["question"].as_str().unwrap_or_default());
+                        let answer = &turn["answer"];
+                        if let Some(statements) = answer["statements"].as_array() {
+                            if statements.is_empty() {
+                                ui.small(translations::text(locale, "No current cited declarations or drafts matched."));
+                            }
+                            for statement in statements {
+                                if statement["origin_kind"] == "generated_draft" {
+                                    ui.small(translations::text(locale, "Generated draft for review"));
+                                }
+                                ui.add(egui::Label::new(statement["statement"].as_str().unwrap_or_default()).wrap());
+                                if let Some(sources) = statement["sources"].as_array() {
+                                    for source in sources {
+                                        ui.small(format!("{}:{}–{}", source["path"].as_str().unwrap_or_default(),
+                                            source["start_line"], source["end_line"]));
+                                    }
+                                }
+                                let locators = private_chat_source_locators(statement);
+                                if ui.add_enabled(business_logic_review_available(self, &locators),
+                                    egui::Button::new(translations::text(locale, "Review answer for sharing"))).clicked() {
+                                    open_business_logic_review(self, ctx, "observation",
+                                        "Reviewed knowledge answer", statement["statement"].as_str().unwrap_or_default(),
+                                        locators, None);
+                                }
+                            }
+                        }
+                        if answer["selection_complete"] != true {
+                            ui.small(translations::text(locale, "The selection is incomplete."));
+                        }
+                    }
+                }
+                let delete_ready = ready && self.operator_catalog.iter().any(|entry| entry["name"] == "Private chat delete");
+                if ui.add_enabled(delete_ready, egui::Button::new(translations::text(locale, "Delete private conversation"))).clicked() {
+                    self.run_operator_operation(ctx, "Private chat delete", json!({
+                        "chat-id":chat["id"], "expected-revision":chat["revision"].to_string(),
+                        "operation-id":crate::knowledge_workflow::private_chat_operation_id()
+                    }));
+                }
+            }
+            let label = ui.label(translations::text(locale, "Private question"));
+            ui.add(egui::TextEdit::multiline(&mut self.knowledge_workflow.chat_draft)
+                .desired_width(f32::INFINITY).desired_rows(3).char_limit(1000).interactive(ready)).labelled_by(label.id);
+            ui.add_enabled_ui(ready && current.is_some(), |ui| {
+                ui.checkbox(&mut self.knowledge_workflow.chat_follow_up,
+                    translations::text(locale, "Use previous question for search"));
+            });
+            let send = ready && !self.knowledge_workflow.chat_draft.trim().is_empty()
+                && self.operator_catalog.iter().any(|entry| entry["name"] == "Private chat ask");
+            let ask = ui.horizontal_wrapped(|ui| {
+                let response = ui.add_enabled_ui(send, |ui| {
+                    theme::primary_button(ui, translations::text(locale, "Ask privately"))
+                }).inner;
+                ui.small(format!("{} / 1000", self.knowledge_workflow.chat_draft.chars().count()));
+                response
+            }).inner;
+            if ask.clicked() {
+                if self.knowledge_workflow.chat_id.is_empty() {
+                    self.knowledge_workflow.chat_id = crate::knowledge_workflow::private_chat_id();
+                }
+                let revision = current.as_ref().and_then(|chat| chat["revision"].as_u64()).unwrap_or(0);
+                self.run_operator_operation(ctx, "Private chat ask", json!({
+                    "chat-id":self.knowledge_workflow.chat_id, "expected-revision":revision.to_string(),
+                    "operation-id":crate::knowledge_workflow::private_chat_operation_id(),
+                    "question":self.knowledge_workflow.chat_draft,
+                    "follow-up":self.knowledge_workflow.chat_follow_up
+                }));
+            }
+        });
+    }
+
     pub(crate) fn knowledge_scroll_section_key(&self) -> &'static str {
         match self.knowledge_workflow.section {
             Section::Explore | Section::Indexed => "declarations",
+            Section::Chat => "chat",
             Section::Records => "editor",
             Section::Handoffs => "handoffs",
             Section::Advanced => "advanced",
@@ -1237,6 +2093,7 @@ impl Desktop {
                     let label = ui.label(translations::text(self.locale, "Statement"));
                     edited |= ui.add(egui::TextEdit::multiline(&mut draft.statement).desired_rows(3)
                         .desired_width(f32::INFINITY).hint_text(translations::text(self.locale, "Describe the requirement, behavior, or operational knowledge."))).labelled_by(label.id).changed();
+                    edited |= edit_test_targets(self.locale, ui, &mut draft.record);
                     ui.small(translations::text(self.locale, "{title} / 160 title characters · {statement} / 2,000 statement characters").replace("{title}", &draft.title.chars().count().to_string()).replace("{statement}", &draft.statement.chars().count().to_string()));
                 });
                 knowledge_sources(self.locale, ui, &draft.record, None);
@@ -1351,7 +2208,8 @@ impl Desktop {
                 .editor
                 .pending_selection_title()
                 .is_none();
-        let search = self.knowledge_workflow.search_result.as_ref();
+        let search_result = self.knowledge_workflow.search_result.clone();
+        let search = search_result.as_ref();
         let rows = if let Some(search) = search {
             search["records"].as_array().cloned().unwrap_or_default()
         } else {
@@ -1382,6 +2240,422 @@ impl Desktop {
             ui.small(translations::text(self.locale, "{count} loaded").replace("{count}", &rows.len().to_string()))
                 .on_hover_text(translations::text(self.locale, "Declarations describe intended, observed or interpreted behavior. Source freshness and runtime verification are separate."));
         });
+        let business_search = search.and_then(|value| value.get("business_logic_search"));
+        if let Some(page) = search.and_then(|value| value.get("business_logic_record_page")) {
+            let context = ui.ctx().clone();
+            let ready = self.can_navigate();
+            let offset = page["offset"].as_u64().unwrap_or(0);
+            let total = page["total"].as_u64().unwrap_or(0);
+            ui.small(format!("{} / {}", offset, total));
+            if page["status"] != "available" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "The business record catalog changed or the page is unavailable. Restart browsing."));
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (field, label) in [
+                    ("previous_query", "Previous business records"),
+                    ("next_query", "Next business records"),
+                    ("restart_query", "Restart business records"),
+                ] {
+                    if let Some(query) = page[field].as_str() {
+                        if self.business_record_page_button(ui, &context, label, query, ready) {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        if search.is_some_and(|value| value["query_mode"] == "business_logic_overview") && business_search.is_none() {
+            let page = search.and_then(|value| value.get("business_logic_source_page"));
+            let current = page.and_then(|value| value["page"].as_u64());
+            let context = ui.ctx().clone();
+            let ready = self.can_navigate();
+            let catalog_changed = page.is_some_and(|value| value["status"] == "catalog_changed");
+            let draft_changed = page.is_some_and(|value| value["status"] == "draft_changed");
+            if draft_changed {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "The business logic draft changed. Restart browsing to load the current claims."));
+                if let Some(query) = page.and_then(|value| value["restart_query"].as_str()) {
+                    self.business_logic_draft_page_button(ui, &context, "Restart business logic claims", query, ready);
+                }
+            } else if catalog_changed {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "Business logic sources changed while browsing. Restart from the first source."));
+                if self.business_logic_source_page_button(ui, &context, "Restart source browsing", 0, None, ready) {
+                    return;
+                }
+            } else {
+                if let Some(page) = page {
+                    ui.small(format!("{} / {} · {}", current.unwrap_or(0) + 1,
+                        page["total_files"].as_u64().unwrap_or(0),
+                        page["path"].as_str().unwrap_or("")));
+                }
+                let revision = page.and_then(|value| value["catalog_revision"].as_str());
+                let next = page.and_then(|value| value["next_page"].as_u64());
+            if let Some(links) = page.and_then(|value| value.get("scenario_links")) {
+                ui.small(translations::text(self.locale, "Static scenario step matches. Test execution is unverified."));
+                if links["status"] != "available" || links["unavailable_files"].as_u64().unwrap_or(0) > 0
+                    || links["limited_files"].as_u64().unwrap_or(0) > 0 {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Some step definitions could not be checked."));
+                }
+                if let Some(matches) = links["links"].as_array() {
+                    for item in matches {
+                        let step = &item["scenario_step"];
+                        let definition = &item["definition"];
+                        ui.small(format!("{}:{} → {}:{} · {}", step["path"].as_str().unwrap_or(""),
+                            step["line"].as_u64().unwrap_or(0), definition["path"].as_str().unwrap_or(""),
+                            definition["line"].as_u64().unwrap_or(0), definition["symbol"].as_str().unwrap_or("")));
+                        ui.monospace(definition["quote"].as_str().unwrap_or(""));
+                    }
+                }
+                if let Some(query) = links["next_query"].as_str() {
+                    let clicked = self.knowledge_button(ui, &context, "Next step definitions", "Knowledge query",
+                        json!({"query":query,"limit":self.knowledge_limit.to_string()}), ready);
+                    if clicked {
+                        self.knowledge_query = query.to_owned();
+                        self.knowledge_workflow.editor.clear_search_return();
+                        context.data_mut(|data| data.insert_temp(knowledge_search_query_id(self.scope_id, false), self.knowledge_query.clone()));
+                    }
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                if self.business_record_page_button(ui, &context, "Browse business records",
+                    "business logic records page 0", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file SQL relationships",
+                    "business logic sql graph", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file Python calls",
+                    "business logic python calls", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file JavaScript and TypeScript calls",
+                    "business logic javascript calls", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file C# calls",
+                    "business logic csharp calls", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file Rust calls",
+                    "business logic rust calls", ready) {
+                    return;
+                }
+                if self.business_logic_draft_page_button(ui, &context, "Cross-file Go calls",
+                    "business logic go calls", ready) {
+                    return;
+                }
+                if ui.add_enabled(ready, egui::Button::new(translations::text(self.locale, "Search generated business logic"))).clicked() {
+                    self.knowledge_query = "business logic search ".into();
+                    self.knowledge_workflow.editor.clear_search_return();
+                    context.memory_mut(|memory| memory.request_focus(
+                        egui::Id::unique(("knowledge_query_input", self.scope_id, false)),
+                    ));
+                    context.request_repaint();
+                }
+                if current.is_none() && self.business_logic_source_page_button(ui, &context, "Browse business logic sources", 0, None, ready) {
+                    return;
+                }
+                if let Some(current) = current {
+                    if current > 0 && self.business_logic_source_page_button(ui, &context, "Previous source file", current - 1, revision, ready) {
+                        return;
+                    }
+                    if let Some(next) = next {
+                        self.business_logic_source_page_button(ui, &context, "Next source file", next, revision, ready);
+                    }
+                }
+            });
+            }
+        }
+        if let Some(results) = business_search {
+            ui.small(translations::text(self.locale, "Generated business logic search results"));
+            let context = ui.ctx().clone();
+            let ready = self.can_navigate();
+            if matches!(results["status"].as_str(), Some("search_changed" | "search_scan_budget_exceeded")) {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "Search results changed or could not be checked. Restart the search."));
+                if let Some(query) = results["restart_query"].as_str() {
+                    self.business_record_page_button(ui, &context, "Restart business search", query, ready);
+                }
+            }
+            if results["pagination_status"] == "unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "Search continuation is unavailable. Browse business logic sources to continue."));
+            }
+            if let Some(query) = results["next_query"].as_str() {
+                self.business_record_page_button(ui, &context, "Next business search results", query, ready);
+            }
+            if results["source_navigation"] == "unavailable" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                    "Source links are unavailable for this search. Browse sources to continue."));
+            }
+            if results["pagination_status"] == "unavailable" || results["source_navigation"] == "unavailable" {
+                self.business_logic_source_page_button(ui, &context, "Browse business logic sources", 0, None, ready);
+            }
+            if results["status"] != "available" {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Business logic search is unavailable or the query is invalid."));
+            }
+            if results["truncated"] == true || results["page_scan_status"] != "complete"
+                || results["stale_candidates"].as_u64().unwrap_or(0) > 0 {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Search coverage is incomplete. Some source drafts may be missing or stale."));
+            }
+            if let Some(matches) = results["matches"].as_array() {
+                if matches.is_empty() && results["status"] == "available" {
+                    let message = if results["next_query"].is_string() {
+                        "No current matches on this page. Continue to search."
+                    } else { "No matching current business logic drafts were found." };
+                    ui.label(translations::text(self.locale, message));
+                }
+                let context = ui.ctx().clone();
+                let ready = self.can_navigate();
+                for item in matches {
+                    let path = item["path"].as_str().unwrap_or("");
+                    egui::CollapsingHeader::new(path).default_open(true).show(ui, |ui| {
+                        if let Some(query) = item["source_query"].as_str() {
+                            self.business_record_page_button(ui, &context, "Open matching source", query, ready);
+                        }
+                        project_business_logic_draft(self, ui, &context, &item["business_logic"]);
+                    });
+                }
+            }
+        }
+        let business_draft = search
+            .and_then(|search| search.get("business_logic_draft"))
+            .or_else(|| {
+                search
+                    .and_then(|search| search.get("business_logic_source_page"))
+                    .and_then(|page| page.get("business_logic"))
+            })
+            .filter(|draft| draft.is_object());
+        if let Some(draft) = business_draft.cloned() {
+            let context = ui.ctx().clone();
+            project_business_logic_draft(self, ui, &context, &draft);
+            super::business_logic_graph::show(ui, self.locale, &draft);
+        } else if business_search.is_none() && search.is_some_and(|search| search["query_mode"] == "business_logic_overview") {
+            let message = match search.and_then(|value| value.get("business_logic_source_page")) {
+                Some(_) => "This source file has no current business logic evidence.",
+                None => match search.and_then(|value| value["business_logic_status"].as_str()) {
+                Some("card_too_large" | "invalid_card" | "store_unavailable") =>
+                    "The stored business logic could not be read. Check preprocessing diagnostics.",
+                Some("no_project_card") => "No project card exists yet. Check project preprocessing status.",
+                _ => "No generated business logic draft is available. Check project preprocessing status.",
+                },
+            };
+            ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, message));
+        }
+        if let Some(answer) = search.and_then(|search| search.get("grounded_answer")) {
+            egui::CollapsingHeader::new(translations::text(self.locale, "Source-backed answer"))
+                .default_open(true).show(ui, |ui| {
+                ui.small(translations::text(self.locale, "This answer summarizes selected declarations. Runtime behavior is unverified."));
+                if answer["selection_complete"] != true {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "The selection is incomplete."));
+                }
+                if let Some(count) = answer["omitted_record_count"].as_u64().filter(|count| *count > 0) {
+                    ui.colored_label(ui.visuals().warn_fg_color,
+                        translations::text(self.locale, "Declarations omitted from the answer: {count}.")
+                            .replace("{count}", &count.to_string()));
+                }
+                if let Some(conflicts) = answer["conflicting_claim_keys"].as_array() {
+                    for key in conflicts.iter().filter_map(Value::as_str) {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("{} · {}", translations::text(self.locale, "Conflicting declarations"), key));
+                    }
+                }
+                if let Some(statements) = answer["statements"].as_array() {
+                    for statement in statements {
+                        ui.strong(statement["title"].as_str().unwrap_or_default());
+                        ui.label(statement["statement"].as_str().unwrap_or_default());
+                        ui.small(format!("{} / {} · {} · {}", statement["kind"].as_str().unwrap_or_default(),
+                            statement["id"].as_str().unwrap_or_default(), statement["layer"].as_str().unwrap_or_default(),
+                            statement["origin_kind"].as_str().unwrap_or_default()));
+                        if let Some(sources) = statement["sources"].as_array() {
+                            for source in sources {
+                                ui.monospace(format!("{}:{}–{}", source["path"].as_str().unwrap_or_default(),
+                                    source["start_line"], source["end_line"]));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        if let Some(graph) = search.and_then(|search| search.get("graph")) {
+            egui::CollapsingHeader::new(translations::text(self.locale, "Declared knowledge graph"))
+                .default_open(true).show(ui, |ui| {
+                ui.small(translations::text(self.locale, "Relations describe repository declarations. Runtime behavior is unverified."));
+                if graph["truncated"] == true {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(
+                        self.locale, "Graph traversal reached a depth, node, or edge limit.",
+                    ));
+                }
+                if let Some(nodes) = graph["nodes"].as_array() {
+                    for node in nodes {
+                        ui.monospace(format!("{} / {} · {}",
+                            node["kind"].as_str().unwrap_or_default(),
+                            node["id"].as_str().unwrap_or_default(),
+                            node["depth"].as_u64().unwrap_or_default()));
+                    }
+                }
+                if let Some(edges) = graph["edges"].as_array() {
+                    for edge in edges {
+                        ui.monospace(format!("{} / {} —{}→ {} / {} · {}",
+                            edge["source"]["kind"].as_str().unwrap_or_default(),
+                            edge["source"]["id"].as_str().unwrap_or_default(),
+                            edge["type"].as_str().unwrap_or_default(),
+                            edge["target"]["kind"].as_str().unwrap_or_default(),
+                            edge["target"]["id"].as_str().unwrap_or_default(),
+                            edge["target_status"].as_str().unwrap_or_default()));
+                    }
+                }
+                });
+            if let (Some(kind), Some(id)) = (graph["root"]["kind"].as_str(), graph["root"]["id"].as_str()) {
+                let query = format!("graph-history: {kind}/{id}");
+                let context = ui.ctx().clone();
+                let ready = self.can_navigate();
+                self.business_record_page_button(ui, &context, "Graph history", &query, ready);
+            }
+        }
+        if let Some(history) = search.and_then(|search| search.get("graph_history")) {
+            egui::CollapsingHeader::new(translations::text(self.locale, "Graph history"))
+                .default_open(true).show(ui, |ui| {
+                if history["status"] != "available" {
+                    ui.label(translations::text(self.locale, "Local Git history is unavailable."));
+                    return;
+                }
+                ui.small(translations::text(self.locale, "Relations describe repository declarations. Runtime behavior is unverified."));
+                ui.monospace(history["head"].as_str().unwrap_or_default());
+                if let Some(snapshots) = history["snapshots"].as_array() {
+                    for snapshot in snapshots {
+                        egui::CollapsingHeader::new(snapshot["commit"].as_str().unwrap_or_default())
+                            .show(ui, |ui| {
+                            let graph = &snapshot["graph"];
+                            if graph["root_found"] == false {
+                                ui.label(translations::text(self.locale, "No matching declarations"));
+                            }
+                            if graph["truncated"] == true {
+                                ui.label(translations::text(self.locale, "Graph traversal reached a depth, node, or edge limit."));
+                            }
+                            if let Some(nodes) = graph["nodes"].as_array() {
+                                for node in nodes {
+                                    ui.monospace(format!("{} / {} · {}", node["kind"].as_str().unwrap_or_default(),
+                                        node["id"].as_str().unwrap_or_default(), node["depth"].as_u64().unwrap_or_default()));
+                                }
+                            }
+                            if let Some(edges) = graph["edges"].as_array() {
+                                for edge in edges {
+                                    ui.monospace(format!("{} / {} —{}→ {} / {} · {}",
+                                        edge["source"]["kind"].as_str().unwrap_or_default(), edge["source"]["id"].as_str().unwrap_or_default(),
+                                        edge["type"].as_str().unwrap_or_default(), edge["target"]["kind"].as_str().unwrap_or_default(),
+                                        edge["target"]["id"].as_str().unwrap_or_default(), edge["target_status"].as_str().unwrap_or_default()));
+                                }
+                            }
+                        });
+                    }
+                }
+                if let Some(cursor) = history["next_cursor"].as_str() {
+                    let base = self.knowledge_query.split('~').next().unwrap_or_default();
+                    let query = format!("{base}~{cursor}");
+                    let context = ui.ctx().clone();
+                    let ready = self.can_navigate();
+                    self.business_record_page_button(ui, &context, "Older graph history", &query, ready);
+                }
+                });
+        }
+        if let Some(history) = search.and_then(|search| search.get("record_history")) {
+            egui::CollapsingHeader::new(translations::text(self.locale, "Local record history"))
+                .default_open(true).show(ui, |ui| {
+                if history["status"] != "available" {
+                    ui.label(translations::text(self.locale, "Local Git history is unavailable."));
+                } else {
+                    ui.monospace(history["head"].as_str().unwrap_or_default());
+                    if let Some(branch) = history["branch"].as_str() {
+                        ui.monospace(branch);
+                    }
+                    if history["checkout_matches_ref"] == false {
+                        ui.colored_label(ui.visuals().warn_fg_color, translations::text(
+                            self.locale, "History revision differs from the checkout.",
+                        ));
+                    }
+                    if history["rename_detection"] == "git_similarity_50_percent" {
+                        ui.small(translations::text(self.locale, "Git follows renames using similarity detection."));
+                    }
+                    if history["working_tree_changed"] == true {
+                        ui.label(translations::text(self.locale, "The working record differs from Git."));
+                    }
+                    if let Some(commits) = history["commits"].as_array() {
+                        if commits.is_empty() {
+                            ui.label(translations::text(self.locale, "No committed history for this path."));
+                        }
+                        for commit in commits {
+                            ui.monospace(format!("{} · {}", commit["commit"].as_str().unwrap_or_default(),
+                                commit["committed_at"].as_i64().unwrap_or_default()));
+                        }
+                    }
+                    if history["truncated"] == true {
+                        ui.label(translations::text(self.locale, "Older commits are omitted."));
+                    }
+                    if let Some(changes) = history.get("record_changes") {
+                        egui::CollapsingHeader::new(translations::text(self.locale, "Record changes"))
+                            .default_open(true).show(ui, |ui| {
+                            if let Some(entries) = changes["changes"].as_array() {
+                                for entry in entries {
+                                    ui.monospace(entry["commit"].as_str().unwrap_or_default());
+                                    if entry["status"] != "compared" {
+                                        ui.label(translations::text(self.locale, "Historical comparison unavailable or rejected by privacy checks."));
+                                        continue;
+                                    }
+                                    if entry["record_identity_changed"] == true {
+                                        ui.label(translations::text(self.locale, "Record identity changed across the rename."));
+                                    }
+                                    if let Some(sections) = entry["changed_sections"].as_array() {
+                                        ui.small(sections.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+                                    }
+                                    if let Some(values) = entry["values"].as_object() {
+                                        for (field, value) in values {
+                                            ui.strong(field);
+                                            ui.label(format!("{} · {}", translations::text(self.locale, "Previous value"),
+                                                value["before"].as_str().unwrap_or("—")));
+                                            ui.label(format!("{} · {}", translations::text(self.locale, "New value"),
+                                                value["after"].as_str().unwrap_or("—")));
+                                        }
+                                    }
+                                    if let Some(deltas) = entry["deltas"].as_object() {
+                                        for (section, delta) in deltas {
+                                            ui.strong(section);
+                                            for (key, label) in [("added", "Added"), ("removed", "Removed")] {
+                                                if let Some(items) = delta[key].as_array() {
+                                                    for item in items {
+                                                        let description = if section == "evidence" {
+                                                            format!("{} · {}–{}", item["path"].as_str().unwrap_or_default(),
+                                                                item["start_line"], item["end_line"])
+                                                        } else {
+                                                            format!("{} · {}/{}", item["type"].as_str().unwrap_or_default(),
+                                                                item["target_kind"].as_str().unwrap_or_default(),
+                                                                item["target_id"].as_str().unwrap_or_default())
+                                                        };
+                                                        ui.label(format!("{} · {}", translations::text(self.locale, label), description));
+                                                    }
+                                                }
+                                            }
+                                            if delta["truncated"] == true {
+                                                ui.small(translations::text(self.locale, "More changes are omitted."));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if changes["truncated"] == true {
+                                ui.label(translations::text(self.locale, "Older record comparisons are omitted."));
+                            }
+                            });
+                    }
+                    ui.small(translations::text(self.locale, "Commit times are Unix seconds."));
+                }
+                });
+        }
+        if search.is_some_and(|result| matches!(result["query_mode"].as_str(), Some("graph_history" | "record_history"))) {
+            return;
+        }
         if rows.is_empty() {
             let (title, detail) = match search {
                 Some(result) if result["complete"] != true || result["truncated"] == true => (
@@ -1417,6 +2691,114 @@ impl Desktop {
         }
         if let Some(error) = search.and_then(|search| search["error"].as_str()) {
             ui.label(error);
+        }
+        if search.is_none() {
+            let business_rows = project_business_logic_rows(&rows);
+            if !business_rows.is_empty() {
+                egui::CollapsingHeader::new(translations::text(
+                    self.locale,
+                    "Project business logic overview",
+                ))
+                .default_open(true)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(translations::text(
+                            self.locale,
+                            "Generated from the loaded project declarations. This is an evidence-linked interpretation, not proof of runtime behavior.",
+                        ))
+                        .wrap(),
+                    );
+                    if self.knowledge_workflow.editor.incomplete {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            translations::text(
+                                self.locale,
+                                "The catalog is incomplete; this overview includes only loaded records.",
+                            ),
+                        );
+                    }
+                    for item in business_rows {
+                        let record = &item["record"];
+                        let kind = match record["kind"].as_str().unwrap_or_default() {
+                            "process" => "Process",
+                            "business_rule" => "Business rule",
+                            "entity" => "Entity",
+                            "feature" => "Feature",
+                            "integration" => "Integration",
+                            "observation" => "Observation",
+                            _ => "Record",
+                        };
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(translations::text(self.locale, kind));
+                            let title = record["payload"]["title"].as_str().unwrap_or(
+                                translations::text(self.locale, "Untitled declaration"),
+                            );
+                            ui.add(egui::Label::new(title).wrap());
+                        });
+                        ui.add(
+                            egui::Label::new(
+                                record["payload"]["statement"]
+                                    .as_str()
+                                    .unwrap_or_default(),
+                            )
+                            .wrap(),
+                        );
+                        if record["kind"] == "process" {
+                            if let Some((entry, transitions)) =
+                                project_process_flow_overview(record)
+                            {
+                                knowledge_flow::show(ui, self.locale, &record["payload"]["flow"],
+                                    record["id"].as_str().unwrap_or_default());
+                                ui.small(translations::text(self.locale, "Declared process flow"));
+                                ui.horizontal_wrapped(|ui| {
+                                    let entry_color = theme::accent(ui);
+                                    theme::badge(
+                                        ui,
+                                        translations::text(self.locale, "Entry"),
+                                        entry_color,
+                                    );
+                                    ui.label(entry);
+                                });
+                                for (from, condition, to) in transitions {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(format!("{from} → {to}"));
+                                        if !condition.is_empty() {
+                                            ui.small(
+                                                translations::text(self.locale, "Condition: {value}")
+                                                    .replace("{value}", &condition),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        knowledge_sources(self.locale, ui, record, item["freshness"].as_str());
+                        knowledge_test_candidates(self.locale, ui, item);
+                        self.knowledge_test_receipt(ui, item);
+                        if self.knowledge_workflow.editor.mode != "read_only"
+                            && self.knowledge_workflow.editor.can_select_record(item)
+                        {
+                            let response = ui.add_enabled(
+                                can_select,
+                                egui::Button::new(translations::text(
+                                    self.locale,
+                                    "Review this declaration",
+                                )),
+                            );
+                            if response.clicked() {
+                                self.knowledge_workflow.editor.remember_search_result(
+                                    item,
+                                    &self.knowledge_query,
+                                    self.knowledge_limit,
+                                );
+                                self.knowledge_workflow.editor.select_record(item);
+                                self.knowledge_workflow.section = Section::Records;
+                            }
+                        }
+                    }
+                });
+            }
         }
         for (row_index, item) in rows.iter().take(128).enumerate() {
             let record = &item["record"];
@@ -1539,7 +2921,19 @@ impl Desktop {
                                 .on_hover_text(knowledge_enum_tooltip(self.locale, state));
                         }
                     });
+                    if !record_kind.is_empty() && !record_id.is_empty() {
+                        let context = ui.ctx().clone();
+                        let ready = self.can_navigate();
+                        ui.horizontal_wrapped(|ui| {
+                            self.business_record_page_button(ui, &context, "Declared knowledge graph",
+                                &format!("graph: {record_kind}/{record_id}"), ready);
+                            self.business_record_page_button(ui, &context, "Local record history",
+                                &format!("history: {record_kind}/{record_id}"), ready);
+                        });
+                    }
                     knowledge_sources(self.locale, ui, record, item["freshness"].as_str());
+                    knowledge_test_candidates(self.locale, ui, item);
+                    self.knowledge_test_receipt(ui, item);
                 })
                 .response
                 },
@@ -2075,6 +3469,56 @@ impl Desktop {
         }
     }
 
+    fn business_record_page_button(
+        &mut self, ui: &mut egui::Ui, ctx: &egui::Context, label: &'static str, query: &str, ready: bool,
+    ) -> bool {
+        let clicked = self.knowledge_button(ui, ctx, label, "Knowledge query",
+            json!({"query":query,"limit":self.knowledge_limit.to_string()}), ready);
+        if clicked {
+            self.knowledge_query = query.to_owned();
+            self.knowledge_workflow.editor.clear_search_return();
+            ctx.data_mut(|data| {
+                data.insert_temp(knowledge_search_query_id(self.scope_id, false), self.knowledge_query.clone());
+            });
+        }
+        clicked
+    }
+
+    fn business_logic_source_page_button(
+        &mut self, ui: &mut egui::Ui, ctx: &egui::Context, label: &'static str, page: u64,
+        revision: Option<&str>, ready: bool,
+    ) -> bool {
+        let query = revision.map_or_else(
+            || format!("business logic source page {page}"),
+            |revision| format!("business logic source page {page} {revision}"),
+        );
+        let clicked = self.knowledge_button(ui, ctx, label, "Knowledge query",
+            json!({"query":query,"limit":self.knowledge_limit.to_string()}), ready);
+        if clicked {
+            self.knowledge_query = query;
+            self.knowledge_workflow.editor.clear_search_return();
+            ctx.data_mut(|data| {
+                data.insert_temp(knowledge_search_query_id(self.scope_id, false), self.knowledge_query.clone());
+            });
+        }
+        clicked
+    }
+
+    fn business_logic_draft_page_button(
+        &mut self, ui: &mut egui::Ui, ctx: &egui::Context, label: &'static str, query: &str, ready: bool,
+    ) -> bool {
+        let clicked = self.knowledge_button(ui, ctx, label, "Knowledge query",
+            json!({"query":query,"limit":self.knowledge_limit.to_string()}), ready);
+        if clicked {
+            self.knowledge_query = query.to_owned();
+            self.knowledge_workflow.editor.clear_search_return();
+            ctx.data_mut(|data| {
+                data.insert_temp(knowledge_search_query_id(self.scope_id, false), self.knowledge_query.clone());
+            });
+        }
+        clicked
+    }
+
     fn knowledge_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -2104,8 +3548,24 @@ impl Desktop {
             registered,
             unique_operation_id,
         )
+        .map(|reason| if root_ready && self.operator_catalog.is_empty() {
+            "Knowledge actions have not been loaded."
+        } else {
+            reason
+        })
         .map(|text| translations::text(self.locale, text));
-        let response = if operation == "Knowledge query" {
+        let response = if operation == "Knowledge query" && ui.layout().main_wrap()
+            && ui.layout().main_dir().is_horizontal()
+        {
+            // Wrap the whole action onto the next row. Wrapping its text in
+            // the few pixels left after a long label can bury the results.
+            ui.add_enabled(
+                disabled_reason.is_none(),
+                egui::Button::new(translations::text(self.locale, label))
+                    .wrap_mode(egui::TextWrapMode::Extend)
+                    .min_size(egui::vec2(0.0, 32.0)),
+            )
+        } else if operation == "Knowledge query" {
             knowledge_primary(
                 ui,
                 translations::text(self.locale, label),
@@ -2139,6 +3599,44 @@ impl Desktop {
         clicked
     }
 
+    fn business_overview_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ready: bool) -> bool {
+        let clicked = ui.add_enabled_ui(ready, |ui| {
+            self.knowledge_button(
+                ui, ctx, "Project business logic", "Knowledge query",
+                json!({"query":"business logic","limit":self.knowledge_limit.to_string()}),
+                true,
+            )
+        }).inner;
+        if clicked {
+            self.knowledge_query = "business logic".into();
+            self.knowledge_workflow.editor.clear_search_return();
+            ctx.data_mut(|data| {
+                data.insert_temp(knowledge_search_query_id(self.scope_id, false), self.knowledge_query.clone());
+            });
+        }
+        clicked
+    }
+
+    fn business_export_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ready: bool) -> bool {
+        let available = ready && self.operator_catalog.iter()
+            .any(|operation| operation["name"] == "Export project business logic");
+        let clicked = ui.add_enabled(available, egui::Button::new(
+            translations::text(self.locale, "Export project business logic"),
+        )).clicked();
+        if clicked {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter(translations::text(self.locale, "Business logic Markdown"), &["md"])
+                .set_file_name("business-logic.md")
+                .save_file()
+            {
+                self.run_operator_operation(ctx, "Export project business logic", json!({
+                    "output": path.to_string_lossy(),
+                }));
+            }
+        }
+        clicked
+    }
+
     fn knowledge_search_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ready: bool) -> bool {
         let clicked = ui
             .add_enabled_ui(ready, |ui| {
@@ -2153,6 +3651,12 @@ impl Desktop {
             })
             .inner;
         ui.menu_button(translations::text(self.locale, "Search options"), |ui| {
+            if compact_knowledge_search(ctx) && self.business_overview_button(ui, ctx, ready) {
+                ui.close();
+            }
+            if compact_knowledge_search(ctx) && self.business_export_button(ui, ctx, ready) {
+                ui.close();
+            }
             ui.small(translations::text(
                 self.locale,
                 "Declarations capture behavior and requirements; indexed files find code and documentation passages.",
@@ -2160,11 +3664,14 @@ impl Desktop {
             ui.separator();
             ui.horizontal(|ui| {
                 let label = ui.label(translations::text(self.locale, "Result limit"));
-                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=32))
+                ui.add(egui::DragValue::new(&mut self.knowledge_limit).range(1..=KNOWLEDGE_QUERY_MAX_RESULTS))
                     .labelled_by(label.id);
             });
             ui.separator();
             ui.strong(translations::text(self.locale, "Index tools"));
+            if self.knowledge_button(ui, ctx, "Refresh project business logic", "Refresh project business logic", json!({}), ready) {
+                ui.close();
+            }
             for (label, operation) in [
                 ("Validate index", "Knowledge validate"),
                 ("Audit index", "Knowledge audit"),
@@ -2179,6 +3686,14 @@ impl Desktop {
     }
 
     fn knowledge_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let margin = if compact_knowledge_search(ctx) { 4 } else { 12 };
+        theme::card(ui).inner_margin(margin).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            self.knowledge_search_content(ui, ctx);
+        });
+    }
+
+    fn knowledge_search_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let source_id = knowledge_search_source_id(self.scope_id);
         let mut indexed = ctx.data(|data| data.get_temp::<bool>(source_id).unwrap_or(false));
         let ready = (indexed || self.knowledge_browse_pending().is_none()) && self.can_navigate();
@@ -2254,7 +3769,9 @@ impl Desktop {
             }
         }
         ctx.data_mut(|data| data.insert_temp(source_id, indexed));
-        if !indexed {
+        if !indexed && self.operator_catalog.is_empty() && root_ready {
+            ui.horizontal_wrapped(|ui| self.knowledge_catalog_loading(ui, ctx));
+        } else if !indexed {
             if let Some(reason) = browse_reason {
                 ui.small(translations::text(self.locale, reason));
             }
@@ -2281,11 +3798,13 @@ impl Desktop {
             let query = ui
                 .add(
                     egui::TextEdit::singleline(&mut self.knowledge_query)
+                        .id(egui::Id::unique(("knowledge_query_input", self.scope_id, indexed)))
                         .hint_text(translations::text(
                             self.locale,
                             if indexed { "Search project files…" } else { "A behavior, requirement or source…" },
                         ))
-                        .desired_width(field_width),
+                        .desired_width(field_width)
+                        .min_size(egui::vec2(0.0, 30.0)),
                 )
                 .labelled_by(label.id);
             if self
@@ -2413,6 +3932,12 @@ impl Desktop {
                 knowledge_action_disabled_reason(root_ready, query_valid, search_registered, true)
             })
             .flatten();
+        if !indexed && !compact_knowledge_search(ctx) {
+            self.business_overview_button(ui, ctx, ready);
+        }
+        if !compact_knowledge_search(ctx) {
+            self.business_export_button(ui, ctx, ready);
+        }
         let can_search = query_valid && search_reason.is_none();
         if clicked || (enter && !clicked && can_search && ready) {
             self.knowledge_workflow
@@ -2540,6 +4065,7 @@ impl Desktop {
 
         let sections = [
             (Section::Explore, "Search"),
+            (Section::Chat, "Chat"),
             (Section::Records, "Editor"),
             (Section::Handoffs, "Task handoffs"),
             (Section::Advanced, "Advanced"),
@@ -2640,6 +4166,10 @@ impl Desktop {
             self.knowledge_catalog_loading(ui, ctx);
             return;
         }
+        if section == Section::Chat {
+            self.knowledge_private_chat(ui, ctx);
+            return;
+        }
         if section == Section::Handoffs {
             self.knowledge_handoffs(ui, ctx);
             return;
@@ -2656,9 +4186,9 @@ impl Desktop {
                     .unwrap_or(false)
             }) {
                 self.knowledge_rag_search_results(ui);
-            } else if self.operator_catalog.is_empty() {
+            } else if self.operator_catalog.is_empty() && self.repo.trim().is_empty() {
                 self.knowledge_catalog_loading(ui, ctx);
-            } else {
+            } else if !self.operator_catalog.is_empty() {
                 self.knowledge_catalog_results(ui);
             }
         }
@@ -3000,7 +4530,129 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_claim_flow_requires_one_matching_process_evidence() {
+        let flow = json!({
+            "entry":"check",
+            "steps":[{"id":"check","title":"Check status","kind":"decision"},
+                     {"id":"done","title":"Assign paid","kind":"action"}],
+            "transitions":[{"from":"check","to":"done","condition":"pending"}]
+        });
+        let draft = json!({"evidence":[{"id":"e1","kind":"process","flow":flow},
+                                        {"id":"e2","kind":"business_rule","flow":flow}]});
+        assert_eq!(project_business_logic_claim_flow(&draft, &json!({"evidence_ids":["e1"]})), Some(flow));
+        assert!(project_business_logic_claim_flow(&draft, &json!({"evidence_ids":["e2"]})).is_none());
+        assert!(project_business_logic_claim_flow(&draft, &json!({"evidence_ids":["e1","e2"]})).is_none());
+        assert!(project_business_logic_claim_flow(&draft, &json!({"evidence_ids":["missing"]})).is_none());
+    }
+
+    #[test]
+    fn record_history_renders_validated_changes_and_branch_warning() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": true, "records": [], "query_mode": "record_history",
+                "record_history": {
+                    "status": "available", "head": "abc", "branch": "feature/rules",
+                    "checkout_matches_ref": false, "rename_detection": "git_similarity_50_percent",
+                    "commits": [], "record_changes": {"truncated": true, "changes": [{
+                        "commit": "abc", "status": "compared", "changed_sections": ["payload"], "record_identity_changed": true,
+                        "values": {"statement": {"before": "Old rule", "after": "New rule"}}
+                    }]}
+                }
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui));
+            let visible = rendered_text(&output);
+            assert!(visible.contains("feature/rules"));
+            assert!(visible.contains("Old rule") && visible.contains("New rule"));
+            assert!(visible.contains(translations::text(locale, "Record identity changed across the rename.")));
+            assert!(visible.contains(translations::text(locale, "History revision differs from the checkout.")));
+            assert!(visible.contains(translations::text(locale, "Older record comparisons are omitted.")));
+        }
+    }
+
+    #[test]
+    fn knowledge_records_link_to_graph_and_history_in_both_languages() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete":true, "records":[{"record":{"kind":"business_rule", "id":"paid",
+                    "payload":{"title":"Payment", "statement":"Payment is recorded."}},
+                    "revision":"a".repeat(64)}]
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale, "Declared knowledge graph")));
+            assert!(visible.contains(translations::text(locale, "Local record history")));
+        }
+    }
+
+    #[test]
+    fn graph_history_renders_snapshots_in_both_languages() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete":true, "records":[], "query_mode":"graph_history",
+                "graph_history":{"status":"available", "head":"abc", "next_cursor":"def",
+                    "snapshots":[{"commit":"123", "graph":{"root_found":true,
+                        "nodes":[{"kind":"business_rule","id":"paid","depth":0}],
+                        "edges":[]}}]}
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale, "Graph history")));
+            assert!(visible.contains("abc"));
+            assert!(!visible.contains(translations::text(locale, "No matching declarations")));
+        }
+    }
+
+    #[test]
+    fn declared_graph_renders_relations_and_limits_in_both_languages() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": true, "records": [], "query_mode": "record_graph",
+                "graph": {
+                    "truncated": true,
+                    "nodes": [{"kind": "business_rule", "id": "paid", "depth": 0}],
+                    "edges": [{"type": "depends_on", "source": {"kind": "business_rule", "id": "paid"},
+                               "target": {"kind": "business_rule", "id": "refund"}, "target_status": "unpinned"}]
+                }
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale, "Declared knowledge graph")));
+            assert!(visible.contains(translations::text(locale, "Graph traversal reached a depth, node, or edge limit.")));
+            assert!(visible.contains("depends_on"));
+        }
+    }
     use crate::knowledge_workflow::{ExportPreview, Outcome, ResumePreview};
+
+    #[test]
+    fn test_call_labels_require_complete_locations() {
+        let item = json!({"test_reference_candidates": [
+            {"test_path": "tests/test_order.py", "line": 12, "test_symbol": "test_paid"},
+            {"test_path": "tests/incomplete.py"}
+        ]});
+        assert_eq!(knowledge_test_call_labels(&item), vec!["tests/test_order.py:12 · test_paid"]);
+    }
 
     #[test]
     fn knowledge_search_sources_share_one_scroll_section() {
@@ -3008,12 +4660,501 @@ mod tests {
         for (section, expected) in [
             (Section::Explore, "declarations"),
             (Section::Indexed, "declarations"),
+            (Section::Chat, "chat"),
             (Section::Records, "editor"),
             (Section::Handoffs, "handoffs"),
             (Section::Advanced, "advanced"),
         ] {
             app.knowledge_workflow.section = section;
             assert_eq!(app.knowledge_scroll_section_key(), expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Python with Hub dependencies and the repository desktop bridge"]
+    fn business_observation_review_through_python_bridge() {
+        use std::{fs, io::Write, path::PathBuf, process::{Command, Stdio}};
+
+        struct Project(PathBuf);
+        impl Drop for Project {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!("hub-review-{}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        let project = Project(path);
+        let root = project.0.to_str().unwrap();
+        let id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb";
+        fs::create_dir(project.0.join(".local-ai-hub")).unwrap();
+        fs::write(project.0.join(".local-ai-hub/project.json"),
+            json!({"schema_version":1,"project_id":id,"mode":"shared"}).to_string()).unwrap();
+        fs::write(project.0.join("test_order.py"), b"assert can_refund(10)\n").unwrap();
+        let config = project.0.join("config.toml");
+        fs::write(&config, format!("[security]\nallowed_roots = {}", json!([root]))).unwrap();
+        let bridge_root = std::env::var_os("HUB_TEST_BRIDGE_ROOT").map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_owned());
+        let run = |operation: &str, fields: Value, confirmed: bool| {
+            let request = operator_request(operation, root, fields, confirmed);
+            let mut child = Command::new(std::env::var_os("PYTHON").unwrap_or_else(|| "python".into()))
+                .current_dir(&bridge_root)
+                .args(["tools/desktop.py", "--bridge", "--config"]).arg(&config)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+            let output = child.wait_with_output().unwrap();
+            assert!(output.status.success());
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["result"]["success"], true, "{reply}");
+            reply["result"].clone()
+        };
+        let mut app = Desktop::new();
+        let catalog = run("Knowledge catalog", json!({}), false);
+        app.knowledge_workflow.editor.observe("Knowledge catalog", &catalog);
+        let source = json!({"schema_version":1,"path":"test_order.py","start_line":1,"end_line":1,
+            "content_digest":"d421515a0e9db64a0bfe2b3f5e84afdf37caddfd9fb0693a9316be872ec9b2c6"});
+        open_business_logic_review(&mut app, &egui::Context::default(), "observation",
+            "Vrácení zboží", "Test ověřuje lhůtu 10 dní.", vec![source], None);
+        let editor = &mut app.knowledge_workflow.editor;
+        let expected = editor.draft.as_ref().unwrap().materialize(editor.locale).unwrap();
+        let preview = run("Knowledge batch preview", editor.begin_preview().unwrap(), false);
+        editor.observe(editor::PREVIEW, &preview);
+        let saved = run("Knowledge batch apply", editor.apply_fields(false).unwrap(), true);
+        editor.observe(editor::SAVE, &saved);
+        editor.observe("Knowledge catalog", &run("Knowledge catalog", json!({}), false));
+        assert!(!editor.has_unsaved_changes());
+        let rows = project_business_logic_rows(&editor.records);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["record"], expected);
+    }
+
+    #[test]
+    fn business_observation_review_retains_scope_and_protects_pending_preview() {
+        let mut app = Desktop::new();
+        let ctx = egui::Context::default();
+        let editor = &mut app.knowledge_workflow.editor;
+        editor.loaded = true;
+        editor.mode = "shared".into();
+        editor.project_id = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb".into();
+        let source = json!({"schema_version":1,"path":"test_order.py","start_line":1,
+                            "end_line":1,"content_digest":"a".repeat(64)});
+        open_business_logic_review(&mut app, &ctx, "observation", "Refund", "Refund test", vec![source.clone()], None);
+        let editor = &mut app.knowledge_workflow.editor;
+        let record = editor.draft.as_ref().unwrap().materialize(editor.locale).unwrap();
+        assert_eq!(record["payload"]["domain"], "business_logic");
+        assert_eq!(record["kind"], "observation");
+        assert_eq!(record["evidence"], json!([source]));
+        let rows = vec![json!({"record":record}), json!({"record":{"kind":"observation","payload":{}}})];
+        assert_eq!(project_business_logic_rows(&rows), vec![&rows[0]]);
+        // Simulate reopening the saved record. An unchanged draft has no
+        // unsaved edits, so the pending preview must independently block it.
+        editor.draft = None;
+        editor.records = vec![json!({"record":record, "revision":"b".repeat(64)})];
+        editor.select(0);
+        assert!(editor.can_start_business_review());
+        editor.begin_preview().unwrap();
+        assert!(!editor.can_start_business_review());
+        open_business_logic_review(&mut app, &ctx, "business_rule", "New", "New rule", vec![source], None);
+        let editor = &app.knowledge_workflow.editor;
+        assert_eq!(editor.draft.as_ref().unwrap().materialize(editor.locale).unwrap(), record);
+    }
+
+    #[test]
+    fn project_business_logic_overview_selects_domain_records_only() {
+        let rows = vec![
+            json!({"record":{"kind":"process","payload":{"title":"Order fulfillment"}}}),
+            json!({"record":{"kind":"business_rule","payload":{"title":"Refund window"}}}),
+            json!({"record":{"kind":"entity","payload":{"title":"Order"}}}),
+            json!({"record":{"kind":"feature","payload":{"title":"Checkout"}}}),
+            json!({"record":{"kind":"integration","payload":{"title":"Payments"}}}),
+            json!({"record":{"kind":"task","payload":{"title":"Implementation task"}}}),
+        ];
+
+        let overview = project_business_logic_rows(&rows);
+
+        assert_eq!(overview.len(), 5);
+        assert!(overview.iter().all(|item| item["record"]["kind"] != "task"));
+        assert_eq!(
+            overview
+                .iter()
+                .map(|item| item["record"]["kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "process",
+                "business_rule",
+                "entity",
+                "feature",
+                "integration"
+            ]
+        );
+    }
+
+    #[test]
+    fn grounded_answer_displays_sources_and_limits() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": true, "records": [], "grounded_answer": {
+                    "selection_complete": false, "omitted_record_count": 2, "conflicting_claim_keys": ["paid.change"],
+                    "statements": [{"kind":"business_rule", "id":"paid", "title":"Paid orders",
+                        "statement":"Paid orders cannot change", "layer":"intended", "origin_kind":"manual",
+                        "sources":[{"path":"order.py", "start_line":1, "end_line":2}]}]
+                }
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            context.enable_accesskit();
+            let output = crate::run_ui_frame(&context, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 1000.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale, "Source-backed answer")));
+            assert!(visible.contains(translations::text(locale, "The selection is incomplete.")));
+            assert!(visible.contains("Paid orders cannot change"));
+            assert!(visible.contains("order.py:1–2"));
+            let tree = output.platform_output.accesskit_update.as_ref().expect("accessibility tree");
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            assert!(labels.contains(&"Paid orders cannot change"), "{labels:?}");
+            assert!(labels.contains(&"order.py:1–2"), "{labels:?}");
+            assert!(labels.contains(&translations::text(locale, "The selection is incomplete.")), "{labels:?}");
+            assert!(labels.contains(&translations::text(locale, "Declarations omitted from the answer: {count}.")
+                .replace("{count}", "2").as_str()), "{labels:?}");
+        }
+    }
+
+    #[test]
+    fn private_chat_sources_are_bound_and_workflow_is_scoped() {
+        let statement = json!({"sources":[{"path":"orders.py","content_digest":"a".repeat(64),
+            "start_line":1,"end_line":2}]});
+        assert_eq!(private_chat_source_locators(&statement).len(), 1);
+        let mut invalid = statement;
+        invalid["sources"][0]["content_digest"] = json!("invalid");
+        assert!(private_chat_source_locators(&invalid).is_empty());
+        let mut workflow = crate::knowledge_workflow::Workflow::default();
+        workflow.chat_draft = "Private question".into();
+        workflow.observe(1, "project-a", "Private chat ask", &json!({
+            "success":true,"chat":{"id":"chat-1","revision":1,"turns":[]}
+        }));
+        assert!(workflow.chat_draft.is_empty());
+        assert!(workflow.chat_current.is_some());
+        workflow.ensure_scope(2, "project-b");
+        assert!(workflow.chat_current.is_none());
+    }
+
+    #[test]
+    fn business_record_pages_show_catalog_changes_and_navigation() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": true, "records": [], "query_mode": "business_logic_record_page",
+                "business_logic_record_page": {
+                    "status": "catalog_changed", "offset": 4, "total": 8,
+                    "restart_query": "business logic records page 0"
+                }
+            }));
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(&context, egui::RawInput::default(),
+                |ui| app.knowledge_catalog_results(ui));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale,
+                "The business record catalog changed or the page is unavailable. Restart browsing.")));
+            assert!(visible.contains(translations::text(locale, "Restart business records")));
+        }
+    }
+
+    #[test]
+    fn project_business_logic_overview_renders_only_for_the_full_catalog() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.editor.records[0]["record"]["kind"] = json!("business_rule");
+            app.knowledge_workflow.editor.records[0]["record"]["payload"]["title"] =
+                json!("Refund eligibility");
+            app.knowledge_workflow.editor.records[0]["record"]["payload"]["statement"] =
+                json!("Refunds are allowed within thirty days.");
+            app.knowledge_workflow.editor.records[1]["record"]["kind"] = json!("process");
+            app.knowledge_workflow.editor.records[1]["record"]["payload"]["title"] =
+                json!("Refund processing");
+            app.knowledge_workflow.editor.records[1]["record"]["payload"]["statement"] =
+                json!("Validate eligibility before issuing a refund.");
+            app.knowledge_workflow.editor.records[1]["record"]["payload"]["flow"] = json!({
+                "entry":"eligibility",
+                "steps":[
+                    {"id":"eligibility","title":"Check refund eligibility","kind":"decision"},
+                    {"id":"issue","title":"Issue refund","kind":"action"}
+                ],
+                "transitions":[
+                    {"from":"eligibility","to":"issue","condition":"eligible"}
+                ]
+            });
+            app.knowledge_workflow.editor.incomplete = true;
+
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_catalog_results(ui),
+            );
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(
+                locale,
+                "Project business logic overview"
+            )));
+            assert!(visible.contains("Refund eligibility"));
+            assert!(visible.contains("Refund processing"));
+            assert!(visible.contains("Check refund eligibility → Issue refund"));
+            assert!(visible.contains(
+                &translations::text(locale, "Condition: {value}").replace("{value}", "eligible")
+            ));
+            assert!(visible.contains(translations::text(
+                locale,
+                "The catalog is incomplete; this overview includes only loaded records."
+            )));
+
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete":true,
+                "records":app.knowledge_workflow.editor.records.clone(),
+            }));
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 1200.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_catalog_results(ui),
+            );
+            assert!(!rendered_text(&output).contains(translations::text(
+                locale,
+                "Project business logic overview"
+            )));
+        }
+    }
+
+    #[test]
+    fn generated_project_business_logic_query_shows_cited_incomplete_draft() {
+        for (locale, source_kind) in [
+            (crate::settings::Locale::English, None),
+            (crate::settings::Locale::Czech, None),
+            (crate::settings::Locale::English, Some("parsed_guard")),
+            (crate::settings::Locale::Czech, Some("parsed_guard")),
+            (crate::settings::Locale::English, Some("sql_constraint")),
+            (crate::settings::Locale::Czech, Some("sql_constraint")),
+            (crate::settings::Locale::English, Some("test_observation")),
+            (crate::settings::Locale::English, Some("sql_table")),
+            (crate::settings::Locale::Czech, Some("sql_table")),
+            (crate::settings::Locale::English, Some("sql_foreign_key")),
+            (crate::settings::Locale::Czech, Some("sql_foreign_key")),
+            (crate::settings::Locale::Czech, Some("test_observation")),
+            (crate::settings::Locale::English, Some("python_state_transition")),
+            (crate::settings::Locale::Czech, Some("python_state_transition")),
+            (crate::settings::Locale::Czech, Some("python_call_sequence")),
+            (crate::settings::Locale::English, Some("parsed_call_sequence")),
+            (crate::settings::Locale::English, Some("document_requirement")),
+            (crate::settings::Locale::Czech, Some("document_requirement")),
+            (crate::settings::Locale::English, Some("python_return_decision")),
+            (crate::settings::Locale::Czech, Some("python_match_decision")),
+            (crate::settings::Locale::Czech, Some("parsed_return_decision")),
+            (crate::settings::Locale::English, Some("python_return_expression")),
+            (crate::settings::Locale::Czech, Some("python_return_expression")),
+            (crate::settings::Locale::English, Some("parsed_return_expression")),
+            (crate::settings::Locale::Czech, Some("parsed_return_expression")),
+            (crate::settings::Locale::English, Some("scenario_expectation")),
+            (crate::settings::Locale::Czech, Some("scenario_expectation")),
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let mut draft = json!({
+                    "status":"generated_draft",
+                    "epistemic_class":"llm_draft",
+                    "freshness":"matching_sources",
+                    "summary":"Paid orders can be shipped.",
+                    "summary_evidence_ids":["evidence-1"],
+                    "processes":[],
+                    "entities":[{"title":"Order","statement":"Order has a shipping status.","evidence_ids":["evidence-1"]}],
+                    "relationships":[{"source_entity":"Order","target_entity":"Shipment","statement":"Order belongs to shipment.","evidence_ids":["evidence-1"]}],
+                    "rules":[{"statement":"Paid orders may be shipped.","evidence_ids":["evidence-1"]}],
+                    "coverage":{"complete":false,"source_files":3,"files_with_business_evidence":1,"parsed_guard_scan_truncated":true,"document_scan_truncated":true,"truncated":true,"source_check_limit_reached":true},
+                    "evidence":[{"id":"evidence-1","source":{"path":"src/order.py","content_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","start_line":4,"end_line":5,"quote":"if order.paid: ship(order)"}}]
+                });
+            if let Some(kind) = source_kind {
+                draft["evidence"][0]["source_kind"] = json!(kind);
+                draft["evidence"][0]["statement"] = json!("Explicit entry condition");
+            }
+            assert_eq!(project_business_logic_claim_sources(&draft, &draft["rules"][0]), vec![json!({
+                "schema_version":1,"path":"src/order.py",
+                "content_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "start_line":4,"end_line":5
+            })]);
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete":true,
+                "records":[],
+                "query_mode":"business_logic_overview",
+                "business_logic_draft":draft.clone(),
+            }));
+
+            let context = egui::Context::default();
+            theme::install(&context);
+            let output = crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800.0, 1000.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.knowledge_catalog_results(ui),
+            );
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale, "Generated business logic draft")));
+            assert!(visible.contains(translations::text(locale, "Source observations and AI drafts are incomplete and not runtime-verified.")));
+            assert!(visible.contains("Paid orders can be shipped."));
+            assert!(visible.contains("Paid orders may be shipped."));
+            assert!(visible.contains("Order has a shipping status."));
+            assert!(visible.contains("Order belongs to shipment."));
+            assert!(visible.contains(translations::text(locale, "Source guard scan was limited to a sample of files.")));
+            assert!(visible.contains(translations::text(locale, "Document requirement scan was limited to a sample of files.")));
+            assert!(visible.contains(translations::text(locale, "Source rechecks reached their limit; some candidates were not checked.")));
+            if let Some(kind) = source_kind {
+                assert!(visible.contains(translations::text(locale, business_observation_label(Some(kind)).unwrap())));
+                assert!(visible.contains("Explicit entry condition"));
+            }
+            assert!(visible.contains("src/order.py:4–5"));
+            assert!(visible.matches("src/order.py:4–5").count() >= 2,
+                "Summary and rule must each show their cited source");
+            assert!(visible.contains("if order.paid: ship(order)"));
+            let review_label = translations::text(locale, "Review and correct this claim");
+            let position = rendered_text_bounds(&output, review_label)
+                .expect("visible source-backed review action")
+                .center();
+            for pressed in [true, false] {
+                let _ = crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 1000.0),
+                        )),
+                        events: vec![
+                            egui::Event::PointerMoved(position),
+                            egui::Event::PointerButton {
+                                pos: position,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            },
+                        ],
+                        ..Default::default()
+                    },
+                    |ui| app.knowledge_catalog_results(ui),
+                );
+            }
+            let reviewed = app.knowledge_workflow.editor.draft.as_ref().unwrap();
+            assert!(matches!(app.knowledge_workflow.section, Section::Records));
+            if source_kind == Some("test_observation") {
+                assert_eq!(reviewed.record["kind"], "observation");
+                assert_eq!(reviewed.record["payload"]["domain"], "business_logic");
+            } else {
+                assert_eq!(reviewed.record["kind"], "business_rule");
+                assert!(reviewed.record["payload"].get("domain").is_none());
+            }
+            assert_eq!(reviewed.layer, "interpretation");
+            assert_eq!(reviewed.title, if source_kind.is_some() { "Explicit entry condition" } else { "Paid orders may be shipped." });
+            assert_eq!(reviewed.record["evidence"][0]["path"], "src/order.py");
+            assert_eq!(reviewed.record["evidence"][0]["content_digest"], "a".repeat(64));
+        }
+    }
+
+    #[test]
+    fn project_business_logic_overview_opens_the_exact_declaration_for_review() {
+        for locale in [
+            crate::settings::Locale::English,
+            crate::settings::Locale::Czech,
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.editor.records[0]["record"]["kind"] = json!("business_rule");
+            app.knowledge_workflow.editor.records[0]["record"]["payload"]["title"] =
+                json!("Refund eligibility");
+            app.knowledge_workflow.editor.records[0]["record"]["payload"]["statement"] =
+                json!("Refunds are allowed within thirty days.");
+
+            let context = egui::Context::default();
+            theme::install(&context);
+            context.enable_accesskit();
+            let frame = |app: &mut Desktop, events| {
+                crate::run_ui_frame(
+                    &context,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(800.0, 1200.0),
+                        )),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.knowledge_catalog_results(ui),
+                )
+            };
+            let output = frame(&mut app, vec![]);
+            let label = translations::text(locale, "Review this declaration");
+            let target = output
+                .platform_output
+                .accesskit_update
+                .expect("accessible overview controls")
+                .nodes
+                .into_iter()
+                .find(|(_, node)| {
+                    node.role() == egui::accesskit::Role::Button && node.label() == Some(label)
+                })
+                .and_then(|(_, node)| node.bounds())
+                .expect("review action for source-backed declaration");
+            let position = egui::pos2(
+                ((target.x0 + target.x1) / 2.0) as f32,
+                ((target.y0 + target.y1) / 2.0) as f32,
+            );
+            for pressed in [true, false] {
+                frame(
+                    &mut app,
+                    vec![
+                        egui::Event::PointerMoved(position),
+                        egui::Event::PointerButton {
+                            pos: position,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+
+            assert!(app.knowledge_workflow.section == Section::Records);
+            let draft = app
+                .knowledge_workflow
+                .editor
+                .draft
+                .as_ref()
+                .expect("overview action selects a declaration draft");
+            assert_eq!(
+                draft.record["payload"]["title"],
+                "Refund eligibility"
+            );
         }
     }
 
@@ -3183,6 +5324,7 @@ mod tests {
     #[test]
     fn knowledge_catalog_shows_loading_only_for_its_current_scope() {
         let mut app = Desktop::new();
+        app.repo = "/example".into();
         let (_sender, receiver) = mpsc::channel();
         app.operations.push(RunningOperation {
             request_id: 1,
@@ -3203,11 +5345,14 @@ mod tests {
         let loading = rendered_text(&frame(&mut app));
         assert!(loading.contains("Loading knowledge actions…"));
         assert!(!loading.contains("Load knowledge actions"));
+        assert!(!loading.contains("not available in the loaded Hub operator catalog"));
 
         app.scope_id += 1;
         let idle = rendered_text(&frame(&mut app));
         assert!(idle.contains("Load knowledge actions"));
         assert!(!idle.contains("Loading knowledge actions…"));
+        assert!(!idle.contains("not available in the loaded Hub operator catalog"));
+        assert!(idle.find("Load knowledge actions").unwrap() < idle.find("Run search").unwrap());
     }
 
     #[test]
@@ -3284,6 +5429,7 @@ mod tests {
         let mut app = Desktop::new();
         app.auto_probe = false;
         app.install.root = "/nonexistent-knowledge-layout-fixture".into();
+        app.installation_open = false;
         app.repo = "/fixture-repository".into();
         (app.page, app.view) = view_destination("Knowledge").unwrap();
         app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
@@ -3629,7 +5775,7 @@ mod tests {
                     && source_bounds.y1 <= search_bounds.y0,
                 "Source, Browse all and Search options must precede query/Search: source={source_bounds:?}, browse={browse_bounds:?}, options={options_bounds:?}, search={search_bounds:?}"
             );
-            if size.x >= 800.0 {
+            if size.x >= 520.0 {
                 let center_y = |bounds: egui::accesskit::Rect| (bounds.y0 + bounds.y1) * 0.5;
                 assert!(
                     (center_y(source_bounds) - center_y(browse_bounds)).abs() <= 4.0
@@ -3812,6 +5958,563 @@ mod tests {
             assert!(visible.contains(translations::text(locale, "Run search")));
             assert!(!visible.contains(translations::text(locale, "Browse all")));
             assert!(!visible.contains(translations::text(locale, "Repository declarations")));
+        }
+    }
+
+    #[test]
+    fn source_business_candidates_are_labeled_for_review() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let draft = json!({
+                "status":"source_candidates", "generation_method":"source_candidates",
+                "freshness":"matching_sources", "synthesis_pending":true,
+                "source_scan":{"status":"pending", "scanned_files":16},
+                "coverage":{"source_files":1,"files_with_business_evidence":1},
+                "rules":[{"statement":"Payment is required.","evidence_ids":["e1"]}],
+                "processes":[], "evidence":[{"id":"e1","source_kind":"python_guard",
+                    "statement":"Payment is required.","source":{"path":"order.py",
+                    "content_digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "start_line":1,"end_line":2,"quote":"if not paid: reject()"}}]
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            let visible = rendered_text(&output);
+            assert!(visible.contains(translations::text(locale, "These candidates come from source observations and need domain review.")));
+            assert!(visible.contains(translations::text(locale, "Source rule candidate")));
+            assert!(visible.contains(translations::text(locale, "Source publication scan is running.")));
+            assert!(visible.contains(&translations::text(locale, "Indexed paths scanned: {count}").replace("{count}", "16")));
+            assert_eq!(visible.matches("Payment is required.").count(), 1);
+        }
+    }
+
+    #[test]
+    fn business_logic_csharp_calls_render_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let draft = json!({
+                "status":"source_candidates", "generation_method":"source_candidates",
+                "csharp_graph":{"scanned_files":2,"unparsed_files":1},
+                "relationships":[{"source_entity":"Orders.cs:Orders.Create","target_entity":"Rules.cs:Rules.Valid",
+                    "statement":"Create directly calls static Rules.Valid.","evidence_ids":["CS1"]}],
+                "evidence":[{"id":"CS1","source":{"path":"Orders.cs","start_line":1,"end_line":1,
+                    "content_digest":"a".repeat(64),"quote":"public bool Create() => Rules.Valid();"}}]
+            });
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(),
+                |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            let visible = rendered_text(&output);
+            assert!(visible.contains("Orders.cs:Orders.Create → Rules.cs:Rules.Valid"));
+            assert!(visible.contains(&translations::text(locale, "C# files checked: {count}").replace("{count}", "2")));
+            assert!(visible.contains(&translations::text(locale,
+                "C# files with syntax errors skipped: {count}").replace("{count}", "1")));
+        }
+    }
+
+    #[test]
+    fn business_logic_module_calls_render_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let draft = json!({
+                "status":"source_candidates", "generation_method":"source_candidates",
+                "javascript_graph":{"scanned_files":2,"unparsed_files":1},
+                "relationships":[{"source_entity":"orders.ts:create","target_entity":"rules.ts:valid",
+                    "statement":"create directly calls imported valid.","evidence_ids":["JS1"]}],
+                "evidence":[{"id":"JS1","source":{"path":"orders.ts","start_line":1,"end_line":1,
+                    "content_digest":"a".repeat(64),"quote":"function create() {}"}}]
+            });
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(),
+                |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            let visible = rendered_text(&output);
+            assert!(visible.contains("orders.ts:create → rules.ts:valid"));
+            assert!(visible.contains(&translations::text(locale, "JavaScript/TypeScript files checked: {count}")
+                .replace("{count}", "2")));
+            assert!(visible.contains(&translations::text(locale,
+                "JavaScript/TypeScript files with syntax errors skipped: {count}").replace("{count}", "1")));
+        }
+    }
+
+    #[test]
+    fn business_logic_python_calls_render_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let draft = json!({
+                "status":"source_candidates", "generation_method":"source_candidates",
+                "python_graph":{"scanned_files":2,"unparsed_files":1},
+                "relationships":[{"source_entity":"orders:create","target_entity":"rules:eligible",
+                    "statement":"create directly calls imported eligible.","evidence_ids":["PY1","PY2"]}],
+                "evidence":[
+                    {"id":"PY1","source":{"path":"orders.py","start_line":1,"end_line":1,
+                        "content_digest":"a".repeat(64),"quote":"def create():"}},
+                    {"id":"PY2","source":{"path":"rules.py","start_line":1,"end_line":1,
+                        "content_digest":"b".repeat(64),"quote":"def eligible():"}}
+                ]
+            });
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(),
+                |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            let visible = rendered_text(&output);
+            assert!(visible.contains("orders:create → rules:eligible"));
+            assert!(visible.contains("orders.py"));
+            assert!(visible.contains(&translations::text(locale, "Python files checked: {count}").replace("{count}", "2")));
+            assert!(visible.contains(&translations::text(locale,
+                "Python files with syntax errors skipped: {count}").replace("{count}", "1")));
+        }
+    }
+
+    #[test]
+    fn business_logic_sql_graph_renders_citations_and_limits_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let draft = json!({
+                "status":"source_candidates", "generation_method":"source_candidates",
+                "sql_graph":{"scanned_files":3},
+                "relationships":[{"source_entity":"orders","target_entity":"customers",
+                    "statement":"Declared SQL foreign key.","evidence_ids":["SQL1","SQL2"]}],
+                "evidence":[
+                    {"id":"SQL1","source":{"path":"orders.sql","start_line":1,"end_line":2,
+                        "content_digest":"a".repeat(64),"quote":"REFERENCES customers"}},
+                    {"id":"SQL2","source":{"path":"customers.sql","start_line":1,"end_line":1,
+                        "content_digest":"b".repeat(64),"quote":"CREATE TABLE customers"}}
+                ]
+            });
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            let visible = rendered_text(&output);
+            assert!(visible.contains("orders → customers"));
+            assert!(visible.contains("orders.sql"));
+            assert!(visible.contains(&translations::text(locale, "SQL files checked: {count}").replace("{count}", "3")));
+            let limited = json!({"status":"scan_limit","generation_method":"sql_graph_unavailable"});
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(),
+                |ui| project_business_logic_draft(&mut app, ui, &ctx, &limited));
+            assert!(rendered_text(&output).contains(translations::text(locale,
+                "The SQL graph exceeded its scan limit. Export the project report for broader coverage.")));
+        }
+    }
+
+    #[test]
+    fn business_source_failure_codes_render_specific_messages_in_both_locales() {
+        for (locale, code, expected) in [
+            (crate::settings::Locale::English, "source_unavailable", "A source file is unavailable or outside the project root. Check project access and refresh."),
+            (crate::settings::Locale::Czech, "source_unavailable", "Zdrojový soubor není dostupný nebo leží mimo kořen projektu. Zkontrolujte přístup a obnovte sken."),
+            (crate::settings::Locale::English, "source_changed", "A source file changed after indexing. Refresh the project scan."),
+            (crate::settings::Locale::Czech, "source_changed", "Zdrojový soubor se od indexování změnil. Obnovte sken projektu."),
+            (crate::settings::Locale::English, "source_read_error", "A source file could not be read. Check file access and refresh."),
+            (crate::settings::Locale::Czech, "source_read_error", "Zdrojový soubor se nepodařilo přečíst. Zkontrolujte přístup a obnovte sken."),
+            (crate::settings::Locale::English, "writer_unavailable", "Business records could not be saved for this source. Refresh to retry."),
+            (crate::settings::Locale::Czech, "writer_unavailable", "Obchodní záznamy pro tento zdroj se nepodařilo uložit. Obnovte sken a zkuste to znovu."),
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let draft = json!({
+                "status": "source_candidates", "generation_method": "source_candidates",
+                "freshness": "matching_sources", "synthesis_pending": false,
+                "source_scan": {"status": "publication_unavailable", "last_failure_code": code,
+                    "scanned_files": 1, "skipped_files": 0, "limited_files": 0},
+                "coverage": {}, "rules": [], "processes": [], "evidence": []
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| project_business_logic_draft(&mut app, ui, &ctx, &draft));
+            assert!(rendered_text(&output).contains(expected), "missing localized failure message: {expected}");
+        }
+    }
+
+    #[test]
+    fn business_logic_draft_reports_omitted_process_flow_graphs_in_both_locales() {
+        for (locale, expected) in [
+            (crate::settings::Locale::English, "Decision paths without process-flow graphs: 2."),
+            (crate::settings::Locale::Czech, "Rozhodovací větve bez diagramu průběhu procesu: 2."),
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            let draft = json!({
+                "status": "evidence_only", "freshness": "matching_sources",
+                "coverage": {"decision_paths_without_process_flow": 2, "truncated": true},
+                "claim_page": {"kind": "observations", "count": 0}, "evidence": []
+            });
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let frame_ctx = ctx.clone();
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| project_business_logic_draft(&mut app, ui, &frame_ctx, &draft));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(expected), "missing localized warning: {expected}");
+            assert!(!rendered.contains(translations::text(locale, "Evidence collection reached its candidate limit.")));
+        }
+        assert_eq!(business_logic_omission_warning(crate::settings::Locale::English, 0), None);
+    }
+
+    #[test]
+    fn business_logic_overview_without_a_draft_explains_the_next_step() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+          for (status, message) in [
+            ("no_draft", "No generated business logic draft is available. Check project preprocessing status."),
+            ("no_project_card", "No project card exists yet. Check project preprocessing status."),
+            ("invalid_card", "The stored business logic could not be read. Check preprocessing diagnostics."),
+            ("card_too_large", "The stored business logic could not be read. Check preprocessing diagnostics."),
+        ] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": true, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_status": status
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            assert!(rendered_text(&output).contains(translations::text(locale, message)));
+          }
+        }
+    }
+
+    #[test]
+    fn business_search_paging_and_changed_results_are_visible_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            for changed in [false, true] {
+                let mut app = browse_fixture();
+                app.locale = locale;
+                app.knowledge_workflow.search_result = Some(json!({
+                    "complete": false, "records": [], "query_mode": "business_logic_overview",
+                    "business_logic_search": if changed {
+                        json!({"status": "search_changed", "matches": [], "restart_query": "business logic search paid orders"})
+                    } else {
+                        json!({"status": "available", "page_scan_status": "complete", "matches": [],
+                            "next_query": "business logic search page 64"})
+                    }
+                }));
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                    ..Default::default()
+                }, |ui| app.knowledge_catalog_results(ui));
+                let rendered = rendered_text(&output);
+                let label = if changed { "Restart business search" } else { "Next business search results" };
+                assert!(rendered.contains(translations::text(locale, label)));
+            }
+        }
+    }
+
+    #[test]
+    fn business_search_without_source_links_offers_browsing_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_search": {"status": "available", "page_scan_status": "complete",
+                    "source_navigation": "unavailable", "matches": []}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale,
+                "Source links are unavailable for this search. Browse sources to continue.")));
+            assert!(rendered.contains(translations::text(locale, "Browse business logic sources")));
+        }
+    }
+
+    #[test]
+    fn business_logic_search_shows_partial_coverage_and_source_paths() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_search": {"status": "available", "page_scan_status": "partial",
+                    "matches": [{"path": "src/orders.py", "source_query": "business logic source page 3",
+                        "business_logic": {}}]}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale, "Search coverage is incomplete. Some source drafts may be missing or stale.")));
+            assert!(rendered.contains("src/orders.py"));
+            assert!(rendered.contains(translations::text(locale, "Open matching source")));
+        }
+    }
+
+    #[test]
+    fn scenario_step_matches_show_sources_and_unverified_status() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_source_page": {"page": 0, "total_files": 2, "path": "shipping.feature",
+                    "scenario_links": {"status": "available", "next_query": "business logic scenario links 0 1 0",
+                        "links": [{"scenario_step": {"path": "shipping.feature", "line": 3},
+                            "definition": {"path": "steps.py", "line": 4, "symbol": "label", "quote": "then('label')"}}]}}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale, "Static scenario step matches. Test execution is unverified.")));
+            assert!(rendered.contains("steps.py:4"));
+            assert!(rendered.contains(translations::text(locale, "Next step definitions")));
+        }
+    }
+
+    #[test]
+    fn business_logic_source_page_shows_navigation_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_source_page": {"page": 1, "total_files": 3,
+                    "path": "src/order.py", "next_page": 2, "catalog_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            for label in ["Previous source file", "Next source file",
+                "This source file has no current business logic evidence."] {
+                assert!(rendered.contains(translations::text(locale, label)));
+            }
+        }
+    }
+
+    #[test]
+    fn business_logic_draft_pages_show_citations_and_navigation_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_draft": {
+                    "epistemic_class": "llm_draft", "freshness": "matching_sources",
+                    "claim_page": {"offset": 1, "count": 1, "total": 3,
+                        "revision": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+                    "previous_query": "business logic draft page 0 cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "next_query": "business logic draft page 2 cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                    "summary": "", "rules": [{"statement": "Paid orders can ship.", "evidence_ids": ["e1"]}],
+                    "processes": [], "entities": [], "relationships": [],
+                    "evidence": [{"id": "e1", "statement": "order.paid", "source": {"path": "src/order.py", "start_line": 4, "quote": "ship(order)"}}],
+                    "coverage": {"files_with_business_evidence": 1, "source_files": 3}
+                }
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            let count_label = translations::text(locale, "Business logic claims {shown}–{end} of {total}")
+                .replace("{shown}", "2").replace("{end}", "2").replace("{total}", "3");
+            assert!(rendered.contains(&count_label), "missing claim count: {rendered}");
+            for label in ["Previous business logic claims", "Next business logic claims"] {
+                assert!(rendered.contains(translations::text(locale, label)), "missing {label}: {rendered}");
+            }
+            assert!(rendered.contains("src/order.py:4"));
+        }
+    }
+
+    #[test]
+    fn changed_business_logic_draft_page_offers_restart_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_draft": {"status": "catalog_changed", "restart_query": "business logic"}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale,
+                "The business logic draft changed. Restart browsing to load the current claims.")));
+            assert!(rendered.contains(translations::text(locale, "Restart business logic claims")));
+        }
+    }
+
+    #[test]
+    fn business_logic_source_draft_change_offers_restart_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_source_page": {"status": "draft_changed", "page": 2,
+                    "restart_query": "business logic source page 2"}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale,
+                "The business logic draft changed. Restart browsing to load the current claims.")));
+            assert!(rendered.contains(translations::text(locale, "Restart business logic claims")));
+            assert!(!rendered.contains(translations::text(locale, "Next source file")));
+        }
+    }
+
+    #[test]
+    fn business_logic_source_page_changed_catalog_offers_restart_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_source_page": {"status": "catalog_changed", "page": 1,
+                    "total_files": 4, "catalog_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    "restart_query": "business logic source page 0"}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale,
+                "Business logic sources changed while browsing. Restart from the first source.")));
+            assert!(rendered.contains(translations::text(locale, "Restart source browsing")));
+            assert!(!rendered.contains(translations::text(locale, "Next source file")));
+        }
+    }
+
+    #[test]
+    fn business_logic_source_page_renders_its_cited_draft_in_both_locales() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_workflow.search_result = Some(json!({
+                "complete": false, "records": [], "query_mode": "business_logic_overview",
+                "business_logic_source_page": {"page": 1, "total_files": 3,
+                    "path": "src/order.py", "next_page": 2,
+                    "business_logic": {
+                        "status": "generated_draft", "epistemic_class": "llm_draft",
+                        "freshness": "matching_sources", "summary": "Paid orders can be shipped.",
+                        "summary_evidence_ids": ["E1"], "rules": [], "processes": [],
+                        "entities": [], "relationships": [],
+                        "coverage": {"source_files": 1, "files_with_business_evidence": 1},
+                        "evidence": [{"id": "E1", "source": {"path": "src/order.py",
+                            "start_line": 1, "end_line": 2, "quote": "ship(order)"}}]
+                    }}
+            }));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_catalog_results(ui));
+            let rendered = rendered_text(&output);
+            assert!(rendered.contains(translations::text(locale, "Generated business logic draft")));
+            assert!(rendered.contains("Paid orders can be shipped."));
+            assert!(!rendered.contains(translations::text(locale,
+                "This source file has no current business logic evidence.")));
+        }
+    }
+
+    #[test]
+    fn chat_has_its_own_workspace_without_displacing_declarations() {
+        let mut app = browse_fixture();
+        app.locale = crate::settings::Locale::English;
+        app.knowledge_workflow.chat_draft = "Unsent question".into();
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for section in [Section::Chat, Section::Explore] {
+            app.knowledge_workflow.section = section;
+            let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |ui| {
+                app.knowledge(ui, &ctx);
+            });
+            let text = rendered_text(&output);
+            assert_eq!(text.contains("Private project chat"), section == Section::Chat);
+            assert_eq!(text.contains("Browse all"), section == Section::Explore);
+            assert_eq!(app.knowledge_workflow.chat_draft, "Unsent question");
+            assert!(app.operations.is_empty());
+        }
+    }
+
+    #[test]
+    fn project_business_logic_shortcut_runs_the_overview_query() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_query = "previous search".into();
+            assert_eq!(app.knowledge_limit, KNOWLEDGE_QUERY_MAX_RESULTS);
+            app.operator_catalog = vec![json!({
+                "name":"Knowledge query","requires_confirmation":true,"requires_root":true
+            })];
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let frame = |app: &mut Desktop, events| crate::run_ui_frame(
+                &ctx, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 900.0))),
+                    events, ..Default::default()
+                }, |ui| app.render_ui(ui),
+            );
+            let _ = frame(&mut app, vec![]);
+            let output = frame(&mut app, vec![]);
+            let tree = output.platform_output.accesskit_update.as_ref().unwrap();
+            let bounds = tree.nodes.iter().find(|(_, node)| {
+                node.role() == egui::accesskit::Role::Button
+                    && node.label() == Some(translations::text(locale, "Project business logic"))
+            }).and_then(|(_, node)| node.bounds()).expect("business logic shortcut");
+            let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+            for pressed in [true, false] {
+                let _ = frame(&mut app, vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+                ]);
+            }
+            assert_eq!(app.knowledge_query, "business logic");
+            let pending = app.pending.as_ref().expect("overview request");
+            assert_eq!(pending.label, "Knowledge query");
+            assert_eq!(pending.payload["args"]["fields"], json!({
+                "query":"business logic", "limit":KNOWLEDGE_QUERY_MAX_RESULTS.to_string()
+            }));
         }
     }
 
@@ -4004,6 +6707,37 @@ mod tests {
                 }
                 assert!(app.pending.is_none() && app.operations.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn knowledge_sources_disclosure_opens_with_keyboard() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            let context = egui::Context::default();
+            context.enable_accesskit();
+            let record = json!({"evidence":[{"path":"src/main.rs","start_line":7,"end_line":9}],
+                                "relations":[]});
+            let frame = |events| crate::run_ui_frame(
+                &context,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0))),
+                    events, ..Default::default()
+                },
+                |ui| knowledge_sources(locale, ui, &record, Some("matching_sources")),
+            );
+            let key = |key, pressed| egui::Event::Key {
+                key, physical_key: Some(key), pressed, repeat: false, modifiers: egui::Modifiers::NONE,
+            };
+            let _ = frame(vec![]);
+            let _ = frame(vec![key(egui::Key::Tab, true)]);
+            let _ = frame(vec![key(egui::Key::Tab, false)]);
+            assert!(context.memory(|memory| memory.focused().is_some()));
+            let _ = frame(vec![key(egui::Key::Enter, true)]);
+            let opened = frame(vec![key(egui::Key::Enter, false)]);
+            let tree = opened.platform_output.accesskit_update.as_ref().unwrap();
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.label() == Some("src/main.rs") || node.value() == Some("src/main.rs")
+            }));
         }
     }
 
@@ -4865,6 +7599,7 @@ mod tests {
     fn declaration_switch_confirmation_keeps_or_discards_only_after_a_real_choice() {
         let mut app = Desktop::new();
         app.auto_probe = false;
+        app.installation_open = false;
         app.repo = "/fixture-repository".into();
         app.knowledge_workflow.ensure_scope(app.scope_id, &app.repo);
         let project = "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb";
@@ -5666,6 +8401,36 @@ mod tests {
             knowledge_rag_result_path(crate::settings::Locale::English, "/repo", "../outside.txt"),
             "Path is outside the selected project"
         );
+    }
+
+    #[test]
+    fn indexed_search_keyboard_rejects_empty_and_oversized_queries() {
+        for locale in [crate::settings::Locale::English, crate::settings::Locale::Czech] {
+            for query in [String::new(), "x".repeat(2001)] {
+                let mut app = browse_fixture();
+                app.locale = locale;
+                app.knowledge_query = query;
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                ctx.enable_accesskit();
+                ctx.data_mut(|data| data.insert_temp(knowledge_search_source_id(app.scope_id), true));
+                let frame = |app: &mut Desktop, events| {
+                    crate::run_ui_frame(&ctx, egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 500.0))),
+                        events, ..Default::default()
+                    }, |ui| app.knowledge_search(ui, &ctx))
+                };
+                let _ = frame(&mut app, vec![]);
+                ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("knowledge_query_input", app.scope_id, true))));
+                let _ = frame(&mut app, vec![]);
+                assert!(ctx.memory(|memory| memory.has_focus(egui::Id::unique(("knowledge_query_input", app.scope_id, true)))));
+                let _ = frame(&mut app, vec![egui::Event::Key {
+                    key: egui::Key::Enter, physical_key: Some(egui::Key::Enter), pressed: true,
+                    repeat: false, modifiers: egui::Modifiers::NONE,
+                }]);
+                assert!(app.pending.is_none() && app.operations.is_empty());
+            }
+        }
     }
 
     #[test]

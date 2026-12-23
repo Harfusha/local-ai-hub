@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from .http_event_cursor import MAX_EVENT_SEQUENCE
 from .http_server_proxy import services_module
 from .preprocess_status import project_directory_available
@@ -8,6 +10,50 @@ from .repo_plan.schema_validation import RepoPlanValidationError
 
 _OPERATIONAL_PAGE_LIMIT = 100
 _OPERATIONAL_MAX_OFFSET = 100_000
+
+
+def _model_list_response(runtime: Any) -> dict[str, Any]:
+    details_reader = getattr(runtime, "model_listing_details", None)
+    details = None
+    if callable(details_reader):
+        try:
+            details = details_reader()
+        except Exception:
+            details = None
+    if not isinstance(details, list):
+        details = [{"name": model, "installed": True} for model in runtime.installed_models()]
+    digest_reader = getattr(runtime, "model_listing_digest", None)
+    data = []
+    for detail in details:
+        if not isinstance(detail, dict) or not isinstance(detail.get("name"), str) or not detail["name"]:
+            continue
+        model = detail["name"]
+        installed = detail.get("installed", True)
+        if installed is not True and installed is not False:
+            installed = None
+        size_bytes = detail.get("size_bytes")
+        context_length = detail.get("context_length")
+        backend = detail.get("backend")
+        item = {
+            "id": model,
+            "object": "model",
+            "owned_by": "ollama",
+            "installed": installed,
+            "loaded": None,
+            "size_bytes": size_bytes if type(size_bytes) is int and size_bytes > 0 else None,
+            "size_bytes_scope": "on_disk",
+            "context_length": context_length if type(context_length) is int and context_length > 0 else None,
+            "backend": backend.strip() if isinstance(backend, str) and backend.strip() else None,
+        }
+        if callable(digest_reader):
+            try:
+                digest = digest_reader(model)
+            except Exception:
+                digest = None
+            if isinstance(digest, str) and digest:
+                item["digest"] = digest
+        data.append(item)
+    return {"object": "list", "data": data}
 
 
 def _host_stop_continuation(completion: dict, config: dict) -> str | None:
@@ -72,7 +118,7 @@ class HttpGetMixin:
             def bound_tasks():
                 return tasks.list_tasks(
                     status=TaskStatus.ACTIVE, limit=2, repo_root=root, observed_scope=scope,
-                    bound_session_id=session_id,
+                    bound_session_id=session_id, require_current_snapshot=True,
                 )
 
             page = bound_tasks()
@@ -233,14 +279,21 @@ class HttpGetMixin:
     def _handle_get_rag_workspaces(self, query: dict[str, list[str]]) -> None:
         try:
             limit, offset = RAG_WORKSPACE_DEFAULT_LIMIT, 0
+            workspace_query = ""
             if query:
-                if set(query) != {"limit", "offset"}:
+                keys = set(query)
+                if keys not in ({"limit", "offset"}, {"limit", "offset", "query"}):
                     raise ValueError
                 limit_raw, offset_raw = query["limit"], query["offset"]
                 for values in (limit_raw, offset_raw):
                     if len(values) != 1 or len(values[0]) > 10 or not values[0].isascii() or not values[0].isdecimal():
                         raise ValueError
                 limit, offset = int(limit_raw[0]), int(offset_raw[0])
+                query_raw = query.get("query", [""])
+                if (len(query_raw) != 1 or len(query_raw[0]) > 256
+                        or any(ord(char) < 32 for char in query_raw[0])):
+                    raise ValueError
+                workspace_query = query_raw[0].strip()
             if not 1 <= limit <= RAG_WORKSPACE_MAX_LIMIT or offset > RAG_WORKSPACE_MAX_OFFSET:
                 raise ValueError
         except ValueError:
@@ -250,14 +303,19 @@ class HttpGetMixin:
                 "error_code": "invalid_page",
             })
             return
-        workspaces, total = services_module.APP.rag.list_workspaces(limit, offset)
-        self._send(200, {
+        workspaces, total = services_module.APP.rag.list_workspaces(
+            limit, offset, query=workspace_query,
+        )
+        response = {
             "success": True,
             "workspaces": self._identify_rag_workspaces(workspaces),
             "total": total,
             "limit": limit,
             "offset": offset,
-        })
+        }
+        if workspace_query:
+            response["query"] = workspace_query
+        self._send(200, response)
 
     def do_GET(self) -> None:
         self._handler_execution_started = services_module.time.perf_counter()
@@ -441,9 +499,11 @@ class HttpGetMixin:
                     self._send(400, {"success": False, "error": "canonical task listing requires root", "error_code": "root_required", "terminal": True, "retryable": False}); return
                 task_id = (query.get("task_id") or [""])[0]
                 if task_id:
-                    task = self._request_task(task_id, request_root)
+                    task = self._request_task(task_id, request_root, history=query.get("history") == ["true"])
                     if task is None:
                         self._send(404, {"success": False, "error": "task not found", "terminal": True, "retryable": False}); return
+                    if query.get("current_snapshot") == ["true"] and self._report_task_snapshot_conflict(task, request_root):
+                        return
                     from .agent_task_binding import task_binding_revision
                     from .agent_task_mutation import _checkpoint_revision
 
@@ -476,10 +536,11 @@ class HttpGetMixin:
                     str((query.get("include_counts") or ["true"])[0]).lower()
                     not in ("false", "0", "no")
                 )
-                current_snapshot = query.get("history") != ["true"]
+                history = query.get("history") == ["true"]
+                current_snapshot = not history and query.get("current_snapshot") == ["true"]
                 task_query = (query.get("query") or [""])[0]
                 from .agent_task_models import TaskScopeSnapshot
-                from .http_scoped_tasks import page_scoped_tasks
+                from .http_scoped_tasks import grouped_task_page, page_scoped_tasks
 
                 scope_error = {
                     "success": False, "error": "repository scope changed during task paging",
@@ -492,27 +553,33 @@ class HttpGetMixin:
                 except (OSError, RuntimeError, TypeError, ValueError, RepoPlanValidationError):
                     self._send(409, scope_error); return
 
+                task_store = services_module.APP.agent_tasks
+
                 def scoped_task_list(**kwargs):
                     kwargs["observed_scope"] = scope
-                    if not current_snapshot:
-                        kwargs["require_current_snapshot"] = False
-                        # History reads recorded attempts. Importing the current
-                        # checkout is the responsibility of the Tasks view.
+                    kwargs["require_current_snapshot"] = current_snapshot
+                    if history:
+                        # History reads recorded attempts without rebuilding them.
                         kwargs["refresh_projection"] = False
-                    return services_module.APP.agent_tasks.list_tasks(
+                    return task_store.list_tasks(
                         **kwargs, include_counts=include_counts
                     )
 
-                page = page_scoped_tasks(
-                    scoped_task_list,
-                    lambda task: scope.matches(task, require_current_snapshot=current_snapshot),
-                    status=status_filter,
-                    limit=limit,
-                    offset=offset,
-                    include_stale=include_stale,
-                    query=task_query,
-                    repo_root=request_root,
-                )
+                def read_page():
+                    return page_scoped_tasks(
+                        scoped_task_list,
+                        lambda task: scope.matches(task, require_current_snapshot=current_snapshot),
+                        status=status_filter, limit=limit, offset=offset,
+                        include_stale=include_stale, query=task_query, repo_root=request_root,
+                    )
+
+                if history or current_snapshot:
+                    page = read_page()
+                else:
+                    page = grouped_task_page((
+                        id(task_store), request_root, scope, status_filter, limit, offset,
+                        include_stale, include_counts, task_query,
+                    ), read_page)
                 response = {
                     "success": True,
                     "tasks": [task.to_dict() for task in page["tasks"]],
@@ -698,7 +765,48 @@ class HttpGetMixin:
                 store = getattr(getattr(services_module.APP, "services", None), "adoption_metrics", None)
                 if store is None:
                     self._send(200, {"success": True, "available": False}); return
-                self._send(200, {"success": True, "available": True, "adoption": store.report(days=7)}); return
+                diagnostics_enabled = services_module.detailed_diagnostics_enabled(
+                    getattr(services_module.APP, "config", {}),
+                    store=getattr(services_module.APP, "debug_traces", None),
+                )
+                adoption_7d = store.report(days=7, include_activity=diagnostics_enabled)
+                adoption_30d = store.report(days=30, include_activity=diagnostics_enabled)
+                action_rows = adoption_30d["action_adoption"]
+                action_limit = 32
+                response = {
+                    "success": True,
+                    "available": True,
+                    # Preserve the original field and shape for existing clients.
+                    "adoption": adoption_7d,
+                    "adoption_30d": {
+                        "days": adoption_30d["days"],
+                        "totals": adoption_30d["totals"],
+                        "routing_adoption": adoption_30d["routing_adoption"],
+                        "action_adoption": action_rows[:action_limit],
+                        "action_adoption_status": {
+                            "rows_returned": min(len(action_rows), action_limit),
+                            "rows_total": len(action_rows),
+                            "row_limit": action_limit,
+                            "truncated": len(action_rows) > action_limit,
+                        },
+                        "blocked_reasons": adoption_30d["blocked_reasons"],
+                        "terminal_failures": adoption_30d["terminal_failures"],
+                        **({
+                            "mcp_activity": adoption_30d["mcp_activity"],
+                            "mcp_activity_status": adoption_30d["mcp_activity_status"],
+                        } if diagnostics_enabled else {}),
+                    },
+                    "measurement": {
+                        "collection_enabled_now": diagnostics_enabled,
+                        "historical_window_coverage": "unknown",
+                        "retention_days": int(getattr(store, "retention_days", 35)),
+                        "zero_means_no_recorded_events": True,
+                        "traffic_classification": "client_profile_outcome_only",
+                        "opportunity_measurement": "unavailable_without_controlled_client_traces",
+                        "activity_detail_included": diagnostics_enabled,
+                    },
+                }
+                self._send(200, response); return
             if path == "/api/desktop/resources":
                 from .desktop_resources import resource_snapshot
 
@@ -773,14 +881,22 @@ class HttpGetMixin:
                     self._send(400, {
                         "success": False, "error": str(exc), "terminal": True, "retryable": False,
                     }); return
+                diagnostics_enabled = services_module.detailed_diagnostics_enabled(
+                    getattr(services_module.APP, "config", {}),
+                    store=getattr(services_module.APP, "debug_traces", None),
+                )
+                report = services_module.project_aggregate_response(
+                    report, enabled=diagnostics_enabled,
+                )
                 self._send(200, {"success": True, "report": report}); return
             if path == "/api/telemetry/timeline":
                 limit = (query.get("limit") or [100])[0]
                 before_id = (query.get("before_id") or [None])[0]
                 event_type = (query.get("event_type") or [None])[0]
+                search = (query.get("search") or [None])[0]
                 try:
                     page = services_module.APP.telemetry.get_timeline_page(
-                        limit, before_id=before_id, event_type=event_type
+                        limit, before_id=before_id, event_type=event_type, search=search
                     )
                 except (TypeError, ValueError):
                     raise
@@ -1209,20 +1325,15 @@ class HttpGetMixin:
                 return
             if path == "/api/models":
                 runtime = services_module.APP.runtime
-                models = runtime.installed_models()
-                data = []
-                digest_reader = getattr(runtime, "model_digest", None)
-                for model in models:
-                    item = {"id": model, "object": "model", "owned_by": "ollama"}
-                    if callable(digest_reader):
-                        try:
-                            digest = digest_reader(model)
-                        except Exception:
-                            digest = None
-                        if isinstance(digest, str) and digest:
-                            item["digest"] = digest
-                    data.append(item)
-                self._send(200, {"object": "list", "data": data}); return
+                self._send(200, _model_list_response(runtime)); return
+            if path == "/api/tags":
+                from .http_ollama_compat import tags_response
+                response = tags_response(services_module.APP.runtime)
+                self._send(200 if response.get("complete") is True else 503, response); return
+            if path == "/api/ps":
+                from .http_ollama_compat import ps_response
+                status, response = ps_response(services_module.APP.runtime)
+                self._send(status, response); return
             self._send(404, {"error": "not found"})
         except (ValueError, TypeError, services_module.RequestBodyError) as exc:
             self._send(400, {"success": False, "error": str(exc), "status_code": 400, "terminal": True, "retryable": False})
@@ -1239,7 +1350,10 @@ class HttpGetMixin:
             try:
                 logger = getattr(services_module.APP, "logger", None)
                 if logger is not None:
-                    services_module._log_http_failure(logger, "GET", path, exc)
+                    services_module._log_http_failure(
+                        logger, "GET", path, exc,
+                        request_id=str(getattr(self, "_trace_request_id", "")),
+                    )
                 self._send(500, {
                     "success": False,
                     "error": "internal server error",

@@ -11,6 +11,55 @@ from local_ai_hub.benchmark import HardwareBenchmarkRunner
 from local_ai_hub.scheduler import QueueFullError
 
 
+def test_latest_summary_reuses_unchanged_history_and_invalidates(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "benchmarks.json"
+    runner = HardwareBenchmarkRunner(benchmarks_path=path, runtime=MagicMock())
+    reads = []
+    read_summary = runner._read_latest_summary
+
+    def read():
+        reads.append(True)
+        return read_summary()
+
+    monkeypatch.setattr(runner, "_read_latest_summary", read)
+    assert runner.get_latest_summary() == {"available": False}
+    path.write_text(json.dumps([{"model": "first"}]), encoding="utf-8")
+    first = runner.get_latest_summary()
+    first["model"] = "changed by caller"
+    assert runner.get_latest_summary()["model"] == "first"
+    assert len(reads) == 1
+    path.write_text(json.dumps([{"model": "second-longer"}]), encoding="utf-8")
+    assert runner.get_latest_summary()["model"] == "second-longer"
+    path.write_text("invalid json", encoding="utf-8")
+    assert runner.get_latest_summary() == {"available": False}
+    assert len(reads) == 3
+
+
+def test_latest_summary_distinguishes_unmeasured_metrics_from_zero(tmp_path: Path) -> None:
+    path = tmp_path / "benchmarks.json"
+    runner = HardwareBenchmarkRunner(benchmarks_path=path, runtime=MagicMock())
+    path.write_text(json.dumps([{"model": "legacy-no-metrics"}]), encoding="utf-8")
+
+    unknown = runner.get_latest_summary()
+
+    assert unknown["available"] is True
+    assert unknown["tokens_per_second"] is None
+    assert unknown["hardware_score"] is None
+    assert unknown["timestamp"] is None
+
+    path.write_text(json.dumps([{
+        "model": "measured-zero-throughput",
+        "tokens_per_second": 0.0,
+        "hardware_score": 0.0,
+        "timestamp": 0.0,
+    }]), encoding="utf-8")
+    measured_zero = runner.get_latest_summary()
+
+    assert measured_zero["tokens_per_second"] == 0.0
+    assert measured_zero["hardware_score"] == 0.0
+    assert measured_zero["timestamp"] == 0.0
+
+
 def test_benchmark_runner_metrics_and_persistence(tmp_path: Path) -> None:
     benchmarks_file = tmp_path / "benchmarks.json"
 
@@ -614,3 +663,48 @@ def test_run_t12_case_reports_model_reuse_only_from_zero_backend_load(tmp_path: 
 
 
 pytestmark = pytest.mark.slow
+def test_manual_model_benchmark_budgets_each_distinct_configured_model():
+    from local_ai_hub.request_budget import current_execution_budget
+    from local_ai_hub.services import ServiceDelegationMixin
+
+    class Service(ServiceDelegationMixin):
+        config = {"_execution_manifest": {}, "hardware": {"profile": "cpu"},
+                  "models": {"fast_code": "a", "heavy_code": "b", "reasoning": "b", "general": "c"}}
+        tuner = None
+
+        def _generate(self, model, _prompt, _system, tokens, *_args, **_kwargs):
+            current_execution_budget().reserve(model, 10, tokens).complete()
+            return {"success": True, "model": model, "text": "OK"}
+
+    from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
+
+    budget = ExecutionBudget.from_request(Service.config, {}, action="benchmark")
+    with execution_budget_scope(budget):
+        result = Service().benchmark()
+    assert result["success"] is True
+    assert [row["model"] for row in result["results"]] == ["a", "b", "c"]
+    assert budget.snapshot()["usage"]["model_calls"] == 3
+
+
+def test_hardware_benchmark_respects_requested_output_and_budget(tmp_path):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def request_stream(_path, payload, on_delta, **_kwargs):
+        calls.append(payload["options"]["num_predict"])
+        on_delta("OK")
+        return {"done": True, "response": "OK", "eval_count": 1}
+
+    policy = SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs:
+                             (payload, SimpleNamespace(prompt_budget_tokens=65536)))
+    runtime = SimpleNamespace(request_stream=request_stream, model_policy=policy)
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmarks.json", runtime=runtime,
+        config={"_execution_manifest": {}, "hardware": {"profile": "cpu"}})
+    result = runner.run(model="fixture", prompt="test", num_tokens=512)
+    assert result["success"] is True, result.get("error")
+    assert calls == [512]
+    denied = runner.run(model="fixture", prompt="test", num_tokens=512,
+                        execution_budget={"max_output_tokens": 64})
+    assert denied["error_code"] == "execution_budget_exceeded"
+    assert calls == [512]

@@ -22,16 +22,21 @@ def dispatch_activity(bridge: Any, control: Any, op: str, args: dict[str, Any], 
         before = args.get("before", 0)
         limit = args.get("limit", 100)
         event_type = args.get("event_type")
+        search = args.get("search")
         if type(before) is not int or not 0 <= before <= (1 << 63) - 1:
             raise ValueError("Invalid telemetry cursor")
         if type(limit) is not int or limit not in (50, 100, 250):
             raise ValueError("Invalid telemetry page size")
         if event_type not in (None, "http"):
             raise ValueError("Invalid telemetry event type")
+        if search is not None and (not isinstance(search, str) or len(search) > 200):
+            raise ValueError("Invalid telemetry search")
+        search = search.strip() if isinstance(search, str) else ""
         query = {
             "limit": limit,
             **({"before_id": before} if before else {}),
             **({"event_type": event_type} if event_type else {}),
+            **({"search": search} if search else {}),
         }
         client = control._client()
         try:

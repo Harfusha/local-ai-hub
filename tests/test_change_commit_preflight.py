@@ -37,13 +37,12 @@ def test_revision_and_untracked_fail_closed():
     assert not commit_preflight(plan, ["a.py"], "a" * 64)["success"]
 
 
-def test_legacy_dependency_graph_fails_closed():
+def test_legacy_dependency_graph_is_advisory():
     plan = _plan(("a.py", " M"))
     plan["dependency_plan"]["method"] = "observed_import_edges_v3"
     result = commit_preflight(plan, ["a.py"], "a" * 64)
-    assert result["success"] is False
-    assert result["commit_ready"] is False
-    assert "current dependency graph contract" in result["error"]
+    assert result["staging_preview_available"]
+    assert "dependency_graph_unavailable" in result["dependency_advisories"]
 
 
 def test_incomplete_dependency_evidence_is_not_verified_grouping():
@@ -54,11 +53,12 @@ def test_incomplete_dependency_evidence_is_not_verified_grouping():
 
     result = commit_preflight(plan, ["a.py"], "a" * 64)
 
-    assert "incomplete_hard_dependency_context" in result["blockers"]
+    assert "incomplete_hard_dependency_context" in result["dependency_advisories"]
+    assert result["staging_preview_available"]
     assert result["verification_status"] == "unknown"
-    assert result["staging_preview_available"] is False
-    assert result["prospective_index_tree_oid"] is None
-    assert result["index_scope_matches_selection"] is False
+    assert result["staging_preview_available"] is True
+    assert result["prospective_index_tree_oid"] == "b" * 40
+    assert result["index_scope_matches_selection"] is True
     assert result["commit_ready"] is False
 
 

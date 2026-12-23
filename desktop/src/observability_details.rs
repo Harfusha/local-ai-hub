@@ -410,11 +410,11 @@ fn metric_row(
                     .on_hover_text(&value);
                     ui.add(
                         egui::Label::new(
-                            egui::RichText::new(translations::text(locale, note))
-                                .size(10.5)
+                        egui::RichText::new(translations::text(locale, note))
+                            .size(11.5)
                                 .color(theme::muted(ui)),
                         )
-                        .truncate(),
+                    .wrap(),
                     )
                     .on_hover_text(translations::text(locale, note));
                 });
@@ -705,15 +705,11 @@ fn distribution(ui: &mut egui::Ui, heading: &str, rows: &Value, label_key: &str)
                 ui.strong(number(&row["count"]));
             });
             if let Some(count) = count {
-                ui.add(
-                    egui::ProgressBar::new(if max > 0 {
+                theme::meter(ui, if max > 0 {
                         count as f32 / max as f32
                     } else {
                         0.0
-                    })
-                    .desired_height(4.0)
-                    .fill(theme::accent(ui)),
-                );
+                    }, None, 280.0, theme::accent(ui));
             }
         }
     });
@@ -786,7 +782,7 @@ fn capability_reason(cell: &Value, locale: crate::settings::Locale) -> String {
         }
         Some("insufficient_task_evidence") => translations::text(
             locale,
-            "Current task qualification is missing or insufficient.",
+            "Current task qualification evidence is missing or insufficient.",
         )
         .into(),
         Some(reason) => format!(
@@ -1151,9 +1147,10 @@ impl Desktop {
                 let mut load = false;
                 let previous_task = self.insights.task_id.clone();
                 if self.insights.task_id.trim().is_empty() {
-                    ui.label(theme::title(translations::text(self.locale, if current == "Task blackboard" { "Choose a task to read shared notes" } else { "Choose a task to inspect managed processes" }), 18.0));
-                    ui.small(translations::text(self.locale, "Select a task to see its scoped data."));
-                    if ui.add_enabled_ui(enabled, |ui| theme::primary_button(ui, translations::text(self.locale, "Choose from Tasks"))).inner.clicked() {
+                    if ui.add_enabled_ui(enabled, |ui| theme::start_panel(ui, 2,
+                        translations::text(self.locale, if current == "Task blackboard" { "Choose a task to read shared notes" } else { "Choose a task to inspect managed processes" }),
+                        crate::navigation::localized_view_description(self.locale, current),
+                        translations::text(self.locale, "Choose from Tasks"))).inner.clicked() {
                         self.open_observability_target(ctx, "Tasks");
                         return;
                     }
@@ -1163,10 +1160,13 @@ impl Desktop {
                         ui.add(egui::Label::new(egui::RichText::new(self.insights.task_id.trim()).small().monospace()).truncate())
                             .on_hover_text(self.insights.task_id.trim());
                         load |= theme::primary_button(ui, translations::text(self.locale, "Load task data")).clicked();
+                        if ui.add_enabled(enabled, egui::Button::new(translations::text(self.locale, "Choose from Tasks"))).clicked() {
+                            self.open_observability_target(ctx, "Tasks");
+                        }
                     });
+                    if self.current() != current { return; }
                 }
                 let manual_label = if self.insights.task_id.trim().is_empty() { "Enter task ID manually" } else { "Change task ID manually" };
-                let mut choose_task = false;
                 egui::CollapsingHeader::new(translations::text(self.locale, manual_label))
                     .id_salt(("observability_task_id_manual", current, self.scope_id))
                     .default_open(false)
@@ -1180,14 +1180,9 @@ impl Desktop {
                                 changed |= field.changed();
                                 load |= field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                 load |= ui.add_enabled_ui(!self.insights.task_id.trim().is_empty(), |ui| theme::primary_button(ui, translations::text(self.locale, "Load task data"))).inner.clicked();
-                                choose_task = ui.button(translations::text(self.locale, "Choose from Tasks")).clicked();
                             });
                         });
                     });
-                if choose_task {
-                    self.open_observability_target(ctx, "Tasks");
-                    return;
-                }
                 if self.insights.task_id.trim().is_empty() {
                     return;
                 }
@@ -1243,7 +1238,9 @@ impl Desktop {
             let Some(data) = data else {
                 if busy { ui.horizontal(|ui| { ui.spinner(); ui.label(translations::text(self.locale, "Loading diagnostic evidence…")); }); }
                 else if self.response_error.is_none() && !matches!(current, "Task blackboard" | "Managed processes") {
-                    theme::empty_state(ui, translations::text(self.locale, "Ready to inspect"), translations::text(self.locale, "Refresh to load the current source data."));
+                    let purpose = crate::navigation::localized_view_description(self.locale, self.current());
+                    let hint = translations::text(self.locale, "Refresh to load the current source data.");
+                    theme::empty_state(ui, translations::text(self.locale, "Ready to inspect"), &format!("{purpose} {hint}"));
                 }
                 return;
             };
@@ -1274,7 +1271,7 @@ impl Desktop {
             .iter()
             .any(|key| data["features"][*key].as_bool() == Some(true));
         ui.horizontal_wrapped(|ui| {
-            ui.small(translations::text(self.locale, "Configuration availability. These switches control access; task eligibility is reported separately above."));
+            ui.small(translations::text(self.locale, "Switches control access. Missing qualification evidence does not block actions; requests check model and resources."));
             if task_access_configured {
                 if let Some(target) = feature_destination("tasks") {
                     if ui
@@ -1295,7 +1292,7 @@ impl Desktop {
         });
         if let Some(tasks) = tasks {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(translations::text(self.locale, "Qualified local tasks"));
+                ui.strong(translations::text(self.locale, "Model qualification evidence"));
                 theme::badge(
                     ui,
                     &format!(
@@ -1310,7 +1307,7 @@ impl Desktop {
                     display_text(self.locale, &data["version"])
                 ));
             });
-            ui.small(translations::text(self.locale, "Eligibility uses task evidence and host measurements. Resource admission is checked for each request."));
+            ui.small(translations::text(self.locale, "Evidence describes measured routes, not feature availability. Requests check model readiness and resources."));
             egui::CollapsingHeader::new(translations::text(self.locale, "Generation details"))
                 .id_salt(("capability-generation", manifest["generation_id"].as_str()))
                 .show(ui, |ui| {
@@ -1546,7 +1543,7 @@ impl Desktop {
                     translations::text(self.locale, "Model task capability"),
                     translations::text(
                         self.locale,
-                        "Qualification states and bounded routes from the current Hub manifest.",
+                        "Qualification evidence describes measured routes. Live actions use runtime model and resource checks.",
                     ),
                 );
                 if let Some(generation_id) = manifest.get("generation_id") {
@@ -1582,12 +1579,17 @@ impl Desktop {
                     }
                     if let Some(routes) = capability["routes"].as_array() {
                         for route in routes {
+                            let limits = if route["limits"].is_object() {
+                                capability_envelope(route, self.locale)
+                            } else {
+                                translations::text(self.locale, "Limits not reported").to_owned()
+                            };
                             ui.label(format!(
                                 "{} · {} · {} · {}",
                                 display_text(self.locale, &route["model"]),
                                 display_text(self.locale, &route["purpose"]),
                                 display_text(self.locale, &route["language"]),
-                                display_text(self.locale, &route["limits"]),
+                                limits,
                             ));
                         }
                     }
@@ -1645,6 +1647,12 @@ impl Desktop {
                     translations::text(self.locale, "days in this report")
                 ),
             );
+            if data["measurement"]["historical_window_coverage"].as_str() == Some("unknown") {
+                ui.small(translations::text(
+                    self.locale,
+                    "Historical collection coverage is unknown; counts are outcome events, not unique workflows.",
+                ));
+            }
             if let Some(daily) = usage["daily"].as_array() {
                 daily_chart(ui, daily, self.locale);
             } else {
@@ -2199,6 +2207,7 @@ mod tests {
 
     fn app(view: &str, data: Value) -> Desktop {
         let mut app = Desktop::new();
+        app.installation_open = false;
         app.auto_probe = false;
         app.install.root = "/nonexistent-insights-test-installation".into();
         app.repo = "/repo".into();
@@ -2432,13 +2441,13 @@ mod tests {
         let output = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
         let content = painted(&output);
         for expected in [
-            "Qualified local tasks",
+            "Model qualification evidence",
             "Classification",
             "Generation details",
             "1 eligible",
             "1 unknown",
             "Qualified routes · 9",
-            "Current task qualification is missing",
+            "Current task qualification evidence is missing",
         ] {
             assert!(
                 content.contains(expected),
@@ -2495,8 +2504,10 @@ mod tests {
         }
         let _ = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
         let expanded = crate::run_ui_frame(&ctx, input(size, vec![]), |ui| app.render_ui(ui));
-        let expanded = painted(&expanded);
-        for expected in [
+        let mut visible_text = painted(&expanded);
+        let omitted_route_count = "1 additional qualified routes in this snapshot are not shown";
+        let mut scrolled_text = String::new();
+        let expected = [
             "tiny-specialist",
             "Purpose: log_level",
             "Input ≤ 2048 tokens",
@@ -2504,14 +2515,7 @@ mod tests {
             "Context ≤ 4096 tokens",
             "≤ 4 labels",
             "ollama · cpu · test CPU",
-        ] {
-            assert!(
-                expanded.contains(expected),
-                "missing expanded capability evidence: {expected} in {expanded}"
-            );
-        }
-        let omitted_route_count = "1 additional qualified routes in this snapshot are not shown";
-        let mut scrolled_text = String::new();
+        ];
         for _ in 0..8 {
             let scrolled = crate::run_ui_frame(
                 &ctx,
@@ -2531,9 +2535,18 @@ mod tests {
                 |ui| app.render_ui(ui),
             );
             scrolled_text = painted(&scrolled);
-            if scrolled_text.contains(omitted_route_count) {
+            visible_text.push_str(&scrolled_text);
+            if expected.iter().all(|text| visible_text.contains(text))
+                && scrolled_text.contains(omitted_route_count)
+            {
                 break;
             }
+        }
+        for expected in expected {
+            assert!(
+                visible_text.contains(expected),
+                "missing expanded capability evidence: {expected} in {visible_text}"
+            );
         }
         assert!(
             scrolled_text.contains(omitted_route_count),
@@ -2565,10 +2578,10 @@ mod tests {
                 "profile":"cpu","tasks":tasks}});
         for (locale, common_reason, common_quality, conditional, unknown, varied_quality) in [
             (crate::settings::Locale::English,
-                "Current task qualification is missing or insufficient.",
+                "Current task qualification evidence is missing or insufficient.",
                 "Task evidence: Unknown", "Conditional", "Unknown", "Task evidence: partial"),
             (crate::settings::Locale::Czech,
-                "Aktuální kvalifikace úlohy chybí nebo je nedostatečná.",
+                "Aktuální důkazy o kvalifikaci úlohy chybí nebo jsou nedostatečné.",
                 "Důkazy o úloze: Neznámé", "Podmíněné", "Neznámé", "Důkazy o úloze: partial"),
         ] {
             let ctx = egui::Context::default();
@@ -2797,7 +2810,7 @@ mod tests {
                 "Capabilities",
                 json!({"features":{"tasks":true},"version":"test"}),
                 Some("Open Tasks"),
-                "Configuration availability",
+                "Switches control access",
             ),
             (
                 "Workflow usage",
@@ -2894,7 +2907,8 @@ mod tests {
                 "features":{"tasks":true},
                 "model_capabilities":{"generation_id":"generation-1","tasks":{
                     "classify":{"state":"green","reason":null,"routes":[
-                        {"model":"model-a","purpose":"classification","language":"en","limits":"up to 256 tokens"}]},
+                        {"model":"model-a","purpose":"classification","language":"en","limits":{
+                            "max_input_tokens":1024,"max_output_tokens":256,"max_context_tokens":4096}}]},
                     "extract":{"state":"amber","reason":"restricted evidence scope","routes":[]},
                     "summarize":{"state":"grey","reason":"qualification evidence missing","routes":[]}
                 }}
@@ -2919,7 +2933,7 @@ mod tests {
             "Classification",
             "Eligible",
             "model-a",
-            "up to 256 tokens",
+            "Output ≤ 256 tokens",
             "Conditional",
             "restricted evidence scope",
             "Unknown",
@@ -3082,7 +3096,7 @@ mod tests {
                 "Dopad",
                 "Další krok",
                 "Nenahlášeno",
-                "Podkladové důkazy",
+                "Podklady",
             ),
         ] {
             let ctx = egui::Context::default();

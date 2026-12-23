@@ -14,15 +14,16 @@
 
 - No runtime aliases, dual-read/dual-write, deprecated endpoints, or compatibility fallbacks retained solely for old clients or formats.
 - Versioned update migrations are the only code allowed to interpret retired persisted formats.
-- Migrations preserve authoritative data, use recoverable backups and atomic boundaries where supported, validate output, and fail closed on ambiguous conversion.
-- Preserve authorization, single-owner scope, task/session identity, privacy, path confinement, quality gates, writer leases, and authentic receipts.
+- Migrations preserve authoritative data and validate output. Use an atomic or recoverable boundary when the store needs it to prevent data loss or ambiguous state; no separate manual backup rehearsal or receipt is required.
+- For every gate, identify concrete harm and minimum sufficient evidence; remove redundant or routine task, receipt, benchmark, manual hash, backup rehearsal, review, and quality-approval steps. Keep authorization, consent, privacy, path confinement, leases, integrity checks, and resource limits only where an operation crosses a real trust boundary or protects authoritative data, publication/update, or supported-operation correctness.
+- Ordinary local edits and configured local inference do not require task/session rituals, authentic receipts, model qualification, or broad acceptance suites unless explicitly requested or required by a concrete operation-specific risk.
 - Preserve and classify every existing dirty or untracked change; no blanket cleanup, reset, stash, or deletion.
 - Remove historical artifacts only after proving they are not required by supported migration, current tests, or linked evidence.
-- Keep static checks, isolated migration tests, historical fixtures, live runtime, and cross-provider acceptance distinct.
+- Keep static checks, isolated migration tests, historical fixtures, live runtime, and cross-provider acceptance distinct. Choose validation proportional to the changed behavior; do not turn optional evidence into a routine execution gate.
 
 ## Review Focus
 
-- Ambiguous old state must stop migration before runtime opens it; cover refusal and backup recovery in migration tests.
+- Ambiguous old state must not be interpreted by runtime; add focused migration coverage where ambiguity can lose or misbind authoritative data.
 - Retired aliases must be rejected at every public boundary, not normalized by SDK, HTTP, MCP, config, or provider adapters.
 - Profile-disabled tools must stay absent from schemas, installed manifests, skills, and instructions.
 - Provider-specific package layouts must remain correct while shared contract text is generated once.
@@ -62,7 +63,7 @@
 
 - [ ] Add focused migration coverage for each supported retired persisted format and each ambiguous/unconvertible case.
 - [ ] Run those tests to confirm old formats are read only by migration and failures preserve recoverable source state.
-- [ ] Implement ordered version detection and migration dispatch in the updater; write backup/atomicity and verification record before declaring success.
+- [ ] Implement ordered version detection and migration dispatch in the updater; preserve authoritative data, apply a recovery boundary where the store requires it, validate the result, and report migration outcome directly.
 - [ ] Remove runtime old-format reads/writes only after their migration path and rollback behavior pass.
 - [ ] Run the focused migration and update-transaction tests; retain exact command/result and revision in the Hub plan.
 

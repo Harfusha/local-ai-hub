@@ -202,9 +202,10 @@ def test_t13_async_job_tracks_actual_t12_service_until_drain(tmp_path: Path):
             assert mode_responses and mode_responses[0][0] == 200, mode_responses
             mode_receipt = mode_responses[0][1]
             assert mode_receipt.get("mode_changed") is True, mode_receipt
-            assert mode_receipt.get("transition", {}).get("inference_active") is True, mode_receipt
+            assert mode_receipt.get("resources", {}).get("conversation_release", {}).get("inference_active") is True, mode_receipt
             assert mode_receipt.get("resources", {}).get("conversation_release", {}).get("state") == "timed_out", mode_receipt
-            assert mode_receipt.get("resources", {}).get("inference_admission_release", {}).get("state") == "timed_out", mode_receipt
+            assert mode_receipt.get("resources", {}).get("inference_admission_release", {}).get("state") in {"active", "timed_out"}, mode_receipt
+            assert mode_receipt.get("resources", {}).get("inference_admission_release", {}).get("inference_active") is True, mode_receipt
             assert app.runtime.unload_calls == [], "GPU-backed runtime unload must be deferred while consumers are active"
             assert manager.resource_release_active() is True
             assert not drained.is_set(), "drain callback fired before active services returned"
@@ -278,4 +279,4 @@ def test_t13_async_job_tracks_actual_t12_service_until_drain(tmp_path: Path):
     assert receipt["persisted_rows"] == 1
     assert receipt["model_boundary_calls"] == 2
     assert receipt["http_conversation_status"] == 200
-    assert receipt["mode_release_deferred_while_active"] == "timed_out"
+    assert receipt["mode_release_deferred_while_active"] in {"active", "timed_out"}

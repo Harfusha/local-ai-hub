@@ -75,7 +75,8 @@ def test_watchdog_stops_before_mutation_on_deadline_or_shutdown(tmp_path, monkey
 def warmup(tmp_path, monkeypatch):
     task = SimpleNamespace(
         task_id="task-one", updated_at=100.0, status="active",
-        contract=SimpleNamespace(goal="Keep repository scope", acceptance_criteria=["scope"]),
+        contract=SimpleNamespace(goal="Keep repository scope", acceptance_criteria=["scope"],
+                                 slo_profile={"verified_execution": {}}),
         context=SimpleNamespace(session_id="chat-one"),
         checkpoint=SimpleNamespace(state_data={"_agent_task_scope": {
             "version": 4, "project_id": project_scope_id(tmp_path),
@@ -85,6 +86,7 @@ def warmup(tmp_path, monkeypatch):
     )
     instance = LocalAIServices.__new__(LocalAIServices)
     instance.config = {"server": {"state_dir": str(tmp_path / "state")},
+                       "preprocessing": {"task_context_warmup": True},
                        "security": {"allowed_roots": [str(tmp_path)]}}
     instance.task_store = SimpleNamespace(get=Mock(return_value=task))
     instance._context_warmup = SimpleNamespace(submit=Mock(return_value=True))

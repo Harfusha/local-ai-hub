@@ -18,9 +18,10 @@ def test_work_description_keeps_enabled_submission_contract() -> None:
 
     description = describe_work(object(), True, actions, lambda tool: f" [trigger:{tool}]")
 
-    assert description.startswith("Delegate one closed, low-risk work item")
+    assert description.startswith("Run bounded repository implementation")
     assert "Actions: submit, status." in description
-    assert "task-specific model quality is evaluated" in description
+    assert "Task text is the default acceptance criterion" in description
+    assert "high is active" not in description
     assert "[trigger:local_ai_work]" in description
 
 
@@ -46,6 +47,7 @@ def test_artifact_description_preserves_lean_and_full_contracts() -> None:
 
     assert "Actions: get, slice, source." in lean
     assert "root-confined" in lean
+    assert "returned `next_offset`" in lean and "`expected_file_sha256`" in lean
     assert "[trigger:local_ai_artifact]" in lean
     assert "Evidence IDs start with E." in full
     assert "source or evidence text is required" in full
@@ -83,10 +85,42 @@ def test_task_description_keeps_feature_routing_contracts() -> None:
     assert "Semantic contract enabled=True; status=True." in lean
     assert "Actions: review, second_opinion, compress." in lean
     assert "call `result` only after the job is terminal" in lean
-    assert "Use only models in the live qualified task envelope" in full
+    assert "Use configured local model routes" in full
+    assert "Explicit model overrides must match a configured model" in full
+    assert "qualified task envelope" not in full
+    assert "quality gate" not in full
     assert "prep-model" not in full and "reasoning-model" not in full
     assert "call `result` only after the job is terminal" in full
     assert "trigger" in full
+
+
+def test_benchmark_description_matches_configured_suite_dispatch() -> None:
+    class Features:
+        tasks = True
+        status = True
+        subagents = False
+        subagent_profiles = ()
+        background_model = "prep-model"
+        fast_model = "fast-model"
+        smart_model = "smart-model"
+        reasoning_model = "reasoning-model"
+
+        @staticmethod
+        def has_any_model() -> bool:
+            return True
+
+        @staticmethod
+        def supported_task_actions() -> tuple[str, ...]:
+            return ("benchmark",)
+
+    description = describe_task(
+        Features(), False, lambda actions: f" Actions: {', '.join(actions)}.",
+        lambda _enabled, _status: "", lambda _tool: "",
+    )
+
+    assert "`benchmark` runs the configured model suite with a fixed prompt" in description
+    assert "does not accept per-input `model`, `prompt`, `timeout_seconds`, or `execution_budget`" in description
+    assert "stored results only" not in description
 
 
 def test_rag_description_keeps_root_and_feature_contracts() -> None:
@@ -147,6 +181,8 @@ def test_coord_description_keeps_agent_os_and_reservation_contracts() -> None:
     assert "gpu_reservation_release_authorized requires explicit consent=true" in description
     assert "gpu_capacity_lease_release requires exact lease_id" in description
     assert "state_data.memory_audit.used_ids" in description
+    assert "Root-scoped plan/task operations require the absolute repository `root`, even when plan or task IDs are supplied" in description
+    assert "For large plans, use `plan_board_view` with `root`, `plan_id`, and the exact task ID in `query`" in description
     assert "evaluate_context_source" in description
     assert "subagent_budget" in description
     assert "single_agent" in description
@@ -193,7 +229,7 @@ def test_repo_description_keeps_disabled_and_lean_contracts() -> None:
 
         @staticmethod
         def supported_repo_actions() -> tuple[str, ...]:
-            return ("code_index", "search", "solve")
+            return ("code_index", "search", "solve", "find_files")
 
         @staticmethod
         def supported_task_actions() -> tuple[str, ...]:
@@ -215,6 +251,13 @@ def test_repo_description_keeps_disabled_and_lean_contracts() -> None:
     assert "exclude generated/minified files" in lean
     assert "`solve` accepts `root`, `task`, `workspace`, `mode`, `max_tokens`, `base`, `staged`, optional real Agent OS `task_id`/`session_id`, and execution_budget" in lean
     assert "Do not pass `phase`, `focus`, `evidence`, or `context` to `solve`" in lean
+    assert "For `search`, optional `search_mode` accepts `lexical`, `rag`, or `hybrid`; `mode` is not valid for that action. When omitted, it selects lexical for code symbols/API endpoints and hybrid for natural-language queries." in lean
+    assert "`search` paging uses optional `limit` and `offset`; `top_k` is not a valid argument. Lower `limit` if a response-budget rejection occurs." in lean
+    assert "For `review_diff`, pass a bounded `diff` when the working-tree review exceeds the context budget; do not retry the same oversized input." in lean
+    assert "actual provider availability, context/resource limits" in lean
+    assert "Prior quality evaluation does not gate advisory dispatch" in lean
+    assert "quality floors" not in lean
+    assert "`find_files` takes `pattern` (plus optional `limit` and `offset`); `query` is not a valid argument" in lean
     assert "Actions: search, code_index, context, solve, review_diff" in lean
 
 

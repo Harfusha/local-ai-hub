@@ -8,8 +8,35 @@ from types import SimpleNamespace
 
 import pytest
 
-from local_ai_hub.cache import MemoryLRUCache, SingleFlightCache, SingleFlightGroup
+from local_ai_hub.cache import MemoryLRUCache, SharedComputation, SingleFlightCache, SingleFlightGroup
 from local_ai_hub import cache as cache_module
+
+
+def test_shared_callback_returning_cached_answer_is_not_a_physical_attempt():
+    cache = SingleFlightCache(MemoryLRUCache())
+    result, _, _ = _shared(cache, "key", lambda _work: {
+        "success": True, "text": "reused", "_lah_cache_origin": "semantic",
+        "physical_execution_budget": {"usage": {"physical_calls": 0}},
+    })
+    assert result["shared_work"]["physical_execution"] is False
+
+
+@pytest.mark.parametrize(("observed", "expected"), [(None, None), (0, False), (1, True)])
+def test_physical_execution_requires_observation(observed, expected):
+    cache = SingleFlightCache(MemoryLRUCache())
+    result, _, _ = _shared(cache, "key", lambda _work: {
+        "success": True, "_lah_observed_attempts": observed,
+        "physical_execution_budget": {"usage": {"physical_calls": 1}},
+    })
+    assert result["shared_work"]["physical_execution"] is expected
+
+
+def test_stale_fallback_can_follow_a_physical_attempt():
+    cache = SingleFlightCache(MemoryLRUCache())
+    result, _, _ = _shared(cache, "key", lambda _work: {
+        "success": True, "_lah_cache_origin": "stale", "_lah_observed_attempts": 1,
+    })
+    assert result["shared_work"]["physical_execution"] is True
 
 
 def _wait_for(predicate, seconds=3.0):
@@ -230,6 +257,23 @@ def test_shared_callback_has_own_context_and_subscribers_own_nested_projection()
     owner_result["nested"]["values"].clear()
     assert waiter_result["nested"]["values"] == [1, 2]
     assert cache.cache.get("same")["nested"]["values"] == [1, 2]
+
+
+def test_shared_computation_keeps_only_first_admitted_trace_identity():
+    without_identity = SharedComputation(time.monotonic() + 1)
+    without_identity.capture_trace_identity({})
+    without_identity.capture_trace_identity({"request_id": "late-request", "trace_id": "late-trace"})
+    assert without_identity.trace_identity() == {}
+
+    owned = SharedComputation(time.monotonic() + 1)
+    owned.capture_trace_identity({
+        "request_id": "owner-request", "trace_id": "owner-trace", "agent": "owner-agent",
+        "prompt": "must-not-be-copied",
+    })
+    owned.capture_trace_identity({"request_id": "late-request", "trace_id": "late-trace", "agent": "late-agent"})
+    assert owned.trace_identity() == {
+        "request_id": "owner-request", "trace_id": "owner-trace", "agent": "owner-agent",
+    }
 
 
 def test_derived_cache_failure_cannot_discard_shared_completed_result():
@@ -501,3 +545,25 @@ def test_untracked_legacy_recovery_cannot_replay_after_capacity_frees_and_cache_
     assert cache.stats()["inflight"] == 0 and cache.stats()["shared_recovery_overflow"]
     cache.cache.set("completed", {"success": True, "value": "safe completed product"})
     assert _shared(cache, "completed", lambda _work: pytest.fail("completed cache hit blocked"))[1]
+
+
+def test_shared_worker_interrupt_reaches_subscribers_and_allows_next_attempt():
+    cache = SingleFlightCache(MemoryLRUCache())
+    started, release = threading.Event(), threading.Event()
+
+    def interrupt(_work):
+        started.set()
+        assert release.wait(3)
+        raise KeyboardInterrupt("cancelled")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(_shared, cache, "interrupt", interrupt)
+        assert started.wait(3)
+        second = pool.submit(_shared, cache, "interrupt", interrupt)
+        _wait_for(lambda: cache.stats()["coalesced_waiters"] >= 1)
+        release.set()
+        for future in (first, second):
+            with pytest.raises(KeyboardInterrupt, match="cancelled"):
+                future.result(timeout=3)
+    result, _, _ = _shared(cache, "interrupt", lambda _work: {"success": True})
+    assert result["success"] is True

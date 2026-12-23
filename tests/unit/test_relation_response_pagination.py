@@ -1,3 +1,5 @@
+from tests.code_index_relation_fixtures import RelationFixtureConnection
+
 import asyncio
 from contextlib import closing
 from pathlib import Path
@@ -52,7 +54,7 @@ def test_implementation_relations_are_stable_pages(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     index = CodeIndex({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=_repo_tools(tmp_path))
-    with closing(index._connect()) as con:
+    with closing(RelationFixtureConnection(index._connect())) as con:
         con.executemany(
             "INSERT INTO edges(root, src, dst, src_name, dst_name, kind, path, line) VALUES(?,?,?,?,?,?,?,?)",
             [

@@ -524,12 +524,12 @@ def execution_projection(
         dependencies = metadata.get("depends_on", [])
         waiting = [dep for dep in dependencies if dep not in verified]
         superseded: list[str] = []
-        if receipt_observed_at is not None and criterion in verified_receipts and not waiting:
-            observed = receipt_observed_at.get(criterion, 0.0)
+        if criterion in verified_receipts and not waiting:
+            observed = (receipt_observed_at or {}).get(criterion, 0.0)
             for dep in dependencies:
-                prerequisite = receipt_observed_at.get(dep, 0.0)
+                prerequisite = (receipt_observed_at or {}).get(dep, 0.0)
                 if (not math.isfinite(observed) or not math.isfinite(prerequisite)
-                        or observed <= 0 or prerequisite <= 0 or observed < prerequisite):
+                        or observed <= 0 or prerequisite <= 0 or observed <= prerequisite):
                     superseded.append(dep)
         if waiting:
             status = "dependency_blocked"

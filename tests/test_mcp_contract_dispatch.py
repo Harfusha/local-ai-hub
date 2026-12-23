@@ -89,7 +89,7 @@ def test_compress_input_error_points_to_canonical_text_without_dispatch(monkeypa
     from local_ai_hub import mcp_server
     from capability_evidence_support import execution_manifest_for_task_actions
 
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     monkeypatch.setattr(mcp_server.FEATURES, "tasks", True)
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "high")
     monkeypatch.setattr(mcp_server.FEATURES, "execution_manifest", execution_manifest_for_task_actions(("compress",)))

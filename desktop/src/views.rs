@@ -9,14 +9,17 @@ mod coordination;
 mod diagnostic_results;
 pub(super) mod execution;
 mod home;
+#[cfg(test)]
+pub(crate) use home::select_usage_panel_for_visual_review;
 mod knowledge;
+mod business_logic_graph;
 mod model_comparison;
 mod model_evaluation;
 mod model_runtimes;
 mod models;
 mod projects;
 mod requests;
-pub(crate) use archive_results::should_auto_open_project_export_receipt;
+pub(crate) use archive_results::should_auto_open_archive_receipt;
 pub(crate) use requests::{
     known_request_action_label, request_history_active_filter_label,
     request_history_filter_count,
@@ -101,6 +104,8 @@ impl Desktop {
         ));
         ui.text_edit_singleline(&mut self.entity)
             .labelled_by(label.id);
+        let label = ui.label(translations::text(self.locale, "Worktree ID from the lease receipt"));
+        ui.text_edit_singleline(&mut self.release_worktree_id).labelled_by(label.id);
         ui.horizontal_wrapped(|ui| {
             for (title, op) in [
                 ("Prune stale worktrees", "worktree_prune"),
@@ -109,13 +114,18 @@ impl Desktop {
                 let title = translations::text(self.locale, title);
                 let ready = !self.repo.trim().is_empty() && (op == "worktree_prune"
                     || (!self.entity.trim().is_empty()
+                        && !self.release_worktree_id.trim().is_empty()
                         && std::path::Path::new(&self.entity) != std::path::Path::new(&self.repo)));
                 if ui.add_enabled(ready, egui::Button::new(title)).clicked() {
                     self.confirm(
                         title,
                         request(
                             op,
-                            json!({"root": self.repo, "id": self.entity, "confirmed": true}),
+                            if op == "worktree_release" {
+                                json!({"root": self.repo, "id": self.entity.trim(), "worktree_id": self.release_worktree_id.trim(), "confirmed": true})
+                            } else {
+                                json!({"root": self.repo, "confirmed": true})
+                            },
                         ),
                     );
                 }

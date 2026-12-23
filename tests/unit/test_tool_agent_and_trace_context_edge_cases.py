@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 from typing import Any
 import pytest
@@ -8,17 +7,52 @@ import pytest
 from local_ai_hub.tool_agent import ToolAwareLocalAgent, _safe_int, _safe_float
 from local_ai_hub.trace_context import (
     clear_context,
-    current,
     current_agent,
     current_request_id,
     current_trace_id,
     has_context,
     is_trace_active,
-    set_context,
     set_metadata,
     scoped_context,
     _sanitize_ident,
 )
+
+
+@pytest.mark.parametrize("content", [
+    '{"summary": , "actions": []}',
+    '```json\n{"claim":"draft", "confidence": , "missing_evidence": []}\n```',
+    '```json\n{"summary":"draft"}',
+    '{"summary":"first","summary":"second"}',
+    '{"summary":"draft","confidence":NaN}',
+])
+def test_tool_agent_rejects_malformed_declared_json(content):
+    result = ToolAwareLocalAgent._invalid_json_answer(content, "worker", "local")
+    assert result["success"] is False
+    assert result["error_code"] == "model_output_invalid_json"
+    assert result["terminal"] is True and result["retryable"] is False
+    assert result["_cacheable"] is False
+
+
+@pytest.mark.parametrize("content", [
+    '{"summary":"draft","actions":[]}',
+    '```json\n{"summary":"draft"}\n```',
+    '1. Inspect the source.\n2. Run the tests.',
+])
+def test_tool_agent_accepts_valid_json_and_plain_text(content):
+    assert ToolAwareLocalAgent._invalid_json_answer(content, "worker", "local") is None
+
+
+@pytest.mark.parametrize(("role", "content"), [
+    ("worker", '{"claim":"unrelated"}'),
+    ("worker", '{"summary":42,"actions":["edit"]}'),
+    ("critic", '{"summary":""}'),
+    ("explorer", '{"hypotheses":[],"confidence":"high"}'),
+    ("worker", '{"role":"critic","summary":"draft"}'),
+])
+def test_tool_agent_rejects_wrong_role_shape(role, content):
+    result = ToolAwareLocalAgent._invalid_json_answer(content, role, "local")
+    assert result["error_code"] == "model_output_invalid_shape"
+    assert result["success"] is False
 
 
 class DummyServices:

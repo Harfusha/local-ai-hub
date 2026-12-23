@@ -203,12 +203,14 @@ POST_ROUTE_REGISTRY: tuple[RouteRule, ...] = (
     RouteRule('post_ingest_document_1', frozenset(('/api/rag/ingest_document',))),
     RouteRule('post_ingest_diagram_1', frozenset(('/api/rag/ingest_diagram',))),
     RouteRule('post_opencode_gateway_1', frozenset(('/api/chat/completions',))),
+    RouteRule('post_ollama_show_1', frozenset(('/api/show',))),
     RouteRule('post_chat_1', frozenset(('/api/generate', '/api/chat', '/api/embed'))),
 )
 
 
 POST_ROUTE_HANDLER_BOUNDARIES: Mapping[str, str] = MappingProxyType({
     "post_opencode_gateway_1": "_handle_post_opencode_gateway",
+    "post_ollama_show_1": "_handle_post_ollama_show",
     "post_work_orders_1": "_handle_post_work_orders",
     "post_async_jobs_1": "_handle_post_async_jobs",
     "post_recovery_journal_1": "_handle_post_recovery_journal",
@@ -318,10 +320,12 @@ TELEMETRY_SAFE_GET_ROUTE_LABELS = frozenset({
     "/api/mode",
     "/api/models",
     "/api/models/resident",
+    "/api/ps",
     "/api/preprocess/projects",
     "/api/preprocess/status",
     "/api/project/config",
     "/api/rag/workspaces",
+    "/api/tags",
     "/api/repair-priorities",
     "/api/status",
     "/api/telemetry/report",
@@ -345,13 +349,20 @@ def select_post_handler(route_ids: tuple[str, ...]) -> str | None:
     return None
 
 
+def _post_routes_by_path() -> Mapping[str, tuple[str, ...]]:
+    """Index the immutable registry without changing overlapping selector order."""
+    routes: dict[str, list[str]] = {}
+    for rule in POST_ROUTE_REGISTRY:
+        for path in rule.paths:
+            routes.setdefault(path, []).append(rule.route_id)
+    return MappingProxyType({path: tuple(ids) for path, ids in routes.items()})
+
+
+_POST_ROUTES_BY_PATH = _post_routes_by_path()
+
+
 def select_http_routes(method: str, path: str) -> tuple[str, ...]:
     """Return matching POST operation IDs in registry order for a parsed URL path."""
     if str(method).upper() != "POST":
         return ()
-    normalized_path = str(path)
-    return tuple(
-        rule.route_id
-        for rule in POST_ROUTE_REGISTRY
-        if normalized_path in rule.paths
-    )
+    return _POST_ROUTES_BY_PATH.get(str(path), ())

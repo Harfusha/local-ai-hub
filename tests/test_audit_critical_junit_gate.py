@@ -1,0 +1,63 @@
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+from tools.check_critical_junit import WINDOWS_EXPECTED_SKIPS, check_junit
+
+
+def _report(path: Path, cases: list[tuple[str, str, str | None, str]]) -> Path:
+    root = ET.Element("testsuites")
+    suite = ET.SubElement(root, "testsuite", tests=str(len(cases)),
+                          skipped=str(sum(case[2] == "skipped" for case in cases)),
+                          failures=str(sum(case[2] == "failure" for case in cases)), errors="0")
+    for classname, name, outcome, message in cases:
+        case = ET.SubElement(suite, "testcase", classname=classname, name=name)
+        if outcome:
+            ET.SubElement(case, outcome, type="pytest.skip", message=message)
+    ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
+    return path
+
+
+def test_critical_junit_accepts_only_named_platform_skips(tmp_path):
+    identity, reason = next(iter(WINDOWS_EXPECTED_SKIPS.items()))
+    cases = [("tests.example", "test_executed", None, ""), (*identity, "skipped", reason)]
+    assert check_junit(_report(tmp_path / "report.xml", cases)) == []
+    cases[-1] = (*identity, "skipped", "dependency unavailable")
+    assert "Unexpected skip" in check_junit(_report(tmp_path / "report.xml", cases))[0]
+
+
+def test_critical_junit_rejects_missing_invalid_empty_and_failed_reports(tmp_path):
+    report = tmp_path / "report.xml"
+    assert check_junit(report)
+    report.write_text("<broken", encoding="utf-8")
+    assert check_junit(report)
+    assert check_junit(_report(report, []))
+    assert check_junit(_report(report, [("tests.example", "test_fail", "failure", "")]))
+    identity, reason = next(iter(WINDOWS_EXPECTED_SKIPS.items()))
+    assert check_junit(_report(report, [(*identity, "skipped", reason)]))
+
+
+def test_critical_junit_rejects_xfail_even_for_platform_skip(tmp_path):
+    identity, reason = next(iter(WINDOWS_EXPECTED_SKIPS.items()))
+    report = _report(tmp_path / "report.xml", [("tests.example", "test_ok", None, ""), (*identity, "skipped", reason)])
+    tree = ET.parse(report)
+    tree.find(".//skipped").set("type", "pytest.xfail")
+    tree.write(report, encoding="utf-8")
+    assert check_junit(report)
+    tree.find(".//testsuite").set("skipped", "1")
+    tree.write(report, encoding="utf-8")
+    assert "Unexpected skip" in check_junit(report)[0]
+
+
+def test_critical_junit_rejects_inconsistent_counts(tmp_path):
+    report = _report(tmp_path / "report.xml", [("tests.example", "test_ok", None, "")])
+    tree = ET.parse(report)
+    tree.find(".//testsuite").set("tests", "2")
+    tree.write(report, encoding="utf-8")
+    assert "counts" in check_junit(report)[0]
+
+
+def test_critical_workflow_enforces_junit_gate_after_cohort():
+    workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    job = workflow.split("  critical-coverage:", 1)[1].split("\n  package:", 1)[0]
+    assert job.index("Run fixed critical regression cohort") < job.index("tools/check_critical_junit.py")
+    assert job.index("tools/check_critical_junit.py") < job.index("tools/check_critical_coverage.py")

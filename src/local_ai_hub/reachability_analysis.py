@@ -8,12 +8,15 @@ def analyze_reachability(
     definitions_by_name: dict[str, list[str]],
     module_calls: dict[str, set[str]],
     entrypoints: list[str],
+    entrypoint_symbols: list[str] | None = None,
 ) -> tuple[set[str], set[str], list[dict[str, Any]], list[dict[str, Any]]]:
     ambiguous_names = {
         name for name, symbol_ids in definitions_by_name.items() if len(symbol_ids) > 1
     }
     reachable: set[str] = set()
-    queue: list[str] = []
+    queue: list[str] = [
+        symbol_id for symbol_id in (entrypoint_symbols or []) if symbol_id in definitions
+    ]
 
     for entrypoint in entrypoints:
         queue.extend(

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import subprocess
 import time
 from typing import Any
 
-from .process_utils import hidden_run_kwargs
+from .process_utils import hidden_run_kwargs, run_hidden
 
 
 RepositoryTools = None
@@ -28,19 +27,20 @@ class RepoToolsFilesMixin:
             return {"success": False, "error": "path outside repository root"}
 
         try:
-            proc = subprocess.run(
+            proc = run_hidden(
                 ["git", "-C", str(repo), "checkout", "HEAD", "--", path],
                 capture_output=True, text=True, timeout=5, check=False,
-                encoding="utf-8", errors="replace", **hidden_run_kwargs(),
+                encoding="utf-8", errors="replace", max_output_bytes=32_000, **hidden_run_kwargs(),
             )
             if proc.returncode != 0:
-                proc2 = subprocess.run(
+                proc2 = run_hidden(
                     ["git", "-C", str(repo), "checkout", "--", path],
                     capture_output=True, text=True, timeout=5, check=False,
-                    encoding="utf-8", errors="replace", **hidden_run_kwargs(),
+                    encoding="utf-8", errors="replace", max_output_bytes=32_000, **hidden_run_kwargs(),
                 )
                 if proc2.returncode != 0:
-                    return {"success": False, "error": proc.stderr.strip() or proc2.stderr.strip() or "git checkout failed"}
+                    error = (proc.stderr or proc2.stderr or "git checkout failed").strip()[-1000:]
+                    return {"success": False, "error": error}
 
             self.invalidate_snapshot(target_path)
             return {"success": True, "path": path.replace("\\", "/"), "reverted": True}
@@ -70,9 +70,14 @@ class RepoToolsFilesMixin:
         clean_pattern = pattern.strip() if isinstance(pattern, str) and pattern.strip() else "*"
         pattern_lower = clean_pattern.lower()
         matched: list[str] = []
+        missing_cached_paths: set[str] = set()
 
         inventory_deadline = time.monotonic() + self.git_files_timeout
-        git_inventory = self._git_files(base, deadline=inventory_deadline)
+        git_inventory = self._git_files(
+            base,
+            deadline=inventory_deadline,
+            refresh_changes=True,
+        )
         if git_inventory is not None and not git_inventory.complete:
             return {
                 "success": False,
@@ -120,14 +125,38 @@ class RepoToolsFilesMixin:
             if not (fnmatch.fnmatch(rel.lower(), pattern_lower) or fnmatch.fnmatch(name.lower(), pattern_lower)):
                 continue
             if validate_candidate:
-                if self._is_ignored_relative_path(relative) or not self._inventory_path_safe(base, p):
-                    continue
                 try:
-                    if p.stat().st_size > self.max_file_bytes:
-                        continue
+                    path_stat = p.lstat()
+                except (FileNotFoundError, NotADirectoryError):
+                    missing_cached_paths.add(rel)
+                    continue
                 except OSError:
                     continue
+                if self._is_ignored_relative_path(relative) or not self._inventory_path_safe(base, p):
+                    continue
+                if path_stat.st_size > self.max_file_bytes:
+                    continue
             matched.append(rel)
+
+        if missing_cached_paths:
+            cache_key = str(base)
+            with self._git_files_lock:
+                cached = self._git_files_cache.get(cache_key)
+                if cached is not None:
+                    retained_paths: list[str] = []
+                    for cached_path in cached[1]:
+                        if cached_path not in missing_cached_paths:
+                            retained_paths.append(cached_path)
+                            continue
+                        try:
+                            (base / cached_path).lstat()
+                            retained_paths.append(cached_path)
+                        except (FileNotFoundError, NotADirectoryError):
+                            continue
+                        except OSError:
+                            retained_paths.append(cached_path)
+                    if len(retained_paths) != len(cached[1]):
+                        self._git_files_cache[cache_key] = (cached[0], tuple(retained_paths))
 
         if git_inventory is None and inventory_status["reasons"]:
             return {

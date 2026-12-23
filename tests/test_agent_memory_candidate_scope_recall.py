@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,28 @@ def memory_store(tmp_path: Path) -> MemoryStore:
     store = MemoryStore(state_store)
     store._init_table()
     return store
+
+
+def test_task_term_after_long_preamble_beats_more_recent_miss(memory_store, tmp_path):
+    root = str(tmp_path)
+    task_id = "task-001"
+    records = []
+    now = time.time()
+    for index, term in enumerate(("polyphase", "unrelated")):
+        record = MemoryRecord.create(
+            kind=MemoryKind.FINDING, scope=AgentScope.TASK, scope_id=task_id,
+            key=term, value=term,
+            provenance={"root": root, "repository_id": "repo-work", "task_id": task_id},
+        )
+        stamp = now - 60 + index
+        memory_store._save_record(replace(record, created_at=stamp, updated_at=stamp))
+        records.append(record)
+    goal = " ".join([f"prefix{i}" for i in range(24)] + ["polyphase"])
+    with memory_store.task_retrieval_scope(goal, root=root, task_id=task_id):
+        results = memory_store.find_for_context(root=root, task_id=task_id, limit=1)
+    assert results[0].record_id == records[0].record_id
+    scores = [memory_store.task_relevance_score(r, goal, task_id=task_id) for r in records]
+    assert scores[0] > scores[1]
 
 
 def test_older_repository_record_not_starved_by_550_foreign_embeddings(memory_store: MemoryStore):

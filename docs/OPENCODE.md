@@ -44,10 +44,12 @@ must not widen host permissions or manufacture task verification receipts.
 
 ## Start a verified goal
 
-When the goal plugin is enabled in the OpenCode profile, `/goal` can bind an
-existing Agent OS task by `taskId` or create a task. For a new task, declare an
-explicit evidence type for each acceptance criterion. The evidence types are
-`source_review`, `test`, and `benchmark`.
+Use `/goal` when durable goal tracking and formal verification help; routine
+solo work does not need it. When the goal plugin is enabled in the OpenCode
+profile, `/goal` can bind an existing Agent OS task by `taskId` or create a
+formally verified task. For that formal task, declare an explicit evidence type
+for each acceptance criterion. The evidence types are `source_review`, `test`,
+and `benchmark`.
 
 ```text
 /goal {"goal":"Verify the API contract","criteria":["api-contract"],"verified_execution":{"version":1,"units":{"api-contract":{"evidence_type":"test"}}}}
@@ -81,6 +83,21 @@ check into a success claim.
 
 ## Model and task boundaries
 
+While an OpenCode process is running, the Hub gives it priority. Large Hub
+language-model requests and prewarming pause. OpenCode's Hub inference proxy
+remains available. Deterministic operations continue. Laya, embeddings and
+reranking may share the GPU when fresh telemetry, model size estimates and
+capacity leases permit. The Hub keeps at least 20% of VRAM and 2 GiB free
+by default, using the larger reserve. Configure these limits with
+`scheduler.opencode_gpu_headroom_fraction` and `scheduler.opencode_gpu_headroom_bytes`.
+Laya can fall back to NPU or CPU and yields a previously unshared GPU session.
+Unavailable capacity or estimates cause GPU admission to fail. Normal routing
+resumes after OpenCode exits. An idle OpenCode process also holds priority because
+process presence cannot establish whether inference is active. Already-running
+work is allowed to finish. Shared model servers may retain previously loaded
+models until their normal unload policy runs. The Hub does not evict models
+that OpenCode could be using.
+
 The Hub's model gateway selects local installed routes and applies scheduling,
 context limits and availability checks. Explicit routes remain subject to these
 checks. See [model capabilities](MODEL_CAPABILITIES.md) and
@@ -88,8 +105,10 @@ checks. See [model capabilities](MODEL_CAPABILITIES.md) and
 model's advertised limit, measured free capacity and verified running context
 separate. A model tag or historical 128K claim proves none of the others.
 
-The goal plugin tracks its session/task relationship and binds work to Agent OS.
-New tasks require typed [verified-execution contracts](VERIFIED_EXECUTION.md).
+The goal plugin tracks its session/task relationship and binds formal `/goal`
+work to Agent OS. Tasks created for this workflow use typed
+[verified-execution contracts](VERIFIED_EXECUTION.md); routine local work does
+not require a task, acceptance criteria, or receipts.
 Checkpoints, command receipts, completion, cancellation and recovery use the
 existing Hub lifecycle. If checkpoint persistence succeeds but plan projection
 fails, reconcile the binding instead of replaying the stored mutation. Host

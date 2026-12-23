@@ -1,0 +1,2 @@
+sentence-transformers[onnx]>=5.4,<6
+transformers>=4.57.4,<4.58

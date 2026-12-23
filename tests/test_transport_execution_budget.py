@@ -5,6 +5,7 @@ from urllib.error import HTTPError
 
 import pytest
 
+from local_ai_hub.model_policy import ModelExecutionPolicy
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.request_budget import ExecutionBudget, execution_budget_scope
 
@@ -14,26 +15,49 @@ def test_actual_transport_retries_cannot_refill_request_allowance(monkeypatch, c
     runtime = object.__new__(OllamaRuntime)
     runtime.config = {"ollama": {"enabled": True, "request_attempts": 4, "retry_delay_seconds": 0}}
     runtime.base_url, runtime.timeout, runtime.llama_cpp = "http://127.0.0.1:11434", 2, None
+    runtime.model_policy = ModelExecutionPolicy(runtime.config)
     attempted = []
 
-    def unavailable(request, **_kwargs):
+    def allocate(request, **_kwargs):
         attempted.append(request.full_url)
-        raise HTTPError(request.full_url, 503, "Unavailable", None, BytesIO(b"temporarily unavailable"))
+        if len(attempted) == 1:
+            raise HTTPError(request.full_url, 500, "Allocation failed", None, BytesIO(b"CUDA out of memory"))
+        return BytesIO(b'{"response":"ok","done":true}\n')
 
-    monkeypatch.setattr("local_ai_hub.ollama.urlopen", unavailable)
+    monkeypatch.setattr("local_ai_hub.ollama.urlopen", allocate)
     budget = ExecutionBudget.from_request(runtime.config, {"execution_budget": {
         "max_model_calls": calls, "max_retries": retries, "max_output_tokens": 1000}})
     with execution_budget_scope(budget):
-        # The service owns the first reservation. The transport owns each
-        # additional physical attempt, including confirmed OOM recovery.
         budget.reserve("small", 100, 128)
         result = runtime._request_stream_impl("/api/generate", {
             "model": "small", "prompt": "test", "stream": True,
-            "options": {"num_predict": 128}}, None)
+            "options": {"num_predict": 128, "num_ctx": 8192}}, None)
     assert len(attempted) == expected_requests
-    assert result["error_code"] == "execution_budget_exceeded"
+    if expected_requests == 1:
+        assert result["error_code"] == "execution_budget_exceeded"
+    else:
+        assert result["response"] == "ok"
     assert budget.snapshot()["usage"]["physical_calls"] == expected_requests
     assert budget.snapshot()["usage"]["model_calls"] == expected_requests
+
+
+def test_generic_server_failure_does_not_repeat_physical_inference(monkeypatch):
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": True, "request_attempts": 4, "retry_delay_seconds": 0}}
+    runtime.base_url, runtime.timeout, runtime.llama_cpp = "http://127.0.0.1:11434", 2, None
+    attempts = []
+
+    def unavailable(request, **_kwargs):
+        attempts.append(request.full_url)
+        raise HTTPError(request.full_url, 503, "Unavailable", None, BytesIO(b"temporarily unavailable"))
+
+    monkeypatch.setattr("local_ai_hub.ollama.urlopen", unavailable)
+    result = runtime._request_stream_impl("/api/generate", {
+        "model": "small", "prompt": "test", "stream": True, "options": {"num_predict": 128}}, None)
+    assert result["error_code"] == "provider_http_error"
+    assert result["retryable"] is False
+    assert len(attempts) == 1
+
 
 
 def test_installed_unowned_generation_is_rejected_before_network_io(monkeypatch):
@@ -43,7 +67,7 @@ def test_installed_unowned_generation_is_rejected_before_network_io(monkeypatch)
     monkeypatch.setattr("local_ai_hub.ollama.urlopen", lambda *_args, **_kwargs: pytest.fail("unowned inference reached backend"))
     result = runtime._request_stream_impl("/api/generate", {
         "model": "small", "prompt": "evaluate me", "options": {"num_predict": 8}}, None)
-    assert result["error_code"] == "model_task_not_qualified" and result["operation_not_started"]
+    assert result["error_code"] == "execution_scope_missing" and result["operation_not_started"]
 
 
 @pytest.mark.parametrize("payload,allowed", [

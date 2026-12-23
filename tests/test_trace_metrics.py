@@ -59,6 +59,7 @@ def test_request_metrics_aggregate_only_matching_inference_usage(tmp_path):
         "available": True,
         "inference_events": 2,
         "cache_hits": 1,
+        "cache_observed_events": 2,
         "cache_hit_rate": 0.5,
         "input_tokens": 23,
         "cache_read_tokens": 12,

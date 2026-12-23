@@ -13,7 +13,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Any
 
-from .features import rollout_feature_enabled
+from .features import FeatureSet, rollout_feature_enabled
 from .json_utils import dumps as json_dumps
 from .process_utils import hidden_run_kwargs, is_rooted_path
 from .response_protocol import project_response
@@ -58,7 +58,7 @@ from .work_contracts import (
     _UNCERTAIN_COMMAND_FLAGS,
     _UNCERTAIN_MODEL_FLAGS,
     _WORK_DEADLINE,
-    _bounded_tool_qualification,
+    _configured_tool_exploration_route,
     _broker_receipt_from_result,
     _delete_windows_rollback_file,
     _diff_from_text,
@@ -99,7 +99,7 @@ __all__ = [
     "_WORK_DEADLINE",
     "_WORK_PERMISSION_FIELDS",
     "_bounded_int",
-    "_bounded_tool_qualification",
+    "_configured_tool_exploration_route",
     "_bounded_work_scope",
     "_broker_receipt_from_result",
     "_budget_int",
@@ -151,6 +151,9 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         raw_cfg = config.get("work_orchestrator") if isinstance(config, dict) else {}
         cfg = raw_cfg if isinstance(raw_cfg, dict) else {}
         self.enabled = bool(cfg.get("enabled", True))
+        feature_set = FeatureSet(config or {})
+        self.command_execution_enabled = feature_set.commands
+        self.coordination_enabled = feature_set.coord
         self.max_active = _bounded_int(cfg.get("max_active_work_orders"), 1, 1, 32)
         self.max_pending = _bounded_int(cfg.get("max_pending_work_orders"), 32, 1, 256)
         self.worker_idle_seconds = _safe_float(cfg.get("worker_idle_seconds"), 120.0, 5.0, 3600.0)
@@ -171,7 +174,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         self.default_max_output_tokens = max(0, _bounded_int(cfg.get("default_max_output_tokens"), 350, 0, 100000))
         self.services, self.commands, self.leases, self.artifacts = services, commands, leases, artifacts
         self.execution_pool = execution_pool
-        self._tool_qualification_config = config if isinstance(config, dict) else {}
+        self._tool_exploration_config = config if isinstance(config, dict) else {}
         self.local_diagnostic_dispatch = rollout_feature_enabled(config or {}, "local_diagnostic_dispatch")
         clean_state_dir = str(state_dir).replace("\x00", "")
         self.fencing_store = fencing_store or FencingLeaseStore(Path(clean_state_dir) / "work_fencing.sqlite3")
@@ -328,7 +331,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             return {"success": False, "error": "mode must be execute, bounded, plan, plan_only, or dry_run", "terminal": True}
         raw_acceptance = payload.get("acceptance_criteria")
         if raw_acceptance in (None, []):
-            acceptance = [task]
+            acceptance = []
         elif (not isinstance(raw_acceptance, list) or len(raw_acceptance) > 24
                 or any(not isinstance(item, str) or not item.strip() or "\x00" in item or len(item.strip()) > 2000
                        for item in raw_acceptance)):
@@ -384,10 +387,15 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             if limit < lower or limit > upper:
                 return {"success": False, "error": f"work order {name} must be between {lower} and {upper}", "terminal": True}
             planner_budgets[name] = limit
-        if mode == "execute" and (permissions.get("tests") is False or permissions.get("build") is False):
-            return {"success": False, "error": "execute mode requires both test and build permissions; selective validation is unsupported", "terminal": True}
         allowed_paths: list[str] = []
         approved_commands: list[str] = []
+        if mode == "execute" and payload.get("approved_commands") is not None:
+            try:
+                _, approved_commands = _bounded_work_scope(root, None, payload.get("approved_commands"))
+            except ValueError as exc:
+                return {"success": False, "error": str(exc), "status_code": 400, "terminal": True, "retryable": False}
+            if len(approved_commands) > planner_budgets.get("max_commands", requested_max_steps):
+                return {"success": False, "error": "approved commands exceed the command budget", "terminal": True}
         if mode == "bounded":
             try:
                 allowed_paths, approved_commands = _bounded_work_scope(
@@ -401,6 +409,10 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 return {"success": False, "error": "approved commands exceed the bounded command budget", "terminal": True}
             if permissions.get("edit", True) is False and (permissions.get("create") is True or permissions.get("delete") is True):
                 return {"success": False, "error": "create/delete permissions require edit permission", "terminal": True}
+        if approved_commands and not self.command_execution_enabled:
+            return {"success": False, "error": "command execution is disabled", "terminal": True, "retryable": False}
+        if task_id and not self.coordination_enabled:
+            return {"success": False, "error": "task coordination is disabled", "terminal": True, "retryable": False}
         keep_failed = payload.get("keep_failed_workspace", False)
         if type(keep_failed) is not bool:
             return {"success": False, "error": "keep_failed_workspace must be a boolean", "terminal": True}
@@ -573,6 +585,8 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     @staticmethod
     def _project(value: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
+        if "inline_report" in value and "inline_report" not in (payload.get("return_fields") or ()):
+            value = {key: item for key, item in value.items() if key != "inline_report"}
         return project_response(value, profile=str(payload.get("response_profile", "compact")),
                                 return_fields=payload.get("return_fields") or None,
                                 max_output_tokens=int(payload.get("max_output_tokens", 0) or 0))
@@ -695,6 +709,29 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
         row = self._row(work_id)
         if not row:
             return {"success": False, "error": "work order not found", "work_id": work_id}
+        if row["state"] in {"queued", "needs_agent"}:
+            # No worker owns a queued order or a completed handoff. Preserve
+            # its report and workspace changes while cancelling the order.
+            result = json.loads(str(row["result_json"] or "{}"))
+            result.pop("status", None)
+            result.pop("success", None)
+            result["summary"] = "work order cancelled; existing workspace changes retained"
+            result["cancellation"] = {"workspace_changes": "retained"}
+            with closing(self._connect()) as con:
+                idle_changed = con.execute(
+                    "UPDATE work_orders SET state='cancelled',cancel_requested=1,result_json=?,updated_at=? "
+                    "WHERE work_id=? AND state=? AND result_json=? AND cancel_requested=0",
+                    (json_dumps(result, ensure_ascii=False, separators=(",", ":")), time.time(), work_id,
+                     row["state"], row["result_json"]),
+                ).rowcount
+            if idle_changed:
+                with self._lock:
+                    active_event = self._active_cancellations.get(work_id)
+                    if active_event is not None:
+                        active_event.set()
+                self._wake.set(); self._event(work_id).set()
+                return {"success": True, "status": "cancelled", "work_id": work_id,
+                        "cancellation": {"workspace_changes": "retained"}}
         terminal_marks = ",".join("?" for _ in _TERMINAL)
         with closing(self._connect()) as con:
             changed = con.execute(
@@ -1091,7 +1128,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
 
     def _plan(self, root: str, task: str, payload: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         acceptance = _string_list(payload.get("acceptance_criteria"), limit=24, item_chars=2000)
-        if not acceptance:
+        if not acceptance and payload.get("mode") not in {"execute", "bounded", "plan", "plan_only", "dry_run"}:
             raise ValueError("work order requires explicit acceptance criteria")
         budget = payload.get("budget")
         if budget is None:
@@ -1113,7 +1150,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
             f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(acceptance, ensure_ascii=False)}\n"
             f"CONSTRAINTS:\n{json_dumps(payload.get('constraints') or [], ensure_ascii=False)}"
             + (f"\nEDIT SCOPE: repository root\nAPPROVED COMMANDS:\n{json_dumps(payload.get('approved_commands'))}" if payload.get("mode") == "bounded" and not payload.get("allowed_paths") else f"\nALLOWED FILES:\n{json_dumps(payload.get('allowed_paths'))}\nAPPROVED COMMANDS:\n{json_dumps(payload.get('approved_commands'))}" if payload.get("mode") == "bounded" else "")
-            + ("\nNO COMMANDS AUTHORIZED: do not run validation commands; report validation as not_run." if payload.get("mode") == "bounded" and not payload.get("approved_commands") else "")
+            + ("\nNO COMMANDS AUTHORIZED: do not run validation commands; report validation as not_run." if not payload.get("approved_commands") else "")
             + ("\nEdits are disabled; do not plan edit steps." if payload.get("mode") == "bounded" and not payload.get("permissions", {}).get("edit") else "")
             + (f"\nAGENT ANSWER TO PRIOR BLOCKER:\n{str(payload.get('agent_answer',''))[:8000]}" if payload.get("agent_answer") else "")
         )
@@ -1128,7 +1165,7 @@ class WorkOrchestrator(WorkRecoveryMixin, WorkRollbackMixin, WorkExecutorMixin):
                 {"id": "s1", "kind": "inspect", "task": task, "depends_on": [], "acceptance": []},
                 {"id": "s2", "kind": "edit", "task": task, "depends_on": ["s1"], "acceptance": acceptance},
             ]
-            if payload.get("mode") != "bounded" or payload.get("approved_commands"):
+            if payload.get("approved_commands"):
                 fallback_steps.append({"id": "s3", "kind": "validate", "task": "Run the smallest relevant validation commands", "depends_on": ["s2"], "acceptance": acceptance})
                 fallback_steps.append({"id": "s4", "kind": "review", "task": "Review the integrated change against the original task", "depends_on": ["s3"], "acceptance": acceptance})
             else:

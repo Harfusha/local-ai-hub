@@ -126,10 +126,13 @@ class CodeIndex(
         self._query_cache_generation_key = str(self.db_path.resolve())
         if not read_only:
             self._init_db()
-        self._cache_observer = None if read_only else SQLiteChangeObserver(self.db_path)
+        # The observer itself opens SQLite read-only and detects external commits.
+        self._cache_observer = SQLiteChangeObserver(self.db_path)
         self._cache_guard = threading.RLock()
         self._observed_data_version: int | None = None
         self._reindex_callback: Any = None
+        self._eviction_callback: Any = None
+        self._evicted_root_request_callback: Any = None
         self._reindex_notifications = MemoryLRUCache(max_entries=512, ttl_seconds=30)
         self._active_roots_provider: Any = None
 
@@ -137,6 +140,59 @@ class CodeIndex(
         if callback is not None and not callable(callback):
             raise TypeError("reindex callback must be callable or None")
         self._reindex_callback = callback
+
+    def set_eviction_callback(self, callback: Any) -> None:
+        if callback is not None and not callable(callback):
+            raise TypeError("eviction callback must be callable or None")
+        self._eviction_callback = callback
+
+    def set_evicted_root_request_callback(self, callback: Any) -> None:
+        if callback is not None and not callable(callback):
+            raise TypeError("evicted-root request callback must be callable or None")
+        self._evicted_root_request_callback = callback
+
+    def _request_evicted_root_rebuild(self, root: str) -> dict[str, Any]:
+        callback = self._evicted_root_request_callback
+        if not callable(callback):
+            return {"evicted": False, "queued": False, "available": None}
+        try:
+            result = callback(root)
+        except Exception:
+            return {"evicted": False, "queued": False, "available": False}
+        if not isinstance(result, dict):
+            return {"evicted": False, "queued": False, "available": False}
+        return {
+            "evicted": result.get("evicted") is True,
+            "queued": result.get("queued") is True,
+            "available": result.get("available", True) is True,
+            "deferred": result.get("deferred") is True,
+            "indexing": result.get("indexing") is True,
+        }
+
+    def _eviction_coverage(self, root: str) -> dict[str, Any] | None:
+        result = self._request_evicted_root_rebuild(root)
+        if result["available"] is False:
+            return {
+                "complete": False,
+                "scope": "persisted_index",
+                "reason": "eviction_status_unavailable",
+                "reindex_queued": False,
+            }
+        if result.get("deferred") or result.get("indexing"):
+            return {
+                "complete": False,
+                "scope": "persisted_index",
+                "reason": "code_index_budget_limited" if result.get("deferred") else "code_index_in_progress",
+                "reindex_queued": result["queued"],
+            }
+        if not result["evicted"]:
+            return None
+        return {
+            "complete": False,
+            "scope": "persisted_index",
+            "reason": "lru_eviction",
+            "reindex_queued": result["queued"],
+        }
 
     def set_active_roots_provider(self, callback: Any) -> None:
         if callback is not None and not callable(callback):

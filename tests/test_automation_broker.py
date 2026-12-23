@@ -421,6 +421,62 @@ def test_shutdown_cancel_failure_releases_claimed_session_locks(setup):
         busy.lock.release()
 
 
+@pytest.mark.parametrize("physical,code", [(True, "invalid_automation_request"), (False, "physical_input_disabled")])
+def test_desktop_rejected_input_does_not_fence_or_dispatch(setup, tmp_path, physical, code):
+    from types import SimpleNamespace
+    from local_ai_hub.automation_adapters import WinAppAdapter
+
+    exe = tmp_path / "fixture.exe"
+    exe.touch()
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0, stdout='{"text":"ready"}')
+
+    def factory(mode, config, request, policy):
+        return WinAppAdapter(mode, {
+            "winapp_executable": str(exe), "allowed_applications": {"editor": str(exe)},
+            "allow_physical_input": physical,
+        }, request, tmp_path, resolver=lambda _: {"exe": str(exe), "pid": 42}, runner=run)
+
+    setup[0].factory = factory
+    session = call(setup, {"op": "open", "mode": "desktop", "application": "editor", "window_id": 123})["automation"]
+    rejected = call(setup, act(session, command="press", selector="Input", key="end"))
+    assert rejected["error_code"] == code
+    assert rejected["operation_not_started"] and not rejected.get("outcome_unknown")
+    assert not calls
+    value = call(setup, act(session, command="get_value", selector="Input", request_id="read"))
+    assert value["automation"]["text"] == "ready" and len(calls) == 1
+
+
+def test_browser_preflight_and_post_dispatch_value_errors_are_distinct(setup, tmp_path):
+    from local_ai_hub.automation_adapters import BrowserMCPAdapter
+
+    class Transport:
+        calls = 0
+
+        def call(self, code, timeout):
+            self.calls += 1
+            raise ValueError("unreadable result")
+
+        def close(self):
+            pass
+
+    transport = Transport()
+    setup[0].factory = lambda mode, config, request, policy: BrowserMCPAdapter(
+        mode, config, request, policy, tmp_path, transport=transport,
+    )
+    session = opened(setup)
+    rejected = call(setup, act(session, command="fill", selector="#name"))
+    assert rejected["error_code"] == "invalid_automation_request"
+    assert rejected["operation_not_started"] and not transport.calls
+    unknown = call(setup, act(session, command="click", selector="#save", request_id="save"))
+    assert unknown["outcome_unknown"] and transport.calls == 1
+    assert call(setup, act(session, request_id="read"))["error_code"] == "session_fenced"
+    assert transport.calls == 1
+
+
 def test_desktop_window_is_leased_to_one_session(setup):
     request = {"op": "open", "mode": "desktop", "application": "editor", "window_id": 123}
     assert call(setup, request)["success"]

@@ -874,6 +874,7 @@ pub fn can_retry_async_job(item: &Value) -> bool {
         && item["state"] == "failed"
         && item["error_code"] == "scheduler_queue_full"
         && item["safe_to_retry"] == true
+        && item["outcome_unknown"] != true
 }
 
 pub fn event_matches(event: &Value, kind_filter: &str) -> bool {
@@ -948,6 +949,8 @@ pub fn project_state(project: &Value) -> &'static str {
         "degraded"
     } else if status == "unavailable" {
         "unavailable"
+    } else if status == "stale" {
+        "stale"
     } else if matches!(status, "error" | "failed") {
         "error"
     } else if (status.is_empty() && project["phase"] == "complete")
@@ -979,7 +982,7 @@ pub fn project_current_detail(project: &Value) -> Option<(&'static str, &str)> {
         "waiting" => nonempty("waiting_reason")
             .or_else(|| nonempty("active_detail"))
             .map(|detail| ("Waiting", detail)),
-        "running" | "degraded" | "unavailable" => {
+        "running" | "degraded" | "unavailable" | "stale" => {
             nonempty("active_detail").map(|detail| ("", detail))
         }
         _ => None,
@@ -1210,6 +1213,26 @@ pub fn endpoint_value(key: &str, value: &Value) -> String {
         "calls" | "fail_calls" => value.as_u64().map_or_else(missing, |n| n.to_string()),
         _ if value.is_null() => missing(),
         _ => display(value),
+    }
+}
+
+pub fn endpoint_latency_value(key: &str, item: &Value) -> Option<String> {
+    if item["calls"].as_u64() == Some(0) {
+        return None;
+    }
+    let ms = field(item, key).as_f64().filter(|ms| ms.is_finite() && *ms >= 0.0)?;
+    let lower_bound = item["latency_lower_bounds"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|entry| entry.as_str() == Some(key)));
+    let symbol = if lower_bound { "≥" } else { "≈" };
+    Some(format!("{symbol}{ms:.1}"))
+}
+
+pub fn endpoint_row_value(key: &str, item: &Value) -> String {
+    if matches!(key, "p50_ms" | "p95_ms" | "p99_ms") {
+        endpoint_latency_value(key, item).unwrap_or_else(|| "—".into())
+    } else {
+        endpoint_value(key, field(item, key))
     }
 }
 
@@ -1793,6 +1816,9 @@ mod tests {
             &json!({"action":"review","state":"outcome_unknown","error_code":"scheduler_queue_full","safe_to_retry":true})
         ));
         assert!(!can_retry_async_job(
+            &json!({"action":"review","state":"failed","error_code":"scheduler_queue_full","safe_to_retry":true,"outcome_unknown":true})
+        ));
+        assert!(!can_retry_async_job(
             &json!({"action":"review","state":"failed","error_code":"scheduler_queue_full"})
         ));
         assert!(!can_retry_async_job(
@@ -1978,6 +2004,8 @@ mod tests {
 
     #[test]
     fn project_state_preserves_preprocessing_status_priority() {
+        assert_eq!(project_state(&json!({"status":"stale","phase":"inventory","overall_progress_pct":0})), "stale");
+        assert_eq!(project_current_detail(&json!({"status":"stale","active_detail":"Checkout unavailable"})), Some(("", "Checkout unavailable")));
         assert_eq!(project_state(&json!({"status":"running"})), "running");
         assert_eq!(project_state(&json!({"status":"degraded"})), "degraded");
         assert_eq!(
@@ -2110,6 +2138,20 @@ mod tests {
 mod endpoint_filter_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn endpoint_percentiles_distinguish_estimates_from_open_bucket_bounds() {
+        let row = json!({
+            "calls": 20,
+            "p95_ms": 60000,
+            "p99_ms": 60000,
+            "latency_lower_bounds": ["p99_ms"]
+        });
+        assert_eq!(endpoint_row_value("p95_ms", &row), "≈60000.0");
+        assert_eq!(endpoint_row_value("p99_ms", &row), "≥60000.0");
+        assert_eq!(endpoint_row_value("p50_ms", &row), "—");
+        assert_eq!(endpoint_row_value("p95_ms", &json!({"calls": 0, "p95_ms": 0})), "—");
+    }
 
     #[test]
     fn unknown_counts_are_neither_active_nor_unused() {

@@ -55,7 +55,12 @@ def test_hub_readiness_probe_requires_explicit_flag(tmp_path, monkeypatch, capsy
 
 def test_mcp_probe_performs_stdio_initialize_and_lists_tools(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.delenv("LOCAL_AI_CONFIG", raising=False)
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n[server]\nstate_dir = '
+        + json.dumps((tmp_path / "state").as_posix()) + "\n", encoding="utf-8",
+    )
+    monkeypatch.setenv("LOCAL_AI_CONFIG", str(config))
     monkeypatch.setattr(sys, "argv", ["verify_agent_handshake.py", "--probe-mcp"])
 
     assert verify_agent_handshake.main() == 0
@@ -82,7 +87,7 @@ def test_mcp_probe_uses_the_configured_catalog(tmp_path, monkeypatch):
 
     assert success is True, detail
     assert "local_ai_status" in detail
-    assert "local_ai_task" not in detail
+    assert "local_ai_task" in detail
     assert "local_ai_rag" not in detail
 
 
@@ -134,13 +139,13 @@ def _interactive_probe_fixture(tmp_path, monkeypatch, *, behavior="complete"):
         # An eager communicate(input=...) would already have sent EOF here.
         assert not closed.wait(0.05)
         names = ["local_ai_status", "local_ai_task", "local_ai_repo", "local_ai_rag",
-                 "local_ai_coord", "local_ai_artifact"]
+                 "local_ai_coord", "local_ai_artifact", "local_ai_work"]
         behavior = {behavior!r}
         if behavior != "stall":
             if behavior == "missing":
                 names.remove("local_ai_artifact")
             if behavior == "unexpected":
-                names.append("local_ai_work")
+                names.append("local_ai_disabled_test")
             send(listing, {{"tools": [{{"name": name, "inputSchema": {{"type": "object"}}}}
                                      for name in names]}})
         assert closed.wait(3), "client did not close stdin after exchange"
@@ -154,7 +159,7 @@ def test_mcp_probe_keeps_stdin_open_until_catalog_response(tmp_path, monkeypatch
     success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
 
     assert success is True, detail
-    assert "6 tools" in detail
+    assert "7 tools" in detail
     assert closed.read_text(encoding="utf-8") == "closed"
 
 
@@ -174,7 +179,7 @@ def test_mcp_probe_rejects_disabled_tools(tmp_path, monkeypatch):
     success, detail = verify_agent_handshake.probe_mcp_stdio(tmp_path, timeout_seconds=3)
 
     assert success is False
-    assert "advertised disabled tools: local_ai_work" in detail
+    assert "advertised disabled tools: local_ai_disabled_test" in detail
 
 
 def test_mcp_probe_deadline_closes_process_without_claiming_handshake(tmp_path, monkeypatch):

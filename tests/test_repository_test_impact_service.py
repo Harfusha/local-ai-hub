@@ -65,6 +65,22 @@ def test_test_matrix_adapter_preserves_cached_service_result() -> None:
     assert engine.calls == [("test_matrix", "repo")]
 
 
+def test_test_matrix_adapter_includes_explicit_paths_in_cache_identity() -> None:
+    operation_calls: list[tuple[Any, ...]] = []
+
+    class ExplicitPathEngine:
+        def test_matrix(self, root: str, changed_paths: list[str] | None = None):
+            return {"success": True, "root": root, "test_files": changed_paths or []}
+
+    paths = ["tests/test_one.py"]
+    service = RepositoryTestImpactService(ExplicitPathEngine(), _runner(operation_calls))
+
+    result = service.test_matrix("repo", changed_paths=paths)
+
+    assert result["test_files"] == paths
+    assert operation_calls == [("test-matrix", "repo", {"changed_paths": paths})]
+
+
 def test_local_ai_services_test_matrix_facade_keeps_signature_and_result() -> None:
     engine = _Engine()
     operation_calls: list[tuple[Any, ...]] = []
@@ -77,6 +93,7 @@ def test_local_ai_services_test_matrix_facade_keeps_signature_and_result() -> No
     assert tuple(inspect.signature(LocalAIServices.test_matrix).parameters) == (
         "self",
         "root",
+        "changed_paths",
     )
     assert result == {
         "success": True,

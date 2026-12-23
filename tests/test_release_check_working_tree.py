@@ -1,4 +1,5 @@
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -79,6 +80,23 @@ def test_allow_installed_ignores_local_build_but_release_tree_rejects_it(tmp_pat
     assert list(_iter_release_hygiene_violations(tmp_path, allow_installed=True)) == []
     assert list(_iter_release_hygiene_violations(tmp_path)) == ["forbidden directory: build/"]
     assert list(_iter_release_hygiene_violations(tmp_path, strict_tree=True)) == ["forbidden directory: build/"]
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_allow_installed_skips_only_ignored_untracked_desktop_build(tmp_path, tracked):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    target = tmp_path / "desktop" / "target"
+    target.mkdir(parents=True)
+    (target / "local.whl").write_bytes(b"fixture")
+    if tracked:
+        subprocess.run(["git", "-C", str(tmp_path), "add", "desktop/target/local.whl"], check=True)
+    (tmp_path / ".gitignore").write_text("/desktop/target/\n", encoding="utf-8")
+
+    installed = list(_iter_release_hygiene_violations(tmp_path, allow_installed=True))
+    assert installed == (["runtime/build payload: desktop/target/local.whl"] if tracked else [])
+    assert list(_iter_release_hygiene_violations(tmp_path, strict_tree=True)) == [
+        "runtime/build payload: desktop/target/local.whl"
+    ]
 
 
 @pytest.mark.parametrize("options", [{}, {"strict_tree": True}, {"post_test": True}])

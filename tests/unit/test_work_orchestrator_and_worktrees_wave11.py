@@ -102,4 +102,4 @@ def test_worktrees_null_bytes_and_safe_checks(tmp_path: Path) -> None:
 
     # active_worktree_count
     count = active_worktree_count(tmp_path)
-    assert count == 0
+    assert count is None  # non-Git root means unknown, not a known zero

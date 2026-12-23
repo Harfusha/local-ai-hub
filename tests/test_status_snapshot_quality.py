@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import threading
 import time
 from types import SimpleNamespace
@@ -16,6 +17,27 @@ from local_ai_hub.telemetry import TelemetryStore
 
 
 _STATUS_EXECUTOR = None
+
+
+def test_light_status_reuses_loaded_capability_evidence(monkeypatch):
+    from local_ai_hub import model_capability_matrix
+
+    app = make_live_app(monkeypatch)
+    snapshot = model_capability_matrix.load_execution_manifest(app.config)
+    app.config["_execution_manifest"] = snapshot
+    calls = []
+    evidence = {}
+    monkeypatch.setattr(model_capability_matrix, "load_capability_evidence", lambda _config: evidence)
+    def projections(_config, *, evidence):
+        calls.append(evidence)
+        return snapshot, {}
+    monkeypatch.setattr(model_capability_matrix, "load_capability_projections", projections)
+    light = app.realtime_status(light=True)
+    assert light["capability_evidence_source"] == "loaded_snapshot"
+    assert not calls
+    full = app.realtime_status(light=False)
+    assert full["capability_evidence_source"] == "refreshed"
+    assert calls == [evidence] and calls[0] is evidence
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -663,7 +685,7 @@ def test_status_route_surfaces_structured_probe_failure(monkeypatch):
     app.debug_traces.enabled = True
     failures = []
     app.logger = object()
-    monkeypatch.setattr(http_server, "_log_http_failure", lambda _logger, _method, _path, error: failures.append(repr(error)))
+    monkeypatch.setattr(http_server, "_log_http_failure", lambda _logger, _method, _path, error, **_kwargs: failures.append(repr(error)))
     monkeypatch.setattr(http_server, "APP", app)
     monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *_args, **_kwargs: None)
     handler = http_server.Handler.__new__(http_server.Handler)
@@ -715,7 +737,7 @@ def test_realtime_status_surfaces_stored_sqlite_error_summary(monkeypatch, tmp_p
         monkeypatch.setattr(app_module, "_STATUS_DEPENDENCY_TIMEOUT_SECONDS", 1.0)
         monkeypatch.setattr(app_module, "accelerator_status", lambda _config: {"available": False})
 
-        result = app.realtime_status(light=True)
+        result = app.realtime_status(light=False)
     finally:
         store.close()
 
@@ -887,7 +909,7 @@ def test_slow_agent_state_summary_uses_dependency_deadline(monkeypatch):
     assert elapsed < 0.10, {"elapsed": elapsed, "dependency_status": result.get("dependency_status")}
     assert result["success"] is True
     assert result["degraded"] is False
-    assert result["agent_state"] == {"enabled": False}
+    assert result["agent_state"] == {"enabled": None, "status": "unavailable"}
     assert result["dependency_status"]["agent_state"]["degraded"] is True
 
 
@@ -939,8 +961,8 @@ def test_timed_out_agent_state_is_reused_across_status_cache_hits(monkeypatch):
         with lock:
             assert calls[0] == 1
             assert peak_active[0] == 1
-        assert first["agent_state"] == {"enabled": False}
-        assert all(item["agent_state"] == {"enabled": False} for item in cached)
+        assert first["agent_state"] == {"enabled": None, "status": "unavailable"}
+        assert all(item["agent_state"] == {"enabled": None, "status": "unavailable"} for item in cached)
         assert "agent_state" in app._status_dependency_inflight
     finally:
         release.set()
@@ -1059,6 +1081,297 @@ def test_unavailable_request_journal_degrades_live_and_full_status(monkeypatch):
         assert result["degraded"] is True
         assert result["dependency_status"]["recovery"]["degraded"] is True
         assert result["dependency_status"]["recovery"]["reason"].endswith("database is locked")
+
+
+def test_unavailable_journal_status_is_projected_without_creating_database(monkeypatch, tmp_path):
+    from local_ai_hub.resilience import RecoveryJournal
+
+    app = make_live_app(monkeypatch)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "recovery.unavailable").touch()
+    app.recovery = RecoveryJournal(state_dir)
+    database = state_dir / "recovery.sqlite3"
+
+    for result in (app.realtime_status(light=True), app.status()):
+        assert result["success"] is False
+        assert result["degraded"] is True
+        assert result["dependency_status"]["recovery"]["degraded"] is True
+        assert result["dependency_status"]["recovery"]["reason"] == "request journal is unavailable"
+        assert result["recovery"]["counts"] == {}
+        assert result["recovery"]["recent"] == []
+        assert result["recovery"]["journal_available"] is False
+        assert database.exists() is False
+
+
+def test_live_status_http_route_reports_unavailable_journal_without_database_side_effect(
+    monkeypatch, tmp_path
+):
+    from local_ai_hub.resilience import RecoveryJournal
+
+    app = make_live_app(monkeypatch)
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    (state_dir / "recovery.unavailable").touch()
+    app.recovery = RecoveryJournal(state_dir)
+    database = state_dir / "recovery.sqlite3"
+    monkeypatch.setattr(http_server, "APP", app)
+
+    handler = object.__new__(http_server.Handler)
+    handler.headers = {}
+    handler.command = "GET"
+    handler.path = "/api/live/status?scope=process"
+    handler.client_address = ("127.0.0.1", 23456)
+    handler.server = None
+    handler._reject_identity_fields = lambda _query: True
+    handler._reject_retired_http_fields = lambda *_args: None
+    handler._require_authorized = lambda: True
+    handler._begin_trace = lambda *_args: None
+    handler._finish_debug_trace = lambda *_args, **_kwargs: None
+    handler._close_trace_context = lambda: None
+    responses = []
+    handler._send = lambda status, payload: responses.append((status, payload))
+
+    http_server.Handler.do_GET(handler)
+
+    assert len(responses) == 1
+    status_code, result = responses[0]
+    assert status_code == 200
+    assert result["success"] is False
+    assert result["degraded"] is True
+    assert result["dependency_status"]["recovery"]["reason"] == "request journal is unavailable"
+    assert result["recovery"]["counts"] == {}
+    assert result["recovery"]["recent"] == []
+    assert result["recovery"]["journal_available"] is False
+    assert database.exists() is False
+
+
+@pytest.mark.parametrize("journal_state", ["available", "unavailable_marker", "missing_schema"])
+def test_status_endpoint_keeps_http_200_and_reports_temporary_journal_health(
+    monkeypatch, tmp_path, journal_state
+):
+    from local_ai_hub.resilience import RecoveryJournal
+
+    app = make_app()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    database = state_dir / "recovery.sqlite3"
+    original_database = None
+    if journal_state == "unavailable_marker":
+        (state_dir / "recovery.unavailable").touch()
+    elif journal_state == "missing_schema":
+        import sqlite3
+
+        connection = sqlite3.connect(database)
+        connection.close()
+        original_database = database.read_bytes()
+    app.recovery = RecoveryJournal(state_dir)
+    journal_available = journal_state == "available"
+    for component in http_server.READINESS_COMPONENTS:
+        if not hasattr(app, component):
+            setattr(app, component, object())
+    if journal_available:
+        app.recovery.begin("temporary-status-request", action="/api/reason", payload={"query": "synthetic"})
+
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
+
+    def get(path):
+        handler = object.__new__(http_server.Handler)
+        handler.headers = {}
+        handler.command = "GET"
+        handler.path = path
+        handler.client_address = ("127.0.0.1", 23456)
+        handler.server = None
+        handler._reject_identity_fields = lambda _query: True
+        handler._reject_retired_http_fields = lambda *_args: None
+        handler._require_authorized = lambda *_args, **_kwargs: True
+        handler._begin_trace = lambda *_args: None
+        handler._finish_debug_trace = lambda *_args, **_kwargs: None
+        handler._close_trace_context = lambda: None
+        responses = []
+        handler._send = lambda status, payload: responses.append((status, payload))
+        http_server.Handler.do_GET(handler)
+        assert len(responses) == 1
+        return responses[0]
+
+    status_code, status = get("/api/status?scope=process")
+    assert status_code == 200
+    assert status["recovery"]["journal_available"] is journal_available
+    if journal_available:
+        assert status["success"] is True
+        assert status["recovery"]["counts"] == {"running": 1}
+        assert database.is_file()
+        ready_code, ready = get("/ready")
+        assert ready_code == 200
+        assert ready["ready"] is True
+    else:
+        assert status["success"] is False
+        assert status["degraded"] is True
+        assert status["recovery"]["counts"] == {}
+        assert status["recovery"]["recent"] == []
+        if journal_state == "missing_schema":
+            assert status["dependency_status"]["recovery"]["reason"].startswith(
+                "incompatible recovery journal schema"
+            )
+        else:
+            assert status["dependency_status"]["recovery"]["reason"] == "request journal is unavailable"
+        if journal_state == "unavailable_marker":
+            assert database.exists() is False
+        else:
+            assert database.is_file()
+            assert database.read_bytes() == original_database
+        ready_code, ready = get("/ready")
+        assert ready_code == 503
+        assert ready["ready"] is False
+        if journal_state == "unavailable_marker":
+            assert database.exists() is False
+        else:
+            assert database.read_bytes() == original_database
+
+
+def test_degraded_health_routes_over_loopback_keep_200_and_readiness_503(
+    monkeypatch, tmp_path
+):
+    import http.client
+
+    from local_ai_hub.resilience import RecoveryJournal
+
+    app = make_live_app(monkeypatch)
+    app.config["security"] = {}
+    app.logger = object()
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    marker = state_dir / "recovery.unavailable"
+    marker.write_bytes(b"synthetic unavailable journal")
+    app.recovery = RecoveryJournal(state_dir)
+    for component in http_server.READINESS_COMPONENTS:
+        if not hasattr(app, component):
+            setattr(app, component, Probe(status={}, stats={}))
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
+    failures = []
+    monkeypatch.setattr(
+        http_server,
+        "_log_http_failure",
+        lambda _logger, method, path, exc, **_kwargs: failures.append((method, path, repr(exc))),
+    )
+
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+    try:
+        for path in ("/api/status?scope=process", "/api/live/status?scope=process&light=1"):
+            connection.request("GET", path)
+            response = connection.getresponse()
+            payload = json.loads(response.read())
+            assert response.status == 200, (payload, failures)
+            assert payload["success"] is False
+            assert payload["degraded"] is True
+            assert payload["recovery"]["journal_available"] is False
+            assert payload["recovery"]["counts"] == {}
+            assert payload["recovery"]["recent"] == []
+
+        connection.request("GET", "/ready")
+        ready = connection.getresponse()
+        ready_payload = json.loads(ready.read())
+        assert ready.status == 503
+        assert ready_payload["ready"] is False
+        assert ready_payload["reason"] == "recovery_journal_unavailable"
+        assert failures == []
+        assert not (state_dir / "recovery.sqlite3").exists()
+        assert marker.read_bytes() == b"synthetic unavailable journal"
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_loopback_status_keeps_200_after_synthetic_completion_failure(
+    monkeypatch, tmp_path
+):
+    import http.client
+
+    from local_ai_hub.resilience import RecoveryJournal
+    from local_ai_hub.sqlite_support import BoundedWriteTransaction
+
+    app = make_live_app(monkeypatch)
+    app.config["security"] = {}
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    journal = RecoveryJournal(state_dir)
+    app.recovery = journal
+    claim = journal.begin(
+        "completion-timeout-status",
+        action="/api/reason",
+        payload={"query": "synthetic"},
+    )
+    assert claim["claimed"] is True
+
+    original_commit = BoundedWriteTransaction.commit
+
+    def exceed_completion_budget(transaction: BoundedWriteTransaction) -> None:
+        if transaction.rollback_label == "recovery journal completion":
+            raise sqlite3.OperationalError("synthetic commit failure")
+        original_commit(transaction)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(BoundedWriteTransaction, "commit", exceed_completion_budget)
+        journal.finish(
+            "completion-timeout-status",
+            True,
+            response={"success": True, "synthetic": True},
+        )
+        with journal._changed:
+            assert journal._changed.wait_for(lambda: journal._journal_unavailable, timeout=3)
+
+    assert journal._writer_error is not None
+    assert isinstance(journal._writer_error, sqlite3.OperationalError)
+    assert not (state_dir / "recovery.unavailable").exists()
+    database = state_dir / "recovery.sqlite3"
+    database_before = database.read_bytes()
+    for component in http_server.READINESS_COMPONENTS:
+        if not hasattr(app, component):
+            setattr(app, component, Probe(status={}, stats={}))
+    monkeypatch.setattr(http_server, "APP", app)
+    monkeypatch.setattr(http_server, "detailed_diagnostics_enabled", lambda *_args, **_kwargs: True)
+
+    server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    connection = http.client.HTTPConnection(*server.server_address, timeout=5)
+    try:
+        for path in ("/api/status?scope=process", "/api/live/status?scope=process&light=1"):
+            connection.request("GET", path)
+            response = connection.getresponse()
+            payload = json.loads(response.read())
+            assert response.status == 200, payload
+            assert payload["success"] is False
+            assert payload["degraded"] is True
+            assert payload["recovery"]["journal_available"] is False
+            assert payload["recovery"]["writer_error_type"] == "OperationalError"
+            assert "synthetic commit failure" in payload["recovery"]["journal_unavailable_reason"]
+            assert payload["recovery"]["counts"] == {}
+            assert payload["recovery"]["recent"] == []
+
+        connection.request("GET", "/ready")
+        ready = connection.getresponse()
+        ready_payload = json.loads(ready.read())
+        assert ready.status == 503
+        assert ready_payload["reason"] == "recovery_journal_unavailable"
+        assert ready_payload["retryable"] is False
+        assert database.read_bytes() == database_before
+        assert not (state_dir / "recovery.unavailable").exists()
+    finally:
+        connection.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        journal.close()
 
 
 def test_live_status_refresh_locks_are_isolated_by_scope(monkeypatch):
@@ -1200,3 +1513,37 @@ def test_live_status_cache_covers_normal_dashboard_poll_interval(monkeypatch):
 
     assert cached["snapshot_cached"] is True
     assert app.runtime.calls == calls_after_first_snapshot
+
+
+def test_full_realtime_status_reads_vram_snapshot_without_forcing_probe(monkeypatch):
+    calls = []
+    app = make_live_app(monkeypatch)
+    app.vram_balancer = SimpleNamespace(
+        status=lambda *, force=False: calls.append(force) or {"telemetry_stale": True},
+    )
+    result = app.realtime_status(light=False)
+    assert calls == [False]
+    assert result["vram_balancer"]["telemetry_stale"] is True
+
+
+def test_unavailable_journal_status_read_degrades_without_disabling_journal(monkeypatch):
+    app = make_live_app(monkeypatch)
+    app.recovery = Probe(status={"journal_available": True, "status_available": False, "counts": {}, "recent": []})
+    for result in (app.realtime_status(light=True), app.status()):
+        assert result["recovery"]["journal_available"] is True
+        assert result["dependency_status"]["recovery"]["degraded"] is True
+        assert result["dependency_status"]["recovery"]["reason"] == "request journal status is unavailable"
+
+
+def test_status_distinguishes_task_management_from_text_models(tmp_path, monkeypatch):
+    app = make_app()
+    app.config = {"features": {"tasks": True, "local_models": False},
+                  "server": {"state_dir": str(tmp_path)}}
+    app.repo_state = Probe(stats={})
+    manifest = {"schema_version": 1, "generation_id": "test", "profile": "low",
+                "tasks": {}, "capabilities": {}, "available_kinds": []}
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix.load_execution_manifest",
+                        lambda _config, **_kwargs: manifest)
+    for result in (app.capabilities(), app.realtime_status()):
+        assert result["features"]["tasks"] is True
+        assert result["features"]["text_model_tasks"] is False

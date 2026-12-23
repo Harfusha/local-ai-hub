@@ -277,6 +277,10 @@ def test_http_curate_dataset_forwards_laya_local_review_operations(monkeypatch, 
             "target": "fast",
         },
         {
+            "action": "declare_evaluation_policy",
+            "evaluation_policy": {"min_test_groups": 4, "min_pair_coverage": 0.9, "min_accuracy_delta": 0.0},
+        },
+        {
             "action": "list",
             "status": "pending",
             "limit": 25,
@@ -341,6 +345,7 @@ def test_mcp_curate_dataset_forwards_scoped_candidate_get(monkeypatch, tmp_path)
         ("reject", False),
         ("delete", False),
         ("prepare_splits", False),
+        ("declare_evaluation_policy", False),
         ("evaluate_snapshot", False),
         ("export", False),
         ("capture", True),

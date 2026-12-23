@@ -4,6 +4,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -104,6 +105,47 @@ def test_preview_and_publish_canonical_memory(tmp_path: Path):
     assert not (root / ".local-ai-hub/agent-os/memory/mem-other-project.json").exists()
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="Git unavailable")
+@pytest.mark.integration
+def test_migrated_records_rebuild_in_independent_clone_and_worktree(tmp_path: Path, monkeypatch):
+    from local_ai_hub.repo_agent_state import rebuild_agent_state_projection
+
+    root, _, state = _setup_migration_env(tmp_path)
+
+    def git(path, *args):
+        return subprocess.run(["git", "-C", str(path), *args], check=True,
+                              capture_output=True, timeout=20).stdout
+
+    git(root, "init", "-b", "main")
+    git(root, "config", "user.name", "Fixture")
+    git(root, "config", "user.email", "fixture@example.invalid")
+    (root / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
+    assert migrate_project_state_on_update(state, root)["status"] == "migrated"
+    git(root, "add", ".")
+    git(root, "commit", "-m", "Publish migrated records")
+    clone = tmp_path / "clone"
+    git(root, "clone", str(root), str(clone))
+    relocated = tmp_path / "relocated"
+    clone.rename(relocated)
+    worktree = tmp_path / "worktree"
+    git(root, "worktree", "add", "-b", "parallel", str(worktree))
+
+    for index, checkout in enumerate((relocated, worktree)):
+        isolated = tmp_path / f"projection-{index}"
+        result = rebuild_agent_state_projection(checkout, isolated)
+        assert result["success"], result
+        with closing(sqlite3.connect(isolated / "agent_state.sqlite")) as con:
+            assert con.execute("SELECT value FROM agent_memory_records WHERE record_id='mem-mig-1'").fetchone()
+            assert con.execute("SELECT 1 FROM agent_memory_records WHERE record_id='mem-other-project'").fetchone() is None
+            assert con.execute("SELECT 1 FROM agent_tasks_projection WHERE task_id='task-mig-1'").fetchone()
+
+    def reject_legacy_read(*args, **kwargs):
+        pytest.fail("Completed migration must not read the legacy database again")
+
+    monkeypatch.setattr("tools.agent_state_migration._database_snapshot", reject_legacy_read)
+    assert migrate_project_state_on_update(state, root)["status"] == "already_migrated"
+
+
 def test_preview_and_publish_canonical_incident(tmp_path: Path):
     root, store, state_dir = _setup_migration_env(tmp_path)
     preview = preview_legacy_incident_batch(state_dir, store, limit=8)
@@ -131,7 +173,11 @@ def test_update_bootstraps_same_identity_in_independent_old_checkouts(tmp_path: 
     subprocess.run(["git", "-C", str(first), "remote", "add", "origin", origin], check=True)
     second = tmp_path / "old-checkout-b"
     subprocess.run(["git", "clone", str(first), str(second)], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(second), "remote", "set-url", "origin", origin], check=True)
+    authenticated_origin = (
+        "https://build-user:build-password@example.invalid/local-ai-hub/repository.git"
+        "?access_token=ignored#checkout"
+    )
+    subprocess.run(["git", "-C", str(second), "remote", "set-url", "origin", authenticated_origin], check=True)
 
     identities = []
     for index, checkout in enumerate((first, second), start=1):
@@ -154,8 +200,9 @@ def test_update_bootstraps_old_checkout_with_origin_and_identity_survives_reloca
     (checkout / ".local-ai-hub").mkdir()
     (checkout / ".gitignore").write_text(".local-ai-hub/local/\n", encoding="utf-8")
     subprocess.run(["git", "init", str(checkout)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(checkout), "add", ".gitignore"], check=True)
     subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Fixture", "-c",
-                    "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m",
+                    "user.email=fixture@example.invalid", "commit", "-m",
                     "old checkout"], check=True, capture_output=True)
     subprocess.run(
         ["git", "-C", str(checkout), "remote", "add", "origin",
@@ -183,9 +230,14 @@ def test_update_bootstraps_old_checkout_with_origin_and_identity_survives_reloca
                     "publish project identity"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(checkout), "switch", "--detach", old_revision], check=True, capture_output=True)
     assert not (checkout / ".local-ai-hub/project.json").exists()
-    assert project_scope_id(checkout) == project_id
+    with pytest.raises(ValueError, match="no migrated stable project_id"):
+        project_scope_id(checkout)
     linked = tmp_path / "linked-old-checkout"
     subprocess.run(["git", "-C", str(checkout), "worktree", "add", "--detach", str(linked), old_revision], check=True, capture_output=True)
+    with pytest.raises(ValueError, match="no migrated stable project_id"):
+        project_scope_id(linked)
+    linked_migration = migrate_project_state_on_update(state_dir, linked)
+    assert linked_migration["project_id"] == project_id
     assert project_scope_id(linked) == project_id
     subprocess.run(["git", "-C", str(checkout), "switch", "-"], check=True, capture_output=True)
     relocated = tmp_path / "relocated-checkout"
@@ -390,12 +442,62 @@ def test_update_migration_rejects_source_change_between_record_kinds(tmp_path: P
     assert not (root / ".local-ai-hub/agent-os/incidents/inc-mig-1.json").exists()
 
 
+def test_update_migration_recovers_cross_process_exit_after_batch_publication(tmp_path: Path):
+    root, _, state_dir = _setup_migration_env(tmp_path)
+    pending = state_dir / "project_state_migration_pending_v1_41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb.json"
+    marker = state_dir / "project_state_migration_v1.json"
+    repo_root = Path(__file__).resolve().parents[1]
+    crash_script = "\n".join([
+        "import os, sys",
+        "from pathlib import Path",
+        "import local_ai_hub.repo_knowledge_batch as batch",
+        "from tools.agent_state_migration import migrate_project_state_on_update",
+        "original = batch.apply_knowledge_batch",
+        "def crash_after_publish(*args, **kwargs):",
+        "    result = original(*args, **kwargs)",
+        "    if result.get('success') is True:",
+        "        os._exit(73)",
+        "    return result",
+        "batch.apply_knowledge_batch = crash_after_publish",
+        "migrate_project_state_on_update(Path(sys.argv[1]), Path(sys.argv[2]))",
+    ])
+    crashed = subprocess.run(
+        [sys.executable, "-c", crash_script, str(state_dir), str(root)],
+        cwd=repo_root, capture_output=True, text=True, timeout=30, check=False,
+    )
+
+    assert crashed.returncode == 73, crashed.stderr
+    assert pending.is_file()
+    assert not marker.exists()
+
+    resume_script = "\n".join([
+        "import json, sys",
+        "from pathlib import Path",
+        "from tools.agent_state_migration import migrate_project_state_on_update",
+        "print(json.dumps(migrate_project_state_on_update(Path(sys.argv[1]), Path(sys.argv[2]))))",
+    ])
+    resumed = subprocess.run(
+        [sys.executable, "-c", resume_script, str(state_dir), str(root)],
+        cwd=repo_root, capture_output=True, text=True, timeout=30, check=False,
+    )
+
+    assert resumed.returncode == 0, resumed.stderr
+    result = json.loads(resumed.stdout)
+    assert result == {"status": "migrated", "project_id": "41a9ce2a-d6b9-4ff0-ae6a-87e6c884f7bb",
+                      "records": {"task": 0, "memory": 1, "incident": 1}}
+    assert not pending.exists()
+    assert marker.is_file()
+    assert all((root / ".local-ai-hub/agent-os" / directory / filename).is_file() for directory, filename in (
+        ("tasks", "task-mig-1.json"), ("memory", "mem-mig-1.json"), ("incidents", "inc-mig-1.json"),
+    ))
+
+
 def test_update_migration_reports_blocked_task_identity(tmp_path: Path):
     root, _, state_dir = _setup_migration_env(tmp_path)
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
         con.execute(
             "UPDATE agent_tasks_projection SET contract=? WHERE task_id=?",
-            (json.dumps({"goal": "Incomplete legacy task", "acceptance_criteria": []}), "task-mig-1"),
+            (json.dumps({"goal": "", "acceptance_criteria": []}), "task-mig-1"),
         )
         con.commit()
 
@@ -416,7 +518,7 @@ def test_update_migration_can_publish_valid_records_and_resume_blocked_task(tmp_
         checkpoint = con.execute(
             "SELECT checkpoint FROM agent_tasks_projection WHERE task_id='task-mig-1'"
         ).fetchone()[0]
-        bad_contract = json.dumps({"goal": "Incomplete task", "acceptance_criteria": []})
+        bad_contract = json.dumps({"goal": "", "acceptance_criteria": []})
         con.execute(
             "INSERT INTO agent_tasks_projection VALUES (?, 'completed', ?, ?, '{}', 'local-user', '', '[]', 100, 200, 0)",
             ("task-incomplete", bad_contract, checkpoint),
@@ -682,7 +784,7 @@ def test_release_update_continues_schema_migration_with_preserved_blocked_task(t
     with closing(sqlite3.connect(state_dir / "agent_state.sqlite")) as con:
         con.execute(
             "UPDATE agent_tasks_projection SET contract=? WHERE task_id='task-mig-1'",
-            (json.dumps({"goal": "Incomplete legacy task", "acceptance_criteria": []}),),
+            (json.dumps({"goal": "", "acceptance_criteria": []}),),
         )
         con.commit()
     (root / "pyproject.toml").write_text('[project]\nversion = "8.2.1"\n', encoding="utf-8")

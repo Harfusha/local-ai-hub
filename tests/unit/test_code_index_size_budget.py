@@ -15,6 +15,35 @@ from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.sqlite_support import incremental_vacuum
 
 
+def test_budget_check_skips_vacuum_without_reclaimable_pages(tmp_path, monkeypatch):
+    index = CodeIndex(
+        {"server": {"state_dir": str(tmp_path / "state")}, "code_index": {"max_index_bytes": 64 * 1024 * 1024}},
+        RepositoryTools({}),
+    )
+    storage = {"physical_bytes": 4096, "reusable_bytes": 0}
+    monkeypatch.setattr(index, "measure_storage", lambda: storage)
+    monkeypatch.setattr(index, "prune_unreferenced_parse_blobs", lambda **kwargs: {
+        "logical_bytes_released": 0, "after": storage,
+    })
+    result = index.enforce_size_limit(max_bytes=1)
+    assert result["vacuum"]["method"] == "checkpoint_only"
+    assert result["within_budget"] is False
+
+
+def test_failed_vacuum_cooldown_skips_another_full_rewrite(tmp_path, monkeypatch):
+    index = CodeIndex(
+        {"server": {"state_dir": str(tmp_path / "state")}, "code_index": {"max_index_bytes": 64 * 1024 * 1024}},
+        RepositoryTools({}),
+    )
+    monkeypatch.setattr(index, "measure_storage", lambda: {
+        "physical_bytes": 4096, "reusable_bytes": 1000,
+    })
+    monkeypatch.setattr(index, "_vacuum_retry_after", time.monotonic() + 300, raising=False)
+    result = index.enforce_size_limit(max_bytes=3500)
+    assert result["vacuum"]["method"] == "vacuum_cooldown"
+    assert result["success"] is False
+
+
 def _make_index(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
@@ -101,7 +130,10 @@ def test_code_index_budget_dry_run_is_read_only_and_orders_cold_files(tmp_path):
     )
     before = index.measure_storage()
 
-    result = index.enforce_size_limit(max_bytes=max(1, before["physical_bytes"] - 1), dry_run=True)
+    result = index.enforce_size_limit(
+        max_bytes=max(1, before["physical_bytes"] - before["reusable_bytes"] - 1),
+        dry_run=True,
+    )
 
     assert result["success"] is True
     assert result["dry_run"] is True
@@ -148,7 +180,9 @@ def test_code_index_budget_evicts_cold_rows_and_releases_sqlite_pages(tmp_path):
     )
     before = index.measure_storage()
 
-    result = index.enforce_size_limit(max_bytes=max(1, before["physical_bytes"] - 1))
+    result = index.enforce_size_limit(
+        max_bytes=max(1, before["physical_bytes"] - before["reusable_bytes"] - 1)
+    )
 
     after = index.measure_storage()
     assert result["success"] is True
@@ -359,21 +393,23 @@ def test_write_budget_pass_protects_current_and_active_roots(tmp_path, monkeypat
     index.close()
 
 
-def test_active_root_snapshot_includes_only_running_projects(tmp_path):
+def test_active_root_snapshot_protects_unfinished_projects(tmp_path):
     db_path = tmp_path / "preprocess.sqlite3"
     active = str(tmp_path / "active")
     waiting = str(tmp_path / "waiting")
+    queued = str(tmp_path / "queued")
+    complete = str(tmp_path / "complete")
     with closing(sqlite3.connect(db_path)) as con:
         con.execute("CREATE TABLE projects(root TEXT, status TEXT)")
         con.executemany("INSERT INTO projects(root,status) VALUES (?,?)", [
-            (active, "running"), (waiting, "waiting"),
+            (active, "running"), (waiting, "waiting"), (queued, "queued"), (complete, "complete"),
         ])
         con.commit()
     worker = ProjectPreprocessor.__new__(ProjectPreprocessor)
     worker._db_lock = threading.RLock()
     worker._connect = lambda: sqlite3.connect(db_path)
 
-    assert worker._active_code_index_roots() == (active,)
+    assert worker._active_code_index_roots() == tuple(sorted((active, waiting, queued)))
 
 
 def test_budget_limited_change_keeps_old_rows_for_freshness_filter(tmp_path):
@@ -414,6 +450,20 @@ def test_budget_limited_batch_still_removes_deleted_source(tmp_path):
         assert con.execute(
             "SELECT COUNT(*) FROM files WHERE root=? AND path='new.py'", (str(root),)
         ).fetchone()[0] == 0
+    index.close()
+
+
+def test_unchanged_batch_returns_without_eviction_callback_error(tmp_path):
+    index, root = _make_index(tmp_path)
+    calls = []
+    index.set_eviction_callback(lambda paths: calls.append(paths))
+
+    result = index.update_files_batch(str(root), ["module_0.py"])
+
+    assert result["success"] is True
+    assert result["files_processed"] == 0
+    assert result["cached"] == 1
+    assert calls == []
     index.close()
 
 
@@ -542,6 +592,93 @@ def test_usage_metadata_respects_code_index_budget(tmp_path):
     index.close()
 
 
+def test_symbol_lookup_exposes_lazy_rebuild_for_an_evicted_root(tmp_path):
+    index, root = _make_index(tmp_path)
+    requests = []
+    index.set_evicted_root_request_callback(
+        lambda value: requests.append(value) or {"evicted": True, "queued": True}
+    )
+
+    result = index.find_symbol(str(root), "symbol_not_present")
+
+    assert result["success"] is True
+    assert result["symbols"] == []
+    assert result["coverage"] == {
+        "complete": False,
+        "scope": "persisted_index",
+        "reason": "lru_eviction",
+        "reindex_queued": True,
+    }
+    assert requests == [str(root.resolve())]
+    index.close()
+
+
+def test_symbol_lookup_reports_unknown_coverage_when_eviction_check_fails(tmp_path):
+    index, root = _make_index(tmp_path)
+
+    def fail_eviction_check(_root):
+        raise OSError("temporary state unavailable")
+
+    index.set_evicted_root_request_callback(fail_eviction_check)
+    result = index.find_symbol(str(root), "symbol_not_present")
+
+    assert result["success"] is True
+    assert result["symbols"] == []
+    assert result["coverage"] == {
+        "complete": False,
+        "scope": "persisted_index",
+        "reason": "eviction_status_unavailable",
+        "reindex_queued": False,
+    }
+    index.close()
+
+
+def test_eviction_marker_requeues_only_when_root_is_requested(tmp_path):
+    from local_ai_hub.preprocess import ProjectPreprocessor
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    cfg = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": True},
+    }
+    prep = ProjectPreprocessor(
+        cfg, services=None, rag=None, scheduler=None, runtime=None,
+        repo_tools=RepositoryTools(cfg), code_index=None,
+    )
+    prep._init_db()
+    prep._rebalance_processing_slots = lambda _con, preferred_root=None: None
+    with closing(prep._connect()) as con:
+        con.execute(
+            "INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) "
+            "VALUES(?,?,'complete','complete',0,0)",
+            (str(root), "workspace"),
+        )
+        con.commit()
+
+    assert prep.note_code_index_evictions([(str(root), "module.py")]) == 1
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT status,phase,last_error FROM projects WHERE root=?", (str(root),),
+        ).fetchone()
+    assert tuple(row) == ("complete", "complete", "code_index_evicted")
+
+    requested = prep.request_code_index_rebuild(str(root))
+    assert requested == {"evicted": True, "queued": True, "available": True}
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT status,phase,last_error FROM projects WHERE root=?", (str(root),),
+        ).fetchone()
+    assert tuple(row) == ("queued", "code_index", "code_index_evicted")
+    assert prep.request_code_index_rebuild(str(root)) == {"evicted": True, "queued": True, "available": True}
+    with closing(prep._connect()) as con, con:
+        con.execute(
+            "UPDATE projects SET status='error',phase='code_index' WHERE root=?", (str(root),),
+        )
+    assert prep.request_code_index_rebuild(str(root)) == {"evicted": True, "queued": False, "available": True}
+    prep.close()
+
+
 def test_stale_cleanup_only_prunes_paths_confirmed_stale_at_scan_time(tmp_path, monkeypatch):
     index, root = _make_index(tmp_path)
     (root / "module_7.py").unlink()
@@ -602,16 +739,26 @@ def test_orphan_trigram_cleanup_is_bounded_and_protects_active_roots(tmp_path):
     (git_root / ".git").mkdir()
     with closing(index._connect()) as con:
         con.execute("DELETE FROM symbols WHERE root=?", (str(active_root),))
-        con.execute("DELETE FROM symbol_trigrams")
+        con.execute("DELETE FROM symbol_trigram_paths")
+        paths = [
+            (str(active_root), "module_0.py"),
+            (str(retired_root), "kept.py"),
+            (str(git_root), "tracked.py"),
+        ]
+        con.executemany("INSERT INTO symbol_trigram_paths(root,path) VALUES(?,?)", paths)
+        path_ids = {
+            (str(row["root"]), str(row["path"])): int(row["id"])
+            for row in con.execute("SELECT id,root,path FROM symbol_trigram_paths")
+        }
         con.executemany(
-            "INSERT INTO symbol_trigrams(root,path,symbol_rowid,field,gram) VALUES(?,?,?,?,?)",
+            "INSERT INTO symbol_trigram_postings(path_id,symbol_rowid,field,gram) VALUES(?,?,?,?)",
             [
-                (str(active_root), "module_0.py", 900001, "name", "act"),
-                (str(active_root), "module_0.py", 900002, "name", "ive"),
-                (str(retired_root), "kept.py", 900003, "name", "ret"),
-                (str(retired_root), "kept.py", 900004, "name", "ire"),
-                (str(retired_root), "kept.py", 900005, "name", "red"),
-                (str(git_root), "tracked.py", 900006, "name", "git"),
+                (path_ids[(str(active_root), "module_0.py")], 900001, "name", "act"),
+                (path_ids[(str(active_root), "module_0.py")], 900002, "name", "ive"),
+                (path_ids[(str(retired_root), "kept.py")], 900003, "name", "ret"),
+                (path_ids[(str(retired_root), "kept.py")], 900004, "name", "ire"),
+                (path_ids[(str(retired_root), "kept.py")], 900005, "name", "red"),
+                (path_ids[(str(git_root), "tracked.py")], 900006, "name", "git"),
             ],
         )
         con.commit()

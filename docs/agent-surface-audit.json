@@ -114,16 +114,20 @@
       "decision": "retain",
       "role": "dashboard_aggregate",
       "reason": "Metadata-only aggregate usage/health/desktop updates; raw report snapshots/error detail have a separate wire filter, with no global diagnostic exemption.",
-      "response_policy": "Aggregate projection keeps usage/cost/count metadata; raw errors/runtime snapshots/payloads/evaluation profiling require desktop detail. Live feed already uses metadata-only allowlist.",
+      "response_policy": "Preserve 7-day and bounded 30-day aggregates plus measurement metadata that distinguishes current collection, unknown historical coverage and zero recorded events. Include MCP activity detail only when dashboard diagnostics are enabled; never expose raw events or payloads.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
         "literal_response_fields": [
           "adoption",
+          "adoption_30d",
           "available",
+          "measurement",
           "success"
         ],
-        "response_producers": [],
+        "response_producers": [
+          "local:response"
+        ],
         "action_literals": []
       }
     },
@@ -234,7 +238,7 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Scoped task/memory/verification/event/board/lease coordination backing MCP and desktop. Caller-owned records and actionable lifecycle state must survive projection.",
-      "response_policy": "Preserve scoped incident identity, lifecycle and evidence. Heuristic suggested_fix is advisory. State migration 10→11 normalizes persisted resolved placeholders; current runtime rejects new or reintroduced placeholders.",
+      "response_policy": "Preserve scoped incident identity, lifecycle and evidence. Heuristic suggested_fix is advisory. State migration 10\u219211 normalizes persisted resolved placeholders; current runtime rejects new or reintroduced placeholders.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -336,14 +340,16 @@
           "total_count"
         ],
         "response_producers": [
-          "APP.agent_tasks.list_tasks",
           "bound_tasks",
           "evaluate_project_completion",
+          "grouped_task_page",
           "local:allow",
           "local:response",
           "local:scope_error",
           "page_scoped_tasks",
+          "read_page",
           "self._handle_host_stop_decision",
+          "task_store.list_tasks",
           "tasks.list_tasks"
         ],
         "action_literals": []
@@ -668,7 +674,7 @@
       "decision": "retain",
       "role": "dashboard_aggregate",
       "reason": "Provides the native desktop tray with bounded resource totals for the Hub process and its descendants; it does not enumerate arbitrary system processes.",
-      "response_policy": "Expose aggregate Hub process-tree CPU and memory, separately identified shared-backend state and GPU reservation status. Per-process GPU and VRAM remain unavailable; omit process identities.",
+      "response_policy": "Return aggregate Hub process-tree resource readings and a compact, read-only GPU-reservation state. Do not enumerate arbitrary processes, expose lease owner identities or mutate/reap reservations. Keep unavailable readings explicit.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -1000,15 +1006,14 @@
       "decision": "retain",
       "role": "readiness_or_control",
       "reason": "Lists installed model capabilities through the public model inventory. Installation does not prove a model is currently resident.",
-      "response_policy": "Preserve inventory fields and backend availability/errors; do not expose operator mutation controls or infer residency from installation.",
+      "response_policy": "Return the installed model inventory and only include a digest when the backend provides one. Do not imply that an installed model is resident, reachable or qualified by its presence in this list.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
-        "literal_response_fields": [
-          "data",
-          "object"
+        "literal_response_fields": [],
+        "response_producers": [
+          "_model_list_response"
         ],
-        "response_producers": [],
         "action_literals": []
       }
     },
@@ -1029,6 +1034,21 @@
         ],
         "response_producers": [
           "self._handle_models_list"
+        ],
+        "action_literals": []
+      }
+    },
+    "GET /api/models/resident": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Authenticated status surface reports models observed as currently loaded by reachable runtime backends; incomplete inventory is distinguished from confirmed empty inventory.",
+      "response_policy": "Preserve loaded_model_inventory_partial and loaded_models_available separately from loaded_model_details. Omit unverified rows and zero placeholders; expose only model identity, recognized backend and observed size/context/quantization details. Requires status.read authorization.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "_handle_admin_get",
+        "literal_response_fields": [],
+        "response_producers": [
+          "self._resident_model_snapshot"
         ],
         "action_literals": []
       }
@@ -1151,6 +1171,37 @@
         ],
         "response_producers": [
           "APP.services.refactor_impact"
+        ],
+        "action_literals": []
+      }
+    },
+    "GET /api/ps": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Authenticated Ollama-compatible status surface lists only resident model rows confirmed by the selected runtime.",
+      "response_policy": "Preserve inventory completeness, observed placement, resident model identity and unknown/null values. Do not infer residency from installed inventory or emit zero for unknown placement. Requires status.read authorization.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "do_GET",
+        "literal_response_fields": [],
+        "response_producers": [
+          "local:response"
+        ],
+        "action_literals": []
+      }
+    },
+    "GET /api/tags": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Authenticated Ollama-compatible installed-model inventory is separate from resident-model status.",
+      "response_policy": "Preserve source-bound model identity, on-disk size and context; unknown digest and context remain null. Inventory completeness does not prove each row has a known digest, and installed presence does not prove residency or qualification. Requires status.read authorization.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_server.py",
+        "handler": "do_GET",
+        "literal_response_fields": [],
+        "response_producers": [
+          "local:response",
+          "tags_response"
         ],
         "action_literals": []
       }
@@ -1392,7 +1443,7 @@
       "decision": "retain",
       "role": "dashboard_aggregate",
       "reason": "Metadata-only aggregate usage/health/desktop updates; raw report snapshots/error detail have a separate wire filter, with no global diagnostic exemption.",
-      "response_policy": "Aggregate projection keeps usage/cost/count metadata; raw errors/runtime snapshots/payloads/evaluation profiling require desktop detail. Live feed already uses metadata-only allowlist.",
+      "response_policy": "Preserve bounded aggregate report pages and explicit success, terminal, retryable and error status. Raw event detail remains subject to the dashboard diagnostics toggle and the route-specific projection.",
       "source_contract": {
         "source": "src/local_ai_hub/http_server.py",
         "handler": "do_GET",
@@ -1404,7 +1455,8 @@
           "terminal"
         ],
         "response_producers": [
-          "APP.telemetry.report"
+          "APP.telemetry.report",
+          "project_aggregate_response"
         ],
         "action_literals": []
       }
@@ -1483,10 +1535,12 @@
         "literal_response_fields": [
           "error",
           "hub_online",
+          "install_id",
           "installed_version",
           "ready",
           "reason",
           "retryable",
+          "runtime_source_sha256",
           "success",
           "version"
         ],
@@ -1507,10 +1561,12 @@
         "literal_response_fields": [
           "error",
           "hub_online",
+          "install_id",
           "installed_version",
           "ready",
           "reason",
           "retryable",
+          "runtime_source_sha256",
           "success",
           "version"
         ],
@@ -1553,8 +1609,10 @@
           "next_offset",
           "offset",
           "path",
+          "query_match",
           "relative_path",
           "requested_line_end",
+          "requested_line_start",
           "retryable",
           "root",
           "sections",
@@ -1635,8 +1693,10 @@
           "next_offset",
           "offset",
           "path",
+          "query_match",
           "relative_path",
           "requested_line_end",
+          "requested_line_start",
           "retryable",
           "root",
           "sections",
@@ -1677,9 +1737,13 @@
           "file_sha256",
           "line_end",
           "line_start",
+          "next_offset",
+          "offset",
           "path",
+          "query_match",
           "relative_path",
           "requested_line_end",
+          "requested_line_start",
           "retryable",
           "slices",
           "stale",
@@ -3486,7 +3550,7 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Authorized retrieval/index/ingestion of user documents and managed docsets; passages, scores and provenance are task evidence.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve bounded lexical/semantic results, workspace and retrieval mode, and explicit embedding failure code, retryability and failure kind so callers can distinguish fallback from a retryable admission failure. Do not claim semantic success when only lexical fallback ran.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -3495,6 +3559,9 @@
           "cancel_requested",
           "cancelled",
           "degraded",
+          "embedding_error_code",
+          "embedding_failure_kind",
+          "embedding_retryable",
           "error",
           "evidence_ids",
           "fallback",
@@ -4681,6 +4748,28 @@
         ]
       }
     },
+    "MCP local_ai_repo.preprocess_business_logic_refresh": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Authorized project-scoped business logic refresh; requeues source-grounded synthesis without granting review approval.",
+      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
     "MCP local_ai_repo.preprocess_cancel": {
       "decision": "retain",
       "role": "agent",
@@ -5196,16 +5285,31 @@
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
         "output_schema_fields": [
+          "action",
           "cancel_reason",
           "cancel_requested",
           "cancelled",
+          "complete",
           "degraded",
           "error",
           "evidence_ids",
+          "file_sha256",
+          "line_end",
+          "line_start",
+          "next_offset",
+          "offset",
+          "path",
+          "query_match",
+          "relative_path",
+          "requested_line_end",
+          "requested_line_start",
           "retryable",
           "stale",
           "success",
-          "terminal"
+          "terminal",
+          "text",
+          "total_lines",
+          "truncated"
         ]
       }
     },
@@ -5418,8 +5522,8 @@
     "MCP local_ai_task.assist": {
       "decision": "retain",
       "role": "agent",
-      "reason": "Synchronous supplied-text classification, extraction or summarization is an explicit bounded task. Installed discovery and argument validation require a current qualified task/purpose/language/model envelope; repository, agent-loop and asynchronous scope are rejected. Qualified bounded classify, extract or summarize work over supplied text only; it is not repository workflow execution and has no tool or file API.",
-      "response_policy": "Retain the validated result and source spans, qualification identity/scope, complete=false for abstention or missing fields, coverage and lossless repair metadata. Partial extraction retains independently valid literal fields while success remains false. Preserve admission, execution-budget, cancellation and unresolved-backend errors, operation-started state and recovery handles through projection; advisory output does not authorize tools or edits. Internal diagnostics follow the common field policy. Preserve the bounded result, task kind, purpose, qualification evidence and terminal error or cancellation state; suppress internal observations outside enabled operator diagnostics.",
+      "reason": "Synchronous supplied-text classification, extraction or summarization is an explicit bounded task. It runs only when model execution and a configured local provider/model are available, and validates the input, request budget and output contract. Repository, agent-loop and asynchronous scope are rejected. Evaluation evidence is informational and does not gate ordinary assist; the action has no tool or file API.",
+      "response_policy": "Retain the validated result and exact source spans, task kind, purpose, selected model, complete=false for abstention or missing fields, coverage and lossless repair metadata. Partial extraction retains independently valid literal fields while success remains false. Preserve admission, execution-budget, cancellation and unresolved-backend errors, operation-started state and recovery handles through projection; advisory output does not authorize tools or edits. Internal diagnostics follow the common field policy; suppress internal observations outside enabled operator diagnostics.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -5437,10 +5541,10 @@
         ]
       },
       "review_provenance": {
-        "date": "2026-12-02",
+        "date": "2026-12-16",
         "review_kind": "checked_out_source_and_synthetic_contract_validation",
-        "base_revision": "612a7373380657b9ca83c208f392ebf2dbf67525",
-        "source_state": "Reviewed the working tree, including uncommitted implementation changes; base_revision alone is not the reviewed source tree.",
+        "base_revision": "16de6a6789aee29580cbcae319bbc15db3881e35",
+        "source_state": "Reviewed current checked-out source, including the uncommitted implementation changes; this entry documents the working tree, not the base revision alone.",
         "reviewed_sources": [
           "src/local_ai_hub/service_bounded_assist.py",
           "src/local_ai_hub/operation_contracts.py",
@@ -5453,11 +5557,11 @@
           "src/local_ai_hub/agent_diagnostics.py"
         ],
         "validation": {
-          "command": "python -m pytest --no-cache -q tests/test_bounded_assist.py tests/test_mcp_execution_budget_contract.py tests/test_agent_response_noise.py",
-          "result": "99 passed; synthetic contract and projection tests, not live model qualification.",
-          "projection_probe": "Read-only HTTP/MCP projection probe preserved all 13 fields of a partial extraction result and all 9 fields of an unresolved backend result."
+          "command": "python -m pytest -n 0 -q tests/test_bounded_assist.py tests/test_mcp_execution_budget_contract.py tests/test_agent_response_noise.py",
+          "result": "103 passed; synthetic contract and projection tests, not live model availability or output quality.",
+          "projection_probe": "Not rerun in this source review."
         },
-        "limitations": "Source response-policy review only; no live task ID, approval receipt, installed-runtime result, model-quality claim or hardware acceptance is asserted."
+        "limitations": "Source and synthetic contract review only; no live provider call, installed-runtime result, model-quality claim or hardware acceptance is asserted."
       }
     },
     "MCP local_ai_task.automation": {
@@ -5932,6 +6036,28 @@
       "role": "agent",
       "reason": "Durable job lifecycle/cancellation and result retrieval; retained diagnostic results remain separately gated.",
       "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "source_contract": {
+        "source": "src/local_ai_hub/operation_contracts.py",
+        "selector": "action",
+        "output_schema_fields": [
+          "cancel_reason",
+          "cancel_requested",
+          "cancelled",
+          "degraded",
+          "error",
+          "evidence_ids",
+          "retryable",
+          "stale",
+          "success",
+          "terminal"
+        ]
+      }
+    },
+    "MCP local_ai_task.retry": {
+      "decision": "retain",
+      "role": "agent",
+      "reason": "Explicit retry of a known async job against its scoped repository. A retry is caller-directed recovery; acceptance does not mean the job completed.",
+      "response_policy": "Preserve retry acceptance or denial, job identity, retried_from_job_id, outcome-unknown state, errors and retryability. Do not present queue acceptance as completed work.",
       "source_contract": {
         "source": "src/local_ai_hub/operation_contracts.py",
         "selector": "action",
@@ -6542,6 +6668,7 @@
         "response_producers": [
           "APP.artifacts.get",
           "APP.artifacts.get_binary",
+          "APP.artifacts.get_binary_metadata",
           "APP.artifacts.get_slices",
           "diagnostics_disabled_response",
           "self._handle_post_artifact_get"
@@ -6820,7 +6947,7 @@
       "decision": "retain",
       "role": "operator_control",
       "reason": "Authenticated operator maintenance/export/import; explicit operation outcome remains available when tracing is disabled.",
-      "response_policy": "Preserve export outcome and binary response metadata. Client delivery remains unconfirmed; never infer a successful client save from server output.",
+      "response_policy": "Preserve binary-export response kind, byte count and server-side outcome. `client_delivery=unconfirmed` means the server cannot claim the client saved the response. Do not include archive bytes in JSON trace metadata.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_bundle_export_1",
@@ -8366,9 +8493,13 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_rag_docset_search_1",
-        "literal_response_fields": [],
+        "literal_response_fields": [
+          "error",
+          "success"
+        ],
         "response_producers": [
-          "APP.rag.docset_search"
+          "APP.rag.search",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -8435,17 +8566,25 @@
         "literal_response_fields": [
           "degraded",
           "error",
-          "laya_retrieval_fallback",
+          "error_code",
+          "fully_indexed",
+          "operation_not_started",
+          "results",
+          "retryable",
           "semantic_fallback",
-          "semantic_fallback_error",
           "semantic_fallback_reason",
           "semantic_fallback_used",
-          "success"
+          "status_code",
+          "success",
+          "terminal",
+          "timed_out"
         ],
         "response_producers": [
           "_invoke_cancellable_request",
           "local:result",
-          "search_with_lexical_fallback"
+          "run_rag_search_with_fallback",
+          "search_with_lexical_fallback",
+          "stopped_search_result"
         ],
         "action_literals": []
       }
@@ -8963,12 +9102,11 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_generate_tests_for_diff_1",
-        "literal_response_fields": [
-          "error",
-          "success"
-        ],
+        "literal_response_fields": [],
         "response_producers": [
-          "APP.services.generate_tests_for_diff"
+          "APP.services.generate_tests_for_diff",
+          "_invoke_cancellable_request",
+          "local:result"
         ],
         "action_literals": []
       }
@@ -9148,12 +9286,13 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Bounded lexical retrieval over curated project records with freshness and source status; not an authority or runtime verification claim.",
-      "response_policy": "Preserve operation result and bounded error/retry details; keep repository scope authorized; do not treat curated knowledge as verification evidence.",
+      "response_policy": "Preserve the scoped query result and, for the business-logic overview mode, its optional attached draft and provenance. Keep repository-root authorization and do not treat curated knowledge or a draft as verification evidence.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_repo_knowledge_query_1",
         "literal_response_fields": [],
         "response_producers": [
+          "attach_project_business_logic_draft",
           "local:result",
           "query_repository_knowledge"
         ],
@@ -9554,7 +9693,7 @@
       "decision": "retain",
       "role": "agent",
       "reason": "Explicit semantic/media/browser work or retrieval primitive; generated content, captures and result artifacts are essential task outputs.",
-      "response_policy": "Preserve work result, errors/retry/cancellation, identities, evidence and pagination; project_agent_response removes internal observations outside enabled operator diagnostics; caller documents remain opaque.",
+      "response_policy": "Preserve bounded ranking results and the effective candidate limit, including the explicit over-limit error. Do not imply a semantic ranking occurred when runtime fallback or an error says otherwise.",
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_rerank_1",
@@ -9565,9 +9704,7 @@
           "results",
           "success"
         ],
-        "response_producers": [
-          "APP.reranker.rerank"
-        ],
+        "response_producers": ["APP.reranker.rerank", "local:result"      ],
         "action_literals": []
       }
     },
@@ -9693,6 +9830,26 @@
         ],
         "response_producers": [
           "APP.services.security_audit"
+        ],
+        "action_literals": []
+      }
+    },
+    "POST /api/show": {
+      "decision": "retain",
+      "role": "readiness_or_control",
+      "reason": "Authenticated operator request reads native details for one selected provider model; unsupported providers must report that fact without synthesizing details.",
+      "response_policy": "Preserve native model details or the explicit unsupported/error envelope, including terminal and retryable state. This read does not prove that the model is loaded, qualified or used for inference. Requires status.read authorization.",
+      "source_contract": {
+        "source": "src/local_ai_hub/http_route_registry.py",
+        "handler": "post_ollama_show_1",
+        "literal_response_fields": [
+          "error",
+          "retryable",
+          "success",
+          "terminal"
+        ],
+        "response_producers": [
+          "local:response"
         ],
         "action_literals": []
       }
@@ -9923,12 +10080,7 @@
       "source_contract": {
         "source": "src/local_ai_hub/http_route_registry.py",
         "handler": "post_telemetry_tool_accounting_1",
-        "literal_response_fields": [
-          "accepted",
-          "rejected",
-          "rejection_reasons",
-          "success"
-        ],
+        "literal_response_fields": [],
         "response_producers": [],
         "action_literals": []
       }
@@ -10024,21 +10176,6 @@
           "submit",
           "wait"
         ]
-      }
-    },
-    "GET /api/models/resident": {
-      "decision": "retain",
-      "role": "readiness_or_control",
-      "reason": "Authenticated status surface reports models observed as currently loaded by reachable runtime backends; incomplete inventory is distinguished from confirmed empty inventory.",
-      "response_policy": "Preserve loaded_model_inventory_partial and loaded_models_available separately from loaded_model_details. Omit unverified rows and zero placeholders; expose only model identity, recognized backend and observed size/context/quantization details. Requires status.read authorization.",
-      "source_contract": {
-        "source": "src/local_ai_hub/http_server.py",
-        "handler": "_handle_admin_get",
-        "literal_response_fields": [],
-        "response_producers": [
-          "self._resident_model_snapshot"
-        ],
-        "action_literals": []
       }
     }
   },

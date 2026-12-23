@@ -525,6 +525,39 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
                 serving_processes.append(candidate)
         if len(serving_processes) != 1:
             return None
+        serving_flags = serving_processes[0]["flags"]
+        # MoE placement is part of the actual serving settings. A managed
+        # preset alone proves intent; require the child process to expose the
+        # same bounded values before treating its load plan as usable.
+        for key, maximum in (("n-cpu-moe", 999), ("moe-cache-mib", 262_144),
+                             ("batch-size", 131_072), ("ubatch-size", 131_072),
+                             ("spec-draft-n-max", 256)):
+            expected = fields.get(key)
+            if expected is None:
+                continue
+            actual = serving_flags.get(key)
+            if (type(expected) is not str or not expected.isdigit() or int(expected) > maximum
+                    or actual != expected):
+                return None
+        for key, allowed in (
+            ("load-mode", {"auto", "none", "mmap", "mlock", "mmap+mlock", "dio"}),
+            ("lazy-mode", {"auto", "on", "off"}),
+            ("cache-type-k", {"q4_0", "q4_1", "iq4_nl"}),
+            ("cache-type-v", {"q4_0", "q4_1", "iq4_nl"}),
+            ("spec-type", {
+                "none", "draft-simple", "draft-eagle3", "draft-mtp", "draft-dflash",
+                "draft-dflash2", "draft-dspark",
+                "ngram-simple", "ngram-map-k", "ngram-map-k4v", "ngram-mod", "ngram-cache",
+            }),
+        ):
+            expected = fields.get(key)
+            if expected is not None and (expected not in allowed or serving_flags.get(key) != expected):
+                return None
+        expected_no_repack = fields.get("no-repack")
+        if expected_no_repack is not None and (
+            expected_no_repack.lower() != "true" or serving_flags.get("no-repack") is not True
+        ):
+            return None
         if (_EXTRA_MODELS.intersection(fields) or fields.get("device") != "none"
                 or fields.get("n-gpu-layers") != "0" or owner["flags"].get("device") != "none"):
             return None
@@ -552,7 +585,7 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
             return None
         native_parameters = {key: value for key, value in settings["params"].items()
                              if key not in {"n_predict", "max_tokens", "n_ctx"}}
-        process_parameters = {key: value for key, value in serving_processes[0]["flags"].items()
+        process_parameters = {key: value for key, value in serving_flags.items()
                               if key not in {"model", "alias", "host", "port", "ctx-size", "n-predict"}}
         provider_settings_hash = _hash({
             "adapter_contract": "llama-cpp-openai-v1",
@@ -576,3 +609,41 @@ def verify_llama_cpp_cpu_load_plan(runtime: Any, model: str, *, payload: Any, de
                 "identity_source": "owned_managed_cpu_load_plan", "semantic_qualified": False}
     except Exception:
         return None
+
+
+def managed_cpu_execution_resource(runtime: Any, model: str, payload: dict[str, Any], *,
+                                   deadline: Any = None, should_stop: Any = None) -> dict[str, Any] | None:
+    """Build admission for an explicitly managed CPU route and this exact payload."""
+    from .model_capability_matrix import execution_settings_identity
+
+    options = payload.get("options")
+    if (not isinstance(options, dict) or type(options.get("num_gpu")) is not int
+            or options["num_gpu"] != 0 or type(options.get("num_ctx")) is not int):
+        return None
+    # Resolve the current owned preset first. The caller may not know its
+    # thread count yet; validate any supplied settings against that plan below.
+    plan = verify_llama_cpp_cpu_load_plan(runtime, model, payload=None,
+                                          deadline=deadline, should_stop=should_stop)
+    estimator = getattr(runtime, "cpu_memory_estimate_for_model", None)
+    if not isinstance(plan, dict):
+        return None
+    estimate = estimator(model, options["num_ctx"], deadline=deadline) if callable(estimator) else None
+    required = estimate.get("required_memory_bytes") if isinstance(estimate, dict) else None
+    if (type(required) is not int or required <= 0
+            or plan.get("provider") != "llama.cpp-cpu" or plan.get("device_kind") != "cpu"
+            or plan.get("model") != model or type(plan.get("cpu_threads")) is not int
+            or type(plan.get("max_context_tokens")) is not int or options["num_ctx"] > plan["max_context_tokens"]
+            or not isinstance(plan.get("provider_settings_hash"), str)):
+        return None
+    if ("num_thread" in options and (type(options["num_thread"]) is not int
+                                      or options["num_thread"] != plan["cpu_threads"])
+            or "native_backend_settings_hash" in options
+            and options["native_backend_settings_hash"] != plan["provider_settings_hash"]):
+        return None
+    options["num_thread"] = plan["cpu_threads"]
+    options["native_backend_settings_hash"] = plan["provider_settings_hash"]
+    return {"route_kind": "managed_native_cpu", "model": model, "provider": plan["provider"],
+            "device_kind": "cpu", "model_digest": plan["model_digest"], "device": plan["device"],
+            "runtime_version": plan["runtime_version"], "provider_settings_hash": plan["provider_settings_hash"],
+            "required_memory_bytes": required, "cpu_threads": plan["cpu_threads"],
+            "execution_settings_hash": execution_settings_identity(payload), "payload": payload}

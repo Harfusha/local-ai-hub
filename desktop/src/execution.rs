@@ -722,7 +722,7 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
             "{}/{} verified obligations",
             &[verified.to_string(), total.to_string()],
         ));
-        ui.add(egui::ProgressBar::new(verified as f32 / total as f32).show_percentage());
+        crate::theme::meter(ui, verified as f32 / total as f32, None, 280.0, crate::theme::accent(ui));
     } else {
         ui.label(translations::text(locale, "Coverage unavailable."));
     }
@@ -1069,7 +1069,15 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
         }
     }
     ui.add_space(8.0);
-    ui.strong(translations::text(locale, "Independent critic"));
+    let review_required = execution["critic_review_required"].as_bool() == Some(true);
+    ui.strong(translations::text(locale, if review_required {
+        "Required independent review"
+    } else {
+        "Optional independent review"
+    }));
+    if !review_required {
+        ui.small(translations::text(locale, "Not part of automatic task preparation or solving."));
+    }
     for line in critic_review_lines(execution) {
         ui.label(translated_line(locale, line));
     }

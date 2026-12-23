@@ -49,5 +49,5 @@ def test_bounded_work_uses_actual_tool_evidence_when_metadata_is_unknown(tmp_pat
         return None
 
     monkeypatch.setattr(ToolAwareLocalAgent, "_tool_capability", staticmethod(unknown))
-    test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, "qualified_tools")
+    test_registered_mcp_http_bounded_patch_and_real_broker(tmp_path, monkeypatch, "read_only_tools")
     assert observations == ["local:model"]

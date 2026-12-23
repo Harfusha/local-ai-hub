@@ -18,6 +18,7 @@ class _Cache:
 
 
 def test_embedding_renews_gpu_fence_until_long_inference_finishes(tmp_path, monkeypatch):
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: False)
     model = EmbeddingModel.__new__(EmbeddingModel)
     model.config = {"models": {"embedding": "test", "embedding_backend": "sentence-transformers"}}
     model.model_name = "test"

@@ -95,6 +95,8 @@ def _initialize_memory_test_repo(root: Path) -> str:
         ["git", "commit", "--quiet", "-m", "initialize memory test repository"],
     ):
         subprocess.run(command, cwd=root, check=True)
+    # The fixture bootstrap creates a second commit. Capture HEAD afterwards.
+    task_context(root)
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=root, check=True, text=True, capture_output=True
     ).stdout.strip()
@@ -103,6 +105,8 @@ def _initialize_memory_test_repo(root: Path) -> str:
 def build_task_store(tmp_path: Path) -> tuple[TaskStore, MemoryStore, IncidentStore]:
     state = AgentStateStore(tmp_path / "agent_state.sqlite")
     tasks = TaskStore(state)
+    from tests.revision_support import GitHeadRevisionReader
+    tasks.repo_state = GitHeadRevisionReader()
     verification = VerificationStore(state, task_store=tasks)
     tasks.set_verification_store(verification)
     memory = MemoryStore(state)
@@ -919,6 +923,8 @@ def test_volatile_memory_requires_checkpoint_source_check_and_bundle_survives_ch
         )
     receipt_task = tasks.get(task.task_id)
     assert receipt_task is not None
+    assert receipt_task.checkpoint.state_data["repository_revision"] == revision
+    assert tasks.repo_state.fingerprint(str(root))["fingerprint"] == revision
     _record_memory_receipt(tasks, receipt_task)
     completed = tasks.transition(
         task.task_id,
@@ -952,7 +958,6 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
             repo_root=str(root), repository_revision=revision,
     )
         task = _require_scoped_snapshot_after_allowed_deadline(tasks, task)
-        _record_memory_receipt(tasks, task)
         authoritative = task.checkpoint.state_data["memory_context"]
         if task.status is not TaskStatus.ACTIVE:
             tasks.transition(
@@ -1021,7 +1026,6 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
         assert verifying.checkpoint.state_data["memory_context"] == authoritative
         assert verifying.checkpoint.state_data["memory_audit"] == {"used_ids": [record.record_id]}
 
-        _record_memory_receipt(tasks, verifying)
         before_completion = tasks.get(task_id)
         assert before_completion is not None
         before_completion_events = tasks.state_store.events(f"task:{task_id}")
@@ -1081,6 +1085,9 @@ def test_transition_checkpoint_cannot_replace_server_memory_or_reuse_old_audit(
                 ),
             )
         assert tasks.get(task_id).status is TaskStatus.VERIFYING
+        current = tasks.get(task_id)
+        assert current is not None
+        _record_memory_receipt(tasks, current)
         completed = tasks.transition(
             task_id,
             TaskStatus.COMPLETED,

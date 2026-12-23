@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import functools
 import inspect
+import re
 import sys
 import time
 from typing import Any
 import uuid
+
+from .client import CURRENT_REQUEST_ATTEMPTS
+from .telemetry_modes import telemetry_mode_settings
 
 
 def _get_services_module() -> Any:
@@ -129,14 +133,15 @@ def _telemetry_status_projection(value: Any) -> dict[str, Any]:
     """Keep status telemetry decision-grade instead of returning the full report."""
     services_module = _get_services_module()
     if not isinstance(value, dict):
-        return {"success": False, "terminal": True, "retryable": True, "error": "telemetry response must be an object"}
+        return {"success": False, "terminal": True, "retryable": False, "error": "telemetry response must be an object"}
     envelope_success = bool(value.get("success", True))
     report = value.get("report") if isinstance(value.get("report"), dict) else value
     summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
     keep_summary = (
         "events", "cache_hits", "coalesced", "input_tokens", "output_tokens",
         "avoided_cloud_tokens", "avg_duration_ms", "failure_rate", "avg_queue_wait_ms",
-        "fallback_count", "degraded_count", "retry_count", "cache_hit_rate", "net_cloud_token_delta_est",
+        "fallback_count", "degraded_count", "retry_count", "retry_count_observed_events",
+        "retry_count_unknown_events", "cache_hit_rate", "net_cloud_token_delta_est",
     )
     projected_summary = {key: summary[key] for key in keep_summary if key in summary}
     scope = summary.get("scope", report.get("scope"))
@@ -225,23 +230,72 @@ def _tool_catalog_schema_tokens() -> int:
     except Exception:
         return 0
 
+
+def _operation_outcome(payload: Any) -> str:
+    """Keep local adoption and HTTP accounting consistent for the same event."""
+    if not isinstance(payload, dict):
+        return "failed"
+    if payload.get("outcome_unknown") is True:
+        return "outcome_unknown"
+    from .semantic_quality import semantic_job_pending
+    if payload.get("in_progress") is True or semantic_job_pending(payload):
+        return "in_progress"
+    if (any(payload.get(key) is True for key in ("blocked", "policy_blocked", "unsupported", "operation_not_started"))
+            or payload.get("status_code") in (401, 403)):
+        return "blocked"
+    if payload.get("success") is not True:
+        return "failed"
+    return "fallback_used" if payload.get("fallback_used") is True else "used"
+
+
+def _mcp_http_request_id(
+    tool_name: str, operation: str, response: Any, *, diagnostics_enabled: bool,
+    attempts: list[tuple[str, int]] | None = None,
+) -> str:
+    """Keep exact client-issued HTTP IDs for detailed solve/reason attribution."""
+    if not diagnostics_enabled or not (
+        (tool_name == "local_ai_repo" and operation == "solve")
+        or (tool_name == "local_ai_task" and operation == "reason")
+    ):
+        return ""
+    request_id = response.get("request_id") if isinstance(response, dict) else None
+    if not isinstance(request_id, str) or not re.fullmatch(r"req_[0-9a-f]{12}", request_id):
+        return ""
+    return request_id if attempts and any(attempt_id == request_id for attempt_id, _ in attempts) else ""
+
+
 def _record_tool_accounting(
     *, tool_name: str, arguments: dict[str, Any], response: Any,
     measured: dict[str, Any], metadata: dict[str, Any], result_id_value: str = "",
     event_id: str = "", duration_ms: float = 0.0, call_success: bool | None = None,
+    include_request_id: bool = False, attribution_request_id: str = "",
+    record_agent_diagnostics: bool = False,
 ) -> None:
     services_module = _get_services_module()
+    if not telemetry_mode_settings(services_module.CFG)[1]:
+        return
     try:
+        outcome_payload = (response.get("structuredContent") if isinstance(response, dict)
+                           and isinstance(response.get("content"), list)
+                           and isinstance(response.get("structuredContent"), dict) else response)
+        outcome = _operation_outcome(outcome_payload)
         event = services_module.finalize_tool_accounting(
             tool_name=tool_name, arguments=arguments, response=response, measured=measured,
             schema_tokens_est=services_module._tool_catalog_schema_tokens(), metadata=metadata,
         )
         event.update({"agent": services_module.AGENT_NAME, "created_at": services_module.time.time()})
-        if event_id and type(call_success) is bool:
+        if event_id:
             raw_root = arguments.get("root", "")
             root = raw_root if isinstance(raw_root, str) and (services_module.os.path.isabs(raw_root) or services_module.ntpath.isabs(raw_root)) else ""
-            event.update({"event_id": event_id, "operation": str(arguments.get("action") or "default").lower(),
+            operation = str(arguments.get("action") or "default").lower()
+            event.update({"event_id": event_id, "operation": operation,
+                          "operation_outcome": outcome,
                           "root": root, "duration_ms": duration_ms, "success": call_success})
+            request_id = attribution_request_id if include_request_id else ""
+            if request_id and not re.fullmatch(r"req_[0-9a-f]{12}", request_id):
+                request_id = ""
+            if request_id:
+                event["request_id"] = request_id
         services_module.CONTEXT_LEDGER.record(
             tool=tool_name,
             operation=str(arguments.get("action") or "default"),
@@ -255,13 +309,16 @@ def _record_tool_accounting(
         services_module._ACCOUNTING_REPORTER.record(event)
 
         try:
+            if not record_agent_diagnostics:
+                return
             from .agent_telemetry import record_agent_event
             record_agent_event(
                 agent=arguments.get("agent") or services_module.AGENT_NAME or "generic",
                 tool=tool_name,
                 action=str(arguments.get("action") or "default"),
                 profile=arguments.get("response_profile") or "compact",
-                outcome="success" if call_success else "error",
+                outcome=(outcome if call_success is None else
+                         "success" if call_success else "error"),
                 duration_ms=duration_ms,
                 tokens_est=event.get("agent_tool_response_tokens_est", 0),
                 tokens_saved_est=event.get("projected_response_saved_tokens_est", 0),
@@ -334,6 +391,12 @@ def _project_minimal_agent_response(result: dict[str, Any], tool: str, action: s
     ):
         if key in result:
             minimal[key] = result[key]
+    if tool == "local_ai_task" and action == "assist":
+        # Assist is a caller-requested inference result. The shared minimal
+        # projection must retain its bounded output and completion contract.
+        for key in ("complete", "task_kind", "purpose", "result", "model", "executed_tools"):
+            if key in result:
+                minimal[key] = result[key]
     if tool == "local_ai_coord" and action.startswith("task_"):
         for key in ("context_id", "request_id"):
             if key in result:
@@ -424,9 +487,21 @@ def _agent_output(
             plan_id = value.get("plan_id") or arguments.get("plan_id")
             if isinstance(plan_id, str) and plan_id:
                 result.setdefault("plan_id", plan_id)
-        if tool == "local_ai_artifact" and arguments.get("action") == "source" and value.get("success") is True:
-            from .source_slice import SOURCE_SLICE_FIELDS
-            result.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
+        if tool == "local_ai_artifact" and value.get("success") is True:
+            artifact_action = arguments.get("action")
+            if artifact_action in {"get", "slice"}:
+                fields = (
+                    ("artifact_id", "kind", "slices", "total_chars", "sections", "truncated", "budget_limited")
+                    if isinstance(value.get("slices"), list)
+                    else ("artifact_id", "kind", "text", "offset", "next_offset", "total_chars", "sections")
+                )
+                fields += ("sections_truncated", "partial", "truncated", "complete", "has_more", "budget_limited")
+                result.update({field: services_module.copy.deepcopy(value[field]) for field in fields if field in value})
+            elif artifact_action == "list" and isinstance(value.get("artifacts"), list):
+                result["artifacts"] = services_module.copy.deepcopy(value["artifacts"])
+            elif artifact_action == "source":
+                from .source_slice import SOURCE_SLICE_FIELDS
+                result.update({field: value[field] for field in SOURCE_SLICE_FIELDS if field in value})
     if (tool == "local_ai_task" and arguments.get("action") == "hardware_benchmark"
             and isinstance(value, dict) and isinstance(result, dict)):
         result.update({key: value[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in value})
@@ -475,6 +550,26 @@ def _agent_output(
         projected.update({key: result[key] for key in services_module._HARDWARE_BENCHMARK_PROTECTED_KEYS if key in result})
         if budget_enabled and "response_budget" in result:
             projected["response_budget"] = result["response_budget"]
+    if (tool == "local_ai_work" and arguments.get("action") == "submit"
+            and isinstance(value, dict) and isinstance(projected, dict)):
+        for key in ("work_id", "status", "idempotent_replay", "conflict", "outcome_unknown",
+                    "terminal", "retryable", "operation_not_started"):
+            item = value.get(key)
+            if isinstance(item, bool) or (isinstance(item, str) and len(item) <= 160
+                                          and not any(ord(c) < 32 or ord(c) == 127 for c in item)):
+                projected[key] = item
+    if (tool == "local_ai_task" and arguments.get("action") == "submit"
+            and isinstance(value, dict) and isinstance(projected, dict)):
+        # Job identity and replay/durability are the acknowledgement of a
+        # committed submission, including under the minimal response profile.
+        for field in ("job_id", "task_id", "state", "durability", "admission_state"):
+            item = value.get(field)
+            if isinstance(item, str) and len(item) <= 160 and not any(ord(c) < 32 or ord(c) == 127 for c in item):
+                projected[field] = item
+        for field in ("coalesced", "idempotent_replay", "conflict", "outcome_unknown",
+                      "terminal", "retryable", "operation_not_started"):
+            if isinstance(value.get(field), bool):
+                projected[field] = value[field]
     if isinstance(value, dict) and isinstance(projected, dict):
         if task_state and isinstance(value.get("attempt_fence"), dict):
             projected["attempt_fence"] = services_module.copy.deepcopy(value["attempt_fence"])
@@ -515,6 +610,41 @@ def _agent_output(
             required = budget.get("required_tokens")
             if type(required) is int and required >= 0:
                 projected.setdefault("required_tokens", required)
+    if (tool == "local_ai_repo" and arguments.get("action") == "search"
+            and isinstance(value, dict) and value.get("success") is True and isinstance(projected, dict)):
+        # Search pagination and source identities survive every projection layer.
+        for field in ("offset", "limit", "total_matches", "has_more", "next_offset", "truncated"):
+            if field in value and (value[field] is None or type(value[field]) in (int, bool)):
+                projected[field] = value[field]
+        source_rows, rows = value.get("results"), projected.get("results")
+        if isinstance(source_rows, list) and isinstance(rows, list) and len(source_rows) == len(rows):
+            restored = []
+            for source, row in zip(source_rows, rows):
+                if (isinstance(source, dict) and isinstance(row, dict)
+                        and isinstance(source.get("path"), str) and source["path"] == row.get("path")
+                        and (row.get("line") is None or row["line"] == source.get("start_line", source.get("line")))):
+                    row = dict(row)
+                    evidence = source.get("evidence_id")
+                    if (isinstance(evidence, str) and 0 < len(evidence) <= 4096
+                            and not any(ord(c) < 32 or ord(c) == 127 for c in evidence)):
+                        row["evidence_id"] = evidence
+                    for field in ("start_line", "end_line"):
+                        if type(source.get(field)) is int:
+                            row[field] = source[field]
+                restored.append(row)
+            projected["results"] = restored
+    if tool == "local_ai_artifact" and isinstance(value, dict) and value.get("success") is True and isinstance(projected, dict):
+        artifact_action = arguments.get("action")
+        if artifact_action in {"get", "slice"}:
+            fields = (
+                ("artifact_id", "kind", "slices", "total_chars", "sections", "truncated", "budget_limited")
+                if isinstance(value.get("slices"), list)
+                else ("artifact_id", "kind", "text", "offset", "next_offset", "total_chars", "sections")
+            )
+            fields += ("sections_truncated", "partial", "truncated", "complete", "has_more", "budget_limited")
+            projected.update({field: services_module.copy.deepcopy(value[field]) for field in fields if field in value})
+        elif artifact_action == "list" and isinstance(value.get("artifacts"), list):
+            projected["artifacts"] = services_module.copy.deepcopy(value["artifacts"])
     return projected
 
 def _instrumented_tool(services_module: Any = None):
@@ -534,41 +664,25 @@ def _instrumented_tool(services_module: Any = None):
                 arguments = dict(bound.arguments)
             except Exception:
                 arguments = dict(kwargs)
+
+            def reject(payload: dict[str, Any]) -> Any:
+                # The dispatcher was never entered. Record one aggregate attempt
+                # without changing the caller's response or forwarding arguments.
+                output = services_module._agent_output(payload, fn.__name__, arguments)
+                services_module._record_adoption(
+                    fn.__name__, arguments, {"operation_not_started": True, "error": payload.get("error")},
+                    (time.monotonic() - started) * 1000, event_id=uuid.uuid4().hex,
+                )
+                return output
+
             budget_rejection = services_module._explicit_budget_rejection(arguments, fn.__name__)
             if budget_rejection is not None:
-                return services_module._agent_output(budget_rejection, fn.__name__, arguments)
-            if (fn.__name__ == "local_ai_coord"
-                    and arguments.get("action") in {"claim", "release", "gpu_reservation_release",
-                        "gpu_reservation_release_authorized", "gpu_capacity_lease_release",
-                        "gpu_scheduler_capacity_lease_release"}
-                    and type(arguments.get("max_response_tokens")) is int
-                    and 0 < arguments["max_response_tokens"] < 512):
-                return services_module._agent_output(
-                    {"success": False, "error": "lease mutation requires max_response_tokens >= 512",
-                     "operation_not_started": True},
-                    fn.__name__, arguments,
-                )
+                return reject(budget_rejection)
             # Universal MCP-level Token Economy hard guard for all connected agents
             if fn.__name__ == "local_ai_repo":
                 act = arguments.get("action")
                 if act == "search" and ("limit" not in arguments or arguments.get("limit") is None):
                     arguments["limit"] = 24
-                elif act in ("read_file", "source"):
-                    line_start = arguments.get("line_start") or arguments.get("start_line")
-                    line_end = arguments.get("line_end") or arguments.get("end_line")
-                    if line_start is not None and line_end is not None:
-                        try:
-                            start_i = int(line_start)
-                            end_i = int(line_end)
-                            # Transparently clamp to max 200 lines instead of hard-failing with retry loop
-                            if end_i - start_i > 200:
-                                clamped_end = start_i + 199
-                                if "line_end" in arguments:
-                                    arguments["line_end"] = clamped_end
-                                if "end_line" in arguments:
-                                    arguments["end_line"] = clamped_end
-                        except (ValueError, TypeError):
-                            pass
             try:
                 mode_state_dir = services_module.configured_state_dir(services_module.CFG, create=False)
                 mode_snapshot = services_module.load_operational_mode(mode_state_dir)
@@ -588,11 +702,10 @@ def _instrumented_tool(services_module: Any = None):
                 "gpu_reservation_status", "gpu_reservation_release", "gpu_reservation_release_authorized", "gpu_capacity_lease_release", "gpu_scheduler_capacity_lease_release",
             })
             if mode_rejection is not None and not operator_status and not reservation_control:
-                return services_module._agent_output(mode_rejection, fn.__name__, arguments)
-            if not services_module.detailed_diagnostics_enabled(services_module.CFG) and services_module.diagnostic_mcp_operation(fn.__name__, arguments):
-                return services_module._agent_output(
-                    services_module.diagnostics_disabled_response(), fn.__name__, arguments,
-                )
+                return reject(mode_rejection)
+            diagnostics = services_module.detailed_diagnostics_enabled(services_module.CFG)
+            if not diagnostics and services_module.diagnostic_mcp_operation(fn.__name__, arguments):
+                return reject(services_module.diagnostics_disabled_response())
             if fn.__name__ == "local_ai_task" and arguments.get("action") == "benchmark":
                 # MCP adapters materialize Python signature defaults before
                 # invoking this wrapper. Validate the original caller object so
@@ -608,14 +721,14 @@ def _instrumented_tool(services_module: Any = None):
                 validation_error = services_module.validate_operation_arguments(
                     "local_ai_task", "benchmark", benchmark_arguments, features=services_module.FEATURES,
                 )
-                if benchmark_arguments.get("execution_budget") is not None:
+                if "execution_budget" in benchmark_arguments:
                     validation_error = "execution_budget is not valid for action='benchmark'"
                 if validation_error is not None:
-                    return services_module._agent_output(services_module.contract_error(
+                    return reject(services_module.contract_error(
                         f"{validation_error}; benchmark runs the configured model suite with a fixed "
                         "prompt and does not accept per-input model, prompt, or deadline options",
                         status_code=400,
-                    ), fn.__name__, arguments)
+                    ))
             extra = arguments.get("extra_fields") or kwargs.get("extra_fields")
             token = services_module._CURRENT_EXTRA_FIELDS.set(extra) if extra is not None else None
             response_profile = arguments.get("response_profile", "")
@@ -652,22 +765,33 @@ def _instrumented_tool(services_module: Any = None):
             )
             metadata = {}
             call_event_id = uuid.uuid4().hex
+            attempts: list[tuple[str, int]] = []
+            attempt_token = CURRENT_REQUEST_ATTEMPTS.set(attempts if diagnostics else None)
+
+            def transport_counts() -> dict[str, int]:
+                # Client-local ordinals count actual attempts, including failed ones.
+                # Retry counts do not persist IDs or infer attempts from result status.
+                return {"attempts": len(attempts), "retries": sum(n > 1 for _, n in attempts)}
+
             try:
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 duration_ms = (time.monotonic() - started) * 1000
-                services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id)
+                services_module._record_adoption(fn.__name__, arguments, exc, duration_ms, failed=True, event_id=call_event_id, **transport_counts())
                 pending = services_module._PENDING_MCP_ACCOUNTING.get()
                 if pending is None:
                     services_module._record_tool_accounting(tool_name=fn.__name__, arguments=arguments, response={"success": False},
                                             measured={}, metadata={}, event_id=call_event_id,
-                                            duration_ms=duration_ms, call_success=False)
+                                            duration_ms=duration_ms, call_success=False,
+                                            record_agent_diagnostics=diagnostics)
                 else:
                     pending.append({"tool_name": fn.__name__, "arguments": arguments,
                                     "response": {"success": False}, "measured": {}, "metadata": {},
-                                    "event_id": call_event_id, "duration_ms": duration_ms, "call_success": False})
+                                    "event_id": call_event_id, "duration_ms": duration_ms, "call_success": False,
+                                    "record_agent_diagnostics": diagnostics})
                 raise
             finally:
+                CURRENT_REQUEST_ATTEMPTS.reset(attempt_token)
                 metadata = services_module.efficiency_metadata()
                 services_module.reset_metadata(metadata_token)
                 if token is not None:
@@ -676,7 +800,10 @@ def _instrumented_tool(services_module: Any = None):
                 services_module._CURRENT_OPERATIONAL_CONTEXT.reset(operational_token)
             clean, measured = services_module.pop_accounting(result)
             proactive_hint = None
-            if fn.__name__ == "local_ai_repo" and arguments.get("action") in {"affected_tests", "test_matrix"}:
+            if (fn.__name__ == "local_ai_repo"
+                    and arguments.get("action") in {"affected_tests", "test_matrix"}
+                    and ("routing" in (arguments.get("extra_fields") or ())
+                         or arguments.get("response_profile") == "debug")):
                 proactive_hint = services_module.targeted_semantic_handoff(
                     fn.__name__, str(arguments.get("action") or "").lower(), clean,
                     services_module.FEATURES.tasks and services_module.FEATURES.has_any_model(),
@@ -762,14 +889,22 @@ def _instrumented_tool(services_module: Any = None):
                                         for item in value)):
                             clean[field] = value
             duration_ms = (services_module.time.monotonic() - started) * 1000
-            call_success = isinstance(clean, dict) and clean.get("success") is True
-            services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id)
+            outcome = _operation_outcome(clean)
+            call_success = (None if outcome in {"in_progress", "outcome_unknown"}
+                            else outcome in {"used", "fallback_used"})
+            services_module._record_adoption(fn.__name__, arguments, clean, duration_ms, recommended=handoff_added, event_id=call_event_id, **transport_counts())
+            include_request_id = diagnostics and services_module.detailed_diagnostics_enabled(services_module.CFG)
             pending = services_module._PENDING_MCP_ACCOUNTING.get()
             if pending is None:
                 services_module._record_tool_accounting(
                     tool_name=fn.__name__, arguments=arguments, response=clean,
                     measured=measured, metadata=metadata,
                     event_id=call_event_id, duration_ms=duration_ms, call_success=call_success,
+                    include_request_id=include_request_id, record_agent_diagnostics=include_request_id,
+                    attribution_request_id=_mcp_http_request_id(
+                        fn.__name__, str(arguments.get("action") or "default").lower(), clean,
+                        diagnostics_enabled=include_request_id, attempts=attempts,
+                    ),
                     result_id_value=clean["result_id"] if isinstance(clean, dict) and "result_id" in clean else "",
                 )
             else:
@@ -777,6 +912,11 @@ def _instrumented_tool(services_module: Any = None):
                     "tool_name": fn.__name__, "arguments": arguments, "response": clean,
                     "measured": measured, "metadata": metadata,
                     "event_id": call_event_id, "duration_ms": duration_ms, "call_success": call_success,
+                    "include_request_id": include_request_id, "record_agent_diagnostics": include_request_id,
+                    "attribution_request_id": _mcp_http_request_id(
+                        fn.__name__, str(arguments.get("action") or "default").lower(), clean,
+                        diagnostics_enabled=include_request_id, attempts=attempts,
+                    ),
                 })
             return clean
 

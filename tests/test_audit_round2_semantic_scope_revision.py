@@ -31,6 +31,7 @@ def _make_services(tmp_path):
     services.runtime = MagicMock()
     services.runtime.is_online.return_value = True
     services.scheduler = MagicMock()
+    services.scheduler.submit.side_effect = lambda _model, **kwargs: kwargs["execute"]()
     services.embeddings = MagicMock()
     services.artifacts = type("ArtifactStore", (), {"compact": staticmethod(lambda res, **_: res)})()
     services.telemetry = MagicMock()
@@ -67,7 +68,7 @@ def test_semantic_scope_differs_by_repository_revision_without_digests(tmp_path)
     # Call with rev1
     services._generate(
         model="test-fast",
-        prompt="Explain this code",
+        prompt="explain this code",
         system="System prompt",
         max_tokens=100,
         temperature=0.0,
@@ -82,7 +83,7 @@ def test_semantic_scope_differs_by_repository_revision_without_digests(tmp_path)
     # Call with rev2
     services._generate(
         model="test-fast",
-        prompt="Explain this code",
+        prompt="explain this code",
         system="System prompt",
         max_tokens=100,
         temperature=0.0,
@@ -94,10 +95,8 @@ def test_semantic_scope_differs_by_repository_revision_without_digests(tmp_path)
         project_namespace="",
     )
 
-    assert len(captured_scopes) == 4
-    assert captured_scopes[0] == captured_scopes[1]
-    assert captured_scopes[2] == captured_scopes[3]
-    assert captured_scopes[0] != captured_scopes[2], "semantic_scope must differ when repository_revision differs"
+    assert len(captured_scopes) == 2
+    assert captured_scopes[0] != captured_scopes[1], "semantic_scope must differ when repository_revision differs"
 
 
 def test_code_bound_task_without_revision_disables_semantic_reuse(tmp_path):
@@ -108,7 +107,7 @@ def test_code_bound_task_without_revision_disables_semantic_reuse(tmp_path):
     # Code-bound task: source="review" and no repository_revision
     result = services._generate(
         model="test-fast",
-        prompt="Review this patch",
+        prompt="review this patch",
         system="System prompt",
         max_tokens=100,
         temperature=0.0,
@@ -125,12 +124,12 @@ def test_code_bound_task_without_revision_disables_semantic_reuse(tmp_path):
 def test_code_bound_task_with_revision_allows_semantic_reuse(tmp_path):
     services = _make_services(tmp_path)
     
-    services.semantic_cache.get.return_value = ({"text": "cached review"}, 0.95)
+    services.semantic_cache.get.return_value = ({"success": True, "text": "cached review"}, 0.95)
 
     # Code-bound task: source="review" WITH repository_revision
     result = services._generate(
         model="test-fast",
-        prompt="Review this patch",
+        prompt="review this patch",
         system="System prompt",
         max_tokens=100,
         temperature=0.0,

@@ -4,7 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 import re
 import shutil
 import subprocess
@@ -14,7 +14,7 @@ from types import MappingProxyType
 from typing import Any
 
 from .normalizer import tokenize_query_terms
-from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
+from .process_utils import hidden_run_kwargs, popen_managed, run_hidden, terminate_tree
 from .repo_tools_constants import _GENERIC_SEARCH_WORDS
 from .repo_tools_models import GitBlobRecord, GitSnapshot
 from .repo_tools_path_helpers import _windows_file_api
@@ -177,13 +177,18 @@ class RepoToolsSearchBackendMixin:
         )
 
     def _git_snapshot_run(self, base: Path, *args: str) -> bytes:
-        completed = subprocess.run(
+        completed = run_hidden(
             ["git", "-C", str(base), *args],
             capture_output=True,
             timeout=self.git_files_timeout,
+            max_output_bytes=64_000_000,
             check=False,
             **hidden_run_kwargs(),
         )
+        if bool(getattr(completed, "stdout_truncated", False)) or (
+            completed.returncode != 0 and bool(getattr(completed, "stderr_truncated", False))
+        ):
+            raise ValueError("git snapshot output exceeded bounded capture")
         if not isinstance(completed.stdout, (bytes, bytearray)):
             raise ValueError("git command failed")
         if completed.returncode != 0:
@@ -530,11 +535,13 @@ class RepoToolsSearchBackendMixin:
         excludes = [f":(exclude){name}/**" for name in sorted(self.ignore_dirs) if name]
         return [*includes, *excludes]
 
-    def _git_grep_command(self, base: Path, terms: list[str], max_matches: int) -> list[str]:
+    def _git_grep_command(self, base: Path, terms: list[str], max_matches: int, *, whole_word: bool = False) -> list[str]:
         cmd = [
             "git", "-C", str(base), "grep", "-n", "-I", "-i", "-F", "--no-color", "--full-name", "--untracked",
             "-m", str(max(1, min(8, self.max_snippets_per_file * 2))),
         ]
+        if whole_word:
+            cmd.append("-w")
         for term in terms[: self.max_search_terms]:
             cmd.extend(["-e", term])
         cmd.extend(["--", *self._git_grep_pathspecs()])
@@ -543,6 +550,7 @@ class RepoToolsSearchBackendMixin:
     def _ripgrep_candidates(
         self, base: Path, terms: list[str], max_matches: int,
         *, candidate_paths: list[Path] | None = None, scope_path: Path | None = None,
+        whole_word: bool = False,
     ) -> tuple[list[tuple[str, int]] | None, bool]:
         if not self._rg or not terms:
             return None, False
@@ -586,6 +594,8 @@ class RepoToolsSearchBackendMixin:
         deadline = time.monotonic() + self.ripgrep_timeout
         for batch in batches:
             cmd = [self._rg, "--json", "--fixed-strings", "--ignore-case", "--max-count", str(max(2, self.max_snippets_per_file * 3))]
+            if whole_word:
+                cmd.append("--word-regexp")
             for term in terms[:12]:
                 cmd.extend(["-e", term])
             if batch is None:
@@ -602,8 +612,9 @@ class RepoToolsSearchBackendMixin:
                     self._ripgrep_slow_until[cooldown_key] = time.monotonic() + self.ripgrep_slow_cooldown
                 return None, True
             try:
-                proc = subprocess.run(
+                proc = run_hidden(
                     cmd, capture_output=True, text=True, timeout=remaining, check=False,
+                    max_output_bytes=1_000_000,
                     encoding="utf-8", errors="replace",
                     cwd=str(base) if batch is not None else None, **hidden_run_kwargs(),
                 )
@@ -614,6 +625,11 @@ class RepoToolsSearchBackendMixin:
                 return None, True
             except Exception:
                 return None, True
+            if bool(getattr(proc, "stdout_truncated", False)):
+                # The candidate accelerator hit its output budget, not a
+                # transient process failure. Let the caller use its bounded
+                # source scan instead of returning a retryable transport error.
+                return None, False
             # rg returns 1 when there are no matches; both 0/1 are successful searches.
             if proc.returncode not in {0, 1}:
                 return None, True
@@ -646,7 +662,7 @@ class RepoToolsSearchBackendMixin:
                     return out, False
         return out, False
 
-    def _git_grep_candidates(self, base: Path, terms: list[str], max_matches: int) -> tuple[list[tuple[str, int]] | None, bool]:
+    def _git_grep_candidates(self, base: Path, terms: list[str], max_matches: int, *, whole_word: bool = False) -> tuple[list[tuple[str, int]] | None, bool]:
         """Fast portable fallback when ripgrep is unavailable.
 
         `git grep` covers tracked files and is used only as a bounded accelerator. A
@@ -660,7 +676,7 @@ class RepoToolsSearchBackendMixin:
             if time.monotonic() < self._git_grep_slow_until.get(key, 0.0):
                 self._git_stats["grep_cooldown_skips"] += 1
                 return None, False
-        cmd = self._git_grep_command(base, terms, max_matches)
+        cmd = self._git_grep_command(base, terms, max_matches, whole_word=whole_word)
         try:
             proc = popen_managed(
                 cmd,
@@ -679,15 +695,37 @@ class RepoToolsSearchBackendMixin:
             except subprocess.TimeoutExpired:
                 pass
 
-        lines: Queue[tuple[str, str | None]] = Queue()
+        lines: Queue[tuple[str, str | None]] = Queue(maxsize=128)
+        stop_reader = threading.Event()
+
+        def enqueue(item: tuple[str, str | None]) -> bool:
+            while not stop_reader.is_set():
+                try:
+                    lines.put(item, timeout=0.1)
+                    return True
+                except Full:
+                    continue
+            return False
 
         def drain_stdout() -> None:
             try:
-                if proc.stdout is not None:
-                    for line in proc.stdout:
-                        lines.put(("line", line))
+                if proc.stdout is None:
+                    return
+                while not stop_reader.is_set():
+                    line = proc.stdout.readline(8192)
+                    if not line:
+                        break
+                    if not enqueue(("line", line)):
+                        return
+                    if len(line) >= 8192 and not line.endswith("\n"):
+                        # The candidate parser needs only path and line number.
+                        # Drain the rest of a long source line without retaining it.
+                        while not stop_reader.is_set():
+                            tail = proc.stdout.readline(8192)
+                            if not tail or tail.endswith("\n"):
+                                break
             finally:
-                lines.put(("eof", None))
+                enqueue(("eof", None))
 
         reader = threading.Thread(target=drain_stdout, name="git-grep-reader", daemon=True)
         reader.start()
@@ -703,6 +741,7 @@ class RepoToolsSearchBackendMixin:
                 with self._git_files_lock:
                     self._git_stats["grep_timeouts"] += 1
                     self._git_grep_slow_until[key] = time.monotonic() + self.git_files_slow_cooldown
+                stop_reader.set()
                 terminate_and_reap()
                 reader.join(timeout=1.0)
                 if proc.stdout is not None:
@@ -732,6 +771,7 @@ class RepoToolsSearchBackendMixin:
             seen.add(match_key); out.append(match_key)
             if len(out) >= max_matches:
                 capped = True
+                stop_reader.set()
                 terminate_and_reap()
                 break
         if proc.poll() is None:

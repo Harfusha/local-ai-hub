@@ -121,12 +121,17 @@ def test_command_broker_reads_known_pitfalls_from_git_not_sqlite(tmp_path: Path)
     (control / "agent-os/incidents/inc-known-numpy.json").write_text(
         json.dumps(record), encoding="utf-8",
     )
+    subprocess.run(["git", "-C", str(root), "add", ".local-ai-hub/agent-os/incidents/inc-known-numpy.json"],
+                   check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-m", "Add known incident"], check=True, capture_output=True)
     cb = CommandBroker({"server": {"state_dir": str(tmp_path)}}, repo_state=None)
     cb.set_incident_store(IncidentStore(AgentStateStore(tmp_path / "state.sqlite")))
-    cb._execute = lambda *args, **kwargs: {"success": True, "exit_code": 0, "stdout": "1 passed in 0.01s\n", "stderr": ""}
+    cb._execute = lambda *args, **kwargs: {"success": False, "exit_code": 1,
+                                           "stdout": "", "stderr": "ModuleNotFoundError: numpy"}
     cb.classify = lambda *args, **kwargs: {"class": "validation", "cacheable": False, "allowed": True}
 
-    result = cb.run("pytest tests/test_numpy.py", str(root))
+    result = cb.run("pytest tests/test_numpy.py", str(root), record_incident=True)
     assert result.get("known_pitfalls") == [{
         "incident_id": "inc-known-numpy", "root_cause": "Add numpy to the test requirements",
         "verified_fix": "",

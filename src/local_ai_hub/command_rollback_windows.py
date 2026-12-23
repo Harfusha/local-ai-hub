@@ -408,7 +408,9 @@ def _open_rollback_relative_handle(
         else 0x0001 | 0x0080 | 0x0100 | 0x00020000 | 0x00100000
     )
     if mutation:
-        desired_access |= (0x0002 | 0x0040) if directory else (0x00010000 | 0x00040000)
+        # Child deletion uses the child's DELETE handle. Requesting
+        # FILE_DELETE_CHILD here can be denied on restricted temporary roots.
+        desired_access |= 0x0002 if directory else (0x00010000 | 0x00040000)
     if create and not directory:
         desired_access |= 0x0002
     create_options = 0x20 | 0x00200000 | (0x1 if directory else 0)

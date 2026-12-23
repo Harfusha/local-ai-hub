@@ -1,6 +1,6 @@
 # Profile-aware execution strategy
 
-**Status:** Design and acceptance criteria. Implementation is under review in draft [PR #17](https://github.com/Harfusha/local-ai-hub/pull/17). Model/task/host qualification and hardware results remain unverified.
+**Status:** Historical design artifact; its model/task qualification gates are superseded for ordinary request dispatch by the Core00 integration goal (2026-12-16). Evaluation remains useful for reporting and deliberate model promotion, but a prior quality receipt does not gate a configured request. Runtime still checks actual provider/model identity, context and resource fit, request limits, cancellation, and operation authority. Physical hardware and live provider results remain separately unverified.
 
 **Date:** 2026-12-01
 
@@ -1321,8 +1321,12 @@ Use `tools/benchmark_preprocess_demand.py` and
 `tools/benchmark_preprocess_pending.py` for their actual deterministic scheduling
 scope. `tools/profile_evidence_collector.py` collects particular CPU/database
 evidence; its name is not proof of end-to-end model qualification. The current
-`tools/qualify_local_tool_model.py` persists a narrow reviewed tool-inspection
-qualification and does not itself run a general semantic benchmark.
+`tools/qualify_local_tool_model.py` is an optional tool-inspection evaluation
+utility, not a runtime prerequisite. Bounded work uses its explicit local
+exploration setting and checks the selected provider's current tool-call
+capability before dispatch; it does not require the evaluation artifact or a
+high/max profile. Runtime still limits the model-call budget and exposes only
+the read-only repository tool allowlist to this path.
 
 Compare three strategies on the same corpus and host: exact/preprocessing only,
 the current profile behavior, and the proposed policy. Report task success and

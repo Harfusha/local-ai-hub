@@ -60,7 +60,10 @@ class FastRRFReranker:
         doc_scores: Dict[str, float] = collections.defaultdict(float)
         doc_ranks: Dict[str, Dict[str, int]] = collections.defaultdict(dict)
 
-        for channel, doc_list in ranked_channels.items():
+        # Sum channels in a canonical order so floating-point accumulation and
+        # first-seen document order do not depend on mapping insertion order.
+        for channel in sorted(ranked_channels):
+            doc_list = ranked_channels[channel]
             w = float(weights.get(channel, 1.0))
             for rank_idx, doc_id in enumerate(doc_list, start=1):
                 # RRF calculation: w / (k + rank)
@@ -68,8 +71,9 @@ class FastRRFReranker:
                 doc_scores[doc_id] += rrf_gain
                 doc_ranks[doc_id][channel] = rank_idx
 
-        # Sort by RRF score descending
-        sorted_docs = sorted(doc_scores.items(), key=lambda x: x[1], reverse=True)
+        # Break equal scores by document ID; RRF ties must not inherit channel
+        # iteration order or the first appearance of a document.
+        sorted_docs = sorted(doc_scores.items(), key=lambda item: (-item[1], item[0]))
 
         results: List[RerankResult] = []
         for doc_id, score in sorted_docs[:top_k]:
@@ -79,7 +83,7 @@ class FastRRFReranker:
                     doc_id=doc_id,
                     rrf_score=round(score, 6),
                     contributing_channels=tuple(sorted(ranks.keys())),
-                    channel_ranks=ranks,
+                    channel_ranks=dict(sorted(ranks.items())),
                 )
             )
 

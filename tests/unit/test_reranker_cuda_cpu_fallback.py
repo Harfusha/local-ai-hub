@@ -47,7 +47,7 @@ def test_reranker_cuda_includes_cpu_candidate_spec() -> None:
 
 def test_explicit_cpu_primary_device_is_allowed_without_cpu_fallback() -> None:
     rr = Reranker({"models": {"reranker_device": "cpu", "reranker_backend": "torch"}})
-    loaded: list[int] = []
+    loaded: list[tuple[int, tuple[str, str]]] = []
     qualification = _synthetic_route(rr, "cpu")
     rr._load_candidate = lambda index, **_kwargs: loaded.append(index) or True
 
@@ -165,3 +165,57 @@ def test_rag_store_uses_reranker_on_cpu(tmp_path: Path, monkeypatch: pytest.Monk
     assert res["results"][0]["rerank_score"] == 0.88
     assert res["results"][1]["path"] == "doc0.py"
     assert res["results"][1]["rerank_score"] == 0.22
+
+
+def test_auto_reranker_uses_cpu_when_gpu_reservation_is_unavailable(tmp_path: Path) -> None:
+    rr = Reranker({
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"reranker": "fixture-reranker", "reranker_backend": "auto", "reranker_device": "auto"},
+    })
+    candidates = [("torch", "cuda"), ("torch", "cpu")]
+    loaded: list[int] = []
+
+    def candidate_specs() -> list[tuple[str, str]]:
+        override = getattr(rr._execution_local, "candidate_specs_override", None)
+        return list(override) if isinstance(override, list) else candidates
+
+    rr._candidate_specs = candidate_specs
+    rr._needs_gpu_admission = lambda: True
+    rr._claim_gpu_reservation = lambda: False
+
+    def load_candidate(index: int, **_kwargs: Any) -> bool:
+        candidate = rr._candidate_specs()[index]
+        loaded.append((index, candidate))
+        rr._model = MagicMock()
+        rr.active_backend, rr.active_device = candidate
+        rr._candidates = rr._candidate_specs()
+        rr._candidate_index = index
+        return True
+
+    rr._load_candidate = load_candidate
+    rr._predict = lambda pairs, **_kwargs: [0.8] * len(pairs)
+
+    result = rr._rerank_owned("query", ["candidate"], allow_cpu_fallback=True)
+
+    assert result["success"] is True
+    assert result["results"]
+    assert loaded == [(0, ("torch", "cpu"))]
+    assert rr.active_device == "cpu"
+    assert result["fallback_reason"] == "GPU admission unavailable; used CPU fallback"
+
+
+def test_explicit_reranker_route_stays_strict_when_gpu_reservation_is_unavailable(tmp_path: Path) -> None:
+    rr = Reranker({
+        "server": {"state_dir": str(tmp_path)},
+        "models": {"reranker": "fixture-reranker", "reranker_backend": "torch", "reranker_device": "cuda"},
+    })
+    loaded: list[int] = []
+    rr._needs_gpu_admission = lambda: True
+    rr._claim_gpu_reservation = lambda: False
+    rr._load_candidate = lambda index, **_kwargs: loaded.append(index) or True
+
+    result = rr._rerank_owned("query", ["candidate"], allow_cpu_fallback=False)
+
+    assert result["success"] is False
+    assert result["error_code"] == "gpu_reserved"
+    assert loaded == []

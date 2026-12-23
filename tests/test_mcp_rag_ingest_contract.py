@@ -95,8 +95,7 @@ def test_rag_search_forwards_operator_opt_in_for_live_capability_check(
     client = _CapturingClient()
     monkeypatch.setattr(mcp_server, "CLIENT", client)
     monkeypatch.setattr(mcp_server.FEATURES, "rag", True)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_opt_in", operator_opt_in, raising=False)
-    monkeypatch.setattr(mcp_server.FEATURES, "local_reranking_qualified", stale_qualified, raising=False)
+    monkeypatch.setattr(mcp_server.FEATURES, "reranking_enabled", operator_opt_in, raising=False)
 
     result = mcp_server.local_ai_rag(action="search", root=str(tmp_path.resolve()), query="needle")
 

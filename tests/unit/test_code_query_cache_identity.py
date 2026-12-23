@@ -14,7 +14,8 @@ def test_exact_and_token_equivalent_fuzzy_queries_have_different_cache_keys():
 
     service = SimpleNamespace(
         code_index=SimpleNamespace(_query_terms=lambda query: ["generate", "tests"]),
-        learner=None, _repo_cached=cached,
+        learner=None, _repo_cached=cached, _code_index_generation=lambda: 0,
+        _refresh_changed_intelligence=lambda _root: True,
     )
     LocalAIServices.code_query(service, "C:/fixture/repo", "generate_tests")
     LocalAIServices.code_query(service, "C:/fixture/repo", "generate tests")

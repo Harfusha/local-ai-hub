@@ -161,7 +161,9 @@ class HTTPMCPService:
             listener.listen(128)
             self.port = listener.getsockname()[1]
             self._listener = listener
-            runner = uvicorn.Server(uvicorn.Config(self.app, log_config=None, log_level="warning", lifespan="on"))
+            # Long-lived MCP streams must not hold service shutdown indefinitely.
+            runner = uvicorn.Server(uvicorn.Config(self.app, log_config=None, log_level="warning",
+                                                   lifespan="on", timeout_graceful_shutdown=2))
             self._runner = runner
             thread = threading.Thread(target=runner.run, kwargs={"sockets": [listener]},
                                       name="local-ai-mcp-http", daemon=True)

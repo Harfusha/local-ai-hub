@@ -80,8 +80,17 @@ def _read_dataset(path: Path) -> tuple[dict[str, Any], str]:
 def _validate_dataset(dataset: Any) -> None:
     if not isinstance(dataset, dict) or dataset.get("schema") != "embedding_retrieval_dataset.v1":
         raise ValueError("dataset must use embedding_retrieval_dataset.v1")
-    if dataset.get("held_out") is not True or not isinstance(dataset.get("operator_id"), str) or not dataset["operator_id"].strip():
-        raise ValueError("dataset requires operator attestation and a non-empty operator_id")
+    dataset_role = dataset.get("dataset_role", "holdout")
+    if dataset_role not in {"holdout", "calibration"}:
+        raise ValueError("dataset_role must be holdout or calibration")
+    if (dataset.get("held_out") is not (dataset_role == "holdout")
+            or not isinstance(dataset.get("operator_id"), str) or not dataset["operator_id"].strip()):
+        raise ValueError("dataset role, held_out flag, and non-empty operator_id must agree")
+    if dataset_role == "calibration":
+        provenance = dataset.get("provenance")
+        if (not isinstance(provenance, dict)
+                or provenance.get("calibration_purpose") not in {"no_match_cutoff", "semantic_no_match"}):
+            raise ValueError("calibration dataset requires a supported calibration_purpose")
     documents, cases = dataset.get("documents"), dataset.get("cases")
     if not isinstance(documents, list) or not 1 <= len(documents) <= MAX_DOCUMENTS:
         raise ValueError(f"dataset must contain 1..{MAX_DOCUMENTS} documents")
@@ -123,6 +132,18 @@ def _validate_dataset(dataset: Any) -> None:
                                or not isinstance(row.get("expected_symbols"), list)
                                or any(not isinstance(symbol, str) for symbol in row["expected_symbols"])):
             raise ValueError("file cases require consistent expected paths, no-match flag, category, and symbol labels")
+        if (dataset_role == "calibration" and row.get("negative") is True
+                and dataset.get("provenance", {}).get("calibration_purpose") == "semantic_no_match"):
+            review = row.get("semantic_no_match_review")
+            if (not isinstance(review, dict) or review.get("review_status") != "independently_reviewed"
+                    or not isinstance(review.get("reviewer_id"), str)
+                    or not review["reviewer_id"].strip()
+                    or review["reviewer_id"] == dataset.get("operator_id")
+                    or not isinstance(review.get("rationale"), str) or not review["rationale"].strip()
+                    or review.get("reviewed_source_revision") != dataset.get("provenance", {}).get("source_revision")
+                    or not _sha256(review.get("reviewed_fixture_sha256"))
+                    or review.get("reviewed_pool_sha256") != dataset.get("provenance", {}).get("source_pool_sha256")):
+                raise ValueError("semantic no-match cases require an independent pool-bound reviewer rationale")
         case_ids.add(row["case_id"])
     if scope == "file" and {path for row in cases for path in row[labels]} != labelled_ids:
         raise ValueError("file holdout requires source chunks for exactly the labelled file pool")
@@ -130,6 +151,34 @@ def _validate_dataset(dataset: Any) -> None:
 
 def _commit_id(value: Any) -> bool:
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", value) is not None
+
+
+def _source_pool_sha256(paths: list[str], source_sha256: dict[str, str]) -> str:
+    payload = [
+        {"path": path, "source_blob_sha256": source_sha256[path]}
+        for path in sorted(paths)
+    ]
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _semantic_review_input_sha256(source: dict[str, Any]) -> str:
+    """Fingerprint canonical calibration labels before independent review metadata."""
+    payload = dict(source)
+    metadata = source.get("metadata")
+    rows = source.get("queries")
+    if not isinstance(metadata, dict) or not isinstance(rows, list):
+        raise ValueError("semantic review input must include metadata and query rows")
+    payload["metadata"] = {
+        key: value for key, value in metadata.items() if key != "semantic_label_review"
+    }
+    payload["queries"] = [
+        {key: value for key, value in row.items() if key != "semantic_no_match_review"}
+        if isinstance(row, dict) else row
+        for row in rows
+    ]
+    raw = (json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _relative_git_path(path: Any) -> bool:
@@ -167,6 +216,47 @@ def _validate_file_provenance(dataset: dict[str, Any]) -> None:
         chunk_paths.add(path)
     if chunk_paths != paths.keys():
         raise ValueError("file holdout chunks must cover the fingerprinted files")
+    if dataset.get("dataset_role", "holdout") == "calibration":
+        calibration_purpose = origin.get("calibration_purpose")
+        source_pool = origin.get("source_pool")
+        blob_oids = origin.get("source_blob_object_ids")
+        blob_sha256 = origin.get("source_blob_sha256")
+        if (calibration_purpose not in {"no_match_cutoff", "semantic_no_match"}
+                or not isinstance(source_pool, list) or not source_pool
+                or any(not _relative_git_path(path) for path in source_pool)
+                or set(source_pool) != set(paths)
+                or len(source_pool) != len(set(source_pool))
+                or not isinstance(blob_oids, dict) or set(blob_oids) != set(paths)
+                or any(not isinstance(oid, str) or not re.fullmatch(r"[a-f0-9]{40}", oid)
+                       for oid in blob_oids.values())
+                or not isinstance(blob_sha256, dict) or set(blob_sha256) != set(paths)
+                or any(blob_sha256[path] != paths[path] for path in paths)):
+            raise ValueError("calibration provenance must bind pool, Git OIDs, and raw blob SHA-256 values")
+        if (calibration_purpose == "semantic_no_match"
+                and origin.get("source_pool_sha256") != _source_pool_sha256(source_pool, blob_sha256)):
+            raise ValueError("semantic no-match review must bind the exact source pool fingerprint")
+        if calibration_purpose == "semantic_no_match":
+            review_record = origin.get("semantic_label_review")
+            negative_cases = [row for row in dataset["cases"] if row.get("negative") is True]
+            if (not isinstance(review_record, dict)
+                    or review_record.get("review_status") != "independently_reviewed"
+                    or not isinstance(review_record.get("reviewer_id"), str)
+                    or not review_record["reviewer_id"].strip()
+                    or review_record.get("reviewed_source_revision") != origin.get("source_revision")
+                    or review_record.get("reviewed_pool_sha256") != origin.get("source_pool_sha256")
+                    or not _sha256(review_record.get("reviewed_fixture_sha256"))
+                    or review_record.get("reviewed_case_count") != len(negative_cases)
+                    or type(review_record.get("scenario_count")) is not int
+                    or not 1 <= review_record["scenario_count"] <= len(negative_cases)):
+                raise ValueError("semantic calibration requires a pool-bound independent review record")
+            if any(
+                row["semantic_no_match_review"].get("reviewer_id") != review_record["reviewer_id"]
+                or row["semantic_no_match_review"].get("reviewed_fixture_sha256") != review_record["reviewed_fixture_sha256"]
+                or row["semantic_no_match_review"].get("reviewed_source_revision") != review_record["reviewed_source_revision"]
+                or row["semantic_no_match_review"].get("reviewed_pool_sha256") != review_record["reviewed_pool_sha256"]
+                for row in negative_cases
+            ):
+                raise ValueError("semantic no-match labels disagree with their review record")
 
 
 def _git_output(root: Path, *args: str) -> bytes:
@@ -199,10 +289,30 @@ def _committed_blobs(root: Path, revision: str, paths: list[str], byte_limit: in
     return {path: _git_output(root, "cat-file", "blob", entries[path]) for path in paths}
 
 
+def _committed_blob_object_ids(root: Path, revision: str, paths: list[str]) -> dict[str, str]:
+    listing = _git_output(root, "ls-tree", "-r", "-z", "-l", revision, "--", *paths)
+    entries: dict[str, str] = {}
+    for entry in listing.split(b"\0")[:-1]:
+        metadata, raw_path = entry.split(b"\t", 1)
+        mode, kind, object_id, _size = metadata.split()
+        path = raw_path.decode("utf-8")
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise ValueError(f"expected a regular committed file: {path}")
+        entries[path] = object_id.decode("ascii")
+    if set(paths) != entries.keys():
+        raise ValueError("source pool differs from files in the pinned Git tree")
+    return entries
+
+
 def _prepare_holdout(root: Path, revision: str, operator_id: str, *,
-                     label_fixture: Path | None = None) -> dict[str, Any]:
+                     label_fixture: Path | None = None,
+                     dataset_role: str = "holdout") -> dict[str, Any]:
+    if dataset_role not in {"holdout", "calibration"}:
+        raise ValueError("dataset_role must be holdout or calibration")
     if not _commit_id(revision) or _git_output(root, "rev-parse", "--verify", f"{revision}^{{commit}}").strip() != revision.encode():
         raise ValueError("provide a complete Git commit SHA for the holdout source")
+    if dataset_role == "calibration" and label_fixture is None:
+        raise ValueError("calibration export requires an external source-reviewed label fixture")
     if label_fixture is None:
         raw = _committed_blobs(root, revision, [LABEL_FIXTURE], MAX_DATASET_BYTES)[LABEL_FIXTURE]
         source = json.loads(raw, object_pairs_hook=_reject_duplicate_json_keys)
@@ -214,25 +324,142 @@ def _prepare_holdout(root: Path, revision: str, operator_id: str, *,
         label_provenance = {"label_fixture_origin": "external", "label_fixture_path": label_fixture.name,
                             "label_fixture_sha256": label_sha}
     rows = source.get("queries") if isinstance(source, dict) else None
+    schema_value = source.get("schema") if dataset_role == "calibration" else source.get("schema_version")
     if (not isinstance(rows, list) or not 1 <= len(rows) <= MAX_CASES
-            or source.get("schema_version") != "relevance_corpus.v1"
+            or schema_value != "relevance_corpus.v1"
             or source.get("total_queries") != len(rows)):
         raise ValueError("invalid relevance_corpus.v1 holdout")
+    calibration_purpose = source.get("calibration_purpose") if dataset_role == "calibration" else None
+    if dataset_role == "calibration" and (
+        source.get("dataset_role") != "calibration"
+        or calibration_purpose not in {"no_match_cutoff", "semantic_no_match"}
+    ):
+        raise ValueError("calibration fixture must declare a supported separate calibration purpose")
 
-    cases, paths = [], set()
+    cases, paths, negative_terms = [], set(), set()
     for row in rows:
         expected = row.get("expected_paths") if isinstance(row, dict) else None
         if not isinstance(expected, list) or any(not _relative_git_path(path) for path in expected):
             raise ValueError("fixture expected_paths must contain repository-relative file paths")
+        if dataset_role == "calibration":
+            language = row.get("language")
+            query = row.get("query")
+            negative = row.get("negative")
+            evidence = row.get("evidence")
+            negative_term = row.get("negative_exact_term")
+            if language not in {"cs", "en"} or not isinstance(query, str) or not query.strip():
+                raise ValueError("calibration cases require a non-empty cs or en query")
+            if negative is True:
+                if (expected or row.get("expected_symbols") != []
+                        or not isinstance(evidence, list) or evidence):
+                    raise ValueError("calibration no-match cases must not declare positive evidence")
+                if calibration_purpose == "no_match_cutoff":
+                    if not isinstance(negative_term, str) or not negative_term or negative_term not in query:
+                        raise ValueError("calibration no-match cases need an absent exact term in the query")
+                    if negative_term in negative_terms:
+                        raise ValueError("calibration no-match terms must be unique")
+                    negative_terms.add(negative_term)
+                else:
+                    review = row.get("semantic_no_match_review")
+                    if (not isinstance(review, dict) or review.get("review_status") != "independently_reviewed"
+                            or not isinstance(review.get("reviewer_id"), str)
+                            or not review["reviewer_id"].strip() or review["reviewer_id"] == operator_id
+                            or not isinstance(review.get("rationale"), str) or not review["rationale"].strip()
+                            or review.get("reviewed_source_revision") != revision
+                            or not _sha256(review.get("reviewed_fixture_sha256"))):
+                        raise ValueError("semantic no-match cases require an independent reviewer and rationale")
+            elif negative is False:
+                if len(expected) != 1 or not isinstance(evidence, list) or len(evidence) != 1:
+                    raise ValueError("calibration positive cases require one expected file and source evidence")
+                if ({item.get("path") for item in evidence if isinstance(item, dict)} != set(expected)
+                        or any(type(item.get("anchor")) is not str or not item["anchor"]
+                               for item in evidence if isinstance(item, dict))):
+                    raise ValueError("calibration evidence must provide a literal anchor for every expected file")
+            else:
+                raise ValueError("calibration cases must explicitly label negative true or false")
         paths.update(expected)
         cases.append({
             "case_id": row.get("id"), "text": row.get("query"), "language": row.get("language"),
             "category": row.get("category"), "expected_paths": expected,
             "expected_symbols": row.get("expected_symbols"), "negative": row.get("negative"),
+            **({"negative_exact_term": row["negative_exact_term"]}
+               if dataset_role == "calibration" and calibration_purpose == "no_match_cutoff"
+               and row.get("negative") is True else {}),
+            **({"semantic_no_match_review": row["semantic_no_match_review"]}
+               if dataset_role == "calibration" and calibration_purpose == "semantic_no_match"
+               and row.get("negative") is True else {}),
         })
     if not 1 <= len(paths) <= MAX_DOCUMENTS:
         raise ValueError(f"file holdout requires 1..{MAX_DOCUMENTS} labelled source files")
+    calibration_metadata: dict[str, Any] | None = None
+    if dataset_role == "calibration":
+        calibration_metadata = source.get("metadata")
+        source_pool = calibration_metadata.get("source_pool") if isinstance(calibration_metadata, dict) else None
+        if (not isinstance(source_pool, list) or not source_pool
+                or any(not _relative_git_path(path) for path in source_pool)
+                or len(source_pool) != len(set(source_pool)) or set(source_pool) != paths
+                or calibration_metadata.get("source_fingerprint") != "git_blob_object_id_sha1"
+                or calibration_metadata.get("source_sha256_algorithm") != "sha256_raw_blob_bytes"):
+            raise ValueError("calibration source_pool and fingerprints must exactly cover labelled source files")
+        blob_oids = calibration_metadata.get("source_blob_object_ids")
+        blob_sha256 = calibration_metadata.get("source_blob_sha256")
+        if (not isinstance(blob_oids, dict) or not isinstance(blob_sha256, dict)
+                or set(blob_oids) != paths or set(blob_sha256) != paths
+                or any(not isinstance(oid, str) or not re.fullmatch(r"[a-f0-9]{40}", oid)
+                       for oid in blob_oids.values())
+                or any(not _sha256(digest) for digest in blob_sha256.values())):
+            raise ValueError("calibration source fingerprints must cover every source_pool file")
+        source_pool_sha256 = _source_pool_sha256(sorted(paths), blob_sha256)
+        if (calibration_purpose == "semantic_no_match"
+                and calibration_metadata.get("source_pool_sha256") != source_pool_sha256):
+            raise ValueError("semantic no-match labels must bind the exact source pool fingerprint")
+        semantic_label_review = None
+        if calibration_purpose == "semantic_no_match":
+            semantic_label_review = calibration_metadata.get("semantic_label_review")
+            negative_rows = [row for row in rows if row.get("negative") is True]
+            if (isinstance(semantic_label_review, dict)
+                    and semantic_label_review.get("reviewed_fixture_sha256") != _semantic_review_input_sha256(source)):
+                raise ValueError("semantic review fixture digest mismatch")
+            if (not isinstance(semantic_label_review, dict)
+                    or semantic_label_review.get("review_status") != "independently_reviewed"
+                    or not isinstance(semantic_label_review.get("reviewer_id"), str)
+                    or not semantic_label_review["reviewer_id"].strip()
+                    or semantic_label_review["reviewer_id"] == operator_id
+                    or semantic_label_review.get("reviewed_source_revision") != revision
+                    or semantic_label_review.get("reviewed_pool_sha256") != source_pool_sha256
+                    or not _sha256(semantic_label_review.get("reviewed_fixture_sha256"))
+                    or semantic_label_review.get("reviewed_case_count") != len(negative_rows)
+                    or type(semantic_label_review.get("scenario_count")) is not int
+                    or not 1 <= semantic_label_review["scenario_count"] <= len(negative_rows)):
+                raise ValueError("semantic no-match fixture lacks a valid independent review record")
     files = _committed_blobs(root, revision, sorted(paths), MAX_DOCUMENTS * FILE_CHUNK_BYTES)
+    if dataset_role == "calibration":
+        assert calibration_metadata is not None
+        pinned_oids = _committed_blob_object_ids(root, revision, sorted(paths))
+        if any(calibration_metadata["source_blob_object_ids"][path] != pinned_oids[path]
+               or calibration_metadata["source_blob_sha256"][path] != hashlib.sha256(files[path]).hexdigest()
+               for path in paths):
+            raise ValueError("calibration source fingerprints do not match the pinned Git blobs")
+        if calibration_purpose == "semantic_no_match":
+            for row in rows:
+                if row.get("negative") is True:
+                    review = row["semantic_no_match_review"]
+                    if review.get("reviewed_pool_sha256") != source_pool_sha256:
+                        raise ValueError(f"semantic no-match review pool fingerprint mismatch: {row['id']}")
+                    if any(review.get(key) != semantic_label_review.get(key) for key in (
+                        "reviewer_id", "reviewed_fixture_sha256", "reviewed_source_revision", "reviewed_pool_sha256",
+                    )):
+                        raise ValueError(f"semantic no-match review provenance mismatch: {row['id']}")
+        file_text = {path: body.decode("utf-8", errors="strict") for path, body in files.items()}
+        for row in rows:
+            if row["negative"] is True and calibration_purpose == "no_match_cutoff":
+                term = row["negative_exact_term"]
+                if any(term in body for body in file_text.values()):
+                    raise ValueError(f"calibration no-match term occurs in the pinned candidate pool: {row['id']}")
+            else:
+                for evidence in row["evidence"]:
+                    if evidence["anchor"] not in file_text[evidence["path"]]:
+                        raise ValueError(f"calibration source anchor missing at {revision}: {row['id']}")
     documents = []
     for path, body in files.items():
         start = 0
@@ -246,10 +473,20 @@ def _prepare_holdout(root: Path, revision: str, operator_id: str, *,
                                   "text": chunk, "language": "source_code"})
             start = end
     dataset = {
-        "schema": "embedding_retrieval_dataset.v1", "held_out": True, "operator_id": operator_id,
+        "schema": "embedding_retrieval_dataset.v1", "held_out": dataset_role == "holdout",
+        "dataset_role": dataset_role, "operator_id": operator_id,
         "label_scope": "file", "cases": cases, "documents": documents,
         "provenance": {
             "source_revision": revision,
+            **({"calibration_purpose": calibration_purpose} if dataset_role == "calibration" else {}),
+            **({"source_pool": sorted(paths),
+                **({"source_pool_sha256": source_pool_sha256}
+                   if calibration_metadata is not None and calibration_purpose == "semantic_no_match" else {}),
+                **({"semantic_label_review": semantic_label_review}
+                   if calibration_metadata is not None and calibration_purpose == "semantic_no_match" else {}),
+                "source_blob_object_ids": calibration_metadata["source_blob_object_ids"],
+                "source_blob_sha256": calibration_metadata["source_blob_sha256"]}
+               if calibration_metadata is not None else {}),
             **label_provenance,
             "source_files_sha256": {path: hashlib.sha256(body).hexdigest() for path, body in files.items()},
             "chunk_max_bytes": FILE_CHUNK_BYTES,
@@ -257,6 +494,119 @@ def _prepare_holdout(root: Path, revision: str, operator_id: str, *,
     }
     _validate_dataset(dataset)
     return dataset
+
+
+def run_lexical_reference(dataset_path: Path, *, source_root: Path) -> dict[str, Any]:
+    """Return raw production lexical rankings for a reviewed calibration dataset only."""
+    dataset, dataset_sha256 = _read_dataset(dataset_path)
+    if dataset.get("dataset_role") != "calibration" or dataset.get("label_scope") != "file":
+        raise ValueError("lexical reference requires a calibration dataset with file-level labels")
+    provenance = dataset["provenance"]
+    revision = provenance["source_revision"]
+    file_sha256 = provenance["source_files_sha256"]
+    paths = sorted(file_sha256)
+    declared_pool = provenance.get("source_pool")
+    if declared_pool is not None and (not isinstance(declared_pool, list) or set(declared_pool) != set(paths)):
+        raise ValueError("dataset source_pool must exactly match fingerprinted files")
+    if not paths or len(paths) > 64:
+        raise ValueError("lexical reference requires 1..64 pinned source files")
+    blobs = _committed_blobs(source_root, revision, paths, MAX_DOCUMENTS * FILE_CHUNK_BYTES)
+    for path, body in blobs.items():
+        if hashlib.sha256(body).hexdigest() != file_sha256[path]:
+            raise ValueError(f"pinned source file changed since dataset export: {path}")
+
+    # Use the Hub's production lexical workspace engine directly. Its bounded
+    # candidate_paths mode intentionally reports partial repository coverage;
+    # here the candidate universe is the complete, separately fingerprinted pool.
+    from local_ai_hub.repo_tools import RepositoryTools
+
+    with tempfile.TemporaryDirectory(prefix="embedding-lexical-pool-") as temp_dir:
+        pool_root = Path(temp_dir)
+        for path, body in blobs.items():
+            destination = pool_root / Path(path)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(body)
+        lexical = RepositoryTools({"search": {"use_git_grep_fallback": False}})
+        rows = []
+        for case in dataset["cases"]:
+            result = lexical.search(
+                str(pool_root), case["text"], limit=128, candidate_paths=paths,
+                exact_count=False, installation_intent_priority=False,
+            )
+            if result.get("success") is not True or not isinstance(result.get("results"), list):
+                raise ValueError(f"production lexical reference failed for {case['case_id']}: {result.get('error')}")
+            if (result.get("truncated") is not False or result.get("has_more") is not False
+                    or result.get("degraded") is True):
+                raise ValueError(f"production lexical ranking is incomplete for {case['case_id']}")
+            best: dict[str, float] = {}
+            order: list[str] = []
+            scored_hit_count = 0
+            for hit in result["results"]:
+                if not isinstance(hit, dict) or not isinstance(hit.get("path"), str):
+                    raise ValueError(f"production lexical result is malformed for {case['case_id']}")
+                hit_path = Path(hit["path"])
+                if hit_path.is_absolute():
+                    try:
+                        relative = hit_path.resolve(strict=False).relative_to(pool_root.resolve()).as_posix()
+                    except ValueError:
+                        raise ValueError("lexical result escaped the pinned candidate pool")
+                else:
+                    relative = hit_path.as_posix().replace("\\", "/")
+                if relative not in file_sha256:
+                    raise ValueError("lexical result named a file outside the pinned candidate pool")
+                score = hit.get("score")
+                if score is None:
+                    numeric_score = None
+                elif isinstance(score, bool) or not isinstance(score, (int, float)) or not math.isfinite(score):
+                    raise ValueError(f"production lexical score is malformed for {case['case_id']}")
+                else:
+                    numeric_score = float(score)
+                    scored_hit_count += 1
+                if relative not in best:
+                    order.append(relative)
+                if numeric_score is not None:
+                    best[relative] = max(best.get(relative, float("-inf")), numeric_score)
+            if scored_hit_count and scored_hit_count != len(result["results"]):
+                raise ValueError(f"production lexical ranking mixes scored and unscored hits for {case['case_id']}")
+            if best:
+                ranked_paths = sorted(best, key=lambda path: (-best[path], path))
+                ranked_paths.extend(path for path in order if path not in best)
+            else:
+                ranked_paths = order
+            rows.append({
+                "case_id": case["case_id"], "language": case["language"],
+                "expected_paths": list(case["expected_paths"]), "negative": case.get("negative"),
+                "ranked_file_paths": ranked_paths,
+                "returned_hit_count": len(result["results"]),
+                "candidate_path_count": len(paths),
+                "candidate_search_count_exact": result.get("count_exact") is True,
+                "truncated": result.get("truncated"),
+            })
+
+    return {
+        "schema": "embedding_retrieval_lexical_reference.v1",
+        "candidate_status": "reference_only",
+        "qualification_receipt_issued": False,
+        "activation_allowed": False,
+        "dataset": {
+            "sha256": dataset_sha256,
+            "dataset_role": dataset.get("dataset_role", "holdout"),
+            "held_out_claimed_by_operator": dataset.get("held_out") is True,
+            "case_count": len(dataset["cases"]),
+            "source_revision": revision,
+            "source_files_sha256": file_sha256,
+        },
+        "retrieval": {
+            "implementation": "local_ai_hub.repo_tools.RepositoryTools.search",
+            "scope": "file",
+            "candidate_universe": "exact fingerprinted source_files_sha256 pool",
+            "coverage_note": "candidate_paths search is bounded and marks repository coverage incomplete; rankings are interpreted only within this complete declared file pool",
+            "query_count": len(rows),
+            "metrics_computed": False,
+            "threshold_selection": False,
+        },
+        "cases": rows,
+    }
 
 
 def _snapshot_path_info(path: Path) -> os.stat_result:
@@ -971,7 +1321,9 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 raise ValueError("qualification evaluator changed during the benchmark")
             dataset_metadata = {
                 "sha256": dataset_sha256, "operator_id": dataset["operator_id"],
-                "held_out_claimed_by_operator": True, "case_count": len(cases),
+                "dataset_role": dataset.get("dataset_role", "holdout"),
+                "held_out_claimed_by_operator": dataset.get("held_out") is True,
+                "case_count": len(cases),
                 "case_count_by_query_language": _case_counts(cases),
                 "document_count": len(docs), "languages": languages,
             }
@@ -982,8 +1334,11 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                     no_match_case_count=len(no_match),
                 )
             metrics, language_metrics = _dataset_metrics(dataset, ranked)
+            dataset_role = dataset.get("dataset_role", "holdout")
             return {
-                "schema": "embedding_retrieval_candidate_report.v1", "candidate_status": "candidate_only",
+                "schema": "embedding_retrieval_candidate_report.v1",
+                "candidate_status": "calibration_only" if dataset_role == "calibration" else "candidate_only",
+                "dataset_role": dataset_role,
                 "qualification_receipt_issued": False, "activation_allowed": False,
                 "run_id": run_id,
                 "evaluator": {"id": "qualify_embedding_retrieval.v1", "sha256": evaluator_digest},
@@ -1042,14 +1397,20 @@ def main() -> None:
     dataset_input.add_argument("--dataset", type=Path, help="Operator-supplied held-out labelled corpus JSON")
     dataset_input.add_argument("--prepare-holdout-from", type=Path, metavar="REPO_ROOT",
                                help="Export the relevance fixture and source texts from a committed Git tree")
-    parser.add_argument("--source-revision", help="Full Git commit SHA for --prepare-holdout-from")
-    parser.add_argument("--operator-id", help="Held-out attestation owner for --prepare-holdout-from")
+    dataset_input.add_argument("--prepare-calibration-from", type=Path, metavar="REPO_ROOT",
+                               help="Export source-verified calibration labels without marking them held out")
+    parser.add_argument("--source-revision", help="Full Git commit SHA for a source-tree export")
+    parser.add_argument("--operator-id", help="Dataset author attestation for a source-tree export")
     parser.add_argument("--label-fixture", type=Path,
-                        help="Separately reviewed relevance_corpus.v1 JSON for --prepare-holdout-from")
+                        help="Source-anchored relevance_corpus.v1 labels for a source-tree export")
     parser.add_argument("--snapshot", type=Path, help="Existing local model snapshot directory; downloads are disabled")
     parser.add_argument("--snapshot-sha256", help="Expected model tree SHA-256, required for the file holdout")
     parser.add_argument("--latency-budget-ms", type=float)
     parser.add_argument("--memory-budget-bytes", type=int)
+    parser.add_argument("--lexical-reference", action="store_true",
+                        help="Write raw production lexical rankings over the pinned dataset file pool")
+    parser.add_argument("--source-root", type=Path,
+                        help="Git repository containing the dataset's pinned source revision")
     parser.add_argument("--candidate-report", type=Path,
                         help="Review this exact candidate report against --review-policy; does not run inference")
     parser.add_argument("--review-policy", type=Path,
@@ -1057,19 +1418,38 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
-        if args.prepare_holdout_from is not None:
+        if args.lexical_reference:
+            if (args.dataset is None or args.source_root is None or any(value is not None for value in (
+                args.prepare_holdout_from, args.prepare_calibration_from, args.snapshot,
+                args.snapshot_sha256, args.latency_budget_ms, args.memory_budget_bytes,
+                args.candidate_report, args.review_policy, args.source_revision, args.operator_id,
+                args.label_fixture,
+            ))):
+                parser.error("--lexical-reference requires --dataset and --source-root only; it performs no model inference")
+            report = run_lexical_reference(args.dataset, source_root=args.source_root)
+            _write_report(args.output, report)
+            print(json.dumps({"lexical_reference": str(args.output),
+                              "case_count": report["retrieval"]["query_count"],
+                              "candidate_status": report["candidate_status"]}))
+            return
+        prepare_root = args.prepare_holdout_from or args.prepare_calibration_from
+        if prepare_root is not None:
             if not args.source_revision or not args.operator_id or any(value is not None for value in (
                 args.snapshot, args.snapshot_sha256, args.latency_budget_ms, args.memory_budget_bytes,
                 args.candidate_report, args.review_policy,
             )):
-                parser.error("holdout export requires --source-revision and --operator-id and takes no model or review options")
-            holdout = _prepare_holdout(args.prepare_holdout_from, args.source_revision, args.operator_id,
-                                       label_fixture=args.label_fixture)
-            _write_report(args.output, holdout)
-            print(json.dumps({"holdout_dataset": str(args.output), "case_count": len(holdout["cases"])}))
+                parser.error("source-tree export requires --source-revision and --operator-id and takes no model or review options")
+            role = "calibration" if args.prepare_calibration_from is not None else "holdout"
+            dataset = _prepare_holdout(prepare_root, args.source_revision, args.operator_id,
+                                       label_fixture=args.label_fixture, dataset_role=role)
+            _write_report(args.output, dataset)
+            print(json.dumps({f"{role}_dataset": str(args.output), "case_count": len(dataset["cases"]),
+                              "held_out": dataset["held_out"]}))
             return
         if args.source_revision is not None or args.operator_id is not None or args.label_fixture is not None:
-            parser.error("--source-revision, --operator-id and --label-fixture require --prepare-holdout-from")
+            parser.error("--source-revision, --operator-id and --label-fixture require a source-tree export")
+        if args.source_root is not None:
+            parser.error("--source-root requires --lexical-reference")
         if args.candidate_report is not None or args.review_policy is not None:
             if args.candidate_report is None or args.review_policy is None or any(value is not None for value in (
                 args.snapshot, args.snapshot_sha256, args.latency_budget_ms, args.memory_budget_bytes,

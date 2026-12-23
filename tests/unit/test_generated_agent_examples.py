@@ -7,14 +7,13 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.features import FeatureSet
-from local_ai_hub.generator import context_economy_contract, generate_skill_markdown
+from local_ai_hub.generator import context_economy_contract, generate_skill_markdown, generate_skill_references
 from local_ai_hub.operation_contracts import validate_operation_call
 
 
 def test_agent_os_example_calls_match_mcp_contract():
     cfg = {"hardware": {"profile": "high"}}
-    content = generate_skill_markdown(cfg)
-    section = content.split("## Agent Operating System & Durable Execution", 1)[1].split("### Public contract notes", 1)[0]
+    section = generate_skill_references(cfg)["workflows.md"]
     examples = re.findall(r'`(local_ai_coord\(action="[^"]+"[^`]*\))`', section)
     assert len(examples) >= 8
     for example in examples:

@@ -98,10 +98,7 @@ def test_current_root_mode_read_auth_post_and_json_envelope(tmp_path: Path, monk
     app = SimpleNamespace(
         config={
             "server": {"state_dir": str(state_dir)},
-            "security": {
-                "api_token": "configured-global-token-123456",
-                "action_tokens": {"mode.control": "mode-control-token-123456"},
-            },
+            "security": {},
         },
         telemetry=Telemetry(),
         async_jobs=ModeJobs(),
@@ -125,7 +122,7 @@ def test_current_root_mode_read_auth_post_and_json_envelope(tmp_path: Path, monk
     remote_reader._tenant_binding_allowed = lambda: True
     remote_reader._send = lambda status, payload: remote_reader.responses.append((status, payload))
     assert remote_reader._require_authorized() is False
-    assert remote_reader.responses == [(401, {"success": False, "error": "unauthorized"})]
+    assert remote_reader.responses == [(403, {"success": False, "error": "forbidden"})]
 
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -144,7 +141,7 @@ def test_current_root_mode_read_auth_post_and_json_envelope(tmp_path: Path, monk
             data=b'{"mode":"active"}',
             headers={
                 "Content-Type": "application/json",
-                "X-LocalAI-Token": "wrong-action-token",
+                "Origin": "https://untrusted.invalid",
                 "Connection": "close",
             },
             method="POST",
@@ -152,14 +149,9 @@ def test_current_root_mode_read_auth_post_and_json_envelope(tmp_path: Path, monk
         with pytest.raises(urllib.error.HTTPError) as denied:
             urllib.request.urlopen(bad_request, timeout=3)
         denied_payload = json.loads(denied.value.read())
-        assert denied.value.code == 401
-        assert denied_payload == {
-            "success": False,
-            "status_code": 401,
-            "error": "unauthorized",
-            "terminal": True,
-            "retryable": False,
-        }
+        assert denied.value.code == 403
+        assert denied_payload["success"] is False
+        assert "cross-origin" in denied_payload["error"]
         assert http_server.load_operational_mode(state_dir).mode == "gaming"
 
         request = urllib.request.Request(
@@ -184,7 +176,6 @@ def test_current_root_mode_read_auth_post_and_json_envelope(tmp_path: Path, monk
         assert any(
             action == "admin.authorization"
             and details.get("operation") == "mode.control"
-            and details.get("actor") == "action_token"
             and details.get("success") is True
             for action, details in events
         )

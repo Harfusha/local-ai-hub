@@ -8,16 +8,22 @@ import os
 import re
 import sqlite3
 import tempfile
+import threading
 from collections.abc import Iterator, MutableMapping
 from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
-from .change_index_tree import index_tree_oid
+from .change_index_tree import index_has_intent_to_add, index_tree_oid
 from .change_atoms import PatchBudgetExceeded, identity, inspect_change_atoms
 from .change_patch_batch import patch_output_limit
 from .change_dependencies import annotate_dependencies
 from .process_utils import ProcessCancelledError, clean_git_env, run_hidden
+from .repo_git_identity import git_checkout_metadata_sentinel
+
+_SNAPSHOT_METADATA_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_METADATA_GATES = tuple(threading.Lock() for _ in range(64))
+_SNAPSHOT_METADATA_CACHE: dict[str, tuple[tuple[Any, ...], dict[str, str]]] = {}
 
 
 def _role(path: str) -> str:
@@ -476,7 +482,26 @@ def _iter_snapshot_path_records(
         }
 
 
-def _git_snapshot_metadata(git: Any, root: Any) -> dict[str, str]:
+def _git_index_cache_sentinel(git_dir: str) -> tuple[Any, ...] | None:
+    index = Path(git_dir) / "index"
+    lock = Path(git_dir) / "index.lock"
+    try:
+        if index.is_symlink() or lock.is_symlink() or lock.exists():
+            return None
+        before = index.lstat() if index.exists() else None
+        payload = index.read_bytes() if before is not None else b""
+        after = index.lstat() if index.exists() else None
+        if before != after:
+            return None
+        identity = None if after is None else (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns,
+        )
+        return (identity, hashlib.sha256(payload).hexdigest())
+    except OSError:
+        return None
+
+
+def _git_snapshot_metadata_uncached(git: Any, root: Any) -> dict[str, str]:
     try:
         identity_lines = git(
             "rev-parse", "--git-common-dir", "--git-dir", "--verify", "--end-of-options", "HEAD^{commit}"
@@ -497,6 +522,7 @@ def _git_snapshot_metadata(git: Any, root: Any) -> dict[str, str]:
                 head = "unavailable"
             metadata_lines = git("rev-parse", "--git-common-dir", "--git-dir").splitlines()
     index = git("ls-files", "--stage", "-z")
+    intent_to_add = index_has_intent_to_add(git)
     if len(metadata_lines) == 2:
         common_dir, git_dir = map(os.fsdecode, metadata_lines)
     else:
@@ -512,9 +538,49 @@ def _git_snapshot_metadata(git: Any, root: Any) -> dict[str, str]:
         branch = git("branch", "--show-current").decode("utf-8", errors="strict").strip()
     except ValueError:
         branch = ""
-    return {"head": head, "index_digest": hashlib.sha256(index).hexdigest(),
-            "index_tree_oid": index_tree_oid(index, head) or "", "branch": branch,
+    digest_input = index + (b"\0intent-to-add" if intent_to_add else b"")
+    return {"head": head, "index_digest": hashlib.sha256(digest_input).hexdigest(),
+            "index_tree_oid": (index_tree_oid(index, head) or "") if not intent_to_add else "", "branch": branch,
             "git_common_dir": str(common_path.resolve()), "git_dir": str(git_path.resolve())}
+
+
+def _git_snapshot_metadata(git: Any, root: Any, *, cacheable: bool = False) -> dict[str, str]:
+    """Reuse exact snapshot metadata while checkout identity and index bytes match."""
+    if not cacheable:
+        return _git_snapshot_metadata_uncached(git, root)
+    root_path = Path(root).resolve(strict=False)
+    key = str(root_path)
+    gate = _SNAPSHOT_METADATA_GATES[hash(key) % len(_SNAPSHOT_METADATA_GATES)]
+    with gate:
+        return _git_snapshot_metadata_cache_locked(git, root_path, key)
+
+
+def _git_snapshot_metadata_cache_locked(git: Any, root_path: Path, key: str) -> dict[str, str]:
+    sentinel = git_checkout_metadata_sentinel(root_path)
+    git_dir = str(sentinel[2]) if sentinel is not None and len(sentinel) > 2 else ""
+    index_sentinel = _git_index_cache_sentinel(git_dir) if git_dir else None
+    cache_key = (sentinel, index_sentinel) if sentinel is not None and index_sentinel is not None else None
+    if cache_key is not None:
+        with _SNAPSHOT_METADATA_CACHE_LOCK:
+            cached = _SNAPSHOT_METADATA_CACHE.get(key)
+        if cached is not None and cached[0] == cache_key:
+            after = git_checkout_metadata_sentinel(root_path)
+            after_index = _git_index_cache_sentinel(git_dir)
+            if after == sentinel and after_index == index_sentinel:
+                return dict(cached[1])
+    metadata = _git_snapshot_metadata_uncached(git, root_path)
+    after = git_checkout_metadata_sentinel(root_path)
+    after_git_dir = str(after[2]) if after is not None and len(after) > 2 else ""
+    after_index = _git_index_cache_sentinel(after_git_dir) if after_git_dir else None
+    if cache_key is not None and after == sentinel and after_index == index_sentinel:
+        with _SNAPSHOT_METADATA_CACHE_LOCK:
+            if len(_SNAPSHOT_METADATA_CACHE) >= 256 and key not in _SNAPSHOT_METADATA_CACHE:
+                _SNAPSHOT_METADATA_CACHE.clear()
+            _SNAPSHOT_METADATA_CACHE[key] = (cache_key, dict(metadata))
+    else:
+        with _SNAPSHOT_METADATA_CACHE_LOCK:
+            _SNAPSHOT_METADATA_CACHE.pop(key, None)
+    return metadata
 
 
 def _cancelled_observation() -> dict[str, Any]:
@@ -615,7 +681,7 @@ def run_split_changes(
         snapshot_before = None
         if base is None:
             disk_inventory = _SQLiteInventory() if git_runner is run_hidden else None
-            snapshot_before = _git_snapshot_metadata(git, top)
+            snapshot_before = _git_snapshot_metadata(git, top, cacheable=git_runner is run_hidden)
             status_stream = _StatusInventoryStream(
                 disk_inventory.mapping("status") if disk_inventory is not None else None
             ) if git_runner is run_hidden else None
@@ -706,7 +772,9 @@ def run_split_changes(
                 current_statuses = status_recheck.finish()
             else:
                 current_statuses = _parse_status(git(*status_args))
-            if not _same_mapping(current_statuses, inventory_statuses) or _git_snapshot_metadata(git, top) != snapshot_before:
+            if not _same_mapping(current_statuses, inventory_statuses) or _git_snapshot_metadata(
+                git, top, cacheable=git_runner is run_hidden,
+            ) != snapshot_before:
                 raise ValueError("Git HEAD, index or inventory changed during inspection")
             seed = {
                 "success": True, "root": str(resolved_root), "total_files": full_status_count,
@@ -752,7 +820,9 @@ def run_split_changes(
             else:
                 current_statuses = _parse_status(git(*status_args))
             status_equal = _same_mapping(current_statuses, inventory_statuses)
-            if not status_equal or _git_snapshot_metadata(git, top) != snapshot_before:
+            if not status_equal or _git_snapshot_metadata(
+                git, top, cacheable=git_runner is run_hidden,
+            ) != snapshot_before:
                 raise ValueError("Git HEAD, index or inventory changed during inspection")
         clusters = _group(statuses, staged, unstaged)
         _annotate_file_relations(clusters, file_relations)

@@ -1,7 +1,9 @@
 from contextlib import closing
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock
 import hashlib
+import sys
 
 from local_ai_hub.preprocess import ProjectPreprocessor
 from local_ai_hub.repo_tools import RepositoryTools
@@ -86,6 +88,232 @@ def test_legacy_git_identity_converges_to_stable_lexical_cache(tmp_path: Path) -
     assert tuple(ref) == (digest, 0)
     assert indexed[0] == digest
     assert prep._find_lexical_pending(str(root.resolve()), 10) == []
+
+
+def test_lost_watch_event_during_inventory_remains_pending_until_next_step(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "example.py").write_text("value = 1\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    repo = RepositoryTools(config)
+    original_inventory = repo.file_inventory
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo)
+    prep.enabled = True
+    prep.register(str(root))
+    prep._yield = lambda: False
+
+    def request_overflow_during_scan(*args, **kwargs):
+        result = original_inventory(*args, **kwargs)
+        assert prep.request_project_inventory(str(root))
+        return result
+
+    repo.file_inventory = request_overflow_during_scan
+    with closing(prep._connect()) as con:
+        initial = dict(con.execute("SELECT * FROM projects WHERE root=?", (str(root.resolve()),)).fetchone())
+    assert prep._step_inventory(initial)
+
+    with closing(prep._connect()) as con:
+        after_scan = dict(con.execute("SELECT * FROM projects WHERE root=?", (str(root.resolve()),)).fetchone())
+    assert after_scan["inventory_request_generation"] == 1
+    assert after_scan["inventory_completed_generation"] == 0
+    assert after_scan["force_refresh"] == 1
+
+    assert prep._step(after_scan)
+    with closing(prep._connect()) as con:
+        redirected = con.execute(
+            "SELECT status,phase,inventory_request_generation,inventory_completed_generation "
+            "FROM projects WHERE root=?", (str(root.resolve()),),
+        ).fetchone()
+    assert tuple(redirected) == ("queued", "inventory", 1, 0)
+
+
+def test_lost_watch_event_redirects_stale_active_phase_row(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    repo = RepositoryTools(config)
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo)
+    prep.enabled = True
+    prep.register(str(root))
+    prep._yield = lambda: False
+    prep._set_project(str(root), status="running", phase="files")
+    stale_row = {"root": str(root.resolve()), "status": "running", "phase": "files"}
+
+    assert prep.request_project_inventory(str(root))
+    assert prep._step(stale_row)
+
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT status,phase,inventory_request_generation,inventory_completed_generation "
+            "FROM projects WHERE root=?", (str(root.resolve()),),
+        ).fetchone()
+    assert tuple(row) == ("queued", "inventory", 1, 0)
+
+
+def test_production_watcher_lost_event_requests_root_inventory(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    repo = RepositoryTools(config)
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo)
+    prep.enabled = True
+    prep.register(str(root))
+    prep._background_work_allowed = lambda: True
+    prep._set_project(str(root), status="error", phase="hash", retry_after=9999999999)
+
+    class FileSystemEventHandler:
+        pass
+
+    class Observer:
+        def start(self):
+            pass
+
+        def schedule(self, handler, _root, recursive):
+            assert recursive
+            handler.on_events_lost(SimpleNamespace(src_path=str(root)))
+            prep._stop.set()
+            return object()
+
+        def unschedule(self, _watch):
+            pass
+
+        def stop(self):
+            pass
+
+        def join(self, timeout=None):
+            pass
+
+        def is_alive(self):
+            return False
+
+    watchdog = ModuleType("watchdog")
+    watchdog.__path__ = []
+    events = ModuleType("watchdog.events")
+    events.FileSystemEventHandler = FileSystemEventHandler
+    observers = ModuleType("watchdog.observers")
+    observers.Observer = Observer
+    monkeypatch.setitem(sys.modules, "watchdog", watchdog)
+    monkeypatch.setitem(sys.modules, "watchdog.events", events)
+    monkeypatch.setitem(sys.modules, "watchdog.observers", observers)
+
+    prep._fs_watcher_loop()
+
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT inventory_request_generation,inventory_completed_generation,retry_after "
+            "FROM projects WHERE root=?", (str(root.resolve()),),
+        ).fetchone()
+    assert tuple(row) == (1, 0, 0)
+
+
+def test_lost_watch_event_does_not_unpause_project(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    repo = RepositoryTools(config)
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo)
+    prep.enabled = True
+    prep.register(str(root))
+    prep._set_project(str(root), status="paused", paused=1)
+
+    assert prep.request_project_inventory(str(root))
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT status,phase,paused,inventory_request_generation FROM projects WHERE root=?",
+            (str(root.resolve()),),
+        ).fetchone()
+    assert tuple(row) == ("paused", "inventory", 1, 0)
+
+
+def test_lost_watch_request_retries_after_writer_failure(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    repo = RepositoryTools(config)
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo)
+    prep.enabled = True
+    prep.register(str(root))
+    write_retry = prep._write_retry
+    calls = 0
+
+    def fail_once(operation, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("synthetic writer failure")
+        return write_retry(operation, **kwargs)
+
+    prep._write_retry = fail_once
+    assert not prep.request_project_inventory(str(root))
+    assert prep._pending_inventory_requests[str(root.resolve())] == 1
+
+    prep._write_retry = write_retry
+    prep._next_cpu_project()
+
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT inventory_request_generation,inventory_completed_generation,force_refresh "
+            "FROM projects WHERE root=?", (str(root.resolve()),),
+        ).fetchone()
+    assert tuple(row) == (1, 0, 1)
+    assert str(root.resolve()) not in prep._pending_inventory_requests
+
+
+def test_old_project_schema_gets_inventory_request_columns(tmp_path: Path) -> None:
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    prep = ProjectPreprocessor(
+        config, services=MagicMock(), rag=MagicMock(), scheduler=MagicMock(),
+        runtime=MagicMock(), repo_tools=RepositoryTools(config),
+    )
+    try:
+        with closing(prep._connect()) as con:
+            con.execute("ALTER TABLE projects DROP COLUMN inventory_request_generation")
+            con.execute("ALTER TABLE projects DROP COLUMN inventory_completed_generation")
+            con.commit()
+        prep._init_db()
+        with closing(prep._connect()) as con:
+            columns = {row[1] for row in con.execute("PRAGMA table_info(projects)").fetchall()}
+        assert "inventory_request_generation" in columns
+        assert "inventory_completed_generation" in columns
+    finally:
+        prep.close()
+
+
+def test_persisted_inventory_request_requeues_completed_root(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    config = {"server": {"state_dir": str(tmp_path / "state")}, "preprocessing": {"enabled": False}}
+    repo = RepositoryTools(config)
+    rag = MagicMock()
+    rag.workspace_id.return_value = "workspace"
+    prep = ProjectPreprocessor(config, services=MagicMock(), rag=rag, scheduler=MagicMock(), runtime=MagicMock(), repo_tools=repo)
+    prep.enabled = True
+    prep.register(str(root))
+    prep._set_project(
+        str(root), status="complete", phase="complete", retry_after=9999999999,
+        next_check_at=9999999999, inventory_request_generation=3,
+        inventory_completed_generation=2, force_refresh=1,
+    )
+
+    prep._next_cpu_project()
+
+    with closing(prep._connect()) as con:
+        row = con.execute(
+            "SELECT status,phase,retry_after,next_check_at,inventory_request_generation,"
+            "inventory_completed_generation,force_refresh FROM projects WHERE root=?",
+            (str(root.resolve()),),
+        ).fetchone()
+    assert tuple(row) == ("queued", "inventory", 0, 0, 3, 2, 1)
 
 
 def test_hash_retries_when_file_changes_during_snapshot_read(tmp_path: Path) -> None:

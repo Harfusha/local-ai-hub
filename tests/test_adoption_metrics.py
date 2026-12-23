@@ -90,6 +90,24 @@ def test_routing_local_used_counts_only_local_task_usage(tmp_path):
     assert report["routing_adoption"]["local_used"] == 1
 
 
+def test_activity_report_caps_rows_and_reports_truncation(tmp_path):
+    store = AdoptionMetricsStore(tmp_path)
+    now = datetime(2026, 9, 17, tzinfo=timezone.utc)
+    for profile in ("cpu", "integrated", "low"):
+        store.record(
+            "local_ai_repo", "search", "repository", "used", now=now,
+            client="codex", profile=profile, attempts=2, retries=1,
+        )
+
+    report = store.report(days=1, now=now, include_activity=True, activity_limit=2)
+
+    assert len(report["mcp_activity"]) == 2
+    assert report["mcp_activity_status"] == {
+        "groups_returned": 2, "groups_total": 3, "row_limit": 2, "truncated": True,
+    }
+    assert all(row["attempts"] == 2 and row["retries"] == 1 for row in report["mcp_activity"])
+
+
 def test_rejects_sensitive_or_path_bearing_input(tmp_path):
     store = AdoptionMetricsStore(tmp_path)
 
@@ -113,7 +131,7 @@ def test_retention_and_dormant_actions(tmp_path):
     assert report["dormant_actions"] == ["local_ai_repo:context"]
 
 
-def test_http_adoption_endpoint_returns_aggregates_only(tmp_path):
+def test_http_adoption_endpoint_preserves_7d_and_adds_bounded_30d_summary(tmp_path):
     from local_ai_hub import http_server
     from local_ai_hub.app import LocalAIApp
 
@@ -121,18 +139,53 @@ def test_http_adoption_endpoint_returns_aggregates_only(tmp_path):
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'[local_ai_hub]\nconfig_schema_version = 1\n\n[server]\nbind = "127.0.0.1"\nport = 11498\nstate_dir = "{state_dir.as_posix()}"\n', encoding="utf-8")
     app = LocalAIApp(str(cfg))
-    app.services.adoption_metrics.record("local_ai_repo", "search", "repository", "used")
+    now = datetime.now(timezone.utc)
+    app.services.adoption_metrics.record("local_ai_repo", "search", "repository", "used", now=now)
+    app.services.adoption_metrics.record(
+        "local_ai_repo", "context", "repository", "used", now=now - timedelta(days=14),
+    )
+    app.services.adoption_metrics.record(
+        "local_ai_repo", "search", "repository", "used", now=now,
+        client="codex", profile="balanced", attempts=2, retries=1,
+    )
+    app.debug_traces.enabled = True
     previous = http_server.APP
     http_server.APP = app
     server = http_server.LocalAIHTTPServer(("127.0.0.1", 0), http_server.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/adoption") as response:
+        # A query parameter cannot select detail: the server's diagnostic toggle does.
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/adoption?include_activity=false") as response:
             payload = json.loads(response.read().decode("utf-8"))
         assert payload["success"] is True
-        assert payload["adoption"]["totals"]["used"] == 1
-        assert "events" not in json.dumps(payload).lower()
+        assert payload["adoption"]["days"] == 7
+        assert payload["adoption"]["totals"]["used"] == 2
+        assert payload["adoption_30d"]["days"] == 30
+        assert payload["adoption_30d"]["totals"]["used"] == 3
+        assert payload["adoption_30d"]["action_adoption_status"]["truncated"] is False
+        assert payload["measurement"] == {
+            "collection_enabled_now": True,
+            "historical_window_coverage": "unknown",
+            "retention_days": app.services.adoption_metrics.retention_days,
+            "zero_means_no_recorded_events": True,
+            "traffic_classification": "client_profile_outcome_only",
+            "opportunity_measurement": "unavailable_without_controlled_client_traces",
+            "activity_detail_included": True,
+        }
+        assert payload["adoption"]["mcp_activity"][0]["client"] == "codex"
+        assert payload["adoption"]["mcp_activity"][0]["attempts"] == 2
+        assert payload["adoption_30d"]["mcp_activity"][0]["client"] == "codex"
+        assert payload["adoption_30d"]["mcp_activity"][0]["profile"] == "balanced"
+        assert payload["adoption_30d"]["mcp_activity"][0]["retries"] == 1
+        assert '"events":' not in json.dumps(payload).lower()
+        app.debug_traces.enabled = False
+        with urllib.request.urlopen(f"http://127.0.0.1:{server.server_address[1]}/api/adoption?include_activity=true") as response:
+            disabled_payload = json.loads(response.read().decode("utf-8"))
+        assert disabled_payload["measurement"]["collection_enabled_now"] is False
+        assert disabled_payload["measurement"]["activity_detail_included"] is False
+        assert "mcp_activity" not in disabled_payload["adoption"]
+        assert "mcp_activity" not in disabled_payload["adoption_30d"]
     finally:
         server.shutdown(); server.server_close(); http_server.APP = previous; app.close()
 

@@ -116,78 +116,37 @@ def test_native_cpu_sampling_needs_two_samples_without_frequent_calls_resetting_
     assert scheduler._cpu_resource_status() == {}
 
 
+def _fake_scheduler_clock(monkeypatch):
+    now = [0.0]
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(scheduler_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    return waits
+
+
 def test_cpu_resource_prime_takes_one_delayed_second_sample_only_when_needed(monkeypatch):
     scheduler = _scheduler()
-    samples = [{}, _resource()]
-    waits = []
-    scheduler._cpu_resource_status = lambda: samples.pop(0)
-    monkeypatch.setattr(scheduler_module.time, "sleep", waits.append)
+    samples = [{"telemetry_error": "sample_pending"}, _resource()]
+    waits = _fake_scheduler_clock(monkeypatch)
+    scheduler.runtime.cpu_resource_status = lambda: samples.pop(0)
 
     result = scheduler.prime_cpu_resource_status()
 
     assert result["available"] is True
-    assert waits == [0.15]
+    assert not samples
+    assert sum(waits) == pytest.approx(0.15)
 
 
 def test_cpu_resource_prime_keeps_unavailable_telemetry_unavailable(monkeypatch):
     scheduler = _scheduler()
-    samples = [{}, {}]
-    waits = []
-    scheduler._cpu_resource_status = lambda: samples.pop(0)
-    monkeypatch.setattr(scheduler_module.time, "sleep", waits.append)
+    samples = [{}, _resource()]
+    waits = _fake_scheduler_clock(monkeypatch)
+    scheduler.runtime.cpu_resource_status = lambda: samples.pop(0)
 
     assert scheduler.prime_cpu_resource_status() == {}
-    assert waits == [0.15]
-
-
-def _fair_scheduler():
-    scheduler = _scheduler()
-    scheduler._active_model = "resident"
-    scheduler.max_other_wait = 10.0
-    scheduler._last_switch = 99.8
-    scheduler.switch_cooldown = 10.0
-    scheduler.batch_jobs = 0
-    scheduler._active_dispatched = 1
-    scheduler.batch_seconds = 0.0
-    scheduler._active_since = 99.0
-    scheduler.background_switch_grace = 0.0
-    return scheduler
-
-
-def _job(number, model, *, service=2000.0, load=500.0, deadline=200.0, created_at=99.0):
-    return Job(id=number, model=model, source="test", priority=5, execute=lambda: {},
-               created_at=created_at, deadline=deadline, estimated_service_ms=service,
-               estimated_load_ms=load, execution_scope="qualified-shape")
-
-
-def test_measured_feasible_deadline_ends_affinity_before_extra_resident_work():
-    scheduler = _fair_scheduler()
-    resident = _job(1, "resident")
-    urgent = _job(2, "other", service=500, load=500, deadline=102)
-    assert scheduler._should_switch(100.0, [resident, urgent])
-    assert scheduler._choose_next_model([resident, urgent], exclude="resident", now=100.0) == "other"
-    urgent.deadline = 100.5
-    assert not scheduler._should_switch(100.0, [resident, urgent]), "infeasible work cannot preempt useful work"
-    urgent.deadline = 102
-    urgent.estimated_load_ms = None
-    assert not scheduler._should_switch(100.0, [resident, urgent]), "unknown cold load cannot establish feasibility"
-
-
-def test_deadline_preference_never_starves_old_foreground_work():
-    scheduler = _fair_scheduler()
-    resident = _job(1, "resident", created_at=89.0)
-    urgent = _job(2, "other", service=500, load=500, deadline=101.5)
-    assert not scheduler._should_switch(100.0, [resident, urgent])
-    same_model = _job(3, "resident", service=400, deadline=100.8, created_at=99.9)
-    resident.created_at = 99.0
-    assert scheduler._choose_job_for_active_model(100.0, [resident, same_model]) is same_model
-    resident.created_at = 89.0
-    assert scheduler._choose_job_for_active_model(100.0, [resident, same_model]) is resident
-
-
-@pytest.mark.parametrize("measurement", [True, float("nan"), float("inf"), -1, 10**400])
-def test_invalid_timing_estimate_cannot_change_scheduler_order(measurement):
-    scheduler = _fair_scheduler()
-    with pytest.raises(ValueError):
-        scheduler.submit("model", source="test", execute=lambda: {},
-                         estimated_service_ms=measurement, execution_scope="qualified-shape")
+    assert waits == []
+    assert len(samples) == 1

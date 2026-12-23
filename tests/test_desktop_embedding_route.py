@@ -290,13 +290,25 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
             title="Conflicting revision",
             metadata={"language": "en"},
         )
-        assert conflicting.get("success") is False, conflicting
-        assert conflicting.get("error_code") == "embedding_route_identity_changed"
+        assert conflicting.get("success") is True, conflicting
+        assert conflicting.get("degraded") is True, conflicting
+        assert conflicting.get("embedded") is False, conflicting
+        assert conflicting.get("fallback") == "embedding_route_identity_changed", conflicting
         with closing(app.rag._connect()) as connection:
             stored_conflict = connection.execute(
-                "SELECT 1 FROM rag_documents WHERE workspace=? AND path=?",
+                "SELECT language,route_id FROM rag_documents WHERE workspace=? AND path=?",
                 (workspace, "doc:Conflicting revision"),
             ).fetchone()
-        assert stored_conflict is None
+            conflict_chunks = connection.execute(
+                "SELECT embedding,embedding_space FROM chunks WHERE workspace=? AND path=?",
+                (workspace, "doc:Conflicting revision"),
+            ).fetchall()
+            assert app.rag._stored_workspace_embedding_space(connection, workspace) == stored_space
+        assert stored_conflict is not None
+        assert stored_conflict[0] == "en"
+        assert stored_conflict[1] == app.rag._document_route_id(
+            app.rag._embedding_retrieval_route("document", language="en"),
+        )
+        assert conflict_chunks and all(not row[0] and not row[1] for row in conflict_chunks)
         assert len(calls) == 4 and all(query is False for _texts, query in calls)
         assert any("indexed_after_document_ingest" in text for text in calls[2][0])

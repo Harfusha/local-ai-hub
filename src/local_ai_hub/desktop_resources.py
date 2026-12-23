@@ -158,7 +158,7 @@ def _shared_backend_snapshot(
             return unavailable
         backend_pid = next(iter(owners))
         backend_created_at = psutil.Process(backend_pid).create_time()
-    except (psutil.Error, OSError, ValueError):
+    except (psutil.Error, OSError, MemoryError, ValueError):
         return unavailable
 
     managed_identities = {(reading.pid, reading.created_at) for reading in managed_readings}
@@ -166,7 +166,7 @@ def _shared_backend_snapshot(
         return {**unavailable, "shared_backend_state": "included"}
     try:
         backend_readings = collect_process_tree(backend_pid)
-    except psutil.Error:
+    except (psutil.Error, OSError, MemoryError):
         return unavailable
     if not backend_readings or (backend_pid, backend_created_at) not in {
         (reading.pid, reading.created_at) for reading in backend_readings
@@ -192,7 +192,7 @@ def resource_snapshot(backend_url: str | None = None) -> dict[str, object]:
     sampled_at = time.time()
     try:
         readings = collect_process_tree(os.getpid())
-    except psutil.Error:
+    except (psutil.Error, OSError, MemoryError):
         return {
             "success": True,
             "available": False,

@@ -17,7 +17,7 @@ from .command_rollback import (
     _stable_rollback_status,
     simulate_patch,
 )
-from .process_utils import canonical_root, hidden_run_kwargs
+from .process_utils import canonical_root, hidden_run_kwargs, run_hidden
 from .work_fencing import WorkAttemptFence
 
 class CommandPatchMixin:
@@ -180,11 +180,11 @@ class CommandPatchMixin:
         # 2. Check if patch applies cleanly
         apply_flags = ["--whitespace=nowarn"]
         try:
-            check_proc = subprocess.run(
+            check_proc = run_hidden(
                 ["git", "apply", "--check"] + apply_flags,
                 input=patch_bytes,
                 cwd=str(cwd_path), capture_output=True, check=False,
-                timeout=self.git_snapshot_timeout, **hidden_run_kwargs()
+                timeout=self.git_snapshot_timeout, max_output_bytes=1_000_000, **hidden_run_kwargs()
             )
         except subprocess.TimeoutExpired as exc:
             return {
@@ -199,11 +199,11 @@ class CommandPatchMixin:
         if check_proc.returncode != 0:
             fallback_flags = ["--ignore-whitespace", "--ignore-space-change"]
             try:
-                check_fallback = subprocess.run(
+                check_fallback = run_hidden(
                     ["git", "apply", "--check"] + fallback_flags,
                     input=patch_bytes,
                     cwd=str(cwd_path), capture_output=True, check=False,
-                    timeout=self.git_snapshot_timeout, **hidden_run_kwargs()
+                    timeout=self.git_snapshot_timeout, max_output_bytes=1_000_000, **hidden_run_kwargs()
                 )
                 if check_fallback.returncode == 0:
                     check_proc = check_fallback
@@ -224,11 +224,11 @@ class CommandPatchMixin:
 
         # 3. Apply patch
         try:
-            apply_proc = subprocess.run(
+            apply_proc = run_hidden(
                 ["git", "apply"] + apply_flags,
                 input=patch_bytes,
                 cwd=str(cwd_path), capture_output=True, check=False,
-                timeout=self.git_snapshot_timeout, **hidden_run_kwargs()
+                timeout=self.git_snapshot_timeout, max_output_bytes=1_000_000, **hidden_run_kwargs()
             )
         except subprocess.TimeoutExpired as exc:
             failure = {

@@ -23,8 +23,11 @@ def test_provider_skill_snapshots_keep_active_laya_and_live_schema_authority():
             ROOT / "plugins" / provider / "local-ai-hub" / "skills"
             / "local-ai-orchestrator" / "SKILL.md"
         ).read_text(encoding="utf-8")
-        assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
-        assert "current `tools/list` schema is authoritative for tool availability" in skill
+        assert "Laya may advise eligible model-route and context-budget decisions" in skill
+        assert "high-risk quality floors" not in skill
+        assert "actual provider availability, context/resource limits" in skill
+        assert "current `tools/list` schema is authoritative" in skill
+        assert "Use the host's advertised alias for lazy tools" in skill
         assert "Laya does not fetch evidence or grant permissions" in skill
         assert "plan_adopt_legacy_board" not in skill
         workflow = (
@@ -86,7 +89,9 @@ def test_orchestrator_skill_teaches_active_laya_context_source_flow():
         ),
     }
     for skill in skills:
-        assert "Laya actively advises eligible model-route, context-budget, and retrieval-strategy decisions" in skill
+        assert "Laya may advise eligible model-route and context-budget decisions" in skill
+        assert "high-risk quality floors" not in skill
+        assert "actual provider availability, context/resource limits" in skill
         assert "evaluate_context_source" in skill
         assert "task-scoped `source_record_ids`" in skill
         assert "Laya does not fetch evidence or grant permissions" in skill
@@ -228,14 +233,13 @@ def test_codex_plugin_bundles_native_mcp_hooks_and_current_skills():
     assert mcp["mcpServers"]["local-ai"]["type"] == "stdio"
     assert mcp["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "codex"
     assert (plugin / "scripts" / "run_hub.py").is_file()
-    assert set(hooks["hooks"]) == {
-        "SessionStart", "UserPromptSubmit", "SubagentStart", "PreToolUse",
-        "PermissionRequest", "PostToolUse", "Stop",
-    }
-    assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|apply_patch"
-    for event in ("UserPromptSubmit", "SubagentStart"):
+    assert set(hooks["hooks"]) == {"SessionStart", "SubagentStart"}
+    for event in ("SessionStart", "SubagentStart"):
         handler = hooks["hooks"][event][0]["hooks"][0]
-        assert handler["additionalContextLimit"] == 256
+        assert handler["type"] == "command"
+        assert handler["command"] == "python ${PLUGIN_ROOT}/hooks/codex_hook.py"
+        assert handler["timeout"] == 5
+    assert hooks["hooks"]["SubagentStart"][0]["hooks"][0]["additionalContextLimit"] == 256
     _assert_shared_skills(plugin)
 
 
@@ -247,11 +251,12 @@ def test_claude_plugin_bundles_native_mcp_hooks_and_current_skills():
 
     assert manifest["name"] == "local-ai-hub"
     assert mcp["mcpServers"]["local-ai"]["env"]["LOCAL_AI_AGENT"] == "claude"
-    assert "UserPromptSubmit" in hooks["hooks"]
-    assert "PreToolUse" in hooks["hooks"]
-    assert hooks["hooks"]["PreToolUse"][0]["matcher"] == "Bash|PowerShell|Read"
-    assert hooks["hooks"]["PermissionRequest"][0]["matcher"] == "Bash|PowerShell|Read"
-    assert "SubagentStart" in hooks["hooks"]
+    assert set(hooks["hooks"]) == {"SessionStart", "SubagentStart"}
+    for event in ("SessionStart", "SubagentStart"):
+        handler = hooks["hooks"][event][0]["hooks"][0]
+        assert handler["type"] == "command"
+        assert 'scripts/run_hub.py" host_hooks --host claude' in handler["command"]
+        assert handler["timeout"] == 5
     assert (plugin / "scripts" / "run_hub.py").is_file()
     _assert_shared_skills(plugin)
 

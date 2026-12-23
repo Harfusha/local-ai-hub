@@ -3,6 +3,8 @@ from __future__ import annotations
 from io import BytesIO
 from urllib.error import HTTPError, URLError
 
+import pytest
+
 from local_ai_hub import client as client_module
 from local_ai_hub.client import HubClient
 
@@ -25,7 +27,7 @@ def test_safe_get_retries_transport_failure_with_stable_request_id(tmp_path, mon
     def pooled_open(method, path, _body, headers, _timeout):
         attempts.append((method, path, headers["X-LocalAI-Request-ID"]))
         if len(attempts) == 1:
-            raise URLError("temporary disconnect")
+            raise client_module._TransportFailure(ConnectionRefusedError("offline"), request_not_sent=True)
         return b'{"success":true}'
 
     monkeypatch.setattr(client, "_pooled_open", pooled_open)
@@ -222,7 +224,7 @@ def test_replay_safe_post_does_not_retry_terminal_503(tmp_path, monkeypatch) -> 
     assert "in_progress" not in result
 
 
-def test_safe_post_restart_retry_waits_for_terminal_response_within_deadline(
+def test_safe_post_restart_retry_returns_in_progress_without_polling(
     tmp_path, monkeypatch
 ) -> None:
     client = _client(tmp_path)
@@ -274,11 +276,117 @@ def test_safe_post_restart_retry_waits_for_terminal_response_within_deadline(
         request_id="stable-safe-retry",
     )
 
-    assert result == {"success": True}
-    assert len(attempts) == 3
+    assert result["in_progress"] is True
+    assert result["request_id"] == "stable-safe-retry"
+    assert len(attempts) == 2
     assert all(item[1] == attempts[0][1] for item in attempts)
     assert all(item[2] == "stable-safe-retry" for item in attempts)
     assert 0.89 <= startup_timeouts[0] <= 0.91
     assert all(0 < item[3] <= 1.0 for item in attempts)
-    assert sleeps == [0.15]
+    assert sleeps == []
     assert now[0] <= 101.0
+
+
+def test_unknown_outcome_never_replays_even_when_in_progress(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path)
+    calls = []
+
+    def pooled_open(*args, **kwargs):
+        calls.append(1)
+        raise HTTPError("/api/search", 503, "unknown", {}, BytesIO(
+            b'{"success":false,"in_progress":true,"retryable":true,"outcome_unknown":true}'
+        ))
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+    result = client.request("/api/search", {}, timeout=1, replay_safe=True)
+    assert result["outcome_unknown"] is True
+    assert len(calls) == 1
+
+
+def test_in_progress_does_not_poll_even_with_invalid_retry_delay(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path)
+    calls, sleeps = [], []
+
+    def pooled_open(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise HTTPError("/api/search", 503, "busy", {}, BytesIO(
+                b'{"success":false,"in_progress":true,"retryable":true,"retry_after_seconds":"invalid"}'
+            ))
+        return b'{"success":true}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    result = client.request("/api/search", {}, timeout=1, replay_safe=True)
+    assert result["in_progress"] is True
+    assert calls == [1] and sleeps == []
+
+
+def test_terminal_snapshot_warming_is_not_polled(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path)
+    calls = []
+
+    def open_request(*args, **kwargs):
+        calls.append(1)
+        return b'{"success":false,"snapshot_warming":true,"terminal":true}'
+
+    monkeypatch.setattr(client, "_open", open_request)
+    result = client.get("/api/live/status", timeout=1)
+    assert result["terminal"] is True
+    assert len(calls) == 1
+
+
+def test_nonfinite_snapshot_delay_remains_bounded(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path)
+    calls, sleeps = [], []
+
+    def open_request(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return b'{"snapshot_warming":true,"retry_after_ms":"NaN"}'
+        return b'{"success":true}'
+
+    monkeypatch.setattr(client, "_open", open_request)
+    monkeypatch.setattr(client_module.time, "sleep", sleeps.append)
+    assert client.get("/api/live/status", timeout=1)["success"] is True
+    assert len(calls) == 2 and sleeps == [0.1]
+
+
+@pytest.mark.parametrize("path,payload", [
+    ("/api/telemetry/timeline", {"limit": 10, "search": "metadata"}),
+    ("/api/preprocess", {"action": "status", "root": "repo"}),
+])
+def test_read_only_post_retries_pre_send_failure_with_stable_request_id(
+    tmp_path, monkeypatch, path, payload
+) -> None:
+    client = _client(tmp_path)
+    attempts: list[str] = []
+
+    def pooled_open(_method, _path, _body, headers, _timeout):
+        attempts.append(headers["X-LocalAI-Request-ID"])
+        if len(attempts) == 1:
+            raise client_module._TransportFailure(
+                ConnectionRefusedError("offline before write"), request_not_sent=True
+            )
+        return b'{"success":true}'
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+    result = client.post(path, payload, timeout=1, request_id="read-only-stable-id")
+
+    assert result == {"success": True}
+    assert attempts == ["read-only-stable-id", "read-only-stable-id"]
+
+
+def test_mutating_preprocess_post_is_not_replayed_after_ambiguous_failure(tmp_path, monkeypatch) -> None:
+    client = _client(tmp_path)
+    attempts = []
+
+    def pooled_open(_method, _path, _body, _headers, _timeout):
+        attempts.append(1)
+        raise client_module._TransportFailure(OSError("connection lost after write"), request_not_sent=False)
+
+    monkeypatch.setattr(client, "_pooled_open", pooled_open)
+    result = client.post("/api/preprocess", {"action": "refresh", "root": "repo"}, timeout=1)
+
+    assert len(attempts) == 1
+    assert result["outcome_unknown"] is True

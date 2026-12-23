@@ -1,7 +1,7 @@
 use super::*;
 
 fn app(view: &str, snapshot: Value) -> Desktop {
-    let mut app = Desktop::new();
+    let mut app = Desktop::ready_for_test();
     app.auto_probe = false;
     app.install.root = "/nonexistent-model-ui-test-installation".into();
     (app.page, app.view) = view_destination(view).unwrap();
@@ -534,6 +534,56 @@ fn model_management_is_visible_and_opens_ollama_management() {
 }
 
 #[test]
+fn installed_model_facts_remain_visible_with_four_or_more_results() {
+    let names = ["qwen:7b", "llama:8b", "mistral:7b", "phi:3b"];
+    for locale in [
+        crate::settings::Locale::English,
+        crate::settings::Locale::Czech,
+    ] {
+        for width in [390.0, 1200.0] {
+            let rows = names
+                .iter()
+                .map(|name| {
+                    json!({
+                        "id": name,
+                        "backend": "Ollama",
+                        "size_bytes": 8589934592_u64,
+                        "context_length": 8192
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut app = app("Model inventory", json!({"object":"list", "data":rows}));
+            app.locale = locale;
+            let output = frame(&mut app, &context(), width, vec![]);
+            let rendered = labels(&output);
+            for name in names {
+                assert!(rendered.iter().any(|label| label.contains(name)));
+            }
+
+            let (on_disk, size, context, tokens, runtime, backend, old_memory) = match locale {
+                crate::settings::Locale::English => (
+                    "On disk", "8.00 GiB", "Context", "8192 tokens", "Runtime", "Ollama", "Memory",
+                ),
+                crate::settings::Locale::Czech => (
+                    "Na disku", "8.00 GiB", "Kontext", "8192 tokenů", "Běhové prostředí", "Ollama", "Paměť",
+                ),
+            };
+            for required in [on_disk, size, context, tokens, runtime, backend] {
+                let count = rendered.iter().filter(|label| **label == required).count();
+                assert!(
+                    count >= names.len(),
+                    "Expected one {required} fact per installed model at {width}px in {locale:?}, got {count}: {rendered:?}"
+                );
+            }
+            assert!(
+                !rendered.contains(&old_memory),
+                "Installed model size was labeled as memory at {width}px in {locale:?}: {rendered:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn ollama_inventory_shows_multiple_compact_keyboard_actions_in_english_and_czech() {
     for locale in [
         crate::settings::Locale::English,
@@ -618,7 +668,7 @@ fn model_library_columns_and_primary_action_reflow_for_compact_windows() {
         let labels = labels(&output);
         for required in [
             "In memory",
-            "Memory 8.00 GiB",
+            "Resident size 8.00 GiB",
             "GPU memory 6.00 GiB",
             "Context 32768 tokens",
             "Benchmark… · namespace/model-with-a-long-name-and-explicit-quantization:Q4_K_M",
@@ -941,6 +991,21 @@ fn loaded_model_detail_shows_identity_before_metrics_and_opens_exact_benchmark()
 }
 
 #[test]
+fn loaded_model_reports_missing_gpu_memory_without_fabricating_a_value() {
+    let ctx = context();
+    let mut app = app(
+        "Resident inventory",
+        json!({"loaded_model_details":[{
+            "name":"selected-model:8b","backend":"ollama","context_length":8192,
+            "size_bytes":8589934592_u64
+        }]}),
+    );
+    let output = render_frame(&mut app, &ctx, 800.0, vec![], true);
+    assert!(labels(&output).contains(&"GPU memory Not reported"));
+    assert!(!labels(&output).iter().any(|label| label.starts_with("GPU memory 0")));
+}
+
+#[test]
 fn model_library_search_and_paging_keep_every_loaded_name_reachable() {
     let ctx = context();
     let rows: Vec<_> = (0..121)
@@ -989,4 +1054,30 @@ fn model_view_never_consumes_an_unrelated_response_as_inventory() {
     let output = frame(&mut app, &context(), 600.0, vec![]);
     assert!(labels(&output).contains(&"Load your model library"));
     assert!(!labels(&output).contains(&"wrong-response:7b"));
+}
+
+#[test]
+fn loaded_model_size_is_labeled_as_resident_memory() {
+    let snapshot = json!({
+        "loaded_models": ["qwen2.5-coder:3b"],
+        "loaded_model_details": [{
+            "name": "qwen2.5-coder:3b",
+            "size_bytes": 3_690_000_000_u64,
+            "vram_bytes": 3_690_000_000_u64,
+            "context_length": 32768,
+            "backend": "ollama"
+        }]
+    });
+    let mut app = app("Resident inventory", snapshot);
+
+    for (locale, expected) in [
+        (crate::settings::Locale::English, "Resident size"),
+        (crate::settings::Locale::Czech, "Velikost v paměti"),
+    ] {
+        app.locale = locale;
+        let output = frame(&mut app, &context(), 980.0, vec![]);
+        let rendered = labels(&output);
+        assert!(rendered.iter().any(|label| label.contains(expected)), "{rendered:?}");
+        assert!(!rendered.iter().any(|label| label.contains("On disk")), "{rendered:?}");
+    }
 }

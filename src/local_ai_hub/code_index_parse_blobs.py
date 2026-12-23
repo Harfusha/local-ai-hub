@@ -1,9 +1,27 @@
 from __future__ import annotations
 
 import json
+import zlib
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import closing
 from typing import Any
+
+
+def encode_parse_blob(payload: str) -> bytes:
+    """Store parser output losslessly as a compressed SQLite blob."""
+    return b"LAH1" + zlib.compress(payload.encode("utf-8"), level=6)
+
+
+def decode_parse_blob(payload: str | bytes) -> Any:
+    """Read compressed entries and text entries awaiting one-time migration."""
+    if isinstance(payload, bytes):
+        if not payload.startswith(b"LAH1"):
+            raise ValueError("unknown parse blob format")
+        try:
+            payload = zlib.decompress(payload[4:]).decode("utf-8")
+        except (zlib.error, UnicodeError) as exc:
+            raise ValueError("invalid compressed parse blob") from exc
+    return json.loads(payload)
 
 
 def load_parse_blobs(
@@ -45,7 +63,7 @@ def load_parse_blobs(
                     (analyzer_version, *params),
                 ).fetchall()
             for row in rows:
-                data = json.loads(str(row[2]))
+                data = decode_parse_blob(row[2])
                 if isinstance(data, dict):
                     diagnostic = data.get("parse_outcome")
                     if not isinstance(diagnostic, dict):

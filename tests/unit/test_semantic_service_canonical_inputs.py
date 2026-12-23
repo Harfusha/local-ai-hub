@@ -30,7 +30,7 @@ def test_semantic_services_reject_retired_input_aliases_before_delegation(method
         (
             LocalAIServices.review,
             {"code": "source", "instructions": "find defects"},
-            "find defects\nFor each finding, cite a supplied file path and a verifiable post-image line. Include citation.quote only when the supplied material contains the exact full source line; otherwise state the evidence limitation without inventing a location.",
+            "find defects",
             "source",
         ),
     ],
@@ -39,7 +39,7 @@ def test_semantic_services_translate_only_canonical_http_fields(
     method, payload, expected_task, expected_context
 ):
     calls = []
-    expected = {"success": True, "text": "done"}
+    expected = {"success": True, "text": '{"verdict":"pass","findings":[]}'}
 
     def delegate(request):
         calls.append(request)
@@ -53,12 +53,19 @@ def test_semantic_services_translate_only_canonical_http_fields(
         assert result is not expected
         assert result["success"] is True and result["text"] == expected["text"]
         assert result["advisory_only"] is True
-        assert result["review_consistency"]["status"] == "unverified"
+        assert result["review_consistency"]["status"] == "structure_checked"
         assert result["review_consistency"]["semantic_truth_verified"] is False
-        assert expected == {"success": True, "text": "done"}
+        assert expected == {"success": True, "text": '{"verdict":"pass","findings":[]}'}
     else:
         assert result is expected
-    assert calls[0]["task"] == expected_task
+    if method is LocalAIServices.review:
+        task = calls[0]["task"]
+        assert task.startswith(expected_task + "\n")
+        for requirement in ("verdict", "exact full source line", "concrete input",
+                            "rejected invalid input", "cited finding", "Never invent a citation"):
+            assert requirement in task
+    else:
+        assert calls[0]["task"] == expected_task
     assert calls[0]["context"] == expected_context
     assert "problem" not in calls[0]
     assert "code" not in calls[0]

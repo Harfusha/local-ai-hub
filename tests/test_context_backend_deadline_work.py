@@ -119,8 +119,9 @@ def test_rag_search_aborts_immediately_on_cancel_event(rag_with_many_chunks, mon
     cancel_event.set()  # Pre-cancelled
 
     result = rag.search("compute_task", workspace=ws, cancel_event=cancel_event, language="en")
-    assert result["success"] is True
-    assert result["fallback"] == "deadline_exceeded" and result["results"] == []
+    assert result["success"] is False
+    assert result["cancelled"] is True
+    assert result["fallback"] == "cancelled" and result["results"] == []
 
 
 def test_cancelling_rag_owner_removes_pending_ollama_embedding(rag_with_many_chunks, monkeypatch):
@@ -287,7 +288,8 @@ def test_rag_search_skips_embedding_when_deadline_exceeded(rag_with_many_chunks,
     past_deadline = time.perf_counter() - 1.0
 
     result = rag.search("compute_task", workspace=ws, deadline=past_deadline)
-    assert result["success"] is True
+    assert result["success"] is False and result["timed_out"] is True
+    assert result["results"] == []
     assert "deadline_exceeded" in result.get("fallbacks", [])
 
 
@@ -370,7 +372,9 @@ def test_rag_cancellation_interrupts_token_overlap_without_partial_results(rag_w
     result = rag._search_uncached("compute_task", workspace, cancel_event=event, lexical_only=True)
 
     assert event.is_set()
-    assert result["fallback"] == "deadline_exceeded"
+    assert result["fallback"] == "cancelled"
+    assert result["success"] is False and result["cancelled"] is True
+    assert result["timed_out"] is False
     assert result["results"] == []
 
 

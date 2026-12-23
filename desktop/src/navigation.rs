@@ -372,6 +372,19 @@ pub(super) fn search_views(query: &str) -> Vec<(usize, usize)> {
 
 fn view_search_aliases(view: &str) -> &'static [&'static str] {
     match view {
+        "Project config" => &["project configuration", "konfigurace projektu"],
+        "Projects" => &["indexing", "indexace", "indexování", "předzpracování", "preprocessing"],
+        "Model inventory" => &["installed", "nainstalované", "seznam modelů"],
+        "Resident inventory" => &["loaded", "v paměti", "načtené"],
+        "GPU" => &["vram", "grafická karta", "gpu memory"],
+        "Service health" => &["logs", "logy", "logy služby"],
+        "Changes & commits" => &["git", "commit", "commity", "změny souborů"],
+        "Project and diagnostics archives" => &["backup", "záloha", "zálohy", "restore", "obnova"],
+        "Settings" => &["jazyk", "language", "theme", "vzhled", "dark mode", "tmavý režim"],
+        "Updates" => &["update", "aktualizovat hub"],
+        "Active requests" => &["live requests", "živé požadavky"],
+        "Telemetry report" => &["tokens", "tokeny", "spotřeba tokenů"],
+        "Plan board" => &["kanban", "nástěnka plánu"],
         "Settings — activity mode" => &[
             "gaming",
             "gaming mode",
@@ -418,58 +431,84 @@ fn normalized_search_text(value: &str) -> String {
         .join(" ")
 }
 
+struct SearchEntry {
+    destination: (usize, usize),
+    labels: [String; 2],
+    exact: Vec<String>,
+    keywords: String,
+    description: String,
+}
+
+fn search_catalog(locale: crate::settings::Locale) -> &'static [SearchEntry] {
+    use std::sync::OnceLock;
+    static CZECH: OnceLock<Vec<SearchEntry>> = OnceLock::new();
+    static ENGLISH: OnceLock<Vec<SearchEntry>> = OnceLock::new();
+    let catalog = match locale {
+        crate::settings::Locale::Czech => &CZECH,
+        crate::settings::Locale::English => &ENGLISH,
+    };
+    catalog.get_or_init(|| {
+        let mut entries = Vec::new();
+        for (page, &(section, views)) in PAGES.iter().enumerate() {
+            let group = localized_page_label(locale, section);
+            for view in ordered_view_indices(page) {
+                let name = views[view];
+                let label = view_label(name);
+                let local = localized_view_label(locale, name);
+                let aliases = view_search_aliases(name);
+                let mut exact = vec![
+                    normalized_search_text(name),
+                    normalized_search_text(&format!("{group} {local}")),
+                ];
+                exact.extend(aliases.iter().map(|alias| normalized_search_text(alias)));
+                entries.push(SearchEntry {
+                    destination: (page, view),
+                    labels: [normalized_search_text(label), normalized_search_text(local)],
+                    exact,
+                    keywords: normalized_search_text(&format!(
+                        "{section} {label} {name} {group} {local} {} {} {}",
+                        view_group(name), localized_view_group(locale, name), aliases.join(" "),
+                    )),
+                    description: normalized_search_text(&format!(
+                        "{} {}", view_description(name), localized_view_description(locale, name)
+                    )),
+                });
+            }
+        }
+        entries
+    })
+}
+
 pub(super) fn search_views_for_locale(
     query: &str,
     locale: crate::settings::Locale,
 ) -> Vec<(usize, usize)> {
-    let query_is_blank = query.trim().is_empty();
+    let catalog = search_catalog(locale);
+    if query.trim().is_empty() {
+        return catalog.iter().map(|entry| entry.destination).collect();
+    }
     let query = normalized_search_text(query);
-    if !query_is_blank && query.is_empty() {
+    if query.is_empty() {
         return Vec::new();
     }
     let tokens: Vec<_> = query.split_whitespace().collect();
     let mut matches = Vec::new();
-    for (page, (section, views)) in PAGES.iter().enumerate() {
-        for view in ordered_view_indices(page) {
-            let name = views[view];
-            let label = view_label(name);
-            let localized_label = localized_view_label(locale, name);
-            let aliases = view_search_aliases(name);
-            let keywords = normalized_search_text(&format!(
-                "{section} {label} {name} {} {} {} {} {}",
-                view_group(name),
-                localized_page_label(locale, section),
-                localized_label,
-                localized_view_group(locale, name),
-                aliases.join(" "),
-            ));
-            let rank = if query.is_empty()
-                || aliases
-                    .iter()
-                    .any(|alias| normalized_search_text(alias) == query)
-                || normalized_search_text(label) == query
-                || normalized_search_text(name) == query
-                || normalized_search_text(localized_label) == query
-            {
-                0
-            } else if tokens.iter().all(|token| keywords.contains(token)) {
-                1
-            } else {
-                let description = normalized_search_text(&format!(
-                    "{} {}",
-                    view_description(name),
-                    localized_view_description(locale, name)
-                ));
-                if !tokens
-                    .iter()
-                    .all(|token| keywords.contains(token) || description.contains(token))
-                {
-                    continue;
-                }
-                2
-            };
-            matches.push((rank, page, view));
-        }
+    for entry in catalog {
+        let rank = if entry.labels.contains(&query) || entry.exact.contains(&query) {
+            0
+        } else if entry.labels.iter().any(|label| label.starts_with(&query)) {
+            1
+        } else if tokens.iter().all(|token| entry.keywords.contains(token)) {
+            2
+        } else if tokens.iter().all(|token| {
+            entry.keywords.contains(token) || entry.description.contains(token)
+        }) {
+            3
+        } else {
+            continue;
+        };
+        let (page, view) = entry.destination;
+        matches.push((rank, page, view));
     }
     matches.sort_by_key(|&(rank, _, _)| rank);
     matches
@@ -594,6 +633,26 @@ mod catalog_tests {
                 Some(&expected),
                 "{query}"
             );
+        }
+    }
+
+    #[test]
+    fn operator_terms_and_breadcrumbs_open_the_intended_view() {
+        use crate::settings::Locale::{Czech, English};
+        for (query, target) in [
+            ("logy", "Service health"), ("git", "Changes & commits"), ("vram", "GPU"),
+            ("zalohy", "Project and diagnostics archives"), ("jazyk", "Settings"),
+            ("kanban", "Plan board"), ("spotreba tokenu", "Telemetry report"),
+        ] {
+            assert_eq!(search_views_for_locale(query, Czech).first().copied(), view_destination(target));
+        }
+        for locale in [English, Czech] {
+            for &(page, views) in PAGES {
+                for &name in views {
+                    let path = format!("{} / {}", localized_page_label(locale, page), localized_view_label(locale, name));
+                    assert_eq!(search_views_for_locale(&path, locale).first().copied(), view_destination(name), "{path}");
+                }
+            }
         }
     }
 

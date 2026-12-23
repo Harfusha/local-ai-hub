@@ -23,7 +23,7 @@ _CONTRACT_FIELDS = {
     "goal", "description", "acceptance_criteria", "non_goals", "constraints", "risk_profile",
 }
 _CHECKPOINT_FIELDS = {"phase", "next_action", "blockers", "affected_paths"}
-_ALLOWED_STATUSES = {status.value for status in TaskStatus}
+_ALLOWED_STATUSES = {status.value for status in TaskStatus} | {"needs_revalidation"}
 _MAX_PROJECT_TASKS = 10000
 
 

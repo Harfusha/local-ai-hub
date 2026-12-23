@@ -46,6 +46,9 @@ def fake_owned_cuda_backend(monkeypatch):
                 self._torch.worker_close_calls = getattr(self._torch, "worker_close_calls", 0) + 1
                 self._inner = None
     monkeypatch.setattr(owned_model, "OwnedNLPModel", Model)
+    # Lock/lifetime tests use in-memory backends without installed model receipts.
+    monkeypatch.setattr(EmbeddingModel, "_admit_embedding_batch", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(Reranker, "_admit_pairs", lambda *_args, **_kwargs: {})
 
 
 class FakeTorch(types.ModuleType):

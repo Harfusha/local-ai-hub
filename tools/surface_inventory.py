@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from functools import lru_cache
 import hashlib
 import importlib.util
 import json
@@ -147,6 +148,15 @@ def _documented_actions(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set
     return set(re.findall(r"[a-z][a-z0-9_]*", match.group(1), re.IGNORECASE))
 
 
+def _selector_alias(value: ast.expr, names: set[str]) -> bool:
+    """Track a copied or normalized selector, never a setting computed from it."""
+    while (isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute)
+           and value.func.attr in {"strip", "lower", "casefold"}
+           and not value.args and not value.keywords):
+        value = value.func.value
+    return isinstance(value, ast.Name) and value.id in names
+
+
 def _dispatch_literals(
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef],
     parameter: str,
@@ -159,7 +169,7 @@ def _dispatch_literals(
             for node in ast.walk(function)
             if isinstance(node, (ast.Assign, ast.AnnAssign))
             and node.value is not None
-            and any(isinstance(child, ast.Name) and child.id == parameter for child in ast.walk(node.value))
+            and _selector_alias(node.value, {parameter})
             for target in (node.targets if isinstance(node, ast.Assign) else [node.target])
             if isinstance(target, ast.Name)
         }
@@ -169,7 +179,10 @@ def _dispatch_literals(
                 for index, part in enumerate(parts):
                     if isinstance(part, ast.Name) and (part.id == parameter or part.id in action_aliases):
                         for other in parts[:index] + parts[index + 1 :]:
-                            actions.update(_literal_strings(other))
+                            # operation_actions("local_ai_repo", ...) names a registry,
+                            # not a literal action accepted by this dispatcher.
+                            if isinstance(other, (ast.Constant, ast.List, ast.Tuple, ast.Set)):
+                                actions.update(_literal_strings(other))
                             if isinstance(other, ast.Name):
                                 actions.update(type_aliases.get(other.id, set()))
                             if isinstance(other, ast.Attribute) and other.attr == "__args__" and isinstance(other.value, ast.Name):
@@ -240,7 +253,7 @@ def _mcp_action_handlers(
     for item in ast.walk(function):
         if not isinstance(item, (ast.Assign, ast.AnnAssign)) or item.value is None:
             continue
-        if any(isinstance(child, ast.Name) and child.id in action_names for child in ast.walk(item.value)):
+        if _selector_alias(item.value, action_names):
             assignment_targets = item.targets if isinstance(item, ast.Assign) else [item.target]
             action_names.update(target.id for target in assignment_targets if isinstance(target, ast.Name))
     checked_types = {
@@ -263,7 +276,7 @@ def _mcp_action_handlers(
         and any(
             isinstance(item, (ast.Assign, ast.AnnAssign))
             and item.value is not None
-            and any(isinstance(child, ast.Name) and child.id in action_names for child in ast.walk(item.value))
+            and _selector_alias(item.value, action_names)
             and any(
                 isinstance(target, ast.Name) and target.id == argument.arg
                 for target in (item.targets if isinstance(item, ast.Assign) else [item.target])
@@ -473,7 +486,7 @@ def _generated_mcp_schemas(
         return schemas, evidence, errors, set()
 
     source_path = str((root / "src").resolve())
-    added_path = source_path not in sys.path
+    added_path = not sys.path or sys.path[0] != source_path
     previous_dont_write_bytecode = sys.dont_write_bytecode
     disabled_tools: set[str] = set()
     sys.dont_write_bytecode = True
@@ -482,6 +495,7 @@ def _generated_mcp_schemas(
     try:
         from local_ai_hub.features import FeatureSet
         from local_ai_hub.generator import generate_mcp_tool_schemas
+        from local_ai_hub.operation_contracts import operation_actions, operation_metadata
 
         # Contract inventory must be deterministic across developer checkouts.
         # A local config can be invalid, private, or disable actions; it is not
@@ -491,9 +505,19 @@ def _generated_mcp_schemas(
         if not defaults_path.is_file():
             raise FileNotFoundError("project defaults.toml is required")
         cfg = tomllib.loads(defaults_path.read_text(encoding="utf-8"))
-        disabled_tools = set(FeatureSet.from_config(cfg).disabled_tools)
+        features = FeatureSet.from_config(cfg)
+        disabled_tools = set(features.disabled_tools)
         generated = generate_mcp_tool_schemas(cfg)
         schemas = {name: json.loads(json.dumps(schema)) for name, schema in generated.items()}
+        for name, schema in schemas.items():
+            # Keep canonical contracts for disabled actions as well. The
+            # generated public schema contains only enabled actions.
+            schema["x-operation-contract"] = operation_metadata(name)
+            schema["x-inventory-enabled-actions"] = list(operation_actions(name, features))
+            schema["x-inventory-declared-actions"] = {
+                action: {"side_effects": contract.get("side_effects", "unverified")}
+                for action, contract in operation_metadata(name).get("actions", {}).items()
+            }
         evidence = {name: "src/local_ai_hub/generator.py:generate_mcp_tool_schemas" for name in schemas}
     except Exception as exc:
         errors.append(f"unable to generate MCP JSON schemas ({type(exc).__name__})")
@@ -526,7 +550,7 @@ def _git_ignores(root: Path, relative_path: str) -> bool:
 def _hidden_run_kwargs(root: Path) -> dict[str, Any]:
     """Load the shared no-console subprocess options from this checkout."""
     source_path = str((root / "src").resolve())
-    added_path = source_path not in sys.path
+    added_path = not sys.path or sys.path[0] != source_path
     if added_path:
         sys.path.insert(0, source_path)
     try:
@@ -1314,7 +1338,7 @@ def _matches_route(target: dict[str, Any], routes: list[dict[str, Any]]) -> bool
     return False
 
 
-def _behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[str, list[str]]:
+def _scan_behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[str, list[str]]:
     """Link only asserted test calls that name a concrete inventoried operation."""
     links: dict[str, set[str]] = {}
     tests_root = root / "tests"
@@ -2010,6 +2034,27 @@ def _behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[str, l
             )
             mcp_modules.update(local_mcp_modules)
             mcp_paths = imported_mcp_paths | local_mcp_paths
+            session_factories = imported_symbols(tree.body, "mcp.shared.memory")
+            session_factories.update(imported_symbols(body_nodes, "mcp.shared.memory"))
+            session_factory_names = {
+                alias for alias, name in session_factories.items()
+                if name == "create_connected_server_and_client_session"
+            }
+            mcp_sessions = set()
+            for node in body_nodes:
+                if not isinstance(node, ast.AsyncWith):
+                    continue
+                for item in node.items:
+                    expression = item.context_expr
+                    if not (isinstance(expression, ast.Call) and isinstance(expression.func, ast.Name)
+                            and expression.func.id in session_factory_names and expression.args
+                            and isinstance(expression.args[0], ast.Attribute)
+                            and expression.args[0].attr == "mcp" and item.optional_vars):
+                        continue
+                    receiver = expression.args[0].value
+                    if (isinstance(receiver, ast.Name) and receiver.id in mcp_modules) or dotted_name(receiver) in mcp_paths:
+                        mcp_sessions.update(target_names(item.optional_vars))
+
             http_handler_imports = imported_symbols(tree.body, "local_ai_hub.http_server")
             http_handler_imports.update(imported_symbols(body_nodes, "local_ai_hub.http_server"))
             http_handler_modules, http_handler_paths = module_import_bindings(
@@ -2059,6 +2104,20 @@ def _behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[str, l
                                 if (key_value := string_value(key)) is not None
                             }
                 if (
+                    not tool and isinstance(call.func, ast.Attribute) and call.func.attr == "call_tool"
+                    and isinstance(call.func.value, ast.Name) and call.func.value.id in mcp_sessions
+                    and call.args
+                ):
+                    protocol_tool = string_value(call.args[0])
+                    if protocol_tool in tools:
+                        tool = protocol_tool
+                        if len(call.args) > 1 and isinstance(call.args[1], ast.Dict):
+                            protocol_arguments = {
+                                key_value: string_value(value)
+                                for key, value in zip(call.args[1].keys, call.args[1].values)
+                                if (key_value := string_value(key)) is not None
+                            }
+                if (
                     not tool and isinstance(call.func, ast.Attribute) and call.func.attr in tools
                     and (
                         isinstance(call.func.value, ast.Name) and call.func.value.id in mcp_modules
@@ -2082,6 +2141,7 @@ def _behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[str, l
                     else:
                         known_actions = set(inventory.get("mcp_actions", {}).get(tool, []))
                         known_actions.update(inventory.get("conditional_mcp_actions", {}).get(tool, {}))
+                        known_actions.update(inventory.get("mcp_contracts", {}).get(tool, {}).get("declared_actions", {}))
                         if action in known_actions:
                             add(f"MCP action {tool}::{action}", selector)
                         elif any(
@@ -2597,6 +2657,44 @@ def _post_route_dispatch(
     }
 
 
+@lru_cache(maxsize=64)
+def _cached_behavioral_test_links(root: str, test_tree_identity: str, inventory_json: str) -> str:
+    inventory = json.loads(inventory_json)
+    links = _scan_behavioral_test_links(Path(root), inventory)
+    return json.dumps(links, sort_keys=True, separators=(",", ":"))
+
+
+def _behavioral_test_links(root: Path, inventory: dict[str, Any]) -> dict[str, list[str]]:
+    """Reuse test coverage parsing while source identities and surface routes stay unchanged."""
+    root = root.resolve()
+    tests_root = root / "tests"
+    if not tests_root.is_dir():
+        return _scan_behavioral_test_links(root, inventory)
+
+    identity = hashlib.sha256()
+    try:
+        for test_file in sorted(tests_root.rglob("test_*.py")):
+            if test_file.name == "test_surface_inventory.py":
+                continue
+            stat_result = test_file.stat()
+            values = (
+                test_file.relative_to(root).as_posix(),
+                str(stat_result.st_dev),
+                str(stat_result.st_ino),
+                str(stat_result.st_size),
+                str(stat_result.st_mtime_ns),
+                str(stat_result.st_ctime_ns),
+            )
+            identity.update("\0".join(values).encode("utf-8"))
+            identity.update(b"\0")
+        inventory_json = json.dumps(inventory, sort_keys=True, separators=(",", ":"))
+    except (OSError, TypeError, ValueError):
+        return _scan_behavioral_test_links(root, inventory)
+
+    encoded = _cached_behavioral_test_links(str(root), identity.hexdigest(), inventory_json)
+    return json.loads(encoded)
+
+
 def collect_inventory(root: Path | str) -> dict[str, Any]:
     root = Path(root).resolve()
     modules = {key: _read_module(root, key) for key in SOURCE_FILES}
@@ -2679,6 +2777,8 @@ def collect_inventory(root: Path | str) -> dict[str, Any]:
             "backend_availability": f"{backend_gate}; runtime backend health unverified",
             "feature_gate": backend_gate,
             "operation_contract": operation_metadata,
+            "default_enabled_actions": schema.get("x-inventory-enabled-actions"),
+            "declared_actions": schema.get("x-inventory-declared-actions", {}),
             "handler_symbols": (source_tool or {}).get("handler_symbols", []),
             "http_target": (source_tool or {}).get("http_targets") or (
                 "delegated through coordination; no HTTP path detected in handler source"
@@ -2790,6 +2890,7 @@ def collect_inventory(root: Path | str) -> dict[str, Any]:
         "generated_manifests": sorted(manifest_paths),
         "behavioral_test_links": _behavioral_test_links(root, {
             "mcp_tools": mcp_tools,
+            "mcp_contracts": mcp_contracts,
             "mcp_action_aliases": mcp_action_aliases,
             "client_methods": client_methods,
             "client_targets": client_targets,
@@ -2873,26 +2974,6 @@ def _contract_template(surface: str) -> dict[str, Any]:
     return {**shared, "details": "operation details absent from the extracted source contract"}
 
 
-_GAP_OWNERS = {
-    "T02": "T02 performance and quality measurement gate",
-    "T03": "T03 transport and schema contract gate",
-    "T07": "T07 retry, idempotency, and side-effect gate",
-    "T10": "T10 focused fixture coverage gate",
-    "T11": "T11 runtime backend availability gate",
-}
-_FIELD_GAP_TASK = {
-    "backend_availability": "T11", "availability": "T11", "fallback": "T11",
-    "quality": "T02", "cold_warm_latency": "T02", "consumption": "T02",
-    "benchmark_cohort": "T02",
-    "operation_side_effects": "T07", "side_effects": "T07", "idempotence": "T07", "retry_policy": "T07",
-    "fixtures": "T10", "test_ids": "T10",
-    "schema_status": "T03", "format": "T03", "handler": "T03", "target": "T03",
-    "http_target": "T03", "auth_identity": "T03", "limits": "T03", "os": "T03",
-    "recovery": "T03", "dependencies": "T11", "parameter_scope": "T03",
-    "return_code_scope": "T03", "dependency_scope": "T03", "scope": "T03", "changed_files": "T07",
-    "classification": "T07",
-}
-
 _OPERATION_OWNER_TASKS = frozenset(f"T{number:02d}" for number in range(1, 22))
 _MCP_TOOL_OWNER_TASK = {
     "local_ai_status": "T18",
@@ -2965,6 +3046,8 @@ def _operation_owner_task(finding: dict[str, Any]) -> str | None:
         return _http_operation_owner_task(name)
     if surface == "HubClient method":
         return "T04"
+    if surface == "Feature gate" and name == "task_tool":
+        return "T12"
     if surface == "CLI operation":
         action = name.lower().replace("_", "-")
         if "benchmark" in action:
@@ -3029,27 +3112,10 @@ def _contract_gaps(row: dict[str, Any]) -> list[dict[str, str]]:
     gaps: dict[str, dict[str, str]] = {}
 
     def record_gap(field: str, field_path: str) -> None:
-        owner_task = _FIELD_GAP_TASK.get(field, "T03")
-        reason = {
-            "T02": "the inventory has no measured quality, latency, resource, or benchmark receipt for this operation",
-            "T03": "the source surface does not declare or prove this transport contract value",
-            "T07": "direct calls are visible, but duplicate safety and transitive mutation effects are not proven here",
-            "T10": "the inventory has no operation-specific fixture linked for this behavior",
-            "T11": "static feature or registration evidence cannot prove runtime backend health",
-        }[owner_task]
-        disposition = {
-            "T02": "measure the supported backend/profile cohort and attach cold/warm latency, quality, and resource receipts",
-            "T03": "add a focused contract fixture for this field and keep the release gate blocked until it passes",
-            "T07": "trace the handler through its service calls and classify read, idempotent, or non-idempotent effects before retry approval",
-            "T10": "add and link an operation-specific fixture that asserts this contract behavior",
-            "T11": "probe enabled, disabled, and degraded backend states at runtime and attach the availability receipt",
-        }[owner_task]
         gaps[field_path] = {
             "field": field,
-            "reason": reason,
-            "owner_task": owner_task,
-            "owner": _GAP_OWNERS[owner_task],
-            "disposition": disposition,
+            "scope": "static_inventory_only",
+            "reason": f"the static inventory did not derive {field.replace('_', ' ')}; this does not change runtime behavior",
         }
 
     def visit(value: Any, path: tuple[str, ...] = ()) -> None:
@@ -3158,7 +3224,7 @@ def coverage_rows(findings: list[dict[str, Any]], task_id: str | None = None) ->
             "name": finding["name"],
             "evidence_status": evidence_status,
             "owner": owner,
-            "owner_task": _operation_owner_task(finding) or task_id,
+            "owner_task": _operation_owner_task(finding),
             "handler": _normalize_unverified(finding.get("handler") or finding["name"], "handler"),
             "fixtures": (
                 behavioral_test_ids
@@ -3212,6 +3278,11 @@ def coverage_rows(findings: list[dict[str, Any]], task_id: str | None = None) ->
             row["task_id"] = task_id
         rows.append(row)
     return rows
+
+
+def _disabled_declared_action(action: str, declared: dict, enabled: list | None) -> bool:
+    """Distinguish a default-disabled action from a missing enabled schema."""
+    return isinstance(enabled, list) and action in declared and action not in enabled
 
 
 def _findings(inventory: dict[str, Any]) -> list[dict[str, Any]]:
@@ -3373,6 +3444,8 @@ def _findings(inventory: dict[str, Any]) -> list[dict[str, Any]]:
         for action, gate in actions.items():
             if action in inventory["mcp_actions"].get(tool_name, []):
                 continue
+            action_contract = inventory["mcp_contracts"].get(tool_name, {}).get(
+                "operation_contract", {}).get("actions", {}).get(action, {})
             findings.append(
                 {
                     "surface": f"MCP action {tool_name}",
@@ -3389,6 +3462,10 @@ def _findings(inventory: dict[str, Any]) -> list[dict[str, Any]]:
                         "operation_side_effects": inventory["mcp_contracts"].get(tool_name, {}).get("operation_side_effects", "MCP action dispatch effects unverified"),
                         "backend_availability": f"conditional feature gate {gate}; runtime backend health unverified",
                         "feature_gates": [gate],
+                        "required_fields": list(action_contract.get("required", ())),
+                        "idempotent": bool(action_contract.get("idempotent", False)),
+                        "retry_safe": bool(action_contract.get("retry_safe", False)),
+                        "automatic_replay": bool(action_contract.get("automatic_replay", False)),
                         "input_property_schema": inventory["mcp_contracts"].get(tool_name, {}).get("request_payload", {}).get("schema", {}).get("properties", {}).get("action", {}),
                     },
                     "acceptance": f"Generated schema advertises this action when {gate} is enabled.",
@@ -3402,6 +3479,34 @@ def _findings(inventory: dict[str, Any]) -> list[dict[str, Any]]:
         conditional = set(inventory["conditional_mcp_actions"].get(tool_name, {}))
         for action in tool.get("runtime_action_literals", []):
             if action in advertised or action in conditional:
+                continue
+            tool_contract = inventory["mcp_contracts"].get(tool_name, {})
+            declared = tool_contract.get("declared_actions", {})
+            enabled = tool_contract.get("default_enabled_actions")
+            if _disabled_declared_action(action, declared, enabled):
+                action_contract = tool_contract.get("operation_contract", {}).get("actions", {}).get(action, {})
+                findings.append({
+                    "surface": f"MCP action {tool_name}",
+                    "name": action,
+                    "condition": "declared action is disabled in checked-in default configuration",
+                    "owner": SOURCE_FILES["mcp"],
+                    "handler": tool.get("handler"),
+                    "contract": {
+                        "action": action,
+                        "request_payload": {"action": action},
+                        "response_contract": tool_contract.get("response_contract", "not declared"),
+                        "operation_side_effects": declared[action].get("side_effects", "unverified"),
+                        "required_fields": list(action_contract.get("required", ())),
+                        "idempotent": bool(action_contract.get("idempotent", False)),
+                        "retry_safe": bool(action_contract.get("retry_safe", False)),
+                        "automatic_replay": bool(action_contract.get("automatic_replay", False)),
+                        "backend_availability": "configuration dependent; runtime health unverified",
+                    },
+                    "acceptance": "Action is declared and may be exposed by an enabled configuration.",
+                    "evidence_status": "conditional",
+                    "evidence": [tool["evidence"], tool["schema_evidence"],
+                                 "src/local_ai_hub/operation_contracts.py:OPERATION_CONTRACTS"],
+                })
                 continue
             findings.append(
                 {
@@ -3633,7 +3738,7 @@ def render_coverage(inventory: dict[str, Any], task_id: str | None = None) -> st
     lines = [
         "# API surface coverage",
         "",
-        "Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, provenance, and coverage details live in `API_COVERAGE.json`.",
+        "Deterministic source inventory. Status describes static evidence, not runtime health or asserted behavior. Full contracts, fixtures, and provenance are generated locally under `build/api-coverage/`; generated reports are not tracked.",
         f"Reproduce with `{check_command}`.",
         f"<!-- coverage-task-id: {task_id or ''} -->",
         "",
@@ -3669,8 +3774,8 @@ def render_coverage_artifact(inventory: dict[str, Any], task_id: str | None = No
             gap_ids.append(gap_indexes[key])
         row["contract_gap_ids"] = gap_ids
     artifact = {
-        "schema_version": 2,
-        "description": "Deterministic static API surface coverage; not runtime or behavioral verification.",
+        "schema_version": 3,
+        "description": "Deterministic source inventory, not runtime verification; missing fields are informational only.",
         "task_id": task_id,
         "contract_gap_catalog": gap_catalog,
         "coverage_rows": rows,
@@ -3702,24 +3807,61 @@ def _coverage_artifact_task_id(text: str) -> str | None:
     return task_id if isinstance(task_id, str) and task_id else None
 
 
+def _coverage_artifact_drift(current: str, expected: str) -> dict[str, Any]:
+    """Summarize structured report differences without printing report contents."""
+    try:
+        old, new = json.loads(current), json.loads(expected)
+    except (ValueError, RecursionError):
+        return {"reason": "invalid_json"}
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return {"reason": "invalid_report"}
+    old_rows, new_rows = old.get("coverage_rows"), new.get("coverage_rows")
+    metadata = sorted(key for key in new if key != "coverage_rows" and old.get(key) != new.get(key))
+    if not isinstance(old_rows, list) or not isinstance(new_rows, list):
+        return {"reason": "invalid_rows", "metadata_fields": metadata}
+    field_counts: dict[str, int] = {}
+    changed = abs(len(old_rows) - len(new_rows))
+    for before, after in zip(old_rows, new_rows):
+        if before == after:
+            continue
+        changed += 1
+        if isinstance(before, dict) and isinstance(after, dict):
+            for key in after:
+                if before.get(key) != after.get(key):
+                    field_counts[key] = field_counts.get(key, 0) + 1
+    fields = sorted(field_counts.items(), key=lambda item: (-item[1], item[0]))[:12]
+    return {
+        "reason": "content_changed" if changed or metadata else "serialization_changed",
+        "metadata_fields": metadata,
+        "previous_rows": len(old_rows),
+        "expected_rows": len(new_rows),
+        "changed_rows_by_position": changed,
+        "row_field_counts": dict(fields),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--check",
         action="store_true",
-        help="check human and structured coverage artifact drift without writing files",
+        help="check source inventory drift and any existing local report without writing files",
     )
-    parser.add_argument("--write-doc", action="store_true", help="write human and structured coverage artifacts from current AST evidence")
+    modes.add_argument("--check-source", action="store_true", help="check source inventory without reading local reports")
+    modes.add_argument("--write-report", action="store_true", help="write human and structured coverage reports under the ignored build directory")
     parser.add_argument("--task-id", help="record task identifier when one was assigned")
     args = parser.parse_args(argv)
-    if args.check and args.write_doc:
-        parser.error("--check and --write-doc cannot be used together")
-
     inventory = collect_inventory(args.root)
-    doc_path = args.root / "docs" / "API_COVERAGE.md"
-    artifact_path = args.root / "docs" / "API_COVERAGE.json"
-    if args.write_doc and inventory["drift"]:
+    if args.check_source:
+        print(json.dumps({"success": not inventory["drift"], "scope": "source_inventory",
+                          "coverage_rows": len(_findings(inventory)), "drift": inventory["drift"]}, sort_keys=True))
+        return 1 if inventory["drift"] else 0
+    report_dir = args.root / "build" / "api-coverage"
+    doc_path = report_dir / "API_COVERAGE.md"
+    artifact_path = report_dir / "API_COVERAGE.json"
+    if args.write_report and inventory["drift"]:
         print(json.dumps({
             "success": False,
             "coverage_rows": len(_findings(inventory)),
@@ -3728,31 +3870,41 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     task_id = args.task_id
-    if args.check or (args.write_doc and not task_id):
+    if args.check or (args.write_report and not task_id):
         current_text = doc_path.read_text(encoding="utf-8") if doc_path.is_file() else ""
         current_artifact = artifact_path.read_text(encoding="utf-8") if artifact_path.is_file() else ""
         task_id = task_id or _coverage_task_id(current_text) or _coverage_artifact_task_id(current_artifact)
     if args.check:
         expected_document = render_coverage(inventory, task_id)
         expected_artifact = render_coverage_artifact(inventory, task_id)
-        coverage_matches = current_text == expected_document
-        artifact_matches = current_artifact == expected_artifact
-        if not coverage_matches:
-            inventory["drift"].append("rendered coverage document differs from docs/API_COVERAGE.md")
-        if not artifact_matches:
-            inventory["drift"].append("rendered coverage artifact differs from docs/API_COVERAGE.json")
+        report_present = doc_path.is_file() or artifact_path.is_file()
+        coverage_matches = current_text == expected_document if doc_path.is_file() else None
+        artifact_matches = current_artifact == expected_artifact if artifact_path.is_file() else None
+        if report_present and not doc_path.is_file():
+            inventory["drift"].append("local coverage index is missing from build/api-coverage/")
+        elif doc_path.is_file() and not coverage_matches:
+            inventory["drift"].append("rendered coverage index differs from build/api-coverage/API_COVERAGE.md")
+        if report_present and not artifact_path.is_file():
+            inventory["drift"].append("local coverage artifact is missing from build/api-coverage/")
+        elif artifact_path.is_file() and not artifact_matches:
+            inventory["drift"].append("rendered coverage artifact differs from build/api-coverage/API_COVERAGE.json")
         inventory["drift"] = sorted(inventory["drift"])
-        print(json.dumps({
+        result = {
             "success": not inventory["drift"],
+            "report_present": report_present,
             "coverage_matches": coverage_matches,
             "artifact_matches": artifact_matches,
             "coverage_rows": len(coverage_rows(_findings(inventory), task_id)),
             "drift": inventory["drift"],
-        }, sort_keys=True))
+        }
+        if artifact_matches is False:
+            result["artifact_drift"] = _coverage_artifact_drift(current_artifact, expected_artifact)
+        print(json.dumps(result, sort_keys=True))
         return 1 if inventory["drift"] else 0
-    if args.write_doc:
+    if args.write_report:
         document = render_coverage(inventory, task_id)
         artifact = render_coverage_artifact(inventory, task_id)
+        report_dir.mkdir(parents=True, exist_ok=True)
         doc_path.write_text(document, encoding="utf-8")
         artifact_path.write_text(artifact, encoding="utf-8")
         print(json.dumps({

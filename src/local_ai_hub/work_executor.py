@@ -89,6 +89,33 @@ from .work_fencing import (
 logger = logging.getLogger(__name__)
 
 
+def _work_validation_summary(validation: list[dict[str, Any]]) -> dict[str, Any]:
+    if not validation:
+        return {"passed": None, "state": "not_run", "commands": 0}
+    passed = all(item.get("success") is True for item in validation)
+    return {"passed": passed, "state": "passed" if passed else "failed", "commands": len(validation)}
+
+
+def _check_work_validation_permissions(command: str, permissions: dict[str, bool], broker: Any) -> None:
+    """Keep explicitly supplied validation commands within work permissions."""
+    if permissions.get("tests", True) and permissions.get("build", True):
+        return
+    if command.strip() == "git diff --check":
+        return
+    classify = getattr(broker, "classify", None)
+    classification = classify(command) if callable(classify) else {}
+    kind = classification.get("class") if isinstance(classification, dict) else None
+    if not isinstance(classification, dict) or not classification.get("allowed"):
+        raise PermissionError("validation command classification is unavailable or denied")
+    if kind == "build" and not permissions.get("build", True):
+        raise PermissionError("build permission disabled for work validation")
+    from .agent_verification import classify_verification_command
+    if classify_verification_command(command) in {"test", "benchmark"} and not permissions.get("tests", True):
+        raise PermissionError("test permission disabled for work validation")
+    if kind not in {"read", "validation", "build"}:
+        raise PermissionError("work validation requires a read, validation or build command")
+
+
 class WorkExecutorMixin:
     def _execute(self, row: sqlite3.Row) -> None:
         work_id = str(row["work_id"])
@@ -255,12 +282,11 @@ class WorkExecutorMixin:
             raise PermissionError("persisted work permission contract is invalid")
         if not permissions["read"]:
             raise PermissionError("work orders require repository read permission")
-        if mode in {"execute", "bounded"} and (not permissions["tests"] or not permissions["build"]):
-            raise PermissionError("execute mode requires both test and build permissions")
         if mode == "bounded":
             allowed_paths, approved_commands = _bounded_work_scope(root, payload.get("allowed_paths"), payload.get("approved_commands"))
         else:
-            allowed_paths, approved_commands = None, []
+            allowed_paths = None
+            _, approved_commands = _bounded_work_scope(root, None, payload.get("approved_commands"))
         budget=payload["budget"]
         model_calls=WorkModelCallBudget(
             int(budget["max_llm_calls"]), initial_used=persisted_model_calls,
@@ -308,10 +334,15 @@ class WorkExecutorMixin:
                     required_evidence_types = contract_evidence_types(getattr(task_record, "contract", None))
             except Exception:
                 task_owner = ""
-        if mode == "bounded" and task_id and (task_store is None or not task_owner):
-            raise PermissionError("bounded work task owner or root is unavailable")
-        if task_id and (task_record is None or any(item not in required_evidence_types for item in criteria)):
+        if task_id and task_record is not None and not criteria:
+            criteria = list(getattr(getattr(task_record, "contract", None), "acceptance_criteria", ()) or ())
+            payload = {**payload, "acceptance_criteria": criteria}
+        if task_id and (task_store is None or not task_owner):
+            raise PermissionError("work task owner or root is unavailable")
+        if task_id and (task_record is None or (required_evidence_types and any(item not in required_evidence_types for item in criteria))):
             raise PermissionError("work task requires an explicit verified_execution evidence type for every criterion")
+        # Ordinary criteria guide the caller. Only a configured verified-
+        # execution contract can require a formal receipt handoff.
         task_guard = (task_store, task_id, task_owner) if mode == "bounded" and task_id else None
         def unresolved_task_barrier() -> bool:
             if task_guard is None:
@@ -384,26 +415,29 @@ class WorkExecutorMixin:
                 if pool is not None:
                     pool.shutdown(wait=False, cancel_futures=True)
         def validation_commands() -> list[str]:
-            if mode == "bounded":
-                return approved_commands
-            discovered=self.services.command({"action":"discover","root":root_s})
-            commands=[]
-            for c in list(plan.get("validation_commands") or []) + list(discovered.get("validation_commands") or []):
-                c=str(c).strip()
-                if c and c not in commands: commands.append(c)
-            return commands[:self.validation_limit] or ["git diff --check"]
+            if not self.command_execution_enabled:
+                if approved_commands:
+                    raise PermissionError("command execution is disabled")
+                return []
+            # Plans and repository discovery do not authorize execution.
+            # Formal evidence remains unverified without approved commands.
+            return approved_commands
         def run_validations(criterion: str) -> None:
             nonlocal attempt, validated_generation, handoff_revision, commands_run
+            assert_active()
+            # Reuse successful checks until this worker changes the patch.
+            # Formal evidence contracts retain their per-criterion processing.
+            if validated_generation == mutation_generation and not required_evidence_types:
+                return
             from .agent_verification import (
                 classify_verification_command,
             )
 
-            perms = payload.get("permissions", {})
-            if not bool(perms.get("tests", True)) and not bool(perms.get("build", True)):
-                raise PermissionError("validation is required for mutating whole-task execution")
             remaining = max(1, int(deadline_at - time.monotonic()))
             for command in validation_commands():
                 assert_active()
+                _check_work_validation_permissions(command, payload.get("permissions", {}),
+                                                   getattr(self.services, "commands", None))
                 if mode == "bounded" and commands_run >= int(budget.get("max_commands", budget["max_steps"])):
                     raise RuntimeError("bounded work command budget exhausted")
                 remaining = int(deadline_at - time.monotonic())
@@ -519,10 +553,9 @@ class WorkExecutorMixin:
             validated_generation = mutation_generation
         def repair(reason: str) -> bool:
             nonlocal attempt, replans, mutation_generation
-            # A repair consumes one model call and must leave capacity for a fresh
-            # verifier call; never "repair" into an unverifiable budget state.
+            # Task-linked work still needs a fresh verifier after repair.
             if (replans >= self.max_replans or not budget_ok()
-                    or model_calls.used + 1 >= int(budget["max_llm_calls"])
+                    or (bool(task_id) and model_calls.used + 1 >= int(budget["max_llm_calls"]))
                     or (mode == "bounded" and mutation_generation >= int(budget.get("max_edits", budget["max_steps"])))
                     or not bool(payload.get("permissions", {}).get("edit", True))):
                 return False
@@ -580,8 +613,15 @@ class WorkExecutorMixin:
                 raise InterruptedError("work order cancelled before agent handoff")
             return
         if payload.get("mode") in {"plan","plan_only","dry_run"}:
-            art=self.artifacts.put(json_dumps({"task":task,"plan":plan},ensure_ascii=False,indent=2),kind="work-plan")
+            try:
+                art=self.artifacts.put(json_dumps({"task":task,"plan":plan},ensure_ascii=False,indent=2),kind="work-plan")
+            except Exception:
+                art=None
+            if not _usable_work_artifact_id(art):
+                art=None
             handoff={"summary":str(plan.get("summary",task))[:600],"plan":plan,"artifact_id":art,"available_details":["plan"]}
+            if art is None:
+                handoff["artifact_status"]="unavailable"
             if not self._complete_if_not_cancelled(work_id,handoff,expected_state="planning",attempt=attempt):
                 raise InterruptedError("work order cancelled before completion")
             return
@@ -607,7 +647,10 @@ class WorkExecutorMixin:
                 attempt = self.fencing_store.renew_attempt(attempt, ttl_seconds=attempt_ttl)
                 if self._cancelled(work_id): raise InterruptedError("cancelled")
                 assert_active()
-                if not budget_ok():
+                # Exhausting model calls must not prevent local validation or
+                # the primary-review handoff of an already applied change.
+                needs_model = step["kind"] == "edit"
+                if time.monotonic() >= deadline_at or (needs_model and not budget_ok()):
                     kept = bool(payload.get("keep_failed_workspace"))
                     rolled = self._rollback_transaction(work_id, root, journal, keep=kept, attempt=attempt,
                                                         task_guard=task_guard, allowed_paths=allowed_paths)
@@ -660,25 +703,22 @@ class WorkExecutorMixin:
                     outcome["evidence"] = {"deterministic": det, "code": code}
                     outcome["generation"] = mutation_generation
                     if mode == "bounded":
-                        exploration = self._tool_qualification_config.get("work_orchestrator", {})
+                        exploration = self._tool_exploration_config.get("work_orchestrator", {})
                         exploration = exploration.get("tool_exploration", {}) if isinstance(exploration, dict) else {}
                         if isinstance(exploration, dict) and exploration.get("enabled") is True:
                             agent = getattr(self.services, "tool_agent", None)
-                            future_calls = 1 + sum(
+                            future_kinds = {"edit", "review", "integrate"} if task_id else {"edit"}
+                            future_calls = int(bool(task_id)) + sum(
                                 1 for later in plan["steps"][idx + 1:]
-                                if later.get("kind") in {"edit", "review", "integrate"}
+                                if later.get("kind") in future_kinds
                             )
                             remaining_calls = int(budget["max_llm_calls"]) - model_calls.used - future_calls
                             agent_limit = getattr(agent, "max_steps", 0)
                             agent_steps = min(3, remaining_calls, agent_limit) if type(agent_limit) is int and agent_limit > 0 else 0
-                            route = {"available": False}
-                            if callable(getattr(agent, "run", None)) and agent_steps >= 2:
-                                assert_active()
-                                route = _configured_tool_exploration_route(self._tool_qualification_config)
-                                assert_active()
+                            route = _configured_tool_exploration_route(self._tool_exploration_config)
                             if not callable(getattr(agent, "run", None)) or agent_steps < 2:
                                 outcome["local_exploration"] = {"status": "skipped", "reason": "agent_or_budget_unavailable"}
-                            elif not route.get("available"):
+                            elif route.get("available") is not True:
                                 outcome["local_exploration"] = {"status": "skipped", "reason": "disabled_or_unconfigured"}
                             else:
                                 capability = getattr(agent, "_tool_capability", None)
@@ -742,11 +782,13 @@ class WorkExecutorMixin:
                                             and type(counts.get("unknown")) is int and counts["unknown"] == 0
                                             and type(meta.get("steps")) is int and 1 <= meta["steps"] <= agent_steps
                                             and type(meta.get("tool_calls")) is int and meta["tool_calls"] == counts["attempted"]
-                                            and (meta.get("tool_capability") is True or meta.get("tool_capability") is None) and meta.get("tool_fallback") is False
+                                            and (meta.get("tool_capability") is True or meta.get("tool_capability") is None)
+                                            and meta.get("tool_fallback") is False
                                             and isinstance(explored.get("text"), str) and explored["text"].strip()):
                                         outcome["evidence"]["local_tool"] = {
                                             "text": explored["text"][:6000], "tool_evidence": counts,
                                             "truncated": len(explored["text"]) > 6000,
+                                            "model": route["model"],
                                         }
                                         outcome["local_exploration"] = {"status": "completed"}
                                     else:
@@ -779,7 +821,11 @@ class WorkExecutorMixin:
                              + (f"\nPREVIOUS PATCH ERROR:\n{last_error}" if last_error else "")
                              + (f"\n{retry_source}" if retry_source else ""))
                         if mode == "bounded":
-                            req += f"\nALLOWED FILES (do not edit any others):\n{json_dumps(allowed_paths)}"
+                            req += (
+                                "\nEDIT SCOPE: files inside the repository root"
+                                if not allowed_paths else
+                                f"\nALLOWED FILES (do not edit any others):\n{json_dumps(allowed_paths)}"
+                            )
                         patch_complexity = "auto" if retry_index == 0 else "heavy"
                         assert_active()
                         res=call_model(self._ask,root_s,req,_work_edit_context(fast, step_results, mutation_generation),1800,complexity=patch_complexity,task_type="code")
@@ -810,9 +856,6 @@ class WorkExecutorMixin:
                         applied_patches.append({"patch": patch[:32768], "truncated": len(patch) > 32768, "generation": mutation_generation})
                     outcome.update({"files":paths,"patch_bytes":len(patch.encode('utf-8')),"attempts":retry_index+1})
                 elif kind == "validate":
-                    perms = payload.get("permissions", {})
-                    if not bool(perms.get("tests", True)) and not bool(perms.get("build", True)):
-                        raise PermissionError("validation permission disabled for a mutating work order")
                     try:
                         run_validations(step["task"])
                     except RuntimeError as exc:
@@ -822,6 +865,21 @@ class WorkExecutorMixin:
                         # the complete bounded validation set on the new generation.
                         run_validations(step["task"] + " after repair")
                 elif kind in {"review","integrate"}:
+                    execution_criteria_only = bool(task_id and criteria and all(
+                        required_evidence_types.get(criterion) in {"test", "benchmark", "source_review"} for criterion in criteria
+                    ))
+                    if not required_evidence_types or (mode == "bounded" and not task_id) or execution_criteria_only:
+                        # The generated plan cannot require a second model to
+                        # approve work that the primary agent must review.
+                        outcome.update({"state": "pending_execution_evidence" if execution_criteria_only else "pending_primary_review"})
+                        step_results.append(outcome)
+                        active_outcome = None
+                        self._set_state(work_id, "executing", {
+                            "summary": str(plan.get("summary", task))[:600], "plan": plan,
+                            "steps": step_results, "changed_files": changed, "validation": validation,
+                            "progress": {"phase": "executing", "completed": idx + 1, "total": len(plan["steps"])},
+                        }, attempt=attempt)
+                        continue
                     while True:
                         diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,5000)
                         q=("Verify this integrated change against the ORIGINAL TASK and acceptance criteria. Return STRICT JSON only: "
@@ -871,31 +929,54 @@ class WorkExecutorMixin:
             if (mode == "bounded" or changed or requires_execution_evidence) and validated_generation != mutation_generation:
                 run_validations("final integrated validation")
             while True:
-                if not budget_ok():
-                    raise RuntimeError("LLM/time budget exhausted before final whole-task verification")
-                diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
-                final_q=("FINAL WHOLE-TASK VERIFIER. Judge only against ORIGINAL TASK and explicit acceptance criteria. Return STRICT JSON only: "
-                         '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[]}. '
-                         "A mutating task cannot pass without successful validation evidence from the current mutation generation.\n"
-                         f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(criteria,ensure_ascii=False)}\n"
-                         f"VALIDATION:\n{json_dumps(validation,ensure_ascii=False)}")
-                final=call_model(self._ask,root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True)
-                assert_active()
-                if not _certain_work_model_response(final):
-                    raise RuntimeError(_work_model_response_error(final, "final verifier"))
-                verification=_json_object(str(final.get("text",""))) or {"passed":False,"summary":"invalid final verifier response","risks":["invalid verifier response"]}
-                if type(verification.get("passed")) is not bool:
-                    raise RuntimeError("work verifier returned an invalid passed flag")
-                if (not isinstance(verification.get("criteria"), list) or any(
-                    not isinstance(item, dict) or not isinstance(item.get("criterion"), str) or not item["criterion"].strip()
-                    or type(item.get("passed")) is not bool for item in verification["criteria"]
-                )):
-                    raise RuntimeError("work verifier returned invalid criterion results")
-                if changed and validated_generation != mutation_generation:
-                    verification["passed"]=False
-                if criteria:
-                    got={str(x.get("criterion","")): bool(x.get("passed")) for x in verification.get("criteria",[]) if isinstance(x,dict)}
-                    if not all(any(c == k or c.lower() in k.lower() or k.lower() in c.lower() for k,p in got.items() if p) for c in criteria): verification["passed"]=False
+                if not required_evidence_types or (mode == "bounded" and not task_id):
+                    # The primary agent owns acceptance of untracked work.
+                    # Preserve actual command results and leave semantic judgment
+                    # pending instead of spending another model call on a verdict.
+                    diff = run_budgeted(self.services.repo_diff, root_s, "HEAD", False, 6500)
+                    if criteria and not task_id:
+                        receipt_handoff_required = True
+                    verification = {
+                        "passed": None, "state": "pending_primary_review" if mode == "bounded" or receipt_handoff_required else "unverified" if criteria else "not_requested",
+                        "summary": "Work prepared for primary review" if mode == "bounded" else "Criteria have not been independently verified" if criteria else "No formal acceptance requested", "criteria": [], "risks": [],
+                        "receipt_gate": ({"complete": False, "unsatisfied_criteria": list(criteria)} if mode == "bounded" else {"status": "not_requested"}),
+                    }
+                    break
+                typed_evidence_only = bool(task_id and criteria and all(
+                    required_evidence_types.get(criterion) in {"test", "benchmark", "source_review"} for criterion in criteria
+                ))
+                if typed_evidence_only:
+                    diff = run_budgeted(self.services.repo_diff, root_s, "HEAD", False, 6500)
+                    # Typed evidence decides these criteria without a generic model verdict.
+                    got = {}
+                    verification = {"passed": True, "state": "checking_typed_evidence",
+                                    "summary": "Checking recorded evidence", "criteria": [], "risks": []}
+                else:
+                    if not budget_ok():
+                        raise RuntimeError("LLM/time budget exhausted before final whole-task verification")
+                    diff=run_budgeted(self.services.repo_diff, root_s,"HEAD",False,6500)
+                    final_q=("FINAL WHOLE-TASK VERIFIER. Judge only against ORIGINAL TASK and explicit acceptance criteria. Return STRICT JSON only: "
+                             '{"passed":true,"summary":"...","criteria":[{"criterion":"...","passed":true}],"risks":[]}. '
+                             "A mutating task cannot pass without successful validation evidence from the current mutation generation.\n"
+                             f"ORIGINAL TASK:\n{task}\nACCEPTANCE:\n{json_dumps(criteria,ensure_ascii=False)}\n"
+                             f"VALIDATION:\n{json_dumps(validation,ensure_ascii=False)}")
+                    final=call_model(self._ask,root_s,final_q,json_dumps(diff,ensure_ascii=False)[:22000],1200,review=True)
+                    assert_active()
+                    if not _certain_work_model_response(final):
+                        raise RuntimeError(_work_model_response_error(final, "final verifier"))
+                    verification=_json_object(str(final.get("text",""))) or {"passed":False,"summary":"invalid final verifier response","risks":["invalid verifier response"]}
+                    if type(verification.get("passed")) is not bool:
+                        raise RuntimeError("work verifier returned an invalid passed flag")
+                    if (not isinstance(verification.get("criteria"), list) or any(
+                        not isinstance(item, dict) or not isinstance(item.get("criterion"), str) or not item["criterion"].strip()
+                        or type(item.get("passed")) is not bool for item in verification["criteria"]
+                    )):
+                        raise RuntimeError("work verifier returned invalid criterion results")
+                    if changed and validated_generation != mutation_generation:
+                        verification["passed"]=False
+                    if criteria:
+                        got={str(x.get("criterion","")): bool(x.get("passed")) for x in verification.get("criteria",[]) if isinstance(x,dict)}
+                        if not all(any(c == k or c.lower() in k.lower() or k.lower() in c.lower() for k,p in got.items() if p) for c in criteria): verification["passed"]=False
                 if verification.get("passed"):
                     if not handoff_revision:
                         revision = subprocess.run(
@@ -921,7 +1002,7 @@ class WorkExecutorMixin:
                     review_criteria = [
                         criterion for criterion in criteria
                         if required_evidence_types.get(criterion) == "source_review"
-                        and criterion in passed_model_criteria
+                        and (typed_evidence_only or criterion in passed_model_criteria)
                     ]
                     if review_criteria and mode != "bounded":
                         if not task_owner:
@@ -1074,16 +1155,17 @@ class WorkExecutorMixin:
                         for item in validation:
                             if item.get("receipt_ids") and item.get("task_mutation_generation") != handoff_task_generation:
                                 item["receipt_status"] = "stale"
-                    persisted_receipts = self._persist_handoff_receipts(
+                    persisted_receipts = (self._persist_handoff_receipts(
                         work_id, verification_receipts, validation, attempt=attempt
-                    )
+                    ) if verification_receipts or (task_id and criteria) else [])
                     latest = {}
                     for receipt in persisted_receipts:
                         previous = latest.get(receipt.criterion)
                         if previous is None or receipt.observed_at > previous.observed_at:
                             latest[receipt.criterion] = receipt
                     from .agent_verification import evaluate_completion_receipts
-                    gated_criteria = [c for c in criteria if c not in review_criteria] if mode == "bounded" else criteria
+                    gated_criteria = ([c for c in criteria if c not in review_criteria]
+                                      if mode == "bounded" else criteria) if task_id else []
                     if gated_criteria and not task_owner and mode != "bounded":
                         raise RuntimeError("task owner/root scope unavailable for completion receipt gate")
                     if gated_criteria and task_owner:
@@ -1106,6 +1188,10 @@ class WorkExecutorMixin:
                                 ) if task_record is not None else None
                             ),
                         )
+                        if typed_evidence_only:
+                            verification["passed"] = receipt_gate.complete
+                            verification["state"] = "evidence_verified" if receipt_gate.complete else "evidence_unverified"
+                            verification["summary"] = "Recorded evidence verified" if receipt_gate.complete else "Recorded evidence is incomplete"
                         verification["receipt_gate"] = {
                             "complete": receipt_gate.complete and mode != "bounded",
                             "satisfied_criteria": list(receipt_gate.satisfied_criteria),
@@ -1122,6 +1208,8 @@ class WorkExecutorMixin:
                                 handoff_error = f"verification receipt gate failed for: {missing or 'acceptance criteria'}"
                             else:
                                 raise RuntimeError(f"verification receipt gate failed for: {missing or 'acceptance criteria'}")
+                    elif not task_id:
+                        verification["receipt_gate"] = {"status": "not_requested"}
                     else:
                         verification["receipt_gate"] = {"complete": False, "unsatisfied_criteria": criteria}
                     break
@@ -1131,26 +1219,47 @@ class WorkExecutorMixin:
             if mode != "bounded":
                 changed = [str(x) for x in diff.get("changed_files", changed)] if isinstance(diff, dict) else changed
             report={"original_task":task,"plan":plan,"steps":step_results,"changed_files":changed,"diff":diff,"validation":validation,"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"llm_calls":model_calls.used,"replans":replans,"elapsed_seconds":round(time.monotonic()-started,2)}
-            artifact=self.artifacts.put(json_dumps(report,ensure_ascii=False,indent=2),kind="work-handoff")
-            if mode == "bounded" and not _usable_work_artifact_id(artifact):
-                raise RuntimeError("bounded handoff artifact unavailable")
-            handoff={"summary":str(verification.get("summary") or plan.get("summary") or "work complete")[:900],"changed_files":changed,"validation":{"passed":all(v.get("success") for v in validation),"commands":len(validation)},"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"risks":verification.get("risks",[])[:8],"handoff_id":artifact,"artifact_id":artifact,"available_details":["plan","steps","diff","validation","verification","verification_receipts"]}
+            try:
+                artifact=self.artifacts.put(json_dumps(report,ensure_ascii=False,indent=2),kind="work-handoff")
+            except Exception:
+                if task_id:
+                    raise
+                artifact = None
+            inline_report = None
+            if not _usable_work_artifact_id(artifact):
+                if task_id:
+                    raise RuntimeError("task-linked handoff artifact unavailable")
+                # The work result is itself durable. Preserve the handoff there
+                # when the optional artifact store cannot publish it.
+                inline_report = report
+                artifact = None
+            validation_status = _work_validation_summary(validation)
+            handoff={"summary":str(verification.get("summary") or plan.get("summary") or "work complete")[:900],"changed_files":changed,"validation":validation_status,"verification":verification,"verification_receipts":[receipt.to_dict() for receipt in verification_receipts],"risks":verification.get("risks",[])[:8],"handoff_id":artifact,"artifact_id":artifact,"available_details":["plan","steps","diff","validation","verification","verification_receipts"]}
+            if inline_report is not None:
+                handoff["inline_report"] = inline_report
+                handoff["artifact_status"] = "unavailable"
+                handoff["available_details"] = ["inline_report"]
             if mode == "bounded":
                 exploration_status = _local_exploration_status(step_results)
                 if exploration_status is not None:
                     handoff["local_exploration_status"] = exploration_status
             if mode == "bounded" or receipt_handoff_required:
-                current_validation = [item for item in validation if item.get("generation") == mutation_generation]
-                recorded_count = sum(item.get("receipt_status") == "recorded_unmapped" for item in current_validation)
-                handoff["validation"]["receipt_status"] = (
-                    "recorded_unmapped" if recorded_count and recorded_count == len(current_validation)
-                    else "partially_recorded_unmapped" if recorded_count else "not_recorded"
-                )
+                if handoff["validation"]["state"] != "not_run":
+                    current_validation = [item for item in validation if item.get("generation") == mutation_generation]
+                    recorded_count = sum(item.get("receipt_status") == "recorded_unmapped" for item in current_validation)
+                    handoff["validation"]["receipt_status"] = (
+                        "recorded_unmapped" if recorded_count and recorded_count == len(current_validation)
+                        else "partially_recorded_unmapped" if recorded_count else "not_recorded"
+                    )
                 handoff["requires_primary_review"] = True
                 if "handoff_error" in locals() and handoff_error:
                     handoff["error"] = handoff_error
                 handoff["needs_agent"] = True
-                handoff["question"] = "Review the diff, actual validation results and integration before accepting this work; any missing broker receipt must be obtained separately."
+                handoff["question"] = (
+                    "Review the diff, any commands that ran, and integration before accepting this work. "
+                    + ("Task-linked acceptance still requires its own durable receipts." if task_id else
+                       "No separate broker receipt is required for this untracked bounded handoff.")
+                )
             if task_guard is not None and journal:
                 handoff["task_barrier_status"] = "pending_finalization"
                 handoff["_task_handoff_manifest"] = self._handoff_postimage_manifest(journal)

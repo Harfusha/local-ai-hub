@@ -69,3 +69,44 @@ def test_initialized_service_uses_configured_state_directory(tmp_path):
     valid = service.eval_drift({"suite_name": "test", "current": {"summary": {"pass_rate": 0.5}}})
     assert valid["success"] is True
     assert json.loads((tmp_path / "eval_history.json").read_text(encoding="utf-8"))["test"]["summary"]["pass_rate"] == 0.5
+
+
+def test_model_change_starts_new_drift_baseline(tmp_path):
+    service = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)}})
+    def run(model, rate):
+        return LocalAIServices.eval_drift(service, {
+            "suite_name": "demo", "current": {"model": model, "summary": {"pass_rate": rate}},
+        })
+    assert run("a", 0.8)["status"] == "baseline"
+    changed = run("b", 0.2)
+    assert changed["status"] == "baseline"
+    assert changed["comparison_reason"] == "model_identity_changed"
+    assert run("b", 0.5)["status"] == "improved"
+
+
+def test_mcp_eval_drift_forwards_model(mcp_diagnostics_enabled):
+    import asyncio
+    from local_ai_hub import mcp_server
+    from unittest.mock import patch
+
+    with patch("local_ai_hub.mcp_server.CLIENT.post", return_value={"success": True}) as post:
+        response = asyncio.run(mcp_server.mcp.call_tool("local_ai_task", {
+            "action": "eval_drift", "task": "demo", "model": "chosen-model",
+        }))
+    assert any(call.args[0] == "/api/task/eval_drift" for call in post.call_args_list), response[1].get("error")
+    payload = next(call.args[1] for call in post.call_args_list if call.args[0] == "/api/task/eval_drift")
+    assert payload["model"] == "chosen-model"
+
+
+def test_observed_model_revision_change_starts_new_baseline(tmp_path):
+    service = SimpleNamespace(config={"server": {"state_dir": str(tmp_path)}})
+    def run(digest, rate):
+        return LocalAIServices.eval_drift(service, {
+            "suite_name": "demo", "current": {
+                "model": "same", "model_digest": digest * 64, "summary": {"pass_rate": rate},
+            },
+        })
+    assert run("a", 0.8)["status"] == "baseline"
+    result = run("b", 0.1)
+    assert result["status"] == "baseline"
+    assert result["comparison_reason"] == "model_revision_changed"

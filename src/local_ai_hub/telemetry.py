@@ -381,6 +381,8 @@ def _safe_error_message(value: Any, *, error_type_override: str = "") -> str:
     """Return a bounded reason from an allowlist; never persist exception text."""
     typed_reasons = {
         "SchedulerTimeoutError": "model request timed out",
+        "QueueFullError": "scheduler rejected request admission",
+        "model_attempt_interrupted": "model attempt interrupted",
         "MCPSoftTimeoutError": "operation timed out",
         "TimeoutError": "operation timed out",
         "OperationalError": "database operation failed",
@@ -437,6 +439,7 @@ _SAFE_ERROR_CODE_MESSAGES = {
     "gpu_reserved": "GPU admission unavailable",
     "gpu_outcome_unknown": "GPU inference outcome unknown",
     "local_backend_transport": "local backend transport failure",
+    "scheduler_admission_rejected": "scheduler rejected request admission",
     "local_model_error": "local model inference failed",
     "model_output_truncated": "model output was truncated",
     "model_request_timeout": "model request timed out",
@@ -449,6 +452,22 @@ _SAFE_ERROR_CODE_MESSAGES = {
     "embedding_identity_changed": "embedding identity changed",
     "invalid_embedding_vector": "invalid embedding vector",
 }
+
+_SAFE_ADMISSION_REASONS = frozenset({
+    "gpu_capacity_lease_blocked", "gpu_reservation_busy",
+    "battery_saver", "cpu_lease_conflict", "cpu_memory_estimate_unavailable",
+    "cpu_memory_telemetry_unavailable", "cpu_outcome_unknown", "cpu_pressure",
+    "cpu_resource_request_invalid", "cpu_session_capacity", "existing_cpu_lease",
+    "foreground_priority", "gpu_capacity_store_unavailable", "gpu_capacity_unknown",
+    "gpu_outcome_unknown", "insufficient_capacity", "operational_mode_blocked",
+    "post_unload_vram_unavailable", "queue_limit", "resource_pressure",
+    "resource_telemetry_invalid", "system_memory_pressure", "target_vram_estimate_unavailable",
+    "vram_budget", "vram_telemetry_stale", "vram_telemetry_unavailable",
+})
+
+
+def _safe_admission_reason(value: Any) -> str:
+    return value if isinstance(value, str) and value in _SAFE_ADMISSION_REASONS else ""
 
 
 def _error_fingerprint(error_type: str, component: str, operation: str, error_code: str = "") -> str:
@@ -605,6 +624,17 @@ def _safe_error_code(error: Any) -> str:
         if type(value) is int and -65_535 <= value <= 65_535:
             return f"{attribute}:{value}"
     return ""
+
+
+def _telemetry_counter(value: Any, *, signed: bool = False) -> int:
+    """Normalize optional counters without letting telemetry interrupt work."""
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    # Keep stored counters and SQLite aggregates within a practical range.
+    lower = -(2 ** 31) if signed else 0
+    return number if lower <= number <= 2 ** 31 - 1 else 0
 
 
 def _bounded_number(value: Any, *, integer: bool = False, maximum: float = _MAX_DURATION_MS) -> int | float:
@@ -957,6 +987,27 @@ from .telemetry_events import TelemetryEventMixin
 from .telemetry_writer import TelemetryWriterMixin
 
 
+_TELEMETRY_RECOVERY_DELAYS = (30.0, 120.0, 300.0)
+
+
+def _telemetry_storage_retryable(error: BaseException) -> bool:
+    """Retry only transient filesystem/SQLite failures, never schema rejection."""
+    cause = error
+    for _ in range(3):
+        if isinstance(cause, OSError):
+            return True
+        if isinstance(cause, sqlite3.DatabaseError):
+            code = (getattr(cause, "sqlite_errorcode", 0) or 0) & 0xFF
+            return code in {
+                sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN,
+                sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL,
+            }
+        cause = cause.__cause__
+        if cause is None:
+            break
+    return False
+
+
 class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEventMixin, TelemetryWriterMixin):
     """Low-overhead, metadata-only observability store.
 
@@ -969,9 +1020,9 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
     _EVENT_COLUMNS = (
         "created_at", "event_type", "agent", "request_id", "trace_id",
         "action", "stage", "task_type", "complexity", "route", "model",
-        "cache_hit", "coalesced", "cache_layer", "input_tokens", "cache_read_tokens", "output_tokens",
+        "cache_hit", "coalesced", "cache_hit_measured", "coalesced_measured", "cache_layer", "input_tokens", "cache_read_tokens", "output_tokens",
         "avoided_cloud_tokens", "duration_ms", "queue_wait_ms", "wait_count", "wait_duration_ms", "service_ms",
-        "load_duration_ms", "success", "status_code", "degraded", "retry_count",
+        "load_duration_ms", "success", "success_measured", "status_code", "degraded", "retry_count", "retry_count_measured",
         "fallback_used", "bypass_reason", "queue_age_ms", "terminal", "retryable", "receipt_count",
         "error_type", "error_fingerprint", "tool_calls",
         "evidence_count", "response_bytes",
@@ -1004,6 +1055,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         queue_size: int = 10000,
         live_buffer_size: int = 2500,
         mode: str = "full",
+        allow_unavailable: bool = False,
     ):
         self.enabled = bool(enabled)
         self.mode = str(mode or "full").strip().lower()
@@ -1012,6 +1064,9 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             self.mode = "off"
         self._minimal_stats = {
             "requests_total": 0,
+            "inference_events": 0,
+            "inference_attempts_observed": 0,
+            "cache_or_coalesced_events": 0,
             "errors_total": 0,
             "tokens_total": 0,
             "input_tokens_total": 0,
@@ -1057,6 +1112,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self._live_lock = threading.Lock()
         self._live_seq = 0
         self._live_events: deque[dict[str, Any]] = deque(maxlen=max(100, int(live_buffer_size)))
+        self._live_inference_count = 0
         self._active_requests: dict[str, dict[str, Any]] = {}
         self._report_lock = threading.Lock()
         self._report_cache: dict[tuple[int, str], dict[str, Any]] = {}
@@ -1067,12 +1123,76 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
         self._summary_cache_lock = threading.Lock()
         self._summary_cache: dict[Any, dict[str, Any]] = {}
         self._thread: threading.Thread | None = None
-        state_dir.mkdir(parents=True, exist_ok=True)
-        if self.enabled:
-            if self.mode != "minimal":
+        self.storage_unavailable = False
+        self._storage_lock = threading.RLock()
+        self._pending_session: tuple[int | None, str, float] | None = None
+        self._recovery_thread: threading.Thread | None = None
+        self._allow_unavailable = bool(allow_unavailable)
+        self._configured_mode = self.mode
+        retry_storage = False
+        try:
+            if self.enabled:
+                state_dir.mkdir(parents=True, exist_ok=True)
+            if self.enabled and self.mode != "minimal":
                 self._init_db_with_recovery()
-                self._thread = threading.Thread(target=self._writer_loop, name="local-ai-telemetry", daemon=True)
-                self._thread.start()
+        except (OSError, RuntimeError, sqlite3.DatabaseError) as exc:
+            if not allow_unavailable:
+                raise
+            # Diagnostics must not prevent the Hub from serving requests.
+            # Preserve the database and do not start a writer against it.
+            self.storage_unavailable = True
+            self.enabled = False
+            self.mode = "unavailable"
+            retry_storage = _telemetry_storage_retryable(exc)
+        if self.enabled and self.mode != "minimal":
+            self._thread = threading.Thread(target=self._writer_loop, name="local-ai-telemetry", daemon=True)
+            self._thread.start()
+        elif retry_storage:
+            self._schedule_storage_recovery()
+
+    def _schedule_storage_recovery(self) -> None:
+        if self._recovery_thread and self._recovery_thread.is_alive():
+            return
+        self._recovery_thread = threading.Thread(
+            target=self._recover_storage, name="local-ai-telemetry-recovery", daemon=True,
+        )
+        self._recovery_thread.start()
+
+    def _recover_storage(self) -> None:
+        # A transient storage failure gets a few background attempts. Never
+        # retry an unsupported schema or interfere with foreground requests.
+        for delay in _TELEMETRY_RECOVERY_DELAYS:
+            if self._stop.wait(delay):
+                return
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._init_db_with_recovery()
+            except (OSError, RuntimeError, sqlite3.DatabaseError) as exc:
+                if not _telemetry_storage_retryable(exc):
+                    return
+                continue
+            with self._storage_lock:
+                if self._stop.is_set():
+                    return
+                self.mode = self._configured_mode
+                self.enabled = True
+                if self._pending_session is not None:
+                    pid, version, started_at = self._pending_session
+                    try:
+                        self._start_session(pid, version, started_at=started_at)
+                    except (OSError, sqlite3.DatabaseError) as exc:
+                        self.storage_unavailable = True
+                        self.mode = "unavailable"
+                        self.enabled = False
+                        if not _telemetry_storage_retryable(exc):
+                            return
+                        continue
+                    self._pending_session = None
+                self.storage_unavailable = False
+                if not self._thread or not self._thread.is_alive():
+                    self._thread = threading.Thread(target=self._writer_loop, name="local-ai-telemetry", daemon=True)
+                    self._thread.start()
+            return
 
     def _connect(self) -> sqlite3.Connection:
         return connect_sqlite(self.path, timeout_seconds=5.0)
@@ -1155,6 +1275,8 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 raise RuntimeError(
                     "telemetry schema preflight exceeded its time bound; database preserved"
                 ) from exc
+            if _telemetry_storage_retryable(exc):
+                raise
             # Preserve existing recovery behavior for unrelated corrupt databases.
             return
 
@@ -1177,6 +1299,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 "agent_protocol_tokens", "tool_schema_tokens", "local_compute_tokens_avoided",
                 "tool_request_tokens", "tool_response_tokens", "net_cloud_token_delta",
                 "cloud_token_overhead", "net_after_schema_token_delta", "schema_adjusted_overhead",
+                "outcomes_observed", "outcomes_unknown", "failures_observed",
             },
             "process_sessions": {
                 "id", "pid", "version", "started_at", "stopped_at", "last_heartbeat", "exit_clean",
@@ -1193,11 +1316,15 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 for table, expected in expected_columns.items():
                     actual = {str(row[1]) for row in con.execute(f"PRAGMA table_info({table})")}
                     if not expected.issubset(actual):
-                        prior_error_columns = expected - {"request_id_exact"} if table == "errors" else set()
+                        prior_error_columns = (expected - {"request_id_exact"} if table == "errors" else
+                                           expected - {"cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured"} if table == "events" else
+                                           expected - {"outcomes_observed", "outcomes_unknown", "failures_observed"} if table == "daily_rollups" else set())
                         if not prior_error_columns or not prior_error_columns.issubset(actual):
                             return False
                 return True
-        except sqlite3.DatabaseError:
+        except sqlite3.DatabaseError as exc:
+            if _telemetry_storage_retryable(exc):
+                raise
             return False
 
     def _init_db(self) -> None:
@@ -1211,12 +1338,15 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     model TEXT,
                     cache_hit INTEGER NOT NULL DEFAULT 0,
                     coalesced INTEGER NOT NULL DEFAULT 0,
+                    cache_hit_measured INTEGER NOT NULL DEFAULT 0 CHECK(cache_hit_measured IN (0,1)),
+                    coalesced_measured INTEGER NOT NULL DEFAULT 0 CHECK(coalesced_measured IN (0,1)),
                     input_tokens INTEGER NOT NULL DEFAULT 0,
                     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
                     output_tokens INTEGER NOT NULL DEFAULT 0,
                     avoided_cloud_tokens INTEGER NOT NULL DEFAULT 0,
                     duration_ms REAL NOT NULL DEFAULT 0,
                     success INTEGER NOT NULL DEFAULT 1,
+                    success_measured INTEGER NOT NULL DEFAULT 0 CHECK(success_measured IN (0,1)),
                     cache_layer TEXT NOT NULL DEFAULT '',
                     load_duration_ms REAL NOT NULL DEFAULT 0,
                     event_type TEXT NOT NULL DEFAULT 'inference',
@@ -1237,6 +1367,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     status_code INTEGER NOT NULL DEFAULT 0,
                     degraded INTEGER NOT NULL DEFAULT 0,
                     retry_count INTEGER NOT NULL DEFAULT 0,
+                    retry_count_measured INTEGER NOT NULL DEFAULT 0 CHECK(retry_count_measured IN (0,1)),
                     fallback_used INTEGER NOT NULL DEFAULT 0,
                     bypass_reason TEXT NOT NULL DEFAULT '',
                     terminal INTEGER NOT NULL DEFAULT -1,
@@ -1342,14 +1473,38 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                     cloud_token_overhead INTEGER NOT NULL DEFAULT 0,
                     net_after_schema_token_delta INTEGER NOT NULL DEFAULT 0,
                     schema_adjusted_overhead INTEGER NOT NULL DEFAULT 0,
+                    outcomes_observed INTEGER NOT NULL DEFAULT 0,
+                    outcomes_unknown INTEGER NOT NULL DEFAULT 0,
+                    failures_observed INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY(day,event_type,action,agent,model,cache_layer,success)
                 );
                 """
             )
+            event_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(events)")}
+            for name in ("cache_hit_measured", "coalesced_measured", "success_measured", "retry_count_measured"):
+                if name not in event_columns:
+                    con.execute(f"ALTER TABLE events ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0 CHECK({name} IN (0,1))")
+                    if name == "success_measured":
+                        # Historical success=1 is definitive: prior writers stored
+                        # missing/None outcomes as 0. Historical zero is ambiguous.
+                        con.execute("UPDATE events SET success_measured=1 WHERE success=1")
+            rollup_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(daily_rollups)")}
+            missing_rollup_outcomes = not {
+                "outcomes_observed", "outcomes_unknown", "failures_observed"
+            }.issubset(rollup_columns)
+            for name in ("outcomes_observed", "outcomes_unknown", "failures_observed"):
+                if name not in rollup_columns:
+                    con.execute(f"ALTER TABLE daily_rollups ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+            if missing_rollup_outcomes:
+                # Legacy success=0 rollups mixed real failures with unknowns.
+                # Preserve their counts as unknown, never fabricate failures.
+                con.execute(
+                    "UPDATE daily_rollups SET outcomes_observed=CASE WHEN success=1 THEN events ELSE 0 END, "
+                    "outcomes_unknown=CASE WHEN success=0 THEN events ELSE 0 END, failures_observed=0"
+                )
             error_columns = {str(row[1]) for row in con.execute("PRAGMA table_info(errors)")}
             if "request_id_exact" not in error_columns:
-                # This is the single known additive migration from the prior
-                # complete telemetry schema. Historical IDs stay unverified.
+                # Historical IDs remain unverified when this column is added.
                 con.execute("ALTER TABLE errors ADD COLUMN request_id_exact INTEGER NOT NULL DEFAULT 0")
             con.execute(
                 "CREATE INDEX IF NOT EXISTS idx_errors_request_exact_created "
@@ -1421,6 +1576,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 }
             with self._live_lock:
                 self._live_events.clear()
+                self._live_inference_count = 0
                 self._active_requests.clear()
                 self._live_seq = 0
             with self._report_lock:
@@ -1435,6 +1591,7 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
                 con.execute("DELETE FROM daily_rollups")
                 con.execute("DELETE FROM errors")
                 con.execute("DELETE FROM snapshots")
+                con.commit()
                 con.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             return True
         except Exception as exc:
@@ -1442,9 +1599,12 @@ class TelemetryStore(TelemetryAggregateMixin, TelemetryQueryMixin, TelemetryEven
             return False
 
     def close(self) -> None:
-        if not self.enabled:
-            return
-        self.session_stop()
-        self._stop.set()
+        with self._storage_lock:
+            if self.enabled:
+                self.session_stop()
+            self._pending_session = None
+            self._stop.set()
+        if self._recovery_thread and self._recovery_thread is not threading.current_thread():
+            self._recovery_thread.join(timeout=1.0)
         if self._thread and self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=max(1.0, self.flush_interval_seconds * 4))

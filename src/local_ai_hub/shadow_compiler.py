@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from .process_utils import hidden_run_kwargs, run_hidden
 from .shared_memory_ipc import SharedMemoryChannel, TYPE_JSON
 
 logger = logging.getLogger(__name__)
@@ -304,32 +305,42 @@ class ShadowCompiler:
                 "file": str(file_path),
                 "targets": [],
                 "ran": False,
-                "passed": True,
-                "exit_code": 0,
+                "passed": None,
+                "status": "not_run_no_targets",
+                "exit_code": None,
                 "output": "No affected test targets found",
+                "output_complete": None,
                 "duration_ms": 0.0,
             }
 
         start_t = time.perf_counter()
         cmd = [sys.executable, "-m", "pytest", *targets, "-q", "--no-header"]
         try:
-            res = subprocess.run(
+            res = run_hidden(
                 cmd,
                 cwd=str(root_path),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
                 timeout=timeout,
+                max_output_bytes=1_000_000,
+                **hidden_run_kwargs(),
             )
             passed = res.returncode == 0
+            output_truncated = bool(
+                getattr(res, "stdout_truncated", False) or getattr(res, "stderr_truncated", False)
+            )
             dur_ms = (time.perf_counter() - start_t) * 1000.0
             return {
                 "file": str(file_path),
                 "targets": targets,
                 "ran": True,
                 "passed": passed,
+                "status": "completed",
                 "exit_code": res.returncode,
                 "output": (res.stdout or "").strip(),
+                "output_truncated": output_truncated,
+                "output_complete": not output_truncated,
                 "duration_ms": round(dur_ms, 3),
             }
         except Exception as exc:

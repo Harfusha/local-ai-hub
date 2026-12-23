@@ -49,14 +49,18 @@ _GOAL_STOP_WORDS = frozenset({
 })
 
 
-def _goal_words(value: str, *, max_words: int | None = 24) -> frozenset[str]:
+def _goal_words(value: str) -> frozenset[str]:
     value = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value)
     words = re.findall(r"[^\W_]+", value.casefold(), flags=re.UNICODE)
     words = [word for word in words if len(word) >= 2 and word not in _GOAL_STOP_WORDS]
     # An English plural is also a useful match for singular task keywords.
-    selected = words if max_words is None else words[:max_words]
-    expanded = [part for word in selected for part in (word, word[:-1] if len(word) > 4 and word.endswith("s") else word)]
+    expanded = [part for word in words for part in (word, word[:-1] if len(word) > 4 and word.endswith("s") else word)]
     return frozenset(expanded)
+
+
+def _task_goal_terms(value: str) -> frozenset[str]:
+    # Bound query work without losing discriminating terms after a long preamble.
+    return _goal_words(value[:4096])
 
 
 def _task_memory_relevance(kind: str, scope: str, scope_id: str, key: str, value: str | None,
@@ -67,7 +71,8 @@ def _task_memory_relevance(kind: str, scope: str, scope_id: str, key: str, value
     except (TypeError, ValueError):
         return base_score
     text = decoded if isinstance(decoded, str) else json_dumps(decoded, ensure_ascii=False)
-    return base_score + 10 * len(terms.intersection(_goal_words(f"{key} {text}", max_words=None)))
+    matches = terms.intersection(_goal_words(f"{key} {text}"))
+    return base_score + 10 * min(39, len(matches))  # Keep task scope ahead of other records.
 
 
 class ApprovalRequiredError(PermissionError):
@@ -895,6 +900,15 @@ class MemoryStore:
         from .repo_project_memory import build_project_memory_record
         from .repo_plan.storage import get_git_context
 
+        if record.scope is AgentScope.BRANCH:
+            branch, _ = get_git_context(Path(root))
+            if not branch or branch != record.scope_id:
+                raise ValueError("branch memory must match the current Git checkout")
+            manifest_path = Path(root) / ".local-ai-hub" / "project.json"
+            if not manifest_path.is_file():
+                from .repo_plan.workspace import RepoPlanWorkspace
+
+                RepoPlanWorkspace(root).init_workspace()
         repo = RepoKnowledgeStore(root)
         try:
             manifest, _ = repo.manifest()
@@ -1970,7 +1984,7 @@ class MemoryStore:
     def task_retrieval_scope(self, goal: str, *, root: str, task_id: str):
         """Apply goal relevance only within this request's exact memory identity."""
         identity = (_normalise_scope_root(root), str(task_id).strip())
-        token = _TASK_MEMORY_QUERY.set((self, identity, _goal_words(str(goal or ""))))
+        token = _TASK_MEMORY_QUERY.set((self, identity, _task_goal_terms(str(goal or ""))))
         try:
             yield
         finally:
@@ -1980,7 +1994,7 @@ class MemoryStore:
         """Rank a scoped, already validated task candidate without mutating it."""
         return _task_memory_relevance(
             record.kind.value, record.scope.value, record.scope_id, record.key,
-            json_dumps(record.value, ensure_ascii=False), _goal_words(goal), task_id,
+            json_dumps(record.value, ensure_ascii=False), _task_goal_terms(goal), task_id,
         )
 
     def scoped_task_relevance_score(self, record: MemoryRecord, *, root: str, task_id: str) -> int | None:

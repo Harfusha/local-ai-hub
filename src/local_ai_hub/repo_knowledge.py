@@ -21,6 +21,7 @@ from uuid import UUID
 from .evidence import EvidenceStore, _evidence_path_under_root, _valid_portable_locator
 from .project_config import resolve_project_config
 from .process_utils import GIT_METADATA_TIMEOUT_SECONDS, clean_git_env, hidden_run_kwargs
+from .repo_git_identity import cached_git_checkout_generation
 from .repo_plan.schema_validation import (
     MAX_PLAN_FILE_BYTES, RepoPlanConflictError, RepoPlanValidationError, parse_plan_json,
 )
@@ -36,6 +37,55 @@ _TASK_RECORD_DIRS = (".local-ai-hub/agent-os/tasks/", ".local-ai-hub/agent-os/ha
 _MAX_RECORDS = 128
 _ID = re.compile(r"[a-z][a-z0-9_.-]{0,95}")
 _MANIFEST = ".local-ai-hub/project.json"
+_PROJECT_ATTRIBUTES = ".local-ai-hub/.gitattributes"
+_PROJECT_ATTRIBUTES_DATA = (
+    b".gitattributes text eol=lf\n"
+    b"project.json text eol=lf\n"
+    b"knowledge/** text eol=lf\n"
+    b"agent-os/** text eol=lf\n"
+    b"plans/** text eol=lf\n"
+)
+
+
+def _project_attribute_values(root: Path) -> tuple[tuple[str, ...], dict[tuple[bytes, bytes], bytes]]:
+    paths = (
+        _MANIFEST, ".local-ai-hub/knowledge/rules/portability.json",
+        ".local-ai-hub/agent-os/tasks/portability.json", ".local-ai-hub/plans/portability.plan.json",
+    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "check-attr", "-z", "text", "eol", "filter", "ident",
+             "working-tree-encoding", "--", *paths],
+            capture_output=True, timeout=GIT_METADATA_TIMEOUT_SECONDS,
+            env=clean_git_env(), **hidden_run_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RepoPlanValidationError("Cannot verify project Git attributes") from exc
+    fields = result.stdout.split(b"\0")
+    values = {(fields[i], fields[i + 1]): fields[i + 2] for i in range(0, len(fields) - 2, 3)}
+    if result.returncode:
+        raise RepoPlanValidationError("Cannot verify project Git attributes")
+    return paths, values
+
+
+def _require_safe_project_attributes(root: Path) -> None:
+    paths, values = _project_attribute_values(root)
+    if any(values.get((path.encode(), attribute)) not in (b"unspecified", b"unset")
+           for path in paths for attribute in (b"filter", b"ident", b"working-tree-encoding")):
+        raise RepoPlanValidationError("Project metadata Git filters or encodings prevent portable checkout")
+
+
+def _require_portable_project_attributes(root: Path) -> None:
+    """Preserve existing attributes and require portable managed-file checkouts."""
+    _require_safe_project_attributes(root)
+    paths, values = _project_attribute_values(root)
+    if any(
+        values.get((path.encode(), b"text")) != b"set" or values.get((path.encode(), b"eol")) != b"lf"
+        for path in paths
+    ):
+        raise RepoPlanValidationError(
+            "Existing project Git attributes must set text eol=lf for project.json, knowledge, agent-os and plans"
+        )
 _REVIEW_DECISIONS = ("acceptable", "expected", "confirmed_issue", "false_positive", "deferred")
 _DIR = ".local-ai-hub/knowledge"
 _KINDS = {
@@ -184,6 +234,8 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
         raise _invalid()
     review_fields = {"finding_id", "subject_digest", "decision"}
     allowed = {"title", "statement", "layer", "claim_key", "claim_value"}
+    if record["kind"] == "observation" and payload.get("domain") == "business_logic":
+        allowed.add("domain")
     if record["kind"] in {"requirement", "business_rule"} and "source_assertion" in payload:
         from .repo_knowledge_assertions import validate_source_assertion
 
@@ -238,8 +290,12 @@ def validate_knowledge_file(rel_path: str, data: bytes) -> dict[str, Any]:
             record["kind"] == "process" and payload["layer"] == "interpretation"
             and provenance.get("generator") == "preprocess-process-v1"
         )
+        generated_business_rule = (
+            record["kind"] == "business_rule" and payload["layer"] == "interpretation"
+            and provenance.get("generator") == "preprocess-business-rule-v1"
+        )
         if (
-            not (generated_observation or generated_process)
+            not (generated_observation or generated_process or generated_business_rule)
             or not isinstance(provenance.get("generated_digest"), str)
             or re.fullmatch(r"[0-9a-f]{64}", provenance["generated_digest"]) is None
         ):
@@ -308,7 +364,9 @@ class RepoKnowledgeStore:
         storage_type = _ReadOnlyRepoPlanStorage if read_only else RepoPlanStorage
         self.storage = storage_type(self.root, intents_dir=settings.intents_dir)
         self._read_only = read_only
-        self._checkout_identity = None if read_only else _git_checkout_generation(self.root)
+        self._checkout_identity = (
+            None if read_only else cached_git_checkout_generation(self.root, _git_checkout_generation)
+        )
 
     def _read(self, rel: str) -> tuple[dict[str, Any], str]:
         raw, revision = self._read_raw(rel)
@@ -372,7 +430,7 @@ class RepoKnowledgeStore:
         """A tracked or unignored transaction journal must never receive record contents."""
         if self._read_only:
             raise RepoPlanConflictError("Read-only knowledge store cannot publish records")
-        if _git_checkout_generation(self.root) != self._checkout_identity:
+        if cached_git_checkout_generation(self.root, _git_checkout_generation) != self._checkout_identity:
             raise RepoPlanConflictError("Git checkout changed since repository knowledge store was opened")
         if not (self.root / ".git").exists():
             return
@@ -405,10 +463,28 @@ class RepoKnowledgeStore:
         if existing_id is not None and existing_id != project_id:
             raise RepoPlanValidationError("Git project identity conflicts with requested project_id")
         data = _encode({"schema_version": 1, "project_id": project_id, "mode": mode})
-        saved = self.storage.save_knowledge_file(
-            _MANIFEST, data, expected_revision="", owner=owner,
-            idempotency_key=idempotency_key, lease_check_fn=authorize_write,
-        )
+        attributes = self.root / _PROJECT_ATTRIBUTES
+        if attributes.is_symlink() or getattr(attributes, "is_junction", lambda: False)():
+            raise RepoPlanValidationError("Project Git attributes must not be a link or junction")
+        git_project = (self.root / ".git").exists()
+        managed_attributes = False
+        if git_project:
+            _require_safe_project_attributes(self.root)
+        if git_project and attributes.exists():
+            if not attributes.is_file():
+                raise RepoPlanValidationError("Project Git attributes must be a regular file")
+            _require_portable_project_attributes(self.root)
+            with attributes.open("rb") as stream:
+                managed_attributes = stream.read(len(_PROJECT_ATTRIBUTES_DATA) + 1) == _PROJECT_ATTRIBUTES_DATA
+        if git_project and (not attributes.exists() or managed_attributes):
+            saved = self.storage.save_project_bootstrap(
+                data, owner=owner, idempotency_key=idempotency_key, lease_check_fn=authorize_write,
+            )
+        else:
+            saved = self.storage.save_knowledge_file(
+                _MANIFEST, data, expected_revision="", owner=owner,
+                idempotency_key=idempotency_key, lease_check_fn=authorize_write,
+            )
         persist_git_project_id(self.root, project_id)
         return saved
 
@@ -462,7 +538,7 @@ class RepoKnowledgeStore:
 
     def save(
         self, record: Mapping[str, Any], *, expected_revision: str, owner: str,
-        idempotency_key: str, authorize_write: Callable[[], bool],
+        idempotency_key: str, authorize_write: Callable[[], bool], validate_only: bool = False,
     ) -> dict[str, Any]:
         """Explicit publication through the same journal as plans.
 
@@ -483,6 +559,11 @@ class RepoKnowledgeStore:
             except (OSError, RepoPlanValidationError) as exc:
                 raise RepoPlanConflictError("Repository write authorization could not be verified") from exc
 
+        if validate_only:
+            if not fence():
+                raise RepoPlanConflictError("Repository write authorization could not be verified")
+            return {"success": True, "validation_only": True}
+
         return self.storage.save_knowledge_file(
             rel, data, expected_revision=expected_revision, owner=owner,
             idempotency_key=idempotency_key, lease_check_fn=fence,
@@ -496,7 +577,8 @@ class RepoKnowledgeStore:
         issues: list[dict[str, str]] = []
         checkout_revisions: dict[tuple[str, str], str] = {}
         complete = True
-        remaining = max(1, min(_MAX_RECORDS, max_records))
+        record_limit = max(1, min(_MAX_RECORDS, max_records))
+        entries_by_kind: dict[str, list[Path]] = {}
         for kind, directory in _KINDS.items():
             parent = self.root / _DIR / directory
             if not parent.exists() and not parent.is_symlink():
@@ -506,31 +588,48 @@ class RepoKnowledgeStore:
                 complete = False
                 continue
             try:
-                entries = list(islice(parent.iterdir(), remaining + 1))
+                entries = list(islice(parent.iterdir(), record_limit + 1))
             except OSError:
                 issues.append({"kind": kind, "code": "directory_unavailable"})
                 complete = False
                 continue
-            if len(entries) > remaining:
+            if len(entries) > record_limit:
                 complete = False
                 issues.append({"kind": kind, "code": "inventory_limit"})
-            # Do not discard the entire bounded sample of a large directory.
-            # A partial scan cannot support an authoritative negative answer.
-            entries = sorted(entries)[:remaining]
-            remaining -= len(entries)
-            for entry in entries:
-                if entry.suffix != ".json" or not _identifier(entry.stem):
-                    issues.append({"kind": kind, "code": "unexpected_entry"})
-                    complete = False
+            entries_by_kind[kind] = sorted(entries[:record_limit])
+
+        # Share the bounded read budget across kinds so an early, large
+        # directory cannot hide every later process, rule or integration.
+        selected_entries: list[tuple[str, Path]] = []
+        omitted_kinds: set[str] = set()
+        for index in range(record_limit):
+            for kind in _KINDS:
+                entries = entries_by_kind.get(kind, [])
+                if index >= len(entries):
                     continue
-                try:
-                    records.append(self.get(
-                        kind, entry.stem, verify_sources=verify_sources,
-                        _checkout_revisions=checkout_revisions,
-                    ))
-                except (OSError, RepoPlanValidationError):
-                    issues.append({"kind": kind, "code": "invalid_or_unavailable_record"})
-                    complete = False
+                if len(selected_entries) < record_limit:
+                    selected_entries.append((kind, entries[index]))
+                else:
+                    omitted_kinds.add(kind)
+        for kind in sorted(omitted_kinds):
+            if not any(issue.get("kind") == kind and issue.get("code") == "inventory_limit" for issue in issues):
+                issues.append({"kind": kind, "code": "inventory_limit"})
+            complete = False
+
+        # A partial scan cannot support an authoritative negative answer.
+        for kind, entry in selected_entries:
+            if entry.suffix != ".json" or not _identifier(entry.stem):
+                issues.append({"kind": kind, "code": "unexpected_entry"})
+                complete = False
+                continue
+            try:
+                records.append(self.get(
+                    kind, entry.stem, verify_sources=verify_sources,
+                    _checkout_revisions=checkout_revisions,
+                ))
+            except (OSError, RepoPlanValidationError):
+                issues.append({"kind": kind, "code": "invalid_or_unavailable_record"})
+                complete = False
         if self.manifest()[1] != manifest_revision:
             raise _invalid()
         from .repo_knowledge_graph import project_dependency_freshness
@@ -544,6 +643,8 @@ class RepoKnowledgeStore:
         self.require_read_epoch(epoch)
         return {"project_id": manifest["project_id"], "mode": manifest["mode"],
                 "complete": complete, "records": records, "issues": issues,
+                "checkout_revisions": {f"{kind}/{record_id}": revision
+                                       for (kind, record_id), revision in checkout_revisions.items()},
                 "graph_issues": graph_issues[:128]}
 
 
@@ -647,6 +748,40 @@ def build_finding_review(
     }
 
 
+def _graph_query_target(query: str) -> tuple[str, str] | None:
+    if not query.strip().casefold().startswith("graph:"):
+        return None
+    match = re.fullmatch(r"graph:\s*([a-z_]+)/([A-Za-z0-9_.-]+)", query.strip(), re.IGNORECASE)
+    if not match or match[1].lower() not in _KINDS or not _identifier(match[2]):
+        raise ValueError("Invalid knowledge graph target")
+    return match[1].lower(), match[2]
+
+
+def _history_query_target(query: str) -> tuple[str, str, str | None] | None:
+    if not query.strip().casefold().startswith("history:"):
+        return None
+    from .knowledge_history import valid_history_branch
+
+    match = re.fullmatch(r"history:\s*([a-z_]+)/([A-Za-z0-9_.-]+)(?:@([A-Za-z0-9._/-]+))?",
+                         query.strip(), re.IGNORECASE)
+    if (not match or match[1].lower() not in _KINDS or not _identifier(match[2])
+            or (match[3] is not None and not valid_history_branch(match[3]))):
+        raise ValueError("Invalid knowledge history target")
+    return match[1].lower(), match[2], match[3]
+
+
+def _graph_history_target(query: str) -> tuple[str, str, str | None, str | None] | None:
+    if not query.strip().casefold().startswith("graph-history:"):
+        return None
+    target, separator, cursor = query.strip().split(":", 1)[1].partition("~")
+    if separator and not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", cursor):
+        raise ValueError("Invalid graph history cursor")
+    parsed = _history_query_target("history:" + target)
+    if parsed is None:
+        raise ValueError("Invalid graph history target")
+    return *parsed, cursor if separator else None
+
+
 def query_declared_knowledge(
     catalog: Mapping[str, Any], query: str, *, limit: int = 8,
     changed_paths: tuple[str, ...] = (),
@@ -656,10 +791,46 @@ def query_declared_knowledge(
         raise ValueError("A bounded knowledge query is required")
     if type(limit) is not int or not 1 <= limit <= 32:
         raise ValueError("Knowledge limit must be between 1 and 32")
-    from .laya_crosslingual_reranker import LayaCrossLingualReranker
+    from .business_logic_record_pages import active_business_catalog, business_record_page, business_record_page_target
 
+    record_page = business_record_page_target(query)
+    if record_page is not None:
+        return business_record_page(active_business_catalog(catalog), *record_page, limit)
+    graph_history_target = _graph_history_target(query)
+    if graph_history_target:
+        return {"project_id": catalog["project_id"], "complete": catalog["complete"],
+                "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
+                "match_count": 0, "direct_match_count": 0, "records": [], "truncated": False,
+                "answer_status": "declarations_only", "query_mode": "graph_history"}
+    graph_target = _graph_query_target(query)
+    if graph_target:
+        from .repo_knowledge_graph import traverse_declared_graph
+
+        kind, record_id = graph_target
+        records, graph = traverse_declared_graph(catalog, kind, record_id, node_limit=limit)
+        return {"project_id": catalog["project_id"], "complete": catalog["complete"],
+                "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
+                "match_count": len(records), "direct_match_count": int(graph["root_found"]),
+                "records": records, "truncated": graph["truncated"], "graph": graph,
+                "answer_status": "declarations_only", "query_mode": "record_graph"}
+    history_target = _history_query_target(query)
+    if history_target:
+        kind, record_id, _branch = history_target
+        matches = [item for item in catalog["records"]
+                   if item["record"]["kind"] == kind and item["record"]["id"] == record_id]
+        return {"project_id": catalog["project_id"], "complete": catalog["complete"],
+                "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
+                "match_count": len(matches), "direct_match_count": len(matches), "records": matches[:1],
+                "truncated": False, "answer_status": "declarations_only", "query_mode": "record_history"}
+    catalog = active_business_catalog(catalog)
     terms = set(re.findall(r"\w+", query.casefold())[:64])
-    expanded = set(LayaCrossLingualReranker().expand_query(query).expanded_terms[:64]) - terms
+    overview_intent = is_business_logic_overview_query(query)
+    if overview_intent:
+        expanded: set[str] = set()
+    else:
+        from .laya_crosslingual_reranker import LayaCrossLingualReranker
+
+        expanded = set(LayaCrossLingualReranker().expand_query(query).expanded_terms[:64]) - terms
     path_scores: dict[tuple[str, str], int] = {}
     if changed_paths:
         from .repo_knowledge_quality import knowledge_impact
@@ -701,6 +872,43 @@ def query_declared_knowledge(
         if identity in related - direct:
             ranked.append((0, identity[0], identity[1], item))
     ranked.sort(key=lambda entry: (-entry[0], entry[1], entry[2]))
+    if overview_intent:
+        from .business_logic_record_pages import OVERVIEW_KINDS, is_business_record
+        ranked_scores: dict[tuple[str, str], int] = {}
+        for entry in ranked:
+            identity = (entry[1], entry[2])
+            ranked_scores[identity] = max(entry[0], ranked_scores.get(identity, 0))
+        overview_records = [
+            item for item in catalog["records"]
+            if is_business_record(item.get("record", {}))
+        ]
+        def overview_rank(item: Mapping[str, Any]) -> tuple[Any, ...]:
+            record = item["record"]
+            provenance = record.get("provenance", {})
+            reviewed = (provenance.get("origin_kind") == "human_review" or bool(provenance.get("review_ref")))
+            return (item.get("freshness") == "stale", not reviewed,
+                    record["payload"].get("layer") == "interpretation",
+                    -ranked_scores.get((record["kind"], record["id"]), 0), record["id"])
+
+        # Give each domain group a place before filling the next round. A large
+        # set of generated processes must not hide rules or entities entirely.
+        groups = [sorted((item for item in overview_records if item["record"]["kind"] == kind),
+                         key=overview_rank) for kind in OVERVIEW_KINDS]
+        overview_records = [group[index] for index in range(max(map(len, groups), default=0))
+                            for group in groups if index < len(group)]
+        return {
+            "project_id": catalog["project_id"], "complete": catalog["complete"],
+            "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
+            "match_count": len(overview_records),
+            "direct_match_count": sum(
+                (item["record"]["kind"], item["record"]["id"]) in direct
+                for item in overview_records
+            ),
+            "records": overview_records[:limit],
+            "truncated": len(overview_records) > limit,
+            "answer_status": "declarations_only",
+            "query_mode": "business_logic_overview",
+        }
     return {
         "project_id": catalog["project_id"], "complete": catalog["complete"],
         "issues": catalog["issues"], "graph_issues": catalog.get("graph_issues", []),
@@ -708,7 +916,25 @@ def query_declared_knowledge(
         "records": [entry[3] for entry in ranked[:limit]],
         "truncated": len(ranked) > limit,
         "answer_status": "declarations_only",
+        "query_mode": "ranked_declarations",
     }
+
+
+def is_business_logic_overview_query(query: str) -> bool:
+    """Recognize explicit broad business-logic overview requests in EN/CZ."""
+    if not isinstance(query, str):
+        return False
+    terms = set(re.findall(r"\w+", query.casefold())[:64])
+    return (
+        ("business" in terms and bool(terms & {"logic", "rule", "rules", "process", "processes"}))
+        or (bool(terms & {"obchodni", "obchodní"})
+            and bool(terms & {"logika", "logiky", "pravidlo", "pravidla", "proces", "procesu", "procesy", "procesní"}))
+        or (bool(terms & {"doménová", "domenova", "doménový", "domenovy"})
+            and bool(terms & {"logika", "model"}))
+        or ("procesní" in terms and bool(terms & {"pravidlo", "pravidla", "logika"}))
+        or bool(terms & {"workflow", "workflows", "businesslogic", "businessrules"})
+        or ("domain" in terms and bool(terms & {"model", "logic"}))
+    )
 
 
 def build_knowledge_context(
@@ -731,17 +957,28 @@ def build_knowledge_context(
         epoch = store.read_epoch()
         manifest_revision = store.manifest()[1]
         catalog = store.catalog(verify_sources=False, max_records=48)
-        query_result = query_declared_knowledge(catalog, query, limit=4, changed_paths=changed_paths)
+        # Inspect a bounded surplus so obsolete high-ranked records cannot
+        # crowd current declarations out of the four-record context.
+        query_result = query_declared_knowledge(catalog, query, limit=12, changed_paths=changed_paths)
         selected: list[dict[str, Any]] = []
         text = ""
+        excluded_stale = 0
+        source_status_cache: dict[str, str] = {}
         for item in query_result["records"]:
+            if len(selected) >= 4:
+                break
             record = item["record"]
             current = store.get(record["kind"], record["id"], verify_sources=False)
             if current["revision"] != item["revision"]:
                 return {"status": "changed_during_read", "text": "", "needs_revalidation": True}
-            # Never hash more than two files per selected record on the hot path.
+            # Check at most two refs per candidate and reuse identical checks.
             refs = record["evidence"][:2]
-            statuses = [EvidenceStore.portable_source_status(ref, root=str(store.root)) for ref in refs]
+            statuses = []
+            for ref in refs:
+                ref_key = json.dumps(ref, sort_keys=True, separators=(",", ":"))
+                if ref_key not in source_status_cache:
+                    source_status_cache[ref_key] = EvidenceStore.portable_source_status(ref, root=str(store.root))
+                statuses.append(source_status_cache[ref_key])
             freshness = (
                 "stale" if "stale" in statuses else
                 "matching_sources" if refs and len(refs) == len(record["evidence"])
@@ -753,6 +990,11 @@ def build_knowledge_context(
                 freshness = "stale"
             elif item.get("dependency_status") == "unknown" and freshness != "stale":
                 freshness = "unknown"
+            # Keep obsolete declarations out of the model's working context.
+            # They remain available through the explicit knowledge inspection API.
+            if freshness == "stale":
+                excluded_stale += 1
+                continue
             payload = record["payload"]
             projection = {
                 "id": record["id"], "kind": record["kind"], "layer": payload["layer"],
@@ -787,7 +1029,7 @@ def build_knowledge_context(
             return {"status": "changed_during_read", "text": "", "needs_revalidation": True}
         store.require_read_epoch(epoch)
         status = "partial" if not catalog["complete"] or len(selected) < len(query_result["records"]) or query_result["truncated"] else "available"
-        return {"status": status, "text": text, "records": len(selected),
+        return {"status": status, "text": text, "records": len(selected), "excluded_stale": excluded_stale,
                 "needs_revalidation": status == "partial" or any(
                     row["freshness"] != "matching_sources"
                     or row.get("source_assertion", {}).get("status", "matches") != "matches"
@@ -852,11 +1094,11 @@ def attach_knowledge_context(packed: dict[str, Any], knowledge: Mapping[str, Any
     return result
 
 
-def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
+def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, Any], *, code_index: Any = None) -> dict[str, Any]:
     """Read-only service for the canonical MCP/HTTP query operation.
 
     Retrieve declarations first, verify only selected records, and expose
-    incomplete inventory explicitly. No model or index is needed.
+    incomplete inventory explicitly. An optional index adds advisory test references.
     """
     from .repository_scope import RepositoryScopeError, authorized_repository_root
 
@@ -869,10 +1111,47 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
         return {"success": False, "status_code": 400, "error": "Knowledge query requires text and limit 1 through 8",
                 "terminal": True, "retryable": False}
     try:
+        _graph_query_target(query)
+        history_target = _history_query_target(query)
+        graph_history_target = _graph_history_target(query)
+        from .business_logic_record_pages import business_record_page_target
+
+        business_record_page_target(query)
+    except ValueError:
+        return {"success": False, "status_code": 400, "error": "Invalid knowledge graph, history or business page target",
+                "terminal": True, "retryable": False}
+    try:
         root = authorized_repository_root(config, payload.get("root"))
+        from .business_logic_commands import business_logic_command
+
+        if business_logic_command(query) is not None:
+            # Source pages come from the preprocessing store. Avoid loading the
+            # unrelated declaration catalog for each page navigation.
+            return {
+                "success": True, "project_id": None, "complete": False,
+                "issues": ["source_page_only"], "graph_issues": [],
+                "match_count": 0, "direct_match_count": 0, "records": [],
+                "truncated": False, "answer_status": "declarations_only",
+                "query_mode": "business_logic_overview", "evidence_ids": [],
+            }
         store = RepoKnowledgeStore(root)
         epoch = store.read_epoch()
-        manifest_revision = store.manifest()[1]
+        try:
+            manifest_revision = store.manifest()[1]
+        except FileNotFoundError:
+            # A generated project draft can exist before a declarations store
+            # is initialized. Only expose the overview in that specific case.
+            manifest_path = _evidence_path_under_root(str(root), _MANIFEST, strict=False)
+            if not is_business_logic_overview_query(query) or manifest_path is None or manifest_path.exists():
+                raise
+            store.require_read_epoch(epoch)
+            return {
+                "success": True, "project_id": None, "complete": False,
+                "issues": ["knowledge_uninitialized"], "graph_issues": [],
+                "match_count": 0, "direct_match_count": 0, "records": [],
+                "truncated": False, "answer_status": "declarations_only",
+                "query_mode": "business_logic_overview", "degraded": True, "evidence_ids": [],
+            }
         catalog = store.catalog(verify_sources=False)
         found = query_declared_knowledge(catalog, query, limit=limit)
         selected = []
@@ -881,15 +1160,16 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
             current = store.get(record["kind"], record["id"], verify_sources=False)
             if current["revision"] != item["revision"]:
                 return {"success": False, "status_code": 409, "error": "Knowledge changed during query",
-                        "terminal": True, "retryable": True}
+                        "terminal": False, "retryable": True}
             refs = record["evidence"]
             checked = [EvidenceStore.portable_source_status(ref, root=root) for ref in refs[:2]]
             freshness = ("stale" if "stale" in checked else
                          "matching_sources" if checked and len(checked) == len(refs)
                          and all(state == "matching_file" for state in checked) else "unknown")
-            if item.get("dependency_status") == "stale":
+            if found.get("query_mode") != "record_graph" and item.get("dependency_status") == "stale":
                 freshness = "stale"
-            elif item.get("dependency_status") == "unknown" and freshness != "stale":
+            elif (found.get("query_mode") != "record_graph"
+                  and item.get("dependency_status") == "unknown" and freshness != "stale"):
                 freshness = "unknown"
             if "source_assertion" in record["payload"]:
                 from .repo_knowledge_assertions import inspect_source_assertion
@@ -908,15 +1188,54 @@ def query_repository_knowledge(config: Mapping[str, Any], payload: Mapping[str, 
             selected.append({**current, "freshness": freshness, "evidence_statuses": checked,
                              "dependency_status": item.get("dependency_status", "not_applicable"),
                              "source_checks_complete": len(checked) == len(refs)})
+        if found.get("query_mode") == "record_graph":
+            from .repo_knowledge_graph import project_dependency_freshness
+
+            # Recompute only from checked nodes. Dependencies outside the
+            # selected graph remain unknown through the normal projection.
+            alternatives = {tuple(key.split("/", 1)): revision
+                            for key, revision in catalog.get("checkout_revisions", {}).items()}
+            selected, _ = project_dependency_freshness(selected, checkout_revisions=alternatives)
+        if code_index is not None:
+            from .source_test_references import rule_test_reference_candidates
+
+            candidates = rule_test_reference_candidates(root, [item["record"] for item in selected], code_index)
+            for item in selected:
+                if item["record"]["kind"] == "business_rule":
+                    item["test_reference_candidates"] = candidates.get(item["record"]["id"], [])
+                    item["test_reference_scope"] = "bounded_static_candidates_not_coverage"
         if store.manifest()[1] != manifest_revision or any(
             store.get(item["record"]["kind"], item["record"]["id"], verify_sources=False)["revision"] != item["revision"]
             for item in selected
         ):
             return {"success": False, "status_code": 409, "error": "Knowledge changed during query",
-                    "terminal": True, "retryable": True}
+                    "terminal": False, "retryable": True}
+        history = None
+        graph_history = None
+        if found.get("query_mode") == "graph_history" and graph_history_target:
+            from .knowledge_graph_history import graph_history as read_graph_history
+
+            kind, record_id, branch, cursor = graph_history_target
+            graph_history = read_graph_history(store.root, kind, record_id, catalog["project_id"],
+                                               branch=branch, cursor=cursor, node_limit=limit)
+        if found.get("query_mode") == "record_history" and history_target:
+            from .knowledge_history import record_history, record_history_changes
+
+            kind, record_id, branch = history_target
+            path = _path_for(kind, record_id)
+            history = record_history(store.root, path, branch=branch)
+            history["record_changes"] = record_history_changes(store.root, path, history, catalog["project_id"])
+        answer = None
+        if found.get("query_mode") in {"ranked_declarations", "business_logic_overview"}:
+            from .repo_knowledge_answer import build_grounded_answer
+
+            answer = build_grounded_answer(selected, selection_complete=(
+                found["complete"] and not found["truncated"]))
         store.require_read_epoch(epoch)
         return {"success": True, **found, "records": selected, "degraded": not found["complete"],
-                "evidence_ids": []}
+                "evidence_ids": [], **({"record_history": history} if history is not None else {}),
+                **({"graph_history": graph_history} if graph_history is not None else {}),
+                **({"grounded_answer": answer} if answer is not None else {})}
     except RepositoryScopeError as exc:
         return {"success": False, "status_code": exc.status_code, "error": str(exc),
                 "terminal": True, "retryable": False}

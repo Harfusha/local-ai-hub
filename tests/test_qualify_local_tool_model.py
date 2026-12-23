@@ -4,7 +4,6 @@ import sys
 import pytest
 
 from local_ai_hub.artifacts import ArtifactStore
-from local_ai_hub.work_orchestrator import _bounded_tool_qualification
 from tools.qualify_local_tool_model import persist_qualification
 from tools import qualify_local_tool_model
 from test_bounded_tool_qualification import _fixture_digest
@@ -30,9 +29,9 @@ def _cases():
 def test_operator_attestation_persists_reviewable_artifacts(tmp_path):
     store = ArtifactStore(tmp_path)
     artifact = persist_qualification(store, _Runtime(), _cases(), reviewed=True)
-    config = {"_hardware": {"profile": "high"}, "work_orchestrator": {"tool_exploration": {
-        "enabled": True, "model": "candidate", "qualification_artifact_id": artifact}}}
-    assert _bounded_tool_qualification(config, store, _Runtime())["qualified"] is True
+    receipt = json.loads(store.get(artifact, max_chars=50000)["text"])
+    assert receipt["schema"] == "local_tool_qualification.v1"
+    assert receipt["operator_reviewed"] is True
 
 
 @pytest.mark.parametrize("reviewed,mutation", [(False, None), (True, "digest"), (True, "case"), (True, "fixture")])

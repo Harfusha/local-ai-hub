@@ -562,9 +562,7 @@ fn blocked_commands(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings
         });
         if let (Ok(value), Some(total)) = (count.parse::<u64>(), total) {
             if total > 0 && value <= total {
-                ui.add(egui::ProgressBar::new(value as f32 / total as f32)
-                    .desired_width(ui.available_width()).desired_height(5.0)
-                    .fill(ui.visuals().warn_fg_color));
+                theme::meter(ui, value as f32 / total as f32, None, 280.0, ui.visuals().warn_fg_color);
             }
         }
     }
@@ -625,9 +623,7 @@ impl Desktop {
             }
             ui.horizontal_wrapped(|ui| {
                 for (label, count) in command_metrics(snapshot) {
-                    ui.small(tr(label));
-                    ui.strong(count);
-                    ui.add_space(8.0);
+                    theme::badge(ui, &format!("{}  {count}", tr(label)), theme::section_color(ui, 2));
                 }
             });
             if scope == 3 {
@@ -644,16 +640,20 @@ impl Desktop {
             } else {
                 None
             };
-            if let Some(column_widths) = columns {
+            let active = (scope != 2).then(|| command_rows(snapshot, true, locale)).flatten();
+            let recent = (scope != 1).then(|| command_recent_rows(snapshot, locale)).flatten();
+            if let Some(column_widths) = columns.filter(|_| {
+                active.iter().chain(&recent).any(|records| !records.rows.is_empty())
+            }) {
                 command_table_header(ui, locale, column_widths, COMMAND_DETAILS_WIDTH);
             }
             ui.push_id(self.scope_id, |ui| {
                 if scope != 2 {
-                    command_feed(ui, command_rows(snapshot, true, locale), true,
+                    command_feed(ui, active, true,
                         snapshot["commands"]["active_count"].as_u64(), locale, columns);
                 }
                 if scope != 1 {
-                    command_feed(ui, command_recent_rows(snapshot, locale), false, None, locale, columns);
+                    command_feed(ui, recent, false, None, locale, columns);
                 }
             });
         }
@@ -672,7 +672,12 @@ impl Desktop {
             }
             return;
         }
-        self.approved_action_form(ui, ctx);
+        theme::card(ui).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(egui::RichText::new(crate::navigation::localized_view_description(
+                self.locale, "Approved actions")).color(theme::muted(ui)));
+            self.approved_action_form(ui, ctx);
+        });
     }
 
     fn approved_action_form(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -718,7 +723,7 @@ impl Desktop {
             if let Some(message) = message {
                 ui.label(message);
             }
-            if ui.button(button).clicked() {
+            if theme::primary_button(ui, button).clicked() {
                 self.refresh(ctx);
             }
             return;
@@ -1060,7 +1065,7 @@ mod tests {
     #[test]
     fn populated_approved_action_fields_have_linked_labels() {
         for width in [400.0, 900.0] {
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             let (page, view) = view_destination("Approved actions").unwrap();
             app.navigate(page, view);
@@ -1138,7 +1143,7 @@ mod tests {
 
     #[test]
     fn approved_actions_refresh_requests_the_typed_catalog_instead_of_an_unknown_view() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-approved-actions-fixture".into();
         app.install.python = "/nonexistent-approved-actions-python".into();
@@ -1154,7 +1159,7 @@ mod tests {
 
     #[test]
     fn commands_history_opens_approved_actions_and_shows_catalog_loading() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.install.root = "/nonexistent-command-history-fixture".into();
         (app.page, app.view) = view_destination("Commands").unwrap();
@@ -1220,7 +1225,7 @@ mod tests {
 
     #[test]
     fn approved_actions_distinguish_unloaded_from_loaded_empty_catalog() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         let (page, view) = view_destination("Approved actions").unwrap();
         app.navigate(page, view);
@@ -1288,7 +1293,7 @@ mod tests {
 
     #[test]
     fn active_command_details_show_working_directory_and_redact_command_arguments() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         (app.page, app.view) = view_destination("Commands").unwrap();
         app.snapshot_view = "Commands".into();
@@ -1421,7 +1426,7 @@ mod tests {
 
     #[test]
     fn switching_approved_operation_after_catalog_update_clears_previous_fields() {
-        let mut app = Desktop::new();
+        let mut app = Desktop::ready_for_test();
         app.auto_probe = false;
         app.operator_operation = "Removed".into();
         app.operator_values.insert("path".into(), json!("old"));
@@ -1479,7 +1484,7 @@ mod tests {
                     })
                 })
                 .collect::<Vec<_>>();
-            let mut app = Desktop::new();
+            let mut app = Desktop::ready_for_test();
             app.auto_probe = false;
             app.locale = locale;
             (app.page, app.view) = view_destination("Commands").unwrap();

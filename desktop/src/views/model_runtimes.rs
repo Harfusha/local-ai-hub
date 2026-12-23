@@ -184,7 +184,8 @@ fn metric(ui: &mut egui::Ui, locale: crate::settings::Locale, label: &'static st
             )
             .wrap(),
         );
-        ui.add(egui::Label::new(theme::title(&value, 20.0)).wrap());
+        ui.add(egui::Label::new(theme::title(&value, 21.0)
+            .color(theme::section_color(ui, 4))).wrap());
     });
 }
 
@@ -548,10 +549,10 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                 );
             });
             if let Some(percent) = measured_vram_percent(snapshot).filter(|_| online) {
-                ui.add(egui::ProgressBar::new(percent / 100.0).text(format!(
+                theme::meter(ui, percent / 100.0, Some(&format!(
                     "{percent:.1}% {}",
                     translations::text(locale, "measured GPU memory use")
-                )));
+                )), 280.0, theme::accent(ui));
             } else {
                 ui.small(translations::text(
                     locale,

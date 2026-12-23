@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from local_ai_hub.repo_knowledge_sync import checkout_sync_status
+from local_ai_hub import repo_knowledge_sync
 from tests.agent_fixture_support import task_contract
 
 
@@ -48,6 +49,17 @@ def test_checkout_status_distinguishes_shared_changes_and_private_state(tmp_path
 
 def test_non_checkout_does_not_claim_sync(tmp_path):
     assert checkout_sync_status(tmp_path) == {"state": "not_git_checkout", "complete": False}
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="Git unavailable")
+def test_git_sync_observation_rejects_truncated_output(tmp_path, monkeypatch):
+    _git(tmp_path, "init")
+    for index in range(80):
+        (tmp_path / f"long-file-name-{index:03}.txt").write_text("x", encoding="utf-8")
+    _git(tmp_path, "add", ".")
+    monkeypatch.setattr(repo_knowledge_sync, "_MAX_OUTPUT", 1024)
+    assert repo_knowledge_sync._git(tmp_path, "ls-files", "-z") is None
+    assert repo_knowledge_sync._git(tmp_path, "rev-parse", "--show-toplevel") is not None
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="Git unavailable")
@@ -152,7 +164,7 @@ def test_two_offline_agents_conflicting_project_task_requires_manual_review(tmp_
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_identity import ScopeContext
     from local_ai_hub.agent_task_models import TaskCheckpoint
-    from local_ai_hub.agent_tasks import GoalContract, TaskStore
+    from local_ai_hub.agent_tasks import TaskStore
 
     root = tmp_path / "agent-a"
     root.mkdir()
@@ -217,7 +229,7 @@ def test_two_offline_agents_update_disjoint_tasks_and_merge_without_crossing_sta
     from local_ai_hub.agent_events import AgentStateStore
     from local_ai_hub.agent_identity import ScopeContext
     from local_ai_hub.agent_task_models import TaskCheckpoint
-    from local_ai_hub.agent_tasks import GoalContract, TaskStore
+    from local_ai_hub.agent_tasks import TaskStore
 
     root = tmp_path / "agent-a"
     root.mkdir()

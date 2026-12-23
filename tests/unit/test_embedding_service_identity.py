@@ -45,10 +45,13 @@ def test_embedding_service_does_not_reuse_vectors_across_embedding_spaces():
 
 
 def test_openvino_cold_load_timeout_does_not_block_request_thread():
+    from local_ai_hub import service_repository
+
     service = _service()
     service.config['models']['embedding_backend'] = 'openvino'
     started = threading.Event()
     finish = threading.Event()
+    settled = threading.Event()
 
     def slow_encode(texts, **_kwargs):
         started.set()
@@ -65,12 +68,19 @@ def test_openvino_cold_load_timeout_does_not_block_request_thread():
         result = service.embed(['cold query'], query=True, wait_timeout=0.05)
         assert result['success'] is False
         assert result['timed_out'] is True
-        assert result['retryable'] is True
+        assert result['retryable'] is False
+        assert result['outcome_unknown'] is True
         assert started.wait(1.0)
+        with service_repository._EMBEDDING_LOAD_LOCK:
+            futures = tuple(service_repository._EMBEDDING_LOADS.values())
+        assert len(futures) == 1
+        # The existing completion callback releases the worker slot first.
+        futures[0].add_done_callback(lambda _future: settled.set())
     finally:
         finish.set()
+    assert settled.wait(3.0)
     warmed = service.embed(['cold query'], query=True, wait_timeout=2.0)
-    assert warmed['success'] is True
+    assert warmed['success'] is True, warmed
     assert warmed['embeddings'] == [[1.0, 0.0]]
 
 
@@ -85,6 +95,7 @@ def test_service_uses_model_cache_without_reserving_gpu(tmp_path, monkeypatch):
     model.active_backend = 'sentence-transformers'
     model.active_device = 'cuda'
     model._loaded_model_name = 'same-name'
+    model._model = object()
     model._remember_dimension(model._active_cache_identity, 2, persist=False)
     key = model._embedding_cache_key(model._active_cache_identity, False, 'cached')
     model.cache.set(key, {'identity': model._active_cache_identity, 'dimension': 2, 'vector': [1.0, 2.0]})
@@ -92,7 +103,7 @@ def test_service_uses_model_cache_without_reserving_gpu(tmp_path, monkeypatch):
     service.embeddings = model
 
     result = service.embed(['cached'])
-    assert result['success'] is True and result['embeddings'] == [[1.0, 2.0]]
+    assert result['success'] is True and result['embeddings'] == [[1.0, 2.0]], result
     assert result['cache_hits'] == 1 and result['embedding_space_id'] == model.embedding_space_id()
 
 

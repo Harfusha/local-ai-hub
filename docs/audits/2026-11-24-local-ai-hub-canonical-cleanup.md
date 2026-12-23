@@ -7,10 +7,14 @@ runtime configuration, stored state, HTTP and MCP contracts, generated
 provider surfaces, and desktop data contracts. The dated entries below
 preserve the evidence for each change and its tested revision.
 
-Old stored formats are handled by versioned update migrations. The separate
-single-owner converter remains documented for one-time offline recovery of
-explicitly supported tenant stores. Unknown persisted layouts still fail
-closed. The remaining POST dispatch branches implement active API operations.
+Historical status: converter statements later in this audit describe the
+2026-11-24 source snapshot only. The standalone
+`tools/convert_single_owner_state.py` converter and its support code were
+removed on 2026-12-02; it is not a current recovery path. Current supported
+state upgrades use versioned update migrations. Unknown or tenant-provenance
+layouts remain unsupported and are rejected rather than reinterpreted. See
+`docs/audits/2026-12-02-local-ai-hub-cleanup-residual-gaps.md` for the removal
+record.
 
 The initial inventory used `~/.local-ai-hub` on `master` at
 `1b3b8819d6a36a3e938c642f8b27f4f9fe6ddf7b`. The original overlap and plan
@@ -47,7 +51,7 @@ Active plan overlap:
 | Preprocess schema history | `git show v6.1:src/local_ai_hub/preprocess.py` has `source_index` without `text_origin`, `file_card_enrichment` without `claim_id`, and legacy FTS5 `source_fts(root,path,content)`. It already has canonical `file_refs.centrality_score` and `external_index_state.retry_count`; the update migration also handles exact earlier layouts missing either field. | Implemented in staged 6→7 migration. It converts exact old columns and resumable legacy FTS before install, preserves row data, verifies canonical FTS objects and SQLite integrity, and rejects unknown table/FTS layouts. Runtime startup rejects legacy FTS before schema writes; column fallbacks and idle FTS upgrading are removed. |
 | Current migration-chain coverage | `tests/test_state_migration_registry.py` covers exact old relation/embedding/preprocess schemas, row/index preservation, canonical shared FTS, and unknown-schema rejection without replacing source state. `tests/unit/test_preprocess_shared_fts.py` covers offline legacy-index conversion and startup rejection. | Fresh command `python -m pytest tests/test_state_migration_registry.py tests/test_audit_round2_graph_n02_n03_n13.py tests/unit/test_preprocess_shared_fts.py tests/unit/test_preprocess_lexical_freshness.py -q`: 23 passed. Current exact FTS tests also cover shared document identity and integrity. |
 | Duplicate declaration HTTP routes | `POST /api/code/declaration` is the route used by MCP and canonical client tests. `POST /api/code/find_declaration` accepted the same operation with extra `name` input; `GET /api/code/find_declaration` exposed a second query interface. | Removed duplicate POST and legacy GET routes. Kept `POST /api/code/declaration`; regenerated `docs/API_COVERAGE.md` and `.json`, removed retired entries from `docs/agent-surface-audit.json`, and documented the single current route. Targeted route tests: 7 passed; T18 route registry: 61 passed. |
-| Old tenant data | `src/local_ai_hub/agent_memory.py:643-653` refuses retired tenant provenance and requires explicit offline conversion; `tools/convert_single_owner_state.py` contains a dedicated converter. | Conversion boundary exists, but update integration, supported source versions, and operator flow need proof. Keep fail-closed checks until migration coverage is verified. |
+| Old tenant data (intake snapshot) | At the 2026-11-24 intake revision, `agent_memory.py` refused retired tenant provenance and the standalone converter existed. | This intake finding was superseded on 2026-12-02: the converter and its support code were removed. Unknown/tenant-provenance rows remain rejected; no current converter or tenant-store recovery flow is provided. |
 | 3.0-to-4.0 guide | `docs/MIGRATION_3_TO_4.md` and its test asserted 4.0.0 guidance while `pyproject.toml` is 7.0.0. Exact repository references were limited to this audit and the cleanup plan; current install/update/recovery flow is documented in `docs/INSTALLER_RECOVERY.md`. | **Resolved:** deleted the stale runbook and its obsolete text-contract test. Release history remains in Git; current supported upgrades follow the versioned installer migration chain. |
 | Release-specific update path | Dirty `tools/update_install.py` originally bypassed `run_state_migrations` for target releases `>=8.0.0`, and restored the database-only reset backup after the full state backup. | **Resolved in current worktree:** all updates run the ordered root-state migration chain first; v8 embedding reset follows; rollback restores the scoped DB snapshot before restoring the full-state snapshot. Regression coverage proves migration order, reset, and reverse-order rollback. |
 | Telemetry report paging | `/api/telemetry/report` had both snapshot-safe `error_cursor` and rank-based `error_offset`. The dashboard uses cursor paging; `/api/repair-priorities` separately uses offset paging for its current `next_error_offset` contract. | Removed `error_offset` from the telemetry-report HTTP API and public `TelemetryStore.report` signature. Kept a private report offset used only by `/api/repair-priorities`. Docs now specify cursor-only report paging. Focused paging tests verify cursor stability and HTTP rejection of retired offset; repair-priority offset tests remain current. |
@@ -68,8 +72,8 @@ Active plan overlap:
 - `src/local_ai_hub/agent_incidents.py:1003-1012` special-cases the old placeholder value `"resolved"` to avoid treating it as a verified fix. This is a safety behavior; migrate stored values or retain an explicit rejection rather than removing protection blindly.
 - `src/local_ai_hub/async_jobs.py:144` contains a fail-closed compatibility check. Inspect the full serialized-job schema and retention path before changing it.
 - **Classified, retained pending persisted-format inventory:** `AsyncJobManager._init_db` checks exact async-job and progress column order before WAL/schema changes and refuses unknown layouts while preserving the database. This is fail-closed protection, not a runtime compatibility reader. Determine whether supported older async-job layouts exist and need an ordered state migration; do not weaken the check.
-- `src/local_ai_hub/agent_memory.py` no longer upgrades retired table layouts at runtime; exact supported state layouts migrate offline. Retired tenant identity remains a deliberate fail-closed provenance boundary. The dedicated converter and its operator/update path still need a supported-source and migration-coverage audit before disposition.
-- **Classified, fail-closed:** retired `tenant`/`tenant_key` provenance causes Agent Memory startup rejection. `tools/convert_single_owner_state.py` is an explicit offline conversion tool with source/target contracts and operator-supplied dispositions; it is not connected to release migrations. Whether these rows belong to any supported released source remains unverified; if they do, design an explicit state migration that preserves source evidence and rejects ambiguous collisions.
+- Historical status at the 2026-11-24 revision: exact supported state layouts used versioned offline migrations; retired tenant identity was rejected by the runtime. The dedicated converter described in this snapshot was removed on 2026-12-02, with its support code and operator path.
+- **Current boundary verified from source:** retired `tenant`/`tenant_key` provenance is rejected by Agent Memory and by the unversioned-v5 classifier. The exact supported v5 signature enters the registered update migration; arbitrary schemas and tenant-provenance layouts are rejected. No converter is available, and no user state was inspected.
 - **Resolved:** `plan_task_edit` no longer rewrites `task_data.status` to `work_status`, converts `verification` into `results`, or prefixes abbreviated task IDs. The canonical boundary already documents exact task IDs and the accepted task-data fields. Regression tests now require these retired spellings to fail before mutation.
 - **Resolved:** Removed the explicitly backward-compatible `Scheduler` class and its `max_concurrent` constructor. Internal/runtime construction uses `AffinityScheduler(runtime, config)` with canonical `scheduler.max_parallel` and `scheduler.max_queue`; affected tests now use that API.
 - **Resolved:** Removed `process_utils`' Git-worktree backward-compatibility reexports. Production merge simulation now imports from `git_worktrees`; test callers and monkeypatches use the owning module. The exact worktree-focused selection completed with 295 passed and 4 failures in unrelated MCP task projection (`blockers`/`context_id` omitted); no worktree-related failure remained. `compileall` passed. `command_jobs.py` and `command_broker.py` underscored exports remain open for a separately bounded call-site migration.
@@ -202,11 +206,14 @@ Next inventory persisted layouts and runtime parsing aliases/fallbacks across th
 
 ## 2026-11-24 additional slice: embedding schema migration ownership
 
-- Runtime audit found `MemoryStore._init_table` still altered an exact three-column `agent_memory_embeddings` table during startup, despite the existing fail-closed updater migration 6→7 already handling that signature. `AgentStateStore` also whitelisted both the old and post-ALTER table-definition hashes.
-- Removed the runtime ALTER path and legacy definition hashes. Runtime now accepts only the canonical table definition; `validate_durable_schema` checks its columns. Old three-column embeddings remain readable by the explicit offline 6→7 migration, which adds blank identity metadata rather than guessing a model or embedding space. Source-pinned old DDL in `tools/single_owner_complete_agent_state_contract.py` remains for offline conversion only.
+- Historical status at the 2026-11-24 revision: `MemoryStore._init_table` altered an exact three-column `agent_memory_embeddings` table during startup, while migration 6→7 also handled that signature.
+- Removed the runtime ALTER path and legacy definition hashes. Runtime now accepts only the canonical table definition; `validate_durable_schema` checks its columns. Old three-column embeddings were readable by the explicit offline 6→7 migration, which added blank identity metadata rather than guessing a model or embedding space. The source-pinned converter DDL mentioned in this dated entry was removed with the converter-only support code on 2026-12-02.
 - RED: the new runtime-rejection regression failed because startup did not raise. After the change, runtime fails closed on the old definition and the test confirms its original columns and row remain unchanged.
 - Verification: `python -m pytest tests/test_audit_round2_embedding_versioning.py tests/test_state_migration_registry.py tests/test_agent_memory_candidate_scope_recall.py -q` passed (28); `python -m compileall -q src tools tests` passed; `git diff --check` passed with existing LF/CRLF warnings. Exact-source scan finds `ALTER TABLE agent_memory_embeddings` only under `tools/state_migrations.py`.
-- Migration isolation verification: Agent State root, T05 migration, and source-pinned converter contract tests passed (31), confirming offline conversion coverage remains intact.
+- Historical verification at that revision: Agent State root, T05 migration,
+  and source-pinned converter contract tests passed (31). The converter tests
+  and standalone converter were later removed on 2026-12-02; this result is not
+  evidence of a current converter or current tenant-store recovery path.
 
 ## 2026-11-24 additional slice: profile aliases and remaining SQLite DDL
 
@@ -643,9 +650,11 @@ callers.
 Other inspected results remain supported. The Codex hook resolver has a live
 hook caller. The benchmark's old ETag implementation is a parity oracle used
 by identity tests. SQLite canonical-state rejection protects against opening
-unmigrated filenames and remains in application and lease startup. The
-single-owner converter is an explicit offline conversion tool documented for
-historical stores, so it remains separate from normal startup. Historical
+unmigrated filenames and remains in application and lease startup. At this
+audit's original revision, the single-owner converter was described as an
+offline tool separate from startup. That disposition was superseded on
+2026-12-02 when the standalone converter and its support code were removed;
+this historical statement does not describe current behavior. Historical
 board archive code is still called by the update migration.
 
 After the removals, the targeted SQLite fallback, durable state, Codex hook,

@@ -7,9 +7,15 @@ from typing import Any
 from .telemetry import (
     _percentile,
 )
-from .telemetry_attempts import inference_attempt_error_type, inference_attempt_status
+from .telemetry_attempts import (
+    inference_attempt_count_status, inference_attempt_error_type, inference_attempt_status,
+)
 from .telemetry_cache import timeline_cache_observation
 from .sqlite_support import connect_sqlite
+
+
+def _unicode_casefold(value: str | None) -> str:
+    return value.casefold() if isinstance(value, str) else ""
 
 
 class TelemetryQueryMixin:
@@ -22,7 +28,7 @@ class TelemetryQueryMixin:
             with closing(self._connect()) as con:
                 rows = con.execute(
                     """SELECT id,created_at,event_type,agent,request_id,action,stage,model,cache_hit,coalesced,input_tokens,cache_read_tokens,output_tokens,
-                              avoided_cloud_tokens,duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route
+                              avoided_cloud_tokens,duration_ms,queue_wait_ms,wait_count,wait_duration_ms,success,status_code,cache_layer,fallback_used,degraded,error_type,error_fingerprint,route,cache_hit_measured,coalesced_measured,success_measured
                        FROM events ORDER BY id DESC LIMIT ?""", (limit,)
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -30,9 +36,10 @@ class TelemetryQueryMixin:
         return [
             {
                 "id": r[0], "created_at": r[1], "event_type": r[2], "agent": r[3], "request_id": r[4],
-                "action": r[5], "stage": r[6], "model": r[7], "cache_hit": bool(r[8]), "coalesced": bool(r[9]),
+                "action": r[5], "stage": r[6], "model": r[7],
+                **timeline_cache_observation(r[2], r[8], r[9], r[20], r[26], r[27]),
                 "input_tokens": r[10], "cache_read_tokens": r[11], "output_tokens": r[12], "net_cloud_token_delta_est": r[13], "duration_ms": r[14],
-                "queue_wait_ms": r[15], "wait_count": r[16], "wait_duration_ms": r[17], "success": bool(r[18]), "status_code": r[19], "cache_layer": r[20],
+                "queue_wait_ms": r[15], "wait_count": r[16], "wait_duration_ms": r[17], "success": bool(r[18]) if r[28] == 1 else None, "status_code": r[19],
                 "fallback_used": bool(r[21]), "degraded": bool(r[22]), "error_type": r[23], "error_fingerprint": r[24],
                 "route": r[25],
             }
@@ -46,6 +53,7 @@ class TelemetryQueryMixin:
             "inference_events": 0,
             "cache_hits": 0,
             "cache_hit_rate": None,
+            "cache_observed_events": 0,
             "input_tokens": 0,
             "cache_read_tokens": 0,
             "output_tokens": 0,
@@ -79,15 +87,16 @@ class TelemetryQueryMixin:
                               SUM(gross_avoided_cloud_tokens),
                               SUM(net_cloud_token_delta),
                               SUM(CASE WHEN event_type='inference' AND coalesced=1 THEN 1 ELSE 0 END),
-                              SUM(CASE WHEN event_type='stage' AND stage='inference_attempt' THEN 1 ELSE 0 END),
+                              SUM(CASE WHEN event_type='stage' AND stage='inference_attempt' AND COALESCE(error_type,'')<>'http_redirect' THEN 1 ELSE 0 END),
                               SUM(CASE WHEN event_type='inference' AND (cache_hit=1 OR coalesced=1)
-                                       THEN 1 ELSE 0 END)
+                                       THEN 1 ELSE 0 END),
+                              SUM(CASE WHEN event_type='inference' AND (cache_hit_measured=1 OR cache_hit=1) THEN 1 ELSE 0 END)
                        FROM events WHERE request_id=?""",
                     (request_id,),
                 ).fetchone()
                 last_attempt = con.execute(
-                    """SELECT created_at, success, error_type FROM events
-                       WHERE request_id=? AND event_type='stage' AND stage='inference_attempt'
+                    """SELECT created_at, CASE WHEN success_measured=1 THEN success END, error_type FROM events
+                       WHERE request_id=? AND event_type='stage' AND stage='inference_attempt' AND COALESCE(error_type,'')<>'http_redirect'
                        ORDER BY created_at DESC, id DESC LIMIT 1""",
                     (request_id,),
                 ).fetchone()
@@ -95,13 +104,15 @@ class TelemetryQueryMixin:
             return empty
         inference_events = int(row[1] or 0)
         cache_hits = int(row[2] or 0)
+        cache_observed = int(row[12] or 0)
         attempts = int(row[10] or 0)
         attempt_status = inference_attempt_status(last_attempt[1], last_attempt[2]) if last_attempt else "unknown"
         return {
             "available": inference_events > 0 or attempts > 0,
             "inference_events": inference_events,
             "cache_hits": cache_hits,
-            "cache_hit_rate": round(cache_hits / inference_events, 4) if inference_events else None,
+            "cache_observed_events": cache_observed,
+            "cache_hit_rate": round(cache_hits / cache_observed, 4) if cache_observed else None,
             "input_tokens": int(row[3] or 0),
             "cache_read_tokens": int(row[4] or 0),
             "output_tokens": int(row[5] or 0),
@@ -110,9 +121,8 @@ class TelemetryQueryMixin:
             "net_cloud_token_delta": int(row[8] or 0),
             "coalesced_calls": int(row[9] or 0),
             "inference_attempts": attempts,
-            "inference_attempts_status": (
-                "observed" if attempts else
-                "observed_zero" if inference_events and int(row[11] or 0) == inference_events else "unknown"
+            "inference_attempts_status": inference_attempt_count_status(
+                inference_events, int(row[11] or 0), attempts,
             ),
             "last_attempt_at": float(last_attempt[0]) if last_attempt else None,
             "last_attempt_status": attempt_status,
@@ -121,26 +131,32 @@ class TelemetryQueryMixin:
             ),
             "last_attempt_success": True if attempt_status == "success" else False if attempt_status == "failure" else None,
         }
-    def recent_http(self, limit: int = 50, *, _flush: bool = True) -> list[dict[str, Any]]:
+    def recent_http(self, limit: int = 50, *, _flush: bool = True,
+                    scope: str | None = None, days: int = 30) -> list[dict[str, Any]]:
         """Return recent persisted API requests for the operator request history."""
         if not self.enabled:
             return []
         if _flush:
             self.flush(0.5)
         limit = max(1, min(int(limit), 200))
+        cutoff = self._scope_cutoff(days, scope)[0] if scope is not None else None
+        time_filter = " AND created_at>=?" if cutoff is not None else ""
+        parameters = (cutoff, limit) if cutoff is not None else (limit,)
         try:
             with closing(self._connect()) as con:
                 rows = con.execute(
-                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route
-                       FROM events WHERE event_type='http' ORDER BY id DESC LIMIT ?""", (limit,)
+                    """SELECT id,created_at,request_id,agent,root,action,status_code,duration_ms,success,error_type,route,success_measured
+                       FROM events WHERE event_type='http'""" + time_filter + " ORDER BY id DESC LIMIT ?", parameters
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
+            if scope is not None:
+                raise
             return []
         return [
             {
                 "id": int(row[0]), "created_at": float(row[1]), "request_id": row[2], "agent": row[3],
                 "root": row[4], "action": row[5], "status_code": int(row[6] or 0),
-                "duration_ms": float(row[7] or 0), "success": bool(row[8]), "error_type": row[9],
+                "duration_ms": float(row[7] or 0), "success": bool(row[8]) if row[11] == 1 else None, "error_type": row[9],
                 "route": str(row[10] or "") or None,
             }
             for row in rows
@@ -157,17 +173,33 @@ class TelemetryQueryMixin:
             # database lock to obtain a slightly fresher historical sample.
             with closing(connect_sqlite(self.path, read_only=True, timeout_seconds=0.001, wal=False)) as con:
                 rows = con.execute(
-                    """SELECT duration_ms FROM events WHERE event_type='http' AND action=?
-                       ORDER BY id DESC LIMIT ?""",
-                    (str(action)[:160], bounded),
+                    """SELECT event_type, stage, success, success_measured, status_code,
+                              cache_hit, coalesced, fallback_used, degraded, duration_ms
+                       FROM events WHERE action=? ORDER BY created_at DESC, id DESC LIMIT 501""",
+                    (str(action)[:160],),
                 ).fetchall()
-            values = [float(row[0] or 0.0) for row in rows]
+            # Bound the endpoint window before filtering. The action/created_at
+            # index serves this even when no synchronous samples exist.
+            candidates = [
+                row for row in rows[:500]
+                if row[0] == "http" and row[1] == "sync_completed" and row[4] == 200
+                and not any(row[5:9])
+            ]
+            values = [
+                float(row[9] or 0.0) for row in candidates
+                if row[3] == 1 and row[2] == 1
+            ][:bounded]
+            unknown_success = any(row[3] != 1 for row in candidates)
+            window_limited = len(rows) > 500 and len(values) < bounded
             if not values:
-                return {"samples": 0, "p95_duration_ms": None, "p99_duration_ms": None, "state": "empty"}
+                return {"samples": 0, "p95_duration_ms": None, "p99_duration_ms": None,
+                        "state": "unknown" if unknown_success else "window_empty" if window_limited else "empty",
+                        **({"window_limited": True} if window_limited else {})}
             return {
                 "samples": len(values),
                 "p95_duration_ms": _percentile(values, 0.95),
                 "p99_duration_ms": _percentile(values, 0.99),
+                **({"window_limited": True} if window_limited else {}),
             }
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
             return {**missing, "state": "unavailable"}
@@ -178,6 +210,7 @@ class TelemetryQueryMixin:
         *,
         before_id: int | None = None,
         event_type: str | None = None,
+        search: str | None = None,
         _flush: bool = True,
     ) -> dict[str, Any]:
         """Return a recent chronological page with a cursor for older events."""
@@ -197,18 +230,36 @@ class TelemetryQueryMixin:
             not isinstance(event_type, str) or not event_type or len(event_type) > 64
         ):
             raise ValueError("event_type must be a non-empty string of at most 64 characters")
+        if search is not None and not isinstance(search, str):
+            raise ValueError("search must be a string")
+        normalized_search = search.strip() if isinstance(search, str) else ""
+        if len(normalized_search) > 200 or "\x00" in normalized_search:
+            raise ValueError("search must be at most 200 characters")
         try:
             with closing(self._connect()) as con:
+                if normalized_search:
+                    con.create_function("unicode_casefold", 1, _unicode_casefold, deterministic=True)
                 sql = """SELECT id, created_at, event_type, request_id, agent, root, action,
                               duration_ms, success, avoided_cloud_tokens, error_type, route,
                               stage, status_code, trace_id, model, cache_hit, coalesced,
-                              cache_layer, bypass_reason, task_type
+                              cache_layer, bypass_reason, task_type, cache_hit_measured, coalesced_measured, success_measured
                        FROM events"""
                 conditions: list[str] = []
                 values: list[Any] = []
                 if event_type is not None:
                     conditions.append("event_type = ?")
                     values.append(event_type)
+                if normalized_search:
+                    searchable_metadata = (
+                        "CAST(id AS TEXT)", "request_id", "agent", "root", "action",
+                        "error_type", "route", "stage", "CAST(status_code AS TEXT)",
+                        "trace_id", "model", "bypass_reason", "task_type",
+                    )
+                    conditions.append("(" + " OR ".join(
+                        f"instr(unicode_casefold(COALESCE({column}, '')), unicode_casefold(?)) > 0"
+                        for column in searchable_metadata
+                    ) + ")")
+                    values.extend([normalized_search] * len(searchable_metadata))
                 if cursor is not None:
                     conditions.append("id < ?")
                     values.append(cursor)
@@ -226,7 +277,8 @@ class TelemetryQueryMixin:
         page_rows = list(reversed(rows[:bounded_limit]))
         def project_timeline_row(row: tuple[Any, ...]) -> dict[str, Any]:
             is_inference_attempt = row[2] == "stage" and row[12] == "inference_attempt"
-            attempt_status = inference_attempt_status(row[8], row[10]) if is_inference_attempt else None
+            attempt_success = row[8] if row[23] == 1 else None
+            attempt_status = inference_attempt_status(attempt_success, row[10]) if is_inference_attempt else None
             return {
                 "id": int(row[0]),
                 "timestamp": float(row[1]),
@@ -241,7 +293,7 @@ class TelemetryQueryMixin:
                     True if attempt_status == "success"
                     else False if attempt_status == "failure"
                     else None if is_inference_attempt
-                    else bool(row[8])
+                    else bool(row[8]) if row[23] == 1 else None
                 ),
                 "net_tokens_saved": int(row[9] or 0),
                 "error_type": str(row[10] or ""),
@@ -250,13 +302,13 @@ class TelemetryQueryMixin:
                 "status_code": int(row[13] or 0),
                 "trace_id": str(row[14] or "") or None,
                 "model": str(row[15] or "") or None,
-                **timeline_cache_observation(row[2], row[16], row[17], row[18]),
+                **timeline_cache_observation(row[2], row[16], row[17], row[18], row[21], row[22]),
                 "bypass_reason": str(row[19] or "") or None,
                 "task_type": str(row[20] or ""),
                 **({
-                    "attempt_transport_success": bool(row[8]) if row[8] is not None else None,
+                    "attempt_transport_success": bool(attempt_success) if attempt_success is not None else None,
                     "attempt_status": attempt_status,
-                    "attempt_error_type": inference_attempt_error_type(row[8], row[10]),
+                    "attempt_error_type": inference_attempt_error_type(attempt_success, row[10]),
                 } if is_inference_attempt else {}),
             }
 

@@ -100,9 +100,13 @@ def test_profile_docs_describe_hub_tools_and_advisory_boundary() -> None:
     assert "local_ai_artifact" in text
 
     config["features"]["local_semantic_analysis"] = False
+    # Advisory profiles have their own operator switch and do not require
+    # repository semantic analysis to be enabled.
+    assert "qwen-explorer" in generate_skill_markdown(config)
+    config["features"]["subagents"] = False
     disabled = generate_skill_markdown(config)
     assert "qwen-explorer" not in disabled
-    assert 'local_ai_task(action="delegate"' not in disabled
+    assert "## Local advisory subagents" not in disabled
 
 
 def test_default_config_declares_three_advisory_profiles() -> None:
@@ -139,6 +143,41 @@ def test_profile_tool_loop_uses_only_hub_read_tools() -> None:
     assert "local_ai_command" not in schema_names
     assert "write_file" not in schema_names
     assert {schema["function"]["name"] for schema in TOOLS} >= schema_names
+
+
+def test_rooted_profile_executes_multiple_bounded_model_steps(tmp_path) -> None:
+    from local_ai_hub.request_budget import current_execution_budget
+
+    config = {"_execution_manifest": {}, "hardware": {"profile": "cpu"},
+              "local_tools": {"max_steps": 3, "bootstrap_deterministic_tools": False},
+              "ollama_subagents": {"profiles": {"qwen-explorer": {
+                  "model": "fixture", "role": "explorer", "max_steps": 3, "max_tokens": 3072}}}}
+    calls = []
+    budgets = []
+
+    def request(path, payload, **_kwargs):
+        if path == "/api/show":
+            return {"capabilities": ["tools"]}
+        calls.append(payload)
+        budgets.append(current_execution_budget())
+        if len(calls) <= 2:
+            return {"done": True, "message": {"tool_calls": [{"id": str(len(calls)),
+                "function": {"name": "evidence_get", "arguments": {"evidence_id": str(len(calls))}}}]}}
+        return {"done": True, "message": {"content": "Synthesis from evidence"}}
+
+    services = SimpleNamespace(config=config, runtime=SimpleNamespace(request=request,
+        installed_models=lambda: ["fixture"]), repo_tools=SimpleNamespace(_root=lambda root: root),
+        scheduler=SimpleNamespace(submit=lambda *_args, **kwargs: kwargs["execute"]()),
+        model_policy=SimpleNamespace(apply_payload=lambda _model, payload, **_kwargs: (payload, None)),
+        _battery_context_budget_factor=lambda: 1.0, _available_vram_mb=lambda: None)
+    preprocessor = SimpleNamespace(context_revision=lambda _root: "fixture", compact_context=lambda *_args: "")
+    agent = ToolAwareLocalAgent(config, services, preprocessor, SimpleNamespace())
+    agent._execute_tool = lambda *_args: {"success": True, "text": "fixture evidence"}
+    result = agent.run_profile("qwen-explorer", "Find evidence", str(tmp_path), workspace="fixture")
+    assert result["success"] is True, result.get("error")
+    assert len(calls) == 3
+    assert result["tool_agent"]["tool_evidence"]["completed"] == 2
+    assert budgets[-1].snapshot()["usage"]["model_calls"] == 3
 
 
 def test_profile_system_contract_detects_czech_and_marks_advisory_only() -> None:

@@ -64,7 +64,10 @@ def test_execution_profile_helpers_and_policy_nan_inf_bool_resilience() -> None:
     assert prof.is_smart_tier() is True
     assert prof.is_background_tier() is False
     assert prof.has_context_headroom() is True
-    assert prof.to_dict() == prof.cache_scope()
+    serialized = prof.to_dict()
+    assert {key: serialized[key] for key in prof.cache_scope()} == prof.cache_scope()
+    assert serialized["context_adjustment"]["changed"] is False
+    assert serialized["context_adjustment"]["effective_num_ctx"] == prof.num_ctx
 
     policy = ModelExecutionPolicy(
         {
@@ -332,3 +335,18 @@ def test_multidigit_model_size_uses_large_model_vram_admission() -> None:
     large_payload, _ = policy.apply_payload("model:13b", {}, vram_free_mb=6144, host_memory_free_mb=8192)
     assert "keep_alive" not in small_payload
     assert large_payload["keep_alive"] == "0s"
+
+
+def test_model_mapping_selects_default_tier_without_overriding_explicit_strategy() -> None:
+    policy = ModelExecutionPolicy(
+        {
+            "models": {"fast_code": "fast-model", "general": "fast-model"},
+            "model_execution": {
+                "fast": {"context_tokens": 8192, "large_context_tokens": 8192, "max_context_tokens": 8192},
+                "generic": {"context_tokens": 16384, "large_context_tokens": 16384, "max_context_tokens": 16384},
+            },
+        }
+    )
+
+    assert policy.profile("fast-model").num_ctx == 8192
+    assert policy.profile("fast-model", task_strategy="generic").num_ctx == 16384

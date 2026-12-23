@@ -172,3 +172,53 @@ def test_scenario_preserves_uncertainty_before_next_scenario(tmp_path, raised):
 
 
 pytestmark = pytest.mark.slow
+
+
+@pytest.mark.parametrize("transport", [
+    {"success": False, "outcome_unknown": True, "error": "lost response"},
+    {"success": True, "cleanup_unconfirmed": True},
+    {"success": False, "timed_out": True},
+    {"success": True, "_lah_partial_response": True, "response": "partial"},
+])
+def test_hardware_benchmark_preserves_incomplete_stream_outcomes(tmp_path, transport):
+    class Scheduler:
+        def submit(self, *_args, execute, **_kwargs):
+            return execute()
+
+    runtime = SimpleNamespace(request_stream=lambda *_args, **_kwargs: dict(transport))
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmark.json", runtime=runtime, scheduler=Scheduler())
+    result = runner.run(model="example", prompt="x", num_tokens=4)
+    assert result["success"] is False
+    assert result["retryable"] is False
+    for field in ("outcome_unknown", "cleanup_unconfirmed", "timed_out", "_lah_partial_response"):
+        if transport.get(field):
+            assert result[field] is True
+    if transport.get("cleanup_unconfirmed") or transport.get("timed_out"):
+        assert result["outcome_unknown"] is True
+
+
+def test_hardware_benchmark_transport_exception_is_not_replayed(tmp_path):
+    class Scheduler:
+        def submit(self, *_args, execute, **_kwargs):
+            return execute()
+
+    def lost(*_args, **_kwargs):
+        raise ConnectionError("response lost")
+
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmark.json",
+                                     runtime=SimpleNamespace(request_stream=lost), scheduler=Scheduler())
+    result = runner.run(model="example", prompt="x", num_tokens=4)
+    assert result["success"] is False
+    assert result["outcome_unknown"] is True
+    assert result["retryable"] is False
+
+
+def test_hardware_benchmark_does_not_accept_in_progress_scheduler(tmp_path):
+    class Scheduler:
+        def submit(self, *_args, **_kwargs):
+            return {"success": True, "in_progress": True, "job_id": 321}
+
+    runner = HardwareBenchmarkRunner(tmp_path / "benchmark.json", runtime=object(), scheduler=Scheduler())
+    result = runner.run(model="example", prompt="x", num_tokens=4)
+    assert result["success"] is False and result["outcome_unknown"] is True
+    assert result["job_id"] == 321 and result["retryable"] is False

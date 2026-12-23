@@ -3,29 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 import re
 
-from .app import (
-    AgentScope as AgentScope,
-    Any as Any,
-    BundleValidationError as BundleValidationError,
-    Mapping as Mapping,
-    MemoryRecord as MemoryRecord,
-    MemoryStatus as MemoryStatus,
-    Path as Path,
-    _DET_TABLES as _DET_TABLES,
-    _PREPROCESS_TABLES as _PREPROCESS_TABLES,
-    __version__ as __version__,
-    _has_retired_bundle_tenant_field as _has_retired_bundle_tenant_field,
-    _normalise_scope_root as _normalise_scope_root,
-    io as io,
-    json as json,
-    json_dumps as json_dumps,
-    resolve_project_context as resolve_project_context,
-    sqlite3 as sqlite3,
-    stat as stat,
-    time as time,
-    write_transaction as write_transaction,
-    zipfile as zipfile,
-)
+
 
 
 LocalAIApp = None
@@ -1147,3 +1125,27 @@ class AppBundleMixin:
             ),
         }
 
+# Import shared app globals after defining the mixin so either module can be imported first.
+from .app import (
+    AgentScope as AgentScope,
+    Any as Any,
+    BundleValidationError as BundleValidationError,
+    Mapping as Mapping,
+    MemoryRecord as MemoryRecord,
+    MemoryStatus as MemoryStatus,
+    Path as Path,
+    _DET_TABLES as _DET_TABLES,
+    _PREPROCESS_TABLES as _PREPROCESS_TABLES,
+    __version__ as __version__,
+    _has_retired_bundle_tenant_field as _has_retired_bundle_tenant_field,
+    _normalise_scope_root as _normalise_scope_root,
+    io as io,
+    json as json,
+    json_dumps as json_dumps,
+    resolve_project_context as resolve_project_context,
+    sqlite3 as sqlite3,
+    stat as stat,
+    time as time,
+    write_transaction as write_transaction,
+    zipfile as zipfile,
+)

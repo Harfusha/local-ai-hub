@@ -20,8 +20,9 @@ from typing import Any, Callable
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 REQUIRED_PAYLOAD_DIRECTORIES = ("src", "skills", "tools", "plugins")
 PAYLOAD_DIRECTORIES = (*REQUIRED_PAYLOAD_DIRECTORIES, "desktop", "browser_bridge", "docs")
+PAYLOAD_IGNORED = ("__pycache__", "*.pyc", ".pytest_cache", "target", "fixtures")
 PAYLOAD_FILES = (
-    "requirements-core.txt", "requirements-token-economy.txt", "requirements-local-nlp.txt", "requirements-openvino.txt",
+    "requirements-core.txt", "requirements-token-economy.txt", "requirements-local-nlp.txt", "requirements-local-nlp-onnx.txt", "requirements-openvino.txt",
     "requirements-laya-runtime.txt", "requirements-ast-index.txt", "requirements-performance.txt", "requirements-profiling.txt",
     "defaults.toml", "config.toml.example", "pyproject.toml", "MANIFEST.in",
     "README.md", "FEATURES.md", "AGENTS.md", "LICENSE", "CHANGELOG.md", "THIRD_PARTY.md",
@@ -205,6 +206,25 @@ def _tree_digest(root: Path, ignored: tuple[str, ...] = ()) -> str:
         else:
             raise ValueError(f"update payload contains an unsupported file: {path}")
     return digest.hexdigest()
+
+
+def _staging_differences(source: Path, staged: Path, ignored: tuple[str, ...]) -> list[str]:
+    """Return bounded relative paths whose current bytes differ from the stage."""
+    def inventory(root: Path) -> dict[str, str]:
+        found = {}
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            dirs[:] = [name for name in dirs if not any(fnmatch.fnmatch(name, p) for p in ignored)]
+            for name in (*dirs, *files):
+                if any(fnmatch.fnmatch(name, p) for p in ignored):
+                    continue
+                path = Path(directory) / name
+                relative = path.relative_to(root).as_posix()
+                found[relative] = ("link" if _is_link(path) else
+                                   "directory" if path.is_dir() else _file_digest(path))
+        return found
+
+    left, right = inventory(source), inventory(staged)
+    return sorted(key for key in left.keys() | right.keys() if left.get(key) != right.get(key))[:8]
 
 
 def _file_digest(path: Path) -> str:
@@ -520,7 +540,7 @@ def replace_install_payload(
     retired_files: tuple[str, ...] = (),
     retired_file_digests: dict[str, str] | None = None,
     incoming_verified: bool = False,
-    ignored: tuple[str, ...] = ("__pycache__", "*.pyc", ".pytest_cache", "target", "fixtures"),
+    ignored: tuple[str, ...] = PAYLOAD_IGNORED,
     before_commit: Callable[[], tuple[bool, str]] | None = None,
     after_swap: Callable[[], tuple[bool, str]] | None = None,
     before_rollback: Callable[[], tuple[bool, str]] | None = None,
@@ -629,10 +649,16 @@ def replace_install_payload(
             staged = payload_root / target.name
             if is_tree:
                 shutil.copytree(source, staged, ignore=shutil.ignore_patterns(*ignored), symlinks=False)
+                if _tree_digest(source, ignored) != source_digests[source]:
+                    differences = _staging_differences(source, staged, ignored)
+                    raise OSError(f"staged directory verification failed (source changed during staging): {source}; "
+                                  f"current differences: {differences}")
                 if source_digests[source] != _tree_digest(staged, ignored):
-                    raise OSError(f"staged directory verification failed: {source}")
+                    raise OSError(f"staged directory verification failed (staged copy differs): {source}")
             else:
                 shutil.copy2(source, staged)
+                if source_digests[source] != _file_digest(source):
+                    raise OSError(f"source changed during staging: {source}")
                 if source_digests[source] != _file_digest(staged):
                     raise OSError(f"staged file verification failed: {source}")
 
@@ -717,10 +743,10 @@ def replace_install_payload(
             if _is_link(target):
                 raise OSError(f"update target became a link during swap: {target}")
             if target.exists():
-                os.replace(target, backup)
                 moved_old.append((backup, target))
-            os.replace(staged, target)
+                os.replace(target, backup)
             moved_new.append((target, staged, source_digests[source], is_tree))
+            os.replace(staged, target)
         for target in retired_targets:
             if _is_link(target):
                 raise OSError(f"retired install target became a link during swap: {target}")
@@ -731,8 +757,8 @@ def replace_install_payload(
                 if expected_digest is not None and _file_digest(target) != expected_digest:
                     raise OSError(f"retired install target changed after migration inspection: {target}")
                 backup = backup_root / target.name
-                os.replace(target, backup)
                 moved_old.append((backup, target))
+                os.replace(target, backup)
                 retired_removed.append(target.name)
         if after_swap is not None:
             activation_started = True
@@ -765,7 +791,11 @@ def replace_install_payload(
                 rollback_errors.append(f"could not move replacement {target}: {rollback_exc}")
         for backup, target in reversed(moved_old):
             try:
-                if _is_link(backup) or not backup.exists():
+                if _is_link(backup):
+                    raise OSError(f"previous payload backup is missing or linked: {backup}")
+                if not backup.exists():
+                    if target.exists() and not _is_link(target):
+                        continue
                     raise OSError(f"previous payload backup is missing or linked: {backup}")
                 if target.exists() or _is_link(target):
                     raise OSError(f"replacement still occupies the restore target: {target}")
@@ -774,7 +804,8 @@ def replace_install_payload(
                 rollback_errors.append(f"could not restore {target}: {rollback_exc}")
         recoverable = any(backup.exists() for backup, _target in moved_old)
         rollback_completion_failed = False
-        if not recoverable and not rollback_errors and after_rollback is not None:
+        if (not recoverable and not rollback_errors and after_rollback is not None
+                and (runtime_stopped or moved_new or moved_old or activation_started)):
             try:
                 after_rollback()
             except (Exception, KeyboardInterrupt) as callback_error:

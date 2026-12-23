@@ -1,7 +1,7 @@
 import json
-import hashlib
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -13,7 +13,7 @@ from local_ai_hub.agent_blackboard import BlackboardStore
 from local_ai_hub.agent_events import AgentStateStore
 from tests.agent_fixture_support import bootstrap_project
 from local_ai_hub.agent_tasks import TaskStore, GoalContract, ScopeContext, TaskStatus, AgentScope, TaskCheckpoint
-from local_ai_hub.agent_verification import VerificationReceipt, VerificationStore
+from local_ai_hub.agent_verification import VerificationStore
 from local_ai_hub.artifacts import ArtifactStore
 from local_ai_hub import trace_context
 from local_ai_hub.command_broker import CommandBroker
@@ -233,6 +233,7 @@ def test_curate_training_dataset(tmp_path: Path):
     _init_git_repo(repo)
     project_id = bootstrap_project(repo)
     (repo / "README.md").write_text("verified dataset fixture\n", encoding="utf-8")
+    (repo / "test_sample.py").write_text("def test_sample():\n    assert True\n", encoding="utf-8")
     subprocess.run(["git", "add", "."], cwd=repo, capture_output=True, check=True)
     subprocess.run(["git", "commit", "-m", "fixture"], cwd=repo, capture_output=True, check=True)
 
@@ -265,33 +266,19 @@ def test_curate_training_dataset(tmp_path: Path):
         TaskCheckpoint(state_data=state_data),
         actor="agent1",
     )
-    command_id = hashlib.sha256(b"curate-dataset-command").hexdigest()[:32]
-    evidence_id = artifacts.put_json({
-        "kind": "work_command_verification",
-        "passed": True,
-        "task_id": task_id,
-        "owner": task.owner,
-        "criterion": "tests pass",
-        "command_id": command_id,
-        "command_classification": "test",
-        "command": "python -m pytest tests/test_all_categories_expanded.py::test_curate_training_dataset",
-        "repository_revision": revision,
-        "mutation_generation": 0,
-        "exit_code": 0,
-        "cached": False,
-        "result": {"success": True, "exit_code": 0},
-    }, kind="command_verification")
-    verifier.record(VerificationReceipt.create(
-        task_id,
-        "tests pass",
-        passed=True,
-        evidence_id=evidence_id,
-        command_id=command_id,
-        evidence_type="test",
-        repository_revision=revision,
-        owner=task.owner,
-        mutation_generation=0,
-    ))
+    broker = CommandBroker({"server": {"state_dir": str(tmp_path / "state")},
+                            "commands": {"enabled": True}}, artifacts)
+    task_store.repo_state = broker.repo_state
+    state_data = dict(task.checkpoint.state_data)
+    state_data["repository_revision"] = broker.repo_state.fingerprint(str(repo), force=True)["fingerprint"]
+    task = task_store.checkpoint(task_id, TaskCheckpoint(state_data=state_data), actor="agent1")
+    broker.set_task_store(task_store)
+    broker.set_verification_store(verifier)
+    verifier.set_command_execution_record_lookup(broker.get_command_execution_record)
+    result = broker.run(subprocess.list2cmdline([sys.executable, "-B", "-m", "pytest", "-q",
+                                                "-p", "no:cacheprovider", "test_sample.py"]),
+                        str(repo), timeout=60, task_id=task_id, criterion="tests pass")
+    assert result.get("verification_receipt"), result
     task_store.transition(task_id, TaskStatus.ACTIVE, actor="agent1", reason="start", idempotency_key="act_1")
     task_store.complete(task_id, actor="agent1", reason="done", idempotency_key="comp_1")
 

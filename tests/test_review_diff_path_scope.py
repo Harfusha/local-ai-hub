@@ -21,8 +21,7 @@ def isolated_review_diff_environment(monkeypatch):
         ("local_ai_repo", "review_diff"),
     )))
     monkeypatch.setattr(mcp_server.FEATURES, "hardware_profile", "balanced")
-    monkeypatch.setattr(mcp_server.FEATURES, "local_semantic_analysis", True)
-    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda: False)
+    monkeypatch.setattr(mcp_server, "_refresh_assist_capability_projection", lambda **_kwargs: False)
     # FastMCP captured its action enum before this fixture installed its route.
     monkeypatch.setattr(
         mcp_server._ALL_REGISTERED_TOOLS["local_ai_repo"],
@@ -84,7 +83,7 @@ def test_review_diff_refreshes_vram_before_sizing_model_prompt():
 
     result = LocalAIServices.review_diff(service, {'diff': diff})
 
-    assert status_calls == [True]
+    assert status_calls == [False]
     assert profile_calls[0]['vram_free_mb'] == 7368
     assert result['success'] is False
     assert 'prompt budget is too small' in result['error']

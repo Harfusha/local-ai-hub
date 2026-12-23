@@ -330,9 +330,37 @@ def test_open_ended_latency_bucket_reports_censored_lower_bound(tmp_path: Path) 
 
     assert item["p95_ms"] == 60000.0
     assert item["latency_censored"] is True
+    assert item["latency_lower_bounds"] == ["p50_ms", "p95_ms", "p99_ms"]
     assert report["histogram_top_bucket_lower_bound_ms"] == 60000
     assert report["histogram_bucket_ceiling_ms"] == 120000
 
+
+
+def test_only_percentiles_crossing_into_the_open_bucket_are_lower_bounds(tmp_path: Path) -> None:
+    store = EndpointStatsStore(tmp_path / "state")
+    for duration_ms in [59_999.0] * 19 + [70_000.0]:
+        store.record_call(item_type="endpoint", item_name="/api/mixed", duration_ms=duration_ms, success=True)
+
+    item = store.get_stats(include_unused=False)["items"][0]
+
+    assert item["p95_ms"] == item["p99_ms"] == 60_000.0
+    assert item["latency_lower_bounds"] == ["p99_ms"]
+
+
+def test_unknown_outcomes_do_not_count_as_failures_or_successes(tmp_path: Path) -> None:
+    store = EndpointStatsStore(tmp_path / "state")
+    for outcome in (True, False, None, None):
+        store.record_call(
+            item_type="mcp", item_name="local_ai_task:review", duration_ms=10,
+            success=outcome,
+        )
+
+    item = store.get_stats(include_unused=False)["items"][0]
+    assert item["calls"] == 4
+    assert item["success_calls"] == 1
+    assert item["fail_calls"] == 1
+    assert item["unknown_calls"] == 2
+    assert item["success_rate"] == 50.0
 
 
 def test_get_registered_surface_catalog_covers_safe_get_and_operation_contracts():

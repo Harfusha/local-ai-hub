@@ -38,12 +38,15 @@ def _store(tmp_path):
     return _store_with_embeddings(tmp_path, _Embeddings())
 
 
-def test_missing_capability_evidence_keeps_embedding_route_unavailable(tmp_path):
+def test_missing_capability_evidence_leaves_only_configured_selector(tmp_path):
     store = RAGStore(
         {"server": {"state_dir": str(tmp_path)}, "models": {"embedding_dimension": 2}},
         _Embeddings(),
     )
-    assert store._embedding_retrieval_route("query", language="text") is None
+    route = store._embedding_retrieval_route("query", language="text")
+    assert route["operation"] == "query"
+    assert "receipt_id" not in route
+    assert "model_digest" not in route
 
 
 def _store_with_embeddings(tmp_path, embeddings):

@@ -204,7 +204,7 @@ def test_one_hop_ignores_ambiguous_module_names(tmp_path):
     assert one_hop_related_files(tmp_path, ["a.py"], eligible, RepositoryTools({})) == []
 
 
-def test_preprocessing_indexes_used_files_and_one_hop_only(tmp_path):
+def test_preprocessing_indexes_used_files_and_all_allowed_files(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()
     pkg = root / "pkg"
@@ -213,9 +213,10 @@ def test_preprocessing_indexes_used_files_and_one_hop_only(tmp_path):
         (pkg / name).write_text(content, encoding="utf-8")
     db = tmp_path / "pre.sqlite"
     with closing(sqlite3.connect(db)) as con:
-        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,size INTEGER,needs_hash INTEGER)")
-        con.executemany("INSERT INTO file_refs VALUES(?,?,?,20,0)",
-                        [(str(root), f"pkg/{name}.py", name) for name in ("a", "b", "c")])
+        con.execute("CREATE TABLE file_refs(root TEXT,path TEXT,content_hash TEXT,size INTEGER,mtime_ns INTEGER,needs_hash INTEGER)")
+        con.executemany("INSERT INTO file_refs VALUES(?,?,?,?,?,0)",
+                        [(str(root), f"pkg/{name}.py", name, (pkg / f"{name}.py").stat().st_size,
+                          (pkg / f"{name}.py").stat().st_mtime_ns) for name in ("a", "b", "c")])
         con.commit()
 
     def connect():
@@ -236,7 +237,7 @@ def test_preprocessing_indexes_used_files_and_one_hop_only(tmp_path):
             self.budget_checks += 1
             return {"success": True, "within_budget": True}
         def files_needing_reindex(self, root, refs):
-            return refs
+            return [item for item in refs if item not in self.pending]
         def update_files_batch(self, root, pending):
             self.pending.extend(pending)
             return {"files_processed": len(pending), "cached": 0}
@@ -254,7 +255,7 @@ def test_preprocessing_indexes_used_files_and_one_hop_only(tmp_path):
     pre.cfg, pre.repo_tools, pre.code_index = {"code_index_files_per_step": 32}, RepositoryTools({}), Index()
     pre.services = SimpleNamespace(evidence_store=evidence)
     assert pre._step_code_index({"root": str(root), "generation": 1})
-    assert {path for path, _ in pre.code_index.pending} == {"pkg/a.py", "pkg/b.py"}
+    assert {path for path, _ in pre.code_index.pending} == {"pkg/a.py", "pkg/b.py", "pkg/c.py"}
     assert [(root, item["path"]) for root, item in pre.code_index.usage] == [(str(root), "pkg/a.py")]
     assert pre.code_index.budget_checks == 0
 

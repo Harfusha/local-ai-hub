@@ -98,6 +98,8 @@ def test_coalesced_task_action_returns_in_progress_without_calling_backend(monke
     ).hexdigest()[:16]
     budget = RootFamilyBudget(default_limit=1000)
     budget.reserve(family, input_tokens=128, scope=f"{task_id}:compress", owner="first-call")
+    monkeypatch.setattr("local_ai_hub.mcp_tools_task._task_reservation_scope",
+                        lambda task, action, _inputs: f"{task}:{action}")
     monkeypatch.setattr(mcp_server, "ROOT_FAMILY_BUDGET", budget)
     monkeypatch.setattr(mcp_server, "load_operational_mode", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(mcp_server, "operational_mode_gate_error", lambda *_args, **_kwargs: None)
@@ -115,11 +117,11 @@ def test_coalesced_task_action_returns_in_progress_without_calling_backend(monke
     )
 
     assert result["success"] is False
-    assert result["conflict"] is True
+    assert result["coalesced"] is True
     assert result["in_progress"] is True
     assert result["operation_not_started"] is True
     assert result["request_not_sent"] is True
-    assert result["retryable"] is True
+    assert result["retryable"] is False
     assert result["terminal"] is False
     assert result["budget"]["status"] == "coalesced"
 
@@ -159,3 +161,14 @@ def test_root_family_budget_counts_prompt_and_output_allowance(monkeypatch, tmp_
 
     budgeted_call(action="compress", text="small", max_tokens=128, task_id="task-small", root=root)
     assert admitted_usage == [estimate_tokens("small") + 128]
+
+
+def test_shipped_defaults_leave_task_fanout_to_runtime():
+    import tomllib
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for path in (root / "defaults.toml", root / "src/local_ai_hub/defaults.toml"):
+        with path.open("rb") as stream:
+            workflow = tomllib.load(stream)["workflow"]
+        assert workflow["root_family_token_budget"] == 0

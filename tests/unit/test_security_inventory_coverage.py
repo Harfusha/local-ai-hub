@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import local_ai_hub.security_audit as security_audit
 from local_ai_hub.deterministic import DeterministicEngine
 from local_ai_hub.repo_tools import RepositoryTools
 
@@ -21,8 +22,9 @@ def test_security_scan_does_not_claim_complete_when_inventory_is_capped(tmp_path
 
 
 @pytest.mark.parametrize('prefer_git', [False, True])
-def test_security_scan_does_not_claim_complete_when_inventory_skips_oversized_file(tmp_path, prefer_git):
+def test_security_scan_does_not_claim_complete_when_inventory_skips_oversized_file(tmp_path, prefer_git, monkeypatch):
     import subprocess
+    monkeypatch.setattr(security_audit, '_SECURITY_AUDIT_MAX_FILE_BYTES', 32)
     if prefer_git:
         subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
     (tmp_path / 'large.py').write_text('x = 1\n' * 30, encoding='utf-8')
@@ -35,8 +37,26 @@ def test_security_scan_does_not_claim_complete_when_inventory_skips_oversized_fi
 
 
 @pytest.mark.parametrize('prefer_git', [False, True])
-def test_security_scan_keeps_findings_when_another_file_is_oversized(tmp_path, prefer_git):
+def test_security_scan_uses_its_own_file_byte_budget(tmp_path, prefer_git, monkeypatch):
     import subprocess
+    monkeypatch.setattr(security_audit, '_SECURITY_AUDIT_MAX_FILE_BYTES', 64)
+    if prefer_git:
+        subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
+    (tmp_path / 'audit.py').write_text('value = 1  # ' + 'x' * 30 + '\n', encoding='utf-8')
+    tools = RepositoryTools({'search': {'max_files': 10, 'prefer_git_files': prefer_git}, 'rag': {'max_file_bytes': 32}})
+    engine = SimpleNamespace(_root=lambda _value: str(tmp_path), repo_tools=tools)
+
+    result = DeterministicEngine.security_audit(engine, str(tmp_path))
+
+    assert result['scan_complete'] is True, result
+    assert result['scanned_files'] == 1
+    assert result['inventory_incomplete_reasons'] == []
+
+
+@pytest.mark.parametrize('prefer_git', [False, True])
+def test_security_scan_keeps_findings_when_another_file_is_oversized(tmp_path, prefer_git, monkeypatch):
+    import subprocess
+    monkeypatch.setattr(security_audit, '_SECURITY_AUDIT_MAX_FILE_BYTES', 64)
     if prefer_git:
         subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
     (tmp_path / 'large.py').write_text('x = 1\n' * 60, encoding='utf-8')
@@ -120,6 +140,7 @@ def test_security_scan_cannot_claim_complete_when_workspace_changes_during_audit
 
 
 def test_security_scan_preserves_final_inventory_error_examples(tmp_path, monkeypatch):
+    monkeypatch.setattr(security_audit, '_SECURITY_AUDIT_MAX_FILE_BYTES', 32)
     (tmp_path / 'safe.py').write_text('safe = 1\n', encoding='utf-8')
     tools = RepositoryTools({'search': {'max_files': 10, 'prefer_git_files': False}, 'rag': {'max_file_bytes': 32}})
     original = tools.security_inventory
@@ -169,8 +190,9 @@ def test_security_scan_does_not_silently_skip_unavailable_regular_file(tmp_path,
 
 
 @pytest.mark.parametrize('prefer_git', [False, True])
-def test_security_scan_bounds_inventory_path_examples(tmp_path, prefer_git):
+def test_security_scan_bounds_inventory_path_examples(tmp_path, prefer_git, monkeypatch):
     import subprocess
+    monkeypatch.setattr(security_audit, '_SECURITY_AUDIT_MAX_FILE_BYTES', 32)
     if prefer_git:
         subprocess.run(['git', 'init', '-q'], cwd=tmp_path, check=True, timeout=10)
     for i in range(8):
