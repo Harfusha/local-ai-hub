@@ -346,8 +346,8 @@ def validate_config(data: dict[str, Any]) -> None:
         if mode not in {"off", "auto", "on"}:
             raise ConfigError("llama_cpp.mode must be off, auto, or on")
         backend = llama_cpp.get("backend", "auto")
-        if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
-            raise ConfigError("llama_cpp.backend must be auto or cuda")
+        if not isinstance(backend, str) or backend not in {"auto", "cuda", "vulkan"}:
+            raise ConfigError("llama_cpp.backend must be auto or cuda or vulkan")
         cache_types = {"f16", "q4_0", "q4_1", "iq4_nl"}
         for cache_key in ("cache_type_k", "cache_type_v"):
             cache_type = llama_cpp.get(cache_key)

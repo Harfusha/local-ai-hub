@@ -1255,6 +1255,19 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "backend"):
                     LlamaCppManagedRuntime({"llama_cpp": {"backend": invalid}})
 
+    def test_explicit_vulkan_uses_separate_runtime_and_gpu_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({
+                "server": {"state_dir": temp},
+                "llama_cpp": {"backend": "vulkan", "startup_timeout_seconds": 180},
+                "_hardware": {"gpus": [{"vendor": "intel"}]},
+            })
+            self.assertEqual(runtime.runtime_dir.name, "llama.cpp-b13584-vulkan")
+            self.assertEqual(runtime._device_attempts(True), [("Vulkan0", 180.0)])
+            with patch.object(runtime, "_host_platform", return_value=("linux", "x86_64")):
+                with self.assertRaisesRegex(RuntimeError, "Managed Vulkan"):
+                    runtime.provision()
+
     def test_explicit_cuda_provision_installs_both_verified_archives_in_separate_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({
@@ -2061,12 +2074,15 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             ensure_ollama.assert_not_called()
 
     def test_normal_managed_gpu_start_does_not_require_cpu_route_identity_probe(self):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({
                 "server": {"state_dir": temp},
                 "llama_cpp": {
                     "mode": "on", "backend": "cuda", "managed_with_ollama": True,
-                    "models": {"candidate": {"url": "http://127.0.0.1:12438"}},
+                    "models": {"candidate": {"url": f"http://127.0.0.1:{port}"}},
                 },
             })
             process = SimpleNamespace(pid=43, poll=lambda: None)

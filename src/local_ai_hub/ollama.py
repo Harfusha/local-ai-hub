@@ -1039,7 +1039,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 mixed_ready = len(rows) == 1 and expected(rows[0])
         if (llama_selected or mixed_ready) and llama_router is not None:
             backend = str(llama_config.get("backend", ""))
-            provider_name = "llama.cpp-cuda" if backend == "cuda" else "llama.cpp-sycl" if backend == "sycl" else "llama.cpp-cpu" if backend == "cpu" else "llama.cpp"
+            provider_name = "llama.cpp-cuda" if backend == "cuda" else "llama.cpp-vulkan" if backend == "vulkan" else "llama.cpp-sycl" if backend == "sycl" else "llama.cpp-cpu" if backend == "cpu" else "llama.cpp"
             from .execution_admission import qualification_transport_active
             if installed_policy(self.config) and qualification_transport_active():
                 from .backend_execution_identity import observe_llama_cpp_identity
@@ -1079,7 +1079,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     llama_result["_lah_provider"] = provider_name
                 elif llama_cpp_managed_selected(self.config) or mixed_selected:
                     device = str(self.llama_cpp_managed.status().get("mode", ""))
-                    llama_result["_lah_provider"] = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl" if device else "llama.cpp"
+                    llama_result["_lah_provider"] = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-vulkan" if device.startswith("Vulkan") else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl" if device else "llama.cpp"
                 return llama_result
             backend_fallback = str(llama_result.get("_lah_backend_unavailable", "SYCL unavailable"))
             if mixed_selected and (llama_emitted or llama_result.get("_lah_partial_response")):

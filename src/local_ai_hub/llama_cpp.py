@@ -1213,12 +1213,12 @@ class LlamaCppRouter:
 
         rows: list[dict[str, Any]] = []
         backend = "llama.cpp-sycl"
-        if self.settings.get("managed_with_ollama") is True and self.managed_runtime is not None:
+        if self.managed_runtime is not None:
             try:
                 device = str(self.managed_runtime.status().get("mode", ""))
             except Exception:
                 device = ""
-            backend = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl"
+            backend = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-vulkan" if device.startswith("Vulkan") or self.settings.get("backend") == "vulkan" else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl"
         runner_resize_capabilities = self._managed_runner_resize_capabilities()
         for url, configured_names in by_endpoint.items():
             if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):

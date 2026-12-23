@@ -89,6 +89,8 @@ SYCL_WINDOWS_X64 = (
     "18820bc29cd38ceb664034acd426a59b3bae3704c580added5fd17dd1ddd632e",
     "zip",
 )
+VULKAN_VERSION = "b13584"
+VULKAN_WINDOWS_X64 = ("llama-b13584-bin-win-vulkan-x64.zip", "7d4e626f47b5e200819ab21745386cd745dbcf0e8fc5015418ee30740eb5cf0f", "zip")
 CUDA_VERSION = "b13584"
 CUDA_WINDOWS_X64 = (
     ("llama-b13584-bin-win-cuda-13.5-x64.zip", "3517d60026fdd97df5e972770d32ac14096fe00934a475dadf09d3ad52d573cd", "zip"),
@@ -151,10 +153,12 @@ class LlamaCppManagedRuntime:
         self.state_dir = Path(str(server.get("state_dir", "~/.local-ai-hub/state"))).expanduser().resolve()
         self.llama_config = llama
         backend = llama.get("backend", "auto")
-        if not isinstance(backend, str) or backend not in {"auto", "cuda"}:
-            raise ValueError("llama_cpp.backend must be auto or cuda")
+        if not isinstance(backend, str) or backend not in {"auto", "cuda", "vulkan"}:
+            raise ValueError("llama_cpp.backend must be auto or cuda or vulkan")
         self.cuda_selected = backend == "cuda"
-        runtime_name = f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else f"llama.cpp-{LLAMA_VERSION}"
+        self.vulkan_selected = backend == "vulkan"
+        runtime_name = (f"llama.cpp-{CUDA_VERSION}-cuda" if self.cuda_selected else
+                        f"llama.cpp-{VULKAN_VERSION}-vulkan" if self.vulkan_selected else f"llama.cpp-{LLAMA_VERSION}")
         self.runtime_dir = self.state_dir / "runtime" / runtime_name
         self.model_dir = self.state_dir / "models" / "llama.cpp"
         filename = str(llama.get("managed_model_filename", DEFAULT_MANAGED_MODEL_FILENAME)).strip()
@@ -346,6 +350,11 @@ class LlamaCppManagedRuntime:
                 raise RuntimeError("Managed CUDA llama.cpp requires Windows x64 and a detected NVIDIA GPU")
             assets = CUDA_WINDOWS_X64
             version = CUDA_VERSION
+        elif self.vulkan_selected:
+            if self._host_platform() != ("win32", "amd64") or not any(isinstance(row, dict) for row in gpus):
+                raise RuntimeError("Managed Vulkan llama.cpp requires Windows x64 and a detected GPU")
+            assets = (VULKAN_WINDOWS_X64,)
+            version = VULKAN_VERSION
         else:
             asset = self.runtime_asset()
             intel_gpu = os.name == "nt" and any(
@@ -813,6 +822,8 @@ class LlamaCppManagedRuntime:
             if self.llama_config.get("managed_with_ollama") is True:
                 return [("CUDA0", timeout)]
             return [("CUDA0", timeout), ("none", timeout)]
+        if self.vulkan_selected:
+            return [("Vulkan0", timeout)]
         # First SYCL loads can take over a minute while the backend initializes
         # and uploads a shared-memory model. Keep the GPU attempt bounded, but
         # allow the configured startup window (up to three minutes) before CPU
@@ -1030,7 +1041,7 @@ class LlamaCppManagedRuntime:
             value = self.mode_path.read_text(encoding="utf-8").strip()
         except OSError:
             return None
-        if value not in {"none", "CUDA0", "SYCL0"} or value != self._managed_device:
+        if value not in {"none", "CUDA0", "SYCL0", "Vulkan0"} or value != self._managed_device:
             return None
         return value if self.process_identity() == identity else None
 

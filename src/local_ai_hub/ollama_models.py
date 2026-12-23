@@ -884,7 +884,7 @@ class OllamaModelsMixin:
                 ok = self._confirm_mixed_fallback_unloaded(name, should_stop=should_stop, deadline=deadline)
             return ok
         endpoint_url = str(row.get("endpoint_id") or row.get("endpoint_url") or "").strip()
-        if backend in {"llama.cpp-sycl", "llama.cpp-cuda", "llama.cpp-cpu"} and endpoint_url:
+        if backend in {"llama.cpp-sycl", "llama.cpp-cuda", "llama.cpp-cpu", "llama.cpp-vulkan"} and endpoint_url:
             served = str(row.get("served_model") or name).strip()
             if served != name:
                 resolve = getattr(self.llama_cpp, "recovery_alias_for_model", None)
