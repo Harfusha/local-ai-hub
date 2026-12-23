@@ -135,6 +135,27 @@ def test_laya_keeps_preexisting_gpu_torch(tmp_path, monkeypatch, laya_windows_cu
     assert len(checks) == 2
 
 
+def test_laya_repairs_stale_optional_dependencies_before_gpu_probe(tmp_path, monkeypatch, laya_windows_cuda):
+    calls = []
+
+    def run(command, **_kwargs):
+        assert "-c" in command, "Working existing Torch should not be replaced"
+        return subprocess.CompletedProcess(command, 0, stdout="2.14.1+cu132\n")
+
+    def gpu_available(*_args):
+        calls.append("probe")
+        if "requirements" not in calls:
+            raise subprocess.CalledProcessError(1, ["--devices"])
+        return {"dgpu", "cpu"}
+
+    monkeypatch.setattr(setup, "run", run)
+    monkeypatch.setattr(setup, "install_requirements", lambda *_args, **_kwargs: calls.append("requirements") or True)
+    monkeypatch.setattr(setup, "_laya_device_classes", gpu_available)
+
+    assert setup.install_laya_requirements(tmp_path / "python.exe", tmp_path, laya_windows_cuda, allow_cpu=False) == (True, True)
+    assert calls == ["probe", "requirements", "probe", "probe"]
+
+
 @pytest.mark.parametrize("allow_cpu", [True, False])
 def test_laya_surfaces_cuda_wheel_failure_and_respects_cpu_policy(tmp_path, monkeypatch, laya_windows_cuda, allow_cpu):
     requirements = []

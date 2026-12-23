@@ -606,6 +606,7 @@ def install_laya_requirements(
         return install_requirements(python, requirements, optional=True), None
 
     installed_cuda = False
+    installed_requirements = False
     gpu_classes = {"dgpu", "igpu"}
     if use_cuda_wheel:
         torch_version = "2.15.0+cu134"
@@ -618,9 +619,21 @@ def install_laya_requirements(
             if metadata is None or not isinstance(metadata.stdout, str):
                 raise ValueError("could not inspect installed Laya Torch metadata")
             installed = metadata.stdout.strip()
+            existing_gpu_usable = False
+            if installed and installed != torch_version and not installed.endswith("+cpu"):
+                try:
+                    existing_gpu_usable = not gpu_classes.isdisjoint(_laya_device_classes(python, install_dir))
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # A previously installed optional env may have new runtime
+                    # requirements missing (e.g. psutil). Repair those before
+                    # treating device discovery failure as a Torch failure.
+                    if not install_requirements(python, requirements, optional=True):
+                        return False, False
+                    installed_requirements = True
+                    existing_gpu_usable = not gpu_classes.isdisjoint(_laya_device_classes(python, install_dir))
             if installed != torch_version and (
                 not installed or installed.endswith("+cpu")
-                or gpu_classes.isdisjoint(_laya_device_classes(python, install_dir))
+                or not existing_gpu_usable
             ):
                 # Exclude inherited package indexes and resolve Laya's dependencies separately.
                 env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PIP_")}
@@ -636,7 +649,7 @@ def install_laya_requirements(
             if not allow_cpu:
                 return False, False
 
-    if not install_requirements(python, requirements, optional=True):
+    if not installed_requirements and not install_requirements(python, requirements, optional=True):
         return False, None
     try:
         if installed_cuda:
