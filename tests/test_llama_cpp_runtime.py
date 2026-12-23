@@ -49,6 +49,20 @@ def test_preprocessing_managed_instance_is_separate_from_foreground(tmp_path):
     assert background.device_attempts() == []
 
 
+def test_preprocessing_does_not_accept_old_ollama_ownership(tmp_path, monkeypatch):
+    from local_ai_hub import ollama
+    cfg = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11438"},
+           "llama_cpp": {"mode": "on"}, "ollama": {"enabled": False},
+           "_preprocessing_igpu": {"name": "Intel Iris Xe", "model_dir": str(tmp_path / "trained")}}
+    runtime = OllamaRuntime(cfg, managed_name="ollama-background")
+    monkeypatch.setattr(runtime, "_read_managed_owner", lambda: {"pid": 123})
+    monkeypatch.setattr(ollama, "process_owner_state", lambda *_: "owned")
+    monkeypatch.setattr(runtime.llama_cpp, "available_models", lambda: [])
+    monkeypatch.setattr(runtime.llama_cpp_managed, "status", lambda: {"url": "http://127.0.0.1:12439"})
+    assert runtime.managed_profile_status()["managed"] is False
+    assert runtime.managed_profile_status()["pid"] is None
+
+
 class LlamaCppRuntimeTests(unittest.TestCase):
     def test_exact_managed_cuda_runner_reports_no_in_place_resize(self):
         router = object.__new__(LlamaCppRouter)

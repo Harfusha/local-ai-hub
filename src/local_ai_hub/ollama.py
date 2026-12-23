@@ -1841,6 +1841,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         "url": self.llama_cpp_managed.status()["url"], "pid": identity[0],
                         "profile_verifiable": True, "expected": expected,
                         "llama_cpp": self.llama_cpp_managed.status(), "qualified_device": qualified_device}
+        if isinstance(self.config.get("_preprocessing_igpu"), dict):
+            # A leftover Ollama owner record is not proof of the separate SYCL
+            # listener's identity. Never borrow or load against that endpoint.
+            managed = False
         return {
             "managed": managed,
             "managed_name": self.managed_name,
