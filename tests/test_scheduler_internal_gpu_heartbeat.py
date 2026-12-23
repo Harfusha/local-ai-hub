@@ -47,6 +47,43 @@ def test_uncertain_internal_gpu_fence_expires_and_scheduler_recovers_when_idle(t
         heartbeat_stop.set()
         store.release_internal(digest)
 
+
+def test_expired_uncertain_internal_fence_waits_for_bound_resident_lease(tmp_path):
+    now = [time.time()]
+    store = ExternalGpuReservationStore(tmp_path / "gpu", ttl_seconds=1, clock=lambda: now[0])
+    digest = "b" * 64
+    assert store.claim_internal(digest)
+    lease = store.acquire_capacity_lease(
+        owner="laya-runtime:resident", requested_bytes=2, total_bytes=16,
+        available_bytes=12, expected_internal_digest=digest,
+    )
+    assert lease is not None
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler._cond = threading.Condition()
+    scheduler._external_gpu_path = store.path
+    scheduler._external_gpu_store = store
+    scheduler._internal_gpu_digest = digest
+    scheduler._internal_gpu_uncertain = True
+    scheduler._internal_gpu_uncertain_since = time.monotonic() - 2
+    scheduler._inflight = 0
+    scheduler._switching = False
+    scheduler._gpu_prepare_in_progress = False
+    scheduler._background_gpu_lease = False
+    now[0] += 2
+
+    # Expiry and no scheduler jobs do not prove that the linked resident
+    # runtime stopped. Preserve the exact fence through its normal lifetime.
+    assert scheduler._external_gpu_reserved() is True
+    assert store.owns_internal_fence(digest) is True
+    assert scheduler._internal_gpu_uncertain is True
+
+    # Once the resident owner confirms cleanup, the original exact digest
+    # can recover without operator override, external reaping, or restart.
+    assert store.release_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"])
+    assert scheduler._external_gpu_reserved() is False
+    assert store.owns_internal_fence(digest) is False
+    assert scheduler._internal_gpu_uncertain is False
+
 def test_digest_only_fence_never_authorizes_scheduler_or_release(tmp_path):
     path = tmp_path / "external-gpu-reservation"
     digest = "a" * 64
