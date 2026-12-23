@@ -622,10 +622,12 @@ pub fn records<'a>(view: &str, response: &'a Value) -> Option<Records<'a>> {
             &[
                 "model",
                 "tier",
+                "roles",
                 "num_ctx",
                 "max_ctx",
                 "parallel_limit",
                 "think",
+                "reasoning_effort",
                 "prompt_budget_tokens",
             ],
         ),

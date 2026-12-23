@@ -47,7 +47,7 @@ def test_operation_prompt_does_not_limit_custom_models_by_catalog_identity():
     "custom-coder:3b", "unregistered-coder:14b", "tiny-17b", "huge-13b",
     "custom-vl:4b", "deepseek-r1-custom", "qwen2.5-coder:7b-finetuned",
     "qwen2.5-coder:7b-q2_k", "qwen2.5-coder-prep-v99:3b",
-    "my-org/qwen2.5-coder:7b", "qwen3.5:4b-q4_K_M", "",
+    "my-org/qwen2.5-coder:7b", "qwen3.5:4b-q2_K", "",
 ])
 def test_unknown_model_cannot_borrow_capability_from_a_name_or_role(model):
     capability = capability_for(model, role="vision")
@@ -148,11 +148,26 @@ def test_execution_policy_reports_unknown_scope_instead_of_counterfeit_capabilit
     assert "visual_review" not in rows[1]["can"]
 
 
+def test_execution_summary_preserves_distinct_strategies_for_shared_model():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    model = "minicpm5:15b-a2.5b-q4-k-m"
+    roles = {role: model for role in ("fast_code", "general", "heavy_code", "reasoning", "background_code", "opencode")}
+    rows = ModelExecutionPolicy({"models": roles}).summary()["models"]
+    assert {row["tier"] for row in rows} == {"fast", "smart", "background", "opencode"}
+    by_tier = {row["tier"]: row for row in rows}
+    assert by_tier["fast"]["roles"] == ["fast_code", "general"]
+    assert by_tier["smart"]["roles"] == ["heavy_code", "reasoning"]
+    assert by_tier["opencode"]["roles"] == ["opencode"]
+    assert all(row["model"] == model for row in rows)
+
+
 def test_retired_model_tags_are_not_in_the_prompt_capability_registry():
     supported = list_supported_models()
 
     assert "qwen3.5:4b-nvfp4" in supported
-    assert "qwen3.5:4b-q4_K_M" not in supported
+    assert "qwen3.5:4b-q4_k_m" in supported
+    assert capability_for("qwen3.5:4b-q4_K_M").tier == "smart"
     assert "gemma4:12b" not in supported
     assert "qwen2.5-coder:14b" in supported
 

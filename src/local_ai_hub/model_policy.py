@@ -682,23 +682,27 @@ class ModelExecutionPolicy:
         return model, clean
 
     def summary(self) -> dict[str, Any]:
-        models = []
-        seen: set[str] = set()
-        for key in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "vision"):
-            model = str(self.models.get(key, "") or "")
-            if not model or model in seen:
+        models: dict[tuple[str, str], dict[str, Any]] = {}
+        for role in ("background_code", "fast_code", "heavy_code", "reasoning", "general", "vision", "opencode"):
+            model = str(self.models.get(role, "") or "")
+            if not model:
                 continue
-            seen.add(model)
-            p = self.profile(model, task_strategy=task_strategy_for_role(key))
-            capability = capability_for(model, role="vision" if key == "vision" else "")
-            models.append({
+            strategy = task_strategy_for_role(role)
+            key = (model, strategy)
+            if key in models:
+                models[key]["roles"].append(role)
+                continue
+            p = self.profile(model, task_strategy=strategy)
+            capability = capability_for(model, role="vision" if role == "vision" else "")
+            models[key] = {
                 "model": model,
+                "roles": [role],
                 **p.cache_scope(),
                 "capability_tier": capability.tier,
                 "can": list(capability.can),
                 "cannot": list(capability.cannot),
-            })
-        return {"models": models}
+            }
+        return {"models": list(models.values())}
 
 
 def ollama_embedding_options(config: dict[str, Any], model: str, device: str) -> dict[str, int]:
