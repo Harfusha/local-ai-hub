@@ -135,3 +135,60 @@ def test_cpu_graph_verifier_rejects_probability_drift(monkeypatch, modules, tmp_
     Session.drift = True
     with pytest.raises(AssertionError):
         exporter._verify_full_graph(model, tmp_path / "graph.onnx", torch, 1024)
+
+
+def test_static_buckets_keep_masks_and_exact_marker_width(modules, tmp_path):
+    np = pytest.importorskip("numpy")
+    _, worker = modules
+    compiled_shapes = []
+    seen = []
+
+    class Model:
+        def reshape(self, shapes):
+            self.shapes = shapes
+
+    class Compiled:
+        def get_property(self, _):
+            return ["GPU.0"]
+
+        def output(self, name):
+            return name
+
+        def __call__(self, feeds):
+            seen.append({key: value.copy() for key, value in feeds.items()})
+            return {"logits": feeds["marker_pos"], "act_logits": np.array([[1., 2.]])}
+
+    class Core:
+        def read_model(self, _):
+            return Model()
+
+        def compile_model(self, model, *, device_name, config):
+            assert device_name == "GPU" and config == {"INFERENCE_PRECISION_HINT": "f32"}
+            compiled_shapes.append(model.shapes)
+            return Compiled()
+
+    adapter = worker.StaticOpenVINOSession(Core(), tmp_path / "graph.onnx", "GPU", 99)
+    assert adapter.execution_devices == ()
+    feeds = {"input_ids": np.array([[1, 2, 3], [4, 5, 99]]), "attention_mask": np.array([[1, 1, 1], [1, 1, 0]]),
+             "marker_pos": np.array([[0, 1, 2], [0, 1, 0]]), "marker_mask": np.array([[True, True, True], [True, True, False]]),
+             "qtype": np.array([0, 1])}
+    logits, acts = adapter.run(["logits", "act_logits"], feeds)
+    assert np.array_equal(logits, feeds["marker_pos"]) and acts.shape == (2, 2)
+    assert adapter.execution_devices == ("GPU.0",) and adapter.last_shape == (1, 128, 3)
+    assert compiled_shapes[0] == {"input_ids": [1, 128], "attention_mask": [1, 128],
+                                  "marker_pos": [1, 3], "marker_mask": [1, 3], "qtype": [1]}
+    for row, actual in enumerate(seen):
+        assert np.array_equal(actual["input_ids"][0, :3], feeds["input_ids"][row])
+        assert np.array_equal(actual["attention_mask"][0, :3], feeds["attention_mask"][row])
+        assert (actual["input_ids"][0, 3:] == 99).all() and (actual["attention_mask"][0, 3:] == 0).all()
+        assert np.array_equal(actual["marker_mask"][0], feeds["marker_mask"][row])
+    adapter.run(["logits", "act_logits"], feeds)
+    assert len(compiled_shapes) == 1
+    feeds["input_ids"] = np.zeros((2, 129), dtype=np.int64)
+    feeds["attention_mask"] = np.ones((2, 129), dtype=np.int64)
+    adapter.run(["logits", "act_logits"], feeds)
+    assert adapter.last_shape == (1, 256, 3) and len(compiled_shapes) == 2
+    feeds["input_ids"] = np.zeros((2, 1025), dtype=np.int64)
+    feeds["attention_mask"] = np.ones((2, 1025), dtype=np.int64)
+    with pytest.raises(ValueError, match="not truncated"):
+        adapter.run(["logits", "act_logits"], feeds)
