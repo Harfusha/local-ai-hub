@@ -105,7 +105,8 @@ class AppLayaRuntimeMixin:
                     revision=revision,
                     expected_sha256=expected_sha256,
                     allow_cpu=runtime_cfg.get("allow_cpu", True) is True,
-                    cpu_only=config.get("_hardware", config.get("hardware", {})).get("profile") == "cpu",
+                    cpu_only=(runtime_cfg.get("cpu_only", False) is True
+                              or config.get("_hardware", config.get("hardware", {})).get("profile") == "cpu"),
                     capacity_manager=self.scheduler,
                     config=config,
                 )

@@ -448,7 +448,8 @@ def test_app_laya_close_callback_uses_capacity_aware_adapter_close():
     assert app._close_laya_runtime_session(session) is False
 
 
-def test_laya_runtime_adapter_uses_shared_scheduler_for_capacity(monkeypatch):
+@pytest.mark.parametrize("profile, override", [("cpu", False), ("integrated", True)])
+def test_laya_runtime_adapter_uses_shared_scheduler_for_capacity(monkeypatch, profile, override):
     from local_ai_hub import laya_runtime
 
     scheduler = object()
@@ -468,10 +469,10 @@ def test_laya_runtime_adapter_uses_shared_scheduler_for_capacity(monkeypatch):
     app._laya_runtime_adapter_lock = threading.Lock()
     app._laya_runtime_adapter = None
     app.scheduler = scheduler
-    app.config = {"hardware": {"profile": "cpu"}}
+    app.config = {"hardware": {"profile": profile}}
 
     result = app._get_laya_runtime_adapter(
-        {},
+        {"cpu_only": override},
         checkpoint_path="checkpoint",
         revision="revision",
         expected_sha256={},

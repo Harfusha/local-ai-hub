@@ -326,6 +326,11 @@ def validate_config(data: dict[str, Any]) -> None:
     allow_laya_cpu = laya_runtime.get("allow_cpu", False)
     if type(allow_laya_cpu) is not bool:
         raise ConfigError("laya.runtime allow_cpu must be a boolean")
+    laya_cpu_only = laya_runtime.get("cpu_only", False)
+    if type(laya_cpu_only) is not bool:
+        raise ConfigError("laya.runtime cpu_only must be a boolean")
+    if laya_cpu_only and not allow_laya_cpu:
+        raise ConfigError("laya.runtime cpu_only requires allow_cpu")
     from .trained_models import laya_checkpoint_configuration
 
     source, invalid_fields = laya_checkpoint_configuration(laya_runtime)
