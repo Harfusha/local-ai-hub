@@ -237,7 +237,10 @@ def test_local_prompt_compaction_is_defaultable_and_preserves_structured_payload
     assert "Caveman style" in system
     assert "uncertainty" in system
     assert "answer directly" in system
-    assert "prefer fragments over prose" in system
+    assert "Caveman style (full)" in system
+    assert "clear, compact language" in system
+    assert "reason as thoroughly as the task needs" in system
+    assert "grammar stripped" not in system
     assert "generic caveats" in system
     code = "```python\nx = 1\n\n\ny = 2\n```"
     assert compact_local_prompt(code, "system", input_enabled=True, output_enabled=True, structured=False)[0] == code

@@ -48,11 +48,11 @@ def compact_local_prompt(
         prompt = re.sub(r"[ \t]+$", "", prompt, flags=re.MULTILINE)
         prompt = re.sub(r"\n{3,}", "\n\n", prompt)
         prompt = re.sub(r" {2,}", " ", prompt)
-    if output_enabled is True and "Caveman style (ultra):" not in system:
+    if output_enabled is True and "Caveman style (" not in system:
         system = system.rstrip() + (
-            "\nCaveman style (ultra): answer directly; prefer fragments over prose. Payload only; grammar stripped. Omit filler, repetition and generic caveats. "
+            "\nCaveman style (full): answer directly in clear, compact language. Remove filler, repetition and generic caveats; use short sentences or fragments when clearer. "
             "Preserve every relevant fact, technical detail, requirement, constraint, exception, uncertainty and requested structure. "
-            "Never invent details. Keep analysis and preparation concise but complete: ordered steps, each fact once, include necessary calculations and checks. "
+            "Never invent details. Keep preparation actionable and concise, but reason as thoroughly as the task needs; include necessary calculations and checks. "
             "Preserve exact code, JSON schema, tool arguments, strings and values; explicit task, output format and style requirements override brevity."
         )
     return prompt, system
