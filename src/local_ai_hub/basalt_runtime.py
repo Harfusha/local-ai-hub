@@ -58,6 +58,15 @@ class BasaltReadiness:
     load_seconds: float
 
 
+def native_image_metadata(health: Any, model: Any) -> bool:
+    """Image input is admitted only by both actual native readiness surfaces."""
+    if not isinstance(health, dict) or health.get("images") is not True or not isinstance(model, dict):
+        return False
+    architecture = model.get("architecture")
+    modalities = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+    return isinstance(modalities, list) and "image" in modalities
+
+
 def _nonnegative(obj: dict[str, Any], key: str) -> int:
     value = obj.get(key)
     if type(value) is not int or value < 0:
@@ -337,6 +346,8 @@ class BasaltRuntime:
                                         or data[0].get('basalt', {}).get('gpu_ids') != [0]
                                         or data[0].get('basalt', {}).get('kv') != self.config.kv):
                                     raise RuntimeError('Basalt native readiness identity mismatch')
+                                if self.config.vision and not native_image_metadata(health, data[0]):
+                                    raise RuntimeError('Basalt native image capability unverified')
                                 self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
                                                               self.config.context, plan, health, data[0], time.monotonic()-started)
                                 return self._ready

@@ -118,3 +118,25 @@ def test_router_config_legacy_and_multiple_pack_inheritance(tmp_path, monkeypatc
     legacy = {"basalt": {**common, "model": "old", "pack": str(p1), "alias": "a"}}
     assert BasaltProviderRouter.from_config(legacy).supports("old")
     assert BasaltProviderRouter.from_config({"basalt": {"enabled": False}}) is None
+
+
+def test_model_capability_metadata_never_promotes_configured_image_permission():
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    fake = Fake()
+    route = BasaltRoute("vision", BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native",vision=True),allow_images=True)
+    provider = BasaltProvider(route,runtime=fake)
+    router = BasaltProviderRouter([provider])
+    assert router.model_capability_metadata("missing") is None
+    assert router.model_capability_metadata("vision")["capabilities"] == []
+    assert fake.calls == 0
+    fake.ready=SimpleNamespace(alias="native", context=32768, plan={},health={"images":False},model={"architecture":{"input_modalities":["text","image"]}})
+    assert router.model_capability_metadata("vision")["capabilities"] == []
+    assert provider.request_stream("/api/generate",{"model":"vision","prompt":"describe","images":["YQ=="]},deadline=time.monotonic()+1)["request_not_sent"]
+    fake.ready.health["images"]=True
+    assert router.model_capability_metadata("vision")["capabilities"] == ["completion","vision"]
+    fake.request_json=lambda *a,**kw:{"loaded":True,"model":"native","images":True}
+    assert provider.inventory()["complete"] is True
+    fake.request_json=lambda *a,**kw:{"loaded":True,"model":"native","images":False}
+    assert provider.inventory()["complete"] is False
+    text=BasaltProvider(BasaltRoute("text",BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native")),runtime=Fake())
+    assert text.model_capability_metadata("text")["capabilities"] == ["completion"]

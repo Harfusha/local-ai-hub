@@ -114,3 +114,21 @@ def test_start_cancelled_before_spawn():
     with patch.object(runtime,'_validate_config'), patch.object(runtime,'_spawn') as spawn:
         with pytest.raises(InterruptedError):runtime.start(cancelled=lambda:True)
         spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("images,modalities,passes", [(True,["text","image"],True),
+    (False,["text","image"],False),(True,["text"],False),(None,["text","image"],False),
+    (True,["text","video"],False)])
+def test_vision_start_requires_both_native_image_fields(images,modalities,passes):
+    from dataclasses import replace
+    runtime=BasaltRuntime(replace(config(),vision=True));process=Mock(pid=321);process.poll.return_value=None
+    health={"service":"basalt","model":"native-model","loaded":True,"api_key":True,"max_context":32768,"images":images}
+    model={"id":"native-model","owned_by":"basalt","status":{"value":"loaded"},"context_length":32768,"basalt":{"gpu_ids":[0],"kv":"int8"},"architecture":{"input_modalities":modalities}}
+    with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch.object(runtime,"_spawn",return_value=process), patch.object(runtime,"_capture_process_identity"), patch.object(runtime,"_owns_listener",return_value=True), patch.object(runtime,"request_json",side_effect=[health,{"data":[model]}]), patch("local_ai_hub.basalt_runtime.terminate_tree",return_value=True):
+        if passes:
+            assert runtime.start(timeout=10).health["images"] is True
+            runtime.close()
+        else:
+            with pytest.raises(RuntimeError,match="image capability unverified"):
+                runtime.start(timeout=10)
+        assert runtime.ready is None

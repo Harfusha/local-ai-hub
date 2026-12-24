@@ -7,7 +7,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from .basalt_runtime import BasaltConfig, BasaltRuntime
+from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
 from .basalt_transport import PROVIDER, build_chat_payload, parse_chat_stream
 from .hardware import detect_hardware
 
@@ -96,6 +96,8 @@ class BasaltProvider:
             health = self.runtime.request_json("/health", timeout=2)
             if health.get("loaded") is not True or health.get("model") != ready.alias:
                 raise RuntimeError("Basalt resident identity changed")
+            if self.route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
+                raise RuntimeError("Basalt native image capability changed")
         except Exception:
             return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
         # Native planner figures remain estimates, not measured allocations.
@@ -105,6 +107,26 @@ class BasaltProvider:
                 "endpoint_url": self.runtime.base_url, "endpoint_id": self.runtime.base_url,
                 "status": "loaded", "context_length": ready.context, "placement_observed": False,
                 "placement_source": "basalt_native_plan", "native_plan": ready.plan}]}
+
+    def _native_images_ready(self) -> bool:
+        ready = self.runtime.ready
+        return bool(self.route.allow_images and ready is not None
+                    and native_image_metadata(getattr(ready, "health", None), getattr(ready, "model", None)))
+
+    def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
+        """Ollama-shaped metadata; configured image permission is not qualification."""
+        if not self.supports(model):
+            return None
+        if not self.route.allow_images:
+            return {"model": model, "capabilities": ["completion"], "capabilities_complete": True,
+                    "details": {"architecture": {"input_modalities": ["text"]}}, "_lah_provider": PROVIDER}
+        ready = self.runtime.ready
+        if ready is None or not self._native_images_ready():
+            # VisionService permits an unknown preflight to reach scheduler
+            # admission. Native startup/transport still enforce actual metadata.
+            return {"model": model, "capabilities": [], "capabilities_complete": False, "_lah_provider": PROVIDER}
+        return {"model": model, "capabilities": ["completion", "vision"], "capabilities_complete": True,
+                "details": {"architecture": ready.model["architecture"]}, "_lah_provider": PROVIDER}
 
     def unload(self, model: str, endpoint: str) -> bool:
         if not self.supports(model):
@@ -125,7 +147,7 @@ class BasaltProvider:
         try:
             body = build_chat_payload(endpoint, payload, self.route.native.alias,
                                       context=self.route.native.context, effort=effort,
-                                      allow_tools=self.route.allow_tools, allow_images=self.route.allow_images)
+                                      allow_tools=self.route.allow_tools, allow_images=self._native_images_ready())
         except ValueError as exc:
             return {"error": str(exc), "request_not_sent": True, "retryable": False, "_lah_provider": PROVIDER}
         sent = False
@@ -256,6 +278,10 @@ class BasaltProviderRouter:
             return {"error": "Basalt model is not scheduler-resident", "request_not_sent": True,
                     "retryable": False, "_lah_provider": PROVIDER}
         return provider.request_stream(endpoint, payload, **kwargs)
+
+    def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
+        provider = self.provider_for_model(model)
+        return provider.model_capability_metadata(model) if provider else None
 
     def listing(self) -> list[dict[str, Any]]:
         """Provisioned file metadata only; not a residency or quality proof."""

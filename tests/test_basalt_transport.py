@@ -66,3 +66,11 @@ def test_tool_stream_accumulates_only_complete_calls():
 def test_fail_closed_on_unverified_terminal_or_wrong_identity(lines):
     r = parse_chat_stream(lines, model="logical", endpoint="/api/chat", alias="native")
     assert r["success"] is False and not r["retryable"]
+
+
+@pytest.mark.parametrize("value",["https://example.invalid/a.png","file:///C:/private.png","C:/private.png"])
+def test_vision_transport_rejects_file_and_remote_urls(value):
+    with pytest.raises(ValueError):
+        build_chat_payload("/api/generate",{"prompt":"describe","images":[value]},"native",context=4096,allow_images=True)
+    with pytest.raises(ValueError):
+        build_chat_payload("/api/chat",{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":value}}]}]},"native",context=4096,allow_images=True)
