@@ -1370,16 +1370,31 @@ pub fn sort_trace_records(values: &mut [&Value], mode: &str) {
                 .cmp(&display(&b["action"]).to_lowercase())
                 .then_with(latest),
             "duration" => {
+                // The trace API uses the finished timestamp for completed calls.
+                // A later metadata update is not additional execution time.
                 let duration = |item: &Value| {
-                    item["updated_at"].as_f64().unwrap_or(0.0)
-                        - item["created_at"].as_f64().unwrap_or(0.0)
+                    item["duration_ms"].as_f64().filter(|n| n.is_finite() && *n >= 0.0)
                 };
-                duration(b).total_cmp(&duration(a)).then_with(latest)
+                match (duration(a), duration(b)) {
+                    (Some(left), Some(right)) => right.total_cmp(&left).then_with(latest),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => latest(),
+                }
             }
-            "state" => display(&a["status"])
-                .to_lowercase()
-                .cmp(&display(&b["status"]).to_lowercase())
-                .then_with(latest),
+            "state" => {
+                let state = |item: &Value| {
+                    item["state"].as_str().filter(|s| !s.trim().is_empty())
+                        .or_else(|| item["status"].as_str().filter(|s| !s.trim().is_empty()))
+                        .map(str::to_lowercase)
+                };
+                match (state(a), state(b)) {
+                    (Some(left), Some(right)) => left.cmp(&right).then_with(latest),
+                    (Some(_), None) => std::cmp::Ordering::Less,
+                    (None, Some(_)) => std::cmp::Ordering::Greater,
+                    (None, None) => latest(),
+                }
+            }
             _ => latest(),
         }
     });
@@ -2399,9 +2414,9 @@ mod trace_sort_tests {
 
     #[test]
     fn trace_sort_matches_table_modes_and_uses_latest_as_tie_breaker() {
-        let older = json!({"action":"zeta","status":"failed","created_at":10,"updated_at":20,"duration_ms":10});
-        let longer = json!({"action":"alpha","status":"running","created_at":10,"updated_at":40,"duration_ms":30});
-        let newest = json!({"action":"alpha","status":"failed","created_at":30,"updated_at":50,"duration_ms":20});
+        let older = json!({"action":"zeta","state":"failed","created_at":10,"updated_at":20,"duration_ms":10});
+        let longer = json!({"action":"alpha","state":"running","created_at":10,"updated_at":40,"duration_ms":30});
+        let newest = json!({"action":"alpha","state":"failed","created_at":30,"updated_at":50,"duration_ms":20});
         let mut rows = vec![&older, &newest, &longer];
 
         sort_trace_records(&mut rows, "newest");
@@ -2414,6 +2429,20 @@ mod trace_sort_tests {
         assert_eq!(rows, vec![&longer, &newest, &older]);
         sort_trace_records(&mut rows, "state");
         assert_eq!(rows, vec![&newest, &older, &longer]);
+    }
+
+    #[test]
+    fn trace_sort_uses_api_duration_and_state_without_inventing_missing_measurements() {
+        let short = json!({"trace_id":"a","state":"succeeded","created_at":10,"updated_at":100,"finished_at":11,"duration_ms":1000});
+        let longer = json!({"trace_id":"b","state":"failed","created_at":20,"updated_at":23,"finished_at":23,"duration_ms":3000});
+        let legacy = json!({"trace_id":"c","status":"running","updated_at":200});
+        let zero = json!({"trace_id":"zero","state":"succeeded","updated_at":101,"duration_ms":0});
+        let unknown = json!({"trace_id":"unknown","updated_at":300,"duration_ms":-1});
+        let mut rows = vec![&short, &longer, &legacy, &zero, &unknown];
+        sort_trace_records(&mut rows, "state");
+        assert_eq!(rows, vec![&longer, &legacy, &zero, &short, &unknown]);
+        sort_trace_records(&mut rows, "duration");
+        assert_eq!(rows, vec![&longer, &short, &zero, &unknown, &legacy]);
     }
 
     #[test]

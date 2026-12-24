@@ -177,7 +177,7 @@ const CATALOG: &[(&str, &str)] = &[
     ("Request ID", "ID požadavku"),
     ("Minimum ms", "Minimum v ms"),
     ("Search", "Hledat"),
-    ("Trace sort", "Řazení stop"),
+    ("Sort this trace page", "Seřadit tuto stránku stop"),
     ("Oldest first", "Nejstarší první"),
     ("Action A–Z", "Akce A–Z"),
     ("Longest run", "Nejdelší běh"),

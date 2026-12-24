@@ -2515,7 +2515,7 @@ impl Desktop {
                             .labelled_by(label.id);
                     });
                     ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_label(translations::text(self.locale, "Trace sort"))
+                egui::ComboBox::from_label(translations::text(self.locale, "Sort this trace page"))
                     .selected_text(match self.trace_sort.as_str() {
                         "oldest" => translations::text(self.locale, "Oldest first"),
                         "action" => translations::text(self.locale, "Action A–Z"),
