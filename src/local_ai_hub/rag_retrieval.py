@@ -850,7 +850,7 @@ class RAGRetrievalMixin:
         fts_raw = (
             {"status": "NOT_REQUESTED", "candidates": []}
             if semantic_only
-            else self._search_fts_candidates(query, workspace, 16, scope_path, embedding_space, uncertain_paths)
+            else self._search_fts_candidates(query, workspace, candidate_limit, scope_path, embedding_space, uncertain_paths)
         )
         fts_result = (
             fts_raw if isinstance(fts_raw, dict)

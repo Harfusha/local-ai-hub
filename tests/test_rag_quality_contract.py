@@ -1076,3 +1076,44 @@ def test_retrieval_latency_and_peak_memory_baseline(tmp_path, monkeypatch):
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print("RAG_BENCHMARK_RECEIPT=" + str(receipt_path))
     print("RAG_BENCHMARK=" + json.dumps(metrics, sort_keys=True))
+
+
+def test_hybrid_fts_uses_same_bounded_candidate_budget(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    workspace = "hybrid-budget"
+    # Forty real FTS5 matches with unique lexical scores; rank 20 is absent
+    # at budget 16 but must be eligible at 32. Semantic vectors are synthetic.
+    paths = [f"src/{i:02d}.py" for i in range(40)]
+    with closing(store._connect()) as con:
+        for i, path in enumerate(paths):
+            text = "needle " + "padding " * i
+            vector = np.asarray([1.0, 0.0], dtype=np.float32)
+            con.execute(
+                "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (workspace, path, 0, f"hash-{i}", text, sqlite3.Binary(vector.tobytes()), "quality-space"),
+            )
+            con.execute("INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+                        (workspace, path, 0, text))
+        con.commit()
+    _register_files(store, workspace, paths)
+    actual_fts = store._search_fts_candidates
+    full = actual_fts("needle", workspace, 40, embedding_space="quality-space")
+    assert full["status"] == "MATCHES_FOUND"
+    assert len(full["candidates"]) == 40
+    twentieth = full["candidates"][19]["path"]
+    observed = []
+
+    def capture(query, workspace, limit, *args, **kwargs):
+        result = actual_fts(query, workspace, limit, *args, **kwargs)
+        observed.append((limit, [candidate["path"] for candidate in result["candidates"]]))
+        return result
+
+    monkeypatch.setattr(store, "_search_fts_candidates", capture)
+    for configured, expected in [(16, 16), (32, 32), (100_000, 512)]:
+        store.config["rag"]["rerank_candidates"] = configured
+        result = store._search_uncached("needle", workspace, top_k=expected, use_reranker=False)
+        assert result["success"] is True and result["hybrid"] is True
+        assert observed[-1] == (expected, [c["path"] for c in full["candidates"][:expected]])
+        assert len(result["results"]) <= expected
+        assert (twentieth in observed[-1][1]) is (expected >= 20)
