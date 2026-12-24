@@ -24,12 +24,15 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from .process_utils import (
+    atomic_write_file,
     find_listening_pid,
     hidden_run_kwargs,
     pid_alive,
     popen_managed,
     process_executable,
     process_identity as read_process_identity,
+    process_owner_state,
+    process_parent_pid,
     terminate_tree,
     windows_console_attached,
 )
@@ -258,6 +261,7 @@ class LlamaCppManagedRuntime:
         self._managed_process: subprocess.Popen[Any] | None = None
         self._managed_process_identity: dict[str, Any] | None = None
         self._managed_device: str | None = None
+        self._vision_preset_proof: dict[str, Any] | None = None
         self._retry_after = 0.0
         self._last_error = ""
         self._recovery_routes: dict[str, dict[str, Any]] = {}
@@ -695,9 +699,11 @@ class LlamaCppManagedRuntime:
         model_dir = self.model_dir.resolve()
         managed_path = self.model_path.resolve()
         lazy_assets: dict[str, dict[str, Any]] = {}
+        vision_assets: dict[str, dict[str, Any]] = {}
+        self._vision_preset_proof = None
         lazy_policy = self.llama_config.get("lazy_load_models") is True
 
-        def asset_path(entry: dict[str, Any], filename_key: str, digest_key: str, *, default: Path | None = None) -> Path | None:
+        def asset_path(entry: dict[str, Any], filename_key: str, digest_key: str, *, default: Path | None = None, vision: bool = False) -> Path | None:
             filename = entry.get(filename_key)
             if filename is None:
                 return default
@@ -716,13 +722,18 @@ class LlamaCppManagedRuntime:
                 raise RuntimeError(f"The configured llama.cpp asset is missing: {filename}")
             resolved = path.resolve()
             already_verified = expected is not None and resolved == managed_path and expected in {self.managed_model_sha256, MODEL_SHA256}
-            before = self._lazy_asset_stat(resolved) if lazy_policy and filename_key == "model_filename" else None
+            lazy = lazy_policy and filename_key == "model_filename"
+            before = self._lazy_asset_stat(resolved) if lazy or (vision and expected is not None) else None
             if expected is not None and (not already_verified or before is not None) and self._sha256(resolved) != expected:
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
             if before is not None:
                 if expected is None or before != self._lazy_asset_stat(resolved):
                     raise RuntimeError(f"Managed lazy model changed during verification: {filename}")
-                lazy_assets[filename] = {"filename": filename, "sha256": expected, "stat": before}
+                record = {"filename": filename, "sha256": expected, "stat": before}
+                if lazy:
+                    lazy_assets[filename] = record
+                if vision:
+                    vision_assets[filename_key] = record
             return resolved
 
         available_options = supported_options or frozenset({
@@ -781,13 +792,14 @@ class LlamaCppManagedRuntime:
             entry = configured.get(logical, {}) if isinstance(configured, dict) else {}
             if not isinstance(entry, dict):
                 entry = {}
-            model_path = asset_path(entry, "model_filename", "model_sha256", default=self.model_path)
+            vision = device == "CUDA0" and logical == self.vision_model_logical and bool(entry.get("mmproj_filename"))
+            model_path = asset_path(entry, "model_filename", "model_sha256", default=self.model_path, vision=vision)
             if model_path is None:
                 raise ValueError(f"No managed llama.cpp model file is configured for {logical}")
             path_value = str(model_path).replace("\\", "/")
             resolved_model_options: dict[str, str] = {}
             draft_model_path = asset_path(entry, "spec_draft_model_filename", "spec_draft_model_sha256")
-            mmproj_path = asset_path(entry, "mmproj_filename", "mmproj_sha256")
+            mmproj_path = asset_path(entry, "mmproj_filename", "mmproj_sha256", vision=vision)
             raw_context = entry.get("context_length", 0) if isinstance(entry, dict) else 0
             try:
                 context_length = int(raw_context or 0)
@@ -972,7 +984,10 @@ class LlamaCppManagedRuntime:
                 fallback = recovery_route(str(logical), entry)
                 if fallback is not None:
                     recoveries[str(logical)] = fallback
-        (self.runtime_dir / "hub.models.ini").write_text("\n".join(sections), encoding="utf-8")
+        preset = self.runtime_dir / "hub.models.ini"
+        preset.write_text("\n".join(sections), encoding="utf-8")
+        if set(vision_assets) == {"model_filename", "mmproj_filename"}:
+            self._vision_preset_proof = {"route": self._vision_route_digest(), "preset_sha256": self._sha256(preset), "assets": vision_assets}
         if lazy_policy:
             verified = {logical: lazy_assets[configured[logical]["model_filename"]]
                         for logical in managed_model_names(self.llama_config)}
@@ -1297,6 +1312,139 @@ class LlamaCppManagedRuntime:
                 return None
             return marked_pid, created
         except (OSError, TypeError, ValueError):
+            return None
+
+    def _vision_route_digest(self) -> str:
+        from .cache import stable_hash
+        return stable_hash({"llama_cpp": self.llama_config, "vision": self.vision_model_logical,
+                            "default_alias": self._default_alias(), "model_dir": str(self.model_dir.resolve()),
+                            "runtime_dir": str(self.runtime_dir.resolve())})
+
+    @staticmethod
+    def _read_vision_owner(path: Path) -> dict[str, Any] | None:
+        try:
+            if path.is_symlink() or path.stat().st_size > 65536:
+                return None
+            value = json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _verified_supervisor_owner(self) -> dict[str, Any] | None:
+        owner = self._read_vision_owner(self.state_dir / "supervisor.owner.json")
+        if (owner is None or owner != self._read_vision_owner(self.state_dir / "supervisor.lock")
+                or process_owner_state(owner, self.state_dir, "supervisor") != "owned"
+                or int((self.state_dir / "supervisor.pid").read_text(encoding="utf-8").strip()) != owner.get("pid")):
+            return None
+        return owner
+
+    def _vision_preset_matches(self, proof: Any) -> bool:
+        if not isinstance(proof, dict) or proof.get("route") != self._vision_route_digest():
+            return False
+        preset = self.runtime_dir / "hub.models.ini"
+        if preset.is_symlink() or preset.stat().st_size > 1024 * 1024 or self._sha256(preset) != proof.get("preset_sha256"):
+            return False
+        route = self.llama_config.get("models", {}).get(self.vision_model_logical, {})
+        assets = proof.get("assets")
+        if not isinstance(assets, dict) or set(assets) != {"model_filename", "mmproj_filename"}:
+            return False
+        resolved = self.model_dir.resolve()
+        for filename_key, digest_key in (("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256")):
+            item = assets[filename_key]
+            name, digest = route.get(filename_key), route.get(digest_key)
+            if (not isinstance(item, dict) or not isinstance(name, str) or Path(name).name != name
+                    or not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+                    or item.get("filename") != name or item.get("sha256") != digest):
+                return False
+            path = self.model_dir / name
+            if path.is_symlink() or path.resolve().parent != resolved or not path.is_file() or self._lazy_asset_stat(path) != item.get("stat"):
+                return False
+        return True
+
+    def _native_vision_owner_matches(self, native: Any, supervisor: dict[str, Any]) -> bool:
+        if (not isinstance(native, dict) or type(native.get("pid")) is not int
+                or type(native.get("creation_identity")) is not int or type(supervisor.get("creation_identity")) is not int
+                or native.get("creation_identity_type") != supervisor.get("creation_identity_type")
+                or native["creation_identity"] < supervisor["creation_identity"]):
+            return False
+        pid = native["pid"]
+        exe = Path(str(native.get("executable", "")))
+        if (not exe.is_absolute() or exe.name.lower() not in {"llama-server", "llama-server.exe"}
+                or not exe.is_file() or exe.is_symlink()):
+            return False
+        exe.resolve(strict=True).relative_to(self.runtime_dir.resolve(strict=True))
+        return (int(self.pid_path.read_text(encoding="utf-8").strip()) == pid
+                and self.mode_path.read_text(encoding="utf-8").strip() == "CUDA0"
+                and process_parent_pid(pid) == supervisor.get("pid")
+                and find_listening_pid(self._port_and_url()[0]) == pid
+                and read_process_identity(pid) == native)
+
+    def publish_supervisor_vision_owner(self) -> bool:
+        """Publish only a launching supervisor's strictly verified Popen/preset proof."""
+        try:
+            supervisor = self._verified_supervisor_owner()
+            identity = self.process_identity()
+            native = self._managed_process_identity
+            preset = self._vision_preset_proof
+            argv = getattr(self._managed_process, "args", None)
+            if (not isinstance(argv, (list, tuple)) or not argv or not isinstance(native, dict)
+                    or Path(str(argv[0])).resolve(strict=True) != Path(str(native.get("executable", ""))).resolve(strict=True)):
+                return False
+            if (supervisor is None or supervisor.get("pid") != os.getpid() or identity is None
+                    or self.current_device() != "CUDA0" or not self._vision_preset_matches(preset)
+                    or not self._native_vision_owner_matches(native, supervisor)
+                    or self.process_identity() != identity or self._verified_supervisor_owner() != supervisor):
+                return False
+            receipt = {"supervisor": supervisor, "native": native, "preset": preset,
+                       "url": self._port_and_url()[1], "device": "CUDA0"}
+            atomic_write_file(self.state_dir / "llama.cpp.vision-owner.json", json.dumps(receipt, sort_keys=True))
+            return True
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return False
+
+    def supervisor_vision_identity(self, model: str) -> tuple[int, int, str] | None:
+        """Read-only proof for the exact selected vision role, never lifecycle authority."""
+        if model != self.vision_model_logical:
+            return None
+        try:
+            from .cache import stable_hash
+            receipt_path = self.state_dir / "llama.cpp.vision-owner.json"
+            receipt = self._read_vision_owner(receipt_path)
+            supervisor = self._verified_supervisor_owner()
+            if (receipt is None or supervisor is None or receipt.get("supervisor") != supervisor
+                    or receipt.get("device") != "CUDA0" or receipt.get("url") != self._port_and_url()[1]
+                    or not self._vision_preset_matches(receipt.get("preset"))):
+                return None
+            hub = self._read_vision_owner(self.state_dir / "hub.owner.json")
+            if (hub is None or process_owner_state(hub, self.state_dir, "hub") != "owned"
+                    or int((self.state_dir / "hub.pid").read_text(encoding="utf-8").strip()) != hub.get("pid")
+                    or type(hub.get("creation_identity")) is not int or type(supervisor.get("creation_identity")) is not int
+                    or hub.get("creation_identity_type") != supervisor.get("creation_identity_type")
+                    or hub["creation_identity"] < supervisor["creation_identity"]
+                    or process_parent_pid(hub["pid"]) != supervisor["pid"]):
+                return None
+            own = read_process_identity(os.getpid())
+            if not isinstance(own, dict) or type(own.get("creation_identity")) is not int:
+                return None
+            if hub["pid"] != os.getpid():
+                # Windows venv launcher may own the actual HTTP interpreter.
+                executable = Path(str(hub.get("executable", ""))).name.casefold()
+                if (os.name != "nt" or executable not in {"python.exe", "pythonw.exe"}
+                        or Path(str(own.get("executable", ""))).name.casefold() != executable
+                        or own.get("creation_identity_type") != hub.get("creation_identity_type")
+                        or own["creation_identity"] < hub["creation_identity"]
+                        or process_parent_pid(os.getpid()) != hub["pid"]):
+                    return None
+            native = receipt.get("native")
+            if (not self._native_vision_owner_matches(native, supervisor)
+                    or self._verified_supervisor_owner() != supervisor
+                    or process_owner_state(hub, self.state_dir, "hub") != "owned"
+                    or read_process_identity(os.getpid()) != own
+                    or self._read_vision_owner(receipt_path) != receipt
+                    or not self._native_vision_owner_matches(native, supervisor)):
+                return None
+            return native["pid"], native["creation_identity"], stable_hash(receipt)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             return None
 
     def verify_inference_endpoint(

@@ -444,8 +444,17 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         # This is only a declaration, not a loaded/capable model claim.
         return identity
 
+    def _managed_vision_identity(self, model: str) -> tuple[Any, ...] | None:
+        managed = self.llama_cpp_managed
+        identity = managed.process_identity()
+        if identity is not None and managed.current_device() == "CUDA0":
+            return identity
+        verify = getattr(managed, "supervisor_vision_identity", None)
+        return verify(model) if callable(verify) else None
+
     def managed_vision_preflight(self, model: str, candidate: dict[str, Any], *,
-                                 deadline: float | None = None, should_stop: Any | None = None) -> dict[str, Any] | None:
+                                 deadline: float | None = None, should_stop: Any | None = None,
+                                 proof: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """Check actual scheduler-prepared native residency and image capability before dispatch."""
         def unstarted(code: str, message: str, *, retryable: bool = False) -> dict[str, Any]:
             return {"success": False, "error_code": code, "error": message, "terminal": not retryable,
@@ -454,8 +463,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if self.managed_vision_candidate(model) != candidate:
             return unstarted("managed_vision_identity_invalid", "Managed vision route changed before dispatch.")
         managed = self.llama_cpp_managed
-        identity = managed.process_identity()
-        if identity is None or managed.current_device() != "CUDA0":
+        identity = self._managed_vision_identity(model)
+        if identity is None:
             return unstarted("managed_vision_not_resident", "Managed vision process ownership is not verified.", retryable=True)
         try:
             snapshot = self.loaded_model_inventory(force_refresh=True, should_stop=should_stop, deadline=deadline)
@@ -480,10 +489,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         modalities = architecture.get("input_modalities") if isinstance(architecture, dict) else None
         if not isinstance(metadata, dict) or metadata.get("error"):
             return unstarted("vision_preflight_failed", "Managed vision capability metadata is unavailable.", retryable=True)
-        if managed.process_identity() != identity:
+        if self._managed_vision_identity(model) != identity:
             return unstarted("managed_vision_not_resident", "Managed vision process changed before dispatch.", retryable=True)
         if (metadata.get("model") != model or not isinstance(modalities, list) or not any(isinstance(value, str) and value.lower() == "image" for value in modalities)):
             return unstarted("vision_model_unsupported", "The loaded managed model does not verify image input capability.")
+        if proof is not None:
+            proof.update(runtime=managed, model=model, alias=candidate["alias"], url=candidate["url"],
+                         verify=lambda: self.managed_vision_candidate(model) == candidate and self._managed_vision_identity(model) == identity)
         return None
 
     def request(
@@ -1133,6 +1145,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if _stop_requested(should_stop):
             return {"success": False, "preempted": True, "error": "request cancelled before start", "_lah_provider": "ollama"}
         llama_router = getattr(self, "llama_cpp", None)
+        from .llama_cpp import current_managed_vision_proof
+        vision = current_managed_vision_proof()
+        if vision is not None and (force_ollama or not isinstance(payload, dict) or payload.get("model") != vision["model"]
+                or getattr(llama_router, "managed_runtime", None) is not vision["runtime"] or not vision["verify"]()):
+            return {"error": "Managed vision route changed before dispatch", "error_code": "managed_vision_not_resident",
+                    "request_not_sent": True, "operation_not_started": True, "retryable": False, "terminal": True}
         required_device = required_inference_device()
         if required_device is not None:
             route_resolver = getattr(self, "cpu_route_device_for_model", None)
@@ -1208,7 +1226,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 expected = lambda row: (isinstance(row, dict) and row.get("backend") == "llama.cpp-cuda"
                                         and row.get("name") == payload.get("model")
                                         and str(row.get("endpoint_url", "")).rstrip("/") == configured_url
-                                        and row.get("status") == "loaded")
+                                        and row.get("status") == "loaded"
+                                        and (vision is None or (row.get("model") == vision["model"]
+                                                               and row.get("served_model") == vision["alias"])))
                 if any(not expected(row) for row in rows) and not all(isinstance(row, dict) and row.get("backend") == "ollama" for row in rows):
                     return {"error": "mixed-provider model residency is not exclusive", "_lah_provider": "llama.cpp"}
                 mixed_ready = len(rows) == 1 and expected(rows[0])
@@ -1230,6 +1250,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             if rejection is not None:
                 return rejection
         llama_dispatch = bool((llama_selected or mixed_ready) and llama_router is not None)
+        if vision is not None and not llama_dispatch:
+            return {"error": "Managed vision route unavailable", "error_code": "managed_vision_not_resident",
+                    "request_not_sent": True, "operation_not_started": True, "retryable": False, "terminal": True}
         llama_attempt_admitted: bool | None = None
         if llama_dispatch:
             from .work_contracts import claim_work_model_first_attempt
@@ -1245,6 +1268,8 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             work_attempt_admitted=llama_attempt_admitted is True,
             **({"on_request_attempt": on_request_attempt} if callable(on_request_attempt) else {}),
         ) if llama_dispatch else None
+        if vision is not None:
+            return llama_result if isinstance(llama_result, dict) else {"error": "Managed vision route unavailable", "terminal": True, "retryable": False}
         if not (isinstance(llama_result, dict) and (llama_result.get("preempted") or llama_result.get("timed_out"))):
             provider = "llama.cpp" if llama_selected else "ollama"
             if _stop_requested(should_stop):

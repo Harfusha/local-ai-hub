@@ -52,6 +52,22 @@ _MANAGED_ROUTE_SEND_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
 )
 
 
+_MANAGED_VISION_PROOF: ContextVar[dict[str, Any] | None] = ContextVar("lah_managed_vision_proof", default=None)
+
+
+def current_managed_vision_proof() -> dict[str, Any] | None:
+    return _MANAGED_VISION_PROOF.get()
+
+
+@contextmanager
+def scoped_managed_vision_proof(proof: dict[str, Any] | None):
+    token = _MANAGED_VISION_PROOF.set(proof)
+    try:
+        yield
+    finally:
+        _MANAGED_VISION_PROOF.reset(token)
+
+
 def _response_socket(response: Any) -> Any | None:
     fp = getattr(response, "fp", None)
     raw = getattr(fp, "raw", None)
@@ -571,6 +587,51 @@ def _open_managed_route_response(
 ):
     """Keep the managed lifecycle locked and pin the connected socket to its owner."""
     required_device = required_inference_device()
+    vision = current_managed_vision_proof()
+    if vision is not None:
+        # Never borrow CPU admission/kill authority. The scheduler has already
+        # selected this exact native route; attest the connected peer before bytes.
+        sent = False
+        attempted = False
+        def verified() -> bool:
+            try:
+                return (required_device is None and runtime is vision["runtime"]
+                        and bool(vision["verify"]()))
+            except Exception:
+                return False
+        def before_send(url: str, peer: Any) -> None:
+            nonlocal sent, attempted
+            if attempted:
+                # Never resend image bytes after a redirect, even to the same URL.
+                raise _ManagedInferenceRouteViolation(request_sent=sent)
+            try:
+                parsed = urlsplit(url)
+                base = urlsplit(vision["url"])
+                valid = (url == request.full_url and parsed.scheme == base.scheme == "http"
+                         and parsed.hostname == base.hostname == "127.0.0.1"
+                         and parsed.port == base.port and isinstance(peer, tuple)
+                         and len(peer) >= 2 and peer[0] == "127.0.0.1" and int(peer[1]) == base.port
+                         and verified())
+            except (TypeError, ValueError, KeyError):
+                valid = False
+            if not valid or _stop_requested(should_stop) or time.monotonic() >= deadline:
+                raise _ManagedInferenceRouteViolation(request_sent=sent)
+            attempted = True
+            if request.data is not None:
+                sent = True
+        if not verified():
+            raise _ManagedInferenceRouteViolation(request_sent=False)
+        try:
+            with _open_interruptible_response(request, deadline, should_stop, before_send=before_send,
+                                              **({"on_dispatch": on_dispatch} if callable(on_dispatch) else {})) as response:
+                yield response
+        except Exception as exc:
+            if sent and not verified():
+                raise _ManagedInferenceRouteViolation(request_sent=True) from exc
+            raise
+        if not verified():
+            raise _ManagedInferenceRouteViolation(request_sent=sent)
+        return
     if required_device is None:
         with _open_interruptible_response(
             request, deadline, should_stop,
@@ -1620,7 +1681,8 @@ class LlamaCppRouter:
                             "preempted": _stop_requested(should_stop), "timed_out": time.monotonic() >= limit}
                 original_entry = self.settings.get("models", {}).get(model, {})
                 original_context = int(original_entry.get("context_length", 0) or 0)
-                active = self._valid_recovery_entry(model)
+                vision = current_managed_vision_proof()
+                active = self._valid_recovery_entry(model) if vision is None else None
                 recovery = None
                 current_payload = payload
                 if active is not None:
@@ -1637,7 +1699,7 @@ class LlamaCppRouter:
                 self._report_request_attempts(on_request_attempt, dispatches, result)
                 if recovery is not None and isinstance(result, dict):
                     result["context_recovery"] = recovery
-                if active is not None or self.managed_runtime is None or not isinstance(result, dict):
+                if vision is not None or active is not None or self.managed_runtime is None or not isinstance(result, dict):
                     return result
                 if result.get("_lah_partial_response") or any(result.get(key) for key in ("timed_out", "preempted", "cancelled", "outcome_unknown")):
                     return result
@@ -1752,6 +1814,12 @@ class LlamaCppRouter:
         if not selected:
             return None
         entry, url = selected
+        vision = current_managed_vision_proof()
+        if vision is not None and (payload.get("model") != vision["model"] or url != vision["url"]
+                or entry.get("served_model", payload.get("model")) != vision["alias"]
+                or self.managed_runtime is not vision["runtime"] or not vision["verify"]()):
+            return {"error": "Managed vision route changed before dispatch", "error_code": "managed_vision_not_resident",
+                    "request_not_sent": True, "operation_not_started": True, "terminal": True, "retryable": False}
         options = payload.get("options", {})
         try:
             requested_ctx = int(options.get("num_ctx", 0) or 0) if isinstance(options, dict) else 0
@@ -1790,7 +1858,7 @@ class LlamaCppRouter:
             return capability_rejection("The native chat adapter cannot execute a raw completion contract.")
         load_timeout = min(total_timeout, max(0.05, float(self.settings.get("model_load_timeout_seconds", 600))))
         load_deadline = min(deadline, time.monotonic() + load_timeout)
-        if not self.ensure_model(
+        if vision is None and not self.ensure_model(
             str(payload.get("model", "")), timeout=load_timeout, should_stop=should_stop,
             deadline=load_deadline,
         ):
@@ -1943,10 +2011,11 @@ class LlamaCppRouter:
         except _ManagedInferenceRouteViolation as exc:
             return {
                 "success": False,
-                "error": "managed CPU inference route identity changed",
-                "_lah_provider": "llama.cpp-cpu",
+                "error": "managed vision inference route identity changed" if vision is not None else "managed CPU inference route identity changed",
+                "_lah_provider": "llama.cpp-cuda" if vision is not None else "llama.cpp-cpu",
                 "request_not_sent": not exc.request_sent,
                 "outcome_unknown": exc.request_sent,
+                **({"error_code": "managed_vision_not_resident", "operation_not_started": not exc.request_sent} if vision is not None else {}),
                 "terminal": True,
                 "retryable": False,
             }

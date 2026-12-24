@@ -124,6 +124,9 @@ class Supervisor:
                     should_stop=lambda: self.stopping or self._stop_event.is_set()
                 )
                 if started:
+                    publish_vision = getattr(owner, "publish_supervisor_vision_owner", None)
+                    if callable(publish_vision):
+                        publish_vision()
                     self._managed_llama_last_report = ("ready", "")
                 elif not self.stopping and not self._stop_event.is_set():
                     reason = str(getattr(owner, "_last_error", "") or "ensure_running_returned_false")

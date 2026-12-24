@@ -431,10 +431,12 @@ class VisionService:
                 if is_cancelled():
                     return {**self.cancelled_result(model), "operation_not_started": True}
             def generate() -> dict[str, Any]:
+                from .llama_cpp import scoped_managed_vision_proof
+                proof: dict[str, Any] = {}
                 remaining_timeout = min(timeout, budget.deadline.remaining_seconds) if budget is not None else timeout
                 if candidate is not None:
                     deadline = min(time.monotonic() + remaining_timeout, budget.deadline.deadline) if budget is not None else time.monotonic() + remaining_timeout
-                    error = self.runtime.managed_vision_preflight(model, candidate, deadline=deadline, should_stop=is_cancelled)
+                    error = self.runtime.managed_vision_preflight(model, candidate, deadline=deadline, should_stop=is_cancelled, proof=proof)
                     if error is not None:
                         return error
                     if is_cancelled():
@@ -452,7 +454,7 @@ class VisionService:
                                                 kind="vision")
                     except BudgetExceededError as error:
                         return error.result()
-                with generation_boundary(self.config, "vision", route):
+                with scoped_managed_vision_proof(proof if candidate is not None else None), generation_boundary(self.config, "vision", route):
                     attempt_callback = inference_attempt_callback(
                         self.runtime, self.telemetry, action="vision", model=model,
                     )
