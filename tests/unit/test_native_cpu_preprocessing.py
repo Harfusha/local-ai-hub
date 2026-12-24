@@ -4,11 +4,11 @@ import threading
 
 from local_ai_hub.background_gpu import IdleGPUWorker, _isolated_cpu_config
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
-from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
 from local_ai_hub.ollama import OllamaRuntime
 from local_ai_hub.inference_route import required_inference_device
 
-MODEL = "qwen2.5-coder-prep-v4:3b"
+MODEL = "qwen3.5:4b-test-native"
 
 
 def test_native_cpu_uses_separate_owned_router_and_known_local_artifact(tmp_path, monkeypatch):
@@ -18,11 +18,9 @@ def test_native_cpu_uses_separate_owned_router_and_known_local_artifact(tmp_path
            "llama_cpp": {"mode": "off", "models": {"foreground": {"url": "http://127.0.0.1:12438"}}}}
     models = tmp_path / "models"
     models.mkdir()
-    original = DISTRIBUTION_REGISTRY[MODEL]
     data = b"synthetic path fixture"
-    (models / original["filename"]).write_bytes(data)
-    monkeypatch.setitem(DISTRIBUTION_REGISTRY, MODEL, {**original, "size_bytes": len(data),
-                                                   "expected_sha256": hashlib.sha256(data).hexdigest()})
+    (models / "candidate.gguf").write_bytes(data)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, MODEL, ("test", "revision", "candidate.gguf", len(data), hashlib.sha256(data).hexdigest()))
     route = _isolated_cpu_config(cfg, MODEL, 4096, 4)
     assert route is not None
     assert route["llama_cpp"]["fallback_to_ollama"] is False
@@ -118,3 +116,47 @@ def test_integrated_direct_managed_candidate_does_not_require_unused_drafts(tmp_
     assert route["_preprocessing_igpu"]["model_dir"] == str(directory)
     cfg["preprocessing"]["cascade_enabled"] = True
     assert _isolated_igpu_config(cfg, model) is None
+
+
+def test_cuda_native_preprocessing_router_is_distinct_and_never_uses_cpu_or_vulkan(tmp_path, monkeypatch):
+    from local_ai_hub.background_gpu import _isolated_cuda_config
+    model = "qwen3.5:4b-test-cuda"
+    data = b"synthetic"
+    directory = tmp_path / "models" / "llama.cpp"
+    directory.mkdir(parents=True)
+    (directory / "candidate.gguf").write_bytes(data)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "candidate.gguf", len(data), hashlib.sha256(data).hexdigest()))
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
+    cfg = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11435"},
+           "_hardware": {"gpus": [{"vendor": "nvidia", "name": "RTX test"}]},
+           "preprocessing": {"model": model, "cascade_enabled": False}, "ollama": {"enabled": False}}
+    route = _isolated_cuda_config(cfg, model)
+    assert route["llama_cpp"]["backend"] == "cuda"
+    assert route["llama_cpp"]["fallback_to_ollama"] is False
+    runtime = LlamaCppManagedRuntime({**cfg, **route})
+    assert runtime.device_attempts() == [("CUDA0", 180.0)]
+    assert runtime.pid_path != LlamaCppManagedRuntime(cfg).pid_path
+    assert runtime._port_and_url()[0] == 12441
+    assert runtime.guaranteed_cpu_device() is None
+    wrapped = OllamaRuntime({**cfg, **route}, managed_name="ollama-background")
+    monkeypatch.setattr(wrapped.llama_cpp_managed, "current_device", lambda: "none")
+    assert wrapped.qualified_preprocessing_device() is None
+    monkeypatch.setattr(wrapped.llama_cpp_managed, "current_device", lambda: "CUDA0")
+    assert wrapped.qualified_preprocessing_device() == "CUDA0"
+    cfg["_hardware"]["gpus"].append({"vendor": "nvidia", "name": "other"})
+    assert _isolated_cuda_config(cfg, model) is None
+
+
+def test_cuda_native_preprocessing_uses_live_free_vram_not_total(tmp_path, monkeypatch):
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._bg_config = {"_preprocessing_cuda": {"model_dir": str(tmp_path), "name": "RTX test"},
+                         "llama_cpp": {"models": {MODEL: {"model_filename": "candidate.gguf", "context_length": 8192}}}}
+    monkeypatch.setattr("local_ai_hub.backend_execution_identity.inspect_gguf_cpu_memory",
+                        lambda *_a, **_kw: {"required_memory_bytes": 4 * 1024**3})
+    gpu = {"name": "RTX test", "vram_mb": 16 * 1024, "vram_free_mb": 4 * 1024}
+    monkeypatch.setattr("local_ai_hub.hardware._nvidia", lambda: [gpu])
+    assert not worker._cuda_preprocessing_fit(MODEL)
+    gpu["vram_free_mb"] = 6 * 1024
+    assert worker._cuda_preprocessing_fit(MODEL)
+    gpu["vram_free_mb"] = None
+    assert not worker._cuda_preprocessing_fit(MODEL)

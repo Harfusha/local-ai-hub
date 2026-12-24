@@ -95,6 +95,38 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
                                      for name, entry in entries.items()}}}
 
 
+def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+    """A distinct owned CUDA router, never the foreground runner or Vulkan."""
+    from .llama_cpp_runtime import MANAGED_MODEL_ASSETS, LlamaCppManagedRuntime
+    if model not in MANAGED_MODEL_ASSETS or LlamaCppManagedRuntime._host_platform() != ("win32", "amd64"):
+        return None
+    nvidia = [gpu for gpu in config.get("_hardware", {}).get("gpus", [])
+              if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia"]
+    if len(nvidia) != 1 or not nvidia[0].get("name"):
+        return None
+    artifacts = _local_preprocessing_artifacts(config, model)
+    if artifacts is None:
+        return None
+    root, entries = artifacts
+    port = 12441
+    urls = [row.get("url", "") for row in config.get("llama_cpp", {}).get("models", {}).values() if isinstance(row, dict)]
+    urls.extend([config.get("server", {}).get("ollama_url", ""), config.get("background_gpu", {}).get("cpu_ollama_url", "")])
+    try:
+        if any(urlsplit(url).port == port for url in urls):
+            return None
+    except (TypeError, ValueError):
+        return None
+    endpoint = f"http://127.0.0.1:{port}"
+    context = int(config.get("model_execution", {}).get("background", {}).get("context_tokens", 8192))
+    return {"_preprocessing_cuda": {"name": nvidia[0]["name"], "model_dir": str(root)}, "llama_cpp": {
+        "mode": "on", "backend": "cuda", "fallback_to_ollama": False,
+        "managed_model_logicals": list(entries), "parallel": 1,
+        "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
+        "models": {name: {"url": endpoint, "served_model": name, "model_filename": entry[0],
+                         "model_sha256": entry[2], "context_length": context} for name, entry in entries.items()},
+    }}
+
+
 def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, tuple] | None:
     """Return registered metadata for the active preprocessing role graph."""
     from .model_distribution import DISTRIBUTION_REGISTRY
@@ -126,7 +158,8 @@ def preprocessing_model_roots(config: dict[str, Any]) -> list[Path]:
         roots.insert(0, Path(explicit).expanduser())
     if os.name == "nt":
         roots += [Path("C:/AI/models/local-ai-hub/preprocessing"),
-                  Path("C:/AI/models/local-ai-hub/trained/preprocessing"), Path("C:/AI/models/research")]
+                  Path("C:/AI/models/local-ai-hub/trained/preprocessing"), Path("C:/AI/models/research"),
+                  Path("C:/AI/models/research/small-profile-models")]
     return roots
 
 
@@ -270,11 +303,23 @@ class IdleGPUWorker:
         bg_ollama["flash_attention"] = bool(self.cfg.get("flash_attention", bg_ollama.get("flash_attention", True)))
         bg_ollama["kv_cache_type"] = "q4_0"
         bg_ollama["gpu_overhead_bytes"] = int(self.cfg.get("gpu_overhead_bytes", bg_ollama.get("gpu_overhead_bytes", 268435456)))
-        igpu = _isolated_igpu_config(config, self.model)
-        if igpu is not None:
-            bg_config.update(igpu)
+        from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
+        native_only = self.model in MANAGED_MODEL_ASSETS
+        native_gpu = _isolated_cuda_config(config, self.model) or _isolated_igpu_config(config, self.model)
+        if native_gpu is not None:
+            bg_config.update(native_gpu)
             bg_ollama["enabled"] = False
-            bg_config["features"] = {**bg_config.get("features", {}), "pull_models_during_setup": False}
+            bg_config["features"] = {**bg_config.get("features", {}), "pull_models_during_setup": False, "vision": False}
+            # Native router currently owns one context slot; do not claim a
+            # wider parallel capacity than the loaded preset actually provides.
+            self.parallel = self._normal_parallel = self._exclusive_parallel = 1
+            bg_config["scheduler"]["max_parallel"] = 1
+            bg_ollama["num_parallel"] = 1
+            bg_config.setdefault("model_execution", {}).setdefault("background", {})["parallel"] = 1
+        elif native_only:
+            # Do not silently substitute an Ollama tag for the registered GGUF.
+            self.enabled = False
+            bg_ollama["enabled"] = False
         self.runtime = OllamaRuntime(bg_config, managed_name="ollama-background")
         self.policy = ModelExecutionPolicy(bg_config)
         self._bg_config = bg_config
@@ -302,7 +347,8 @@ class IdleGPUWorker:
             "parallel": self.cpu_parallel,
             "max_prompt_tokens": max(1024, int(self.cfg.get("cpu_max_prompt_tokens", cpu_context - 2048))),
         })
-        if cpu_ollama.get("enabled") is not True:
+        if cpu_ollama.get("enabled") is not True or native_only:
+            cpu_ollama["enabled"] = False
             native_cpu = _isolated_cpu_config(config, self.model, cpu_context, self._cpu_threads)
             if native_cpu is not None:
                 cpu_config.update(native_cpu)
@@ -403,6 +449,25 @@ class IdleGPUWorker:
     def supports_preprocessing_model(self, model: str) -> bool:
         return model in getattr(self, "_preprocessing_models", {getattr(self, "model", "")})
 
+    def _cuda_preprocessing_fit(self, model: str) -> bool:
+        config = getattr(self, "_bg_config", {})
+        marker = config.get("_preprocessing_cuda")
+        if not marker:
+            return True
+        # Conservative full-weight + fp16 KV upper bound using actual current
+        # free VRAM, not the profile's advertised total.
+        from .hardware import _nvidia
+        from .backend_execution_identity import inspect_gguf_cpu_memory
+        entry = config["llama_cpp"]["models"].get(model)
+        if not isinstance(entry, dict):
+            return False
+        path = (Path(marker["model_dir"]) / entry["model_filename"]).resolve()
+        estimate = inspect_gguf_cpu_memory(path, entry["context_length"], slots=1)
+        gpu = [row for row in _nvidia() if row.get("name") == marker["name"]]
+        free = gpu[0].get("vram_free_mb") if len(gpu) == 1 else None
+        return bool(estimate and type(free) is int and
+                    free * 1024**2 >= estimate["required_memory_bytes"] + 1024**3)
+
     def _acquire_session(self, requested_model: str | None = None) -> bool:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
@@ -448,6 +513,9 @@ class IdleGPUWorker:
                     if self._active:
                         return False
                 try:
+                    if not self._cuda_preprocessing_fit(model):
+                        self._stop_and_release_gpu()
+                        return False
                     self.runtime.prepare_model(model, unload_others=True)
                     details = self.runtime.loaded_model_details()
                     if not any(str(row.get("name", "")) == model for row in details):
@@ -494,6 +562,12 @@ class IdleGPUWorker:
                     return reject_unmanaged()
                 if self._foreground_requested():
                     self.preempt_foreground()
+                    return False
+                if not self._cuda_preprocessing_fit(model):
+                    with self._lock:
+                        self._last_error = "native preprocessing GPU capacity unavailable"
+                        self._retry_after = time.monotonic() + self.profile_retry_cooldown
+                    self._stop_and_release_gpu()
                     return False
                 self.runtime.prepare_model(model, unload_others=True)
                 if self._foreground_requested():
@@ -920,9 +994,9 @@ class IdleGPUWorker:
                 or not runtime.managed_profile_status().get("managed")):
             return {"success": False, "operation_not_started": True, "retryable": True,
                     "error": "isolated preprocessing CPU ownership is no longer verified"}
-        if config.get("_preprocessing_igpu") and not runtime.qualified_preprocessing_device():
+        if (config.get("_preprocessing_igpu") or config.get("_preprocessing_cuda")) and not runtime.qualified_preprocessing_device():
             return {"success": False, "operation_not_started": True, "retryable": True,
-                    "error": "isolated preprocessing iGPU ownership is no longer verified"}
+                    "error": "isolated preprocessing GPU ownership is no longer verified"}
         cpu_during_foreground = self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is True
         if (preemptible or not cpu_during_foreground) and self._foreground_requested():
             return {"success": False, "preempted": True, "error": "foreground work pending"}
@@ -1324,18 +1398,21 @@ class IdleGPUWorker:
             last_error = self._last_error
             details = [dict(item) for item in self._model_details] if lease else []
         server_online = bool(lease and self.runtime.is_online())
-        candidate = getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
+        cuda = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
+        candidate = cuda or getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
         qualified_device = getattr(self.runtime, "qualified_preprocessing_device", lambda: None)()
+        preferred = "cuda" if cuda else "integrated_gpu"
         return {
             "enabled": self.enabled,
             "model": self.model,
             "endpoint": self.endpoint,
             "preprocessing_accelerator": {
-                "preferred": "integrated_gpu",
+                "preferred": preferred,
                 "qualified": bool(qualified_device),
-                "reason": "verified_owned_sycl_device" if qualified_device else "isolated_sycl_candidate_not_running_or_unqualified" if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
+                "reason": ("verified_owned_cuda_device" if cuda else "verified_owned_sycl_device") if qualified_device else
+                    ("isolated_cuda_candidate_not_running_or_unqualified" if cuda else "isolated_sycl_candidate_not_running_or_unqualified") if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
                 "device": qualified_device,
-                "endpoint": "http://127.0.0.1:12439" if candidate else None,
+                "endpoint": ("http://127.0.0.1:12441" if cuda else "http://127.0.0.1:12439") if candidate else None,
                 "fallback": "managed_ollama_or_cpu",
             },
             "idle_seconds": self.idle_seconds,
