@@ -150,6 +150,12 @@ def validate_config(data: dict[str, Any]) -> None:
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
+    preprocessing = data.get("preprocessing", {})
+    if not isinstance(preprocessing, dict):
+        raise ConfigError("[preprocessing] must be a TOML table")
+    if type(preprocessing.get("warm_basalt_model", "")) is not str:
+        raise ConfigError("preprocessing.warm_basalt_model must be a string")
+
     if "scope" in data.get("rag", {}):
         raise ConfigError("rag.scope was removed; use actual workspace/repository scope")
 

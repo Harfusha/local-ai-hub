@@ -167,14 +167,19 @@ request time / 30.04 s total; direct Qwen3.5 4B was 32/35 grounded, 9/12 safe,
 16.75 s including cold load. These are different runtime/load conditions, not
 proof that a cold Basalt switch is beneficial. Keep the dedicated GPU candidate
 and E2B CPU/iGPU route; isolated preprocessing runtimes never instantiate a
-second copy of the foreground Basalt registry. A future optional warm-only path
-needs atomic scheduler admission for the exact already-loaded logical model,
-verified native owner/context, then a dispatch-side recheck that forbids load or
-switch. Yield to foreground intent, preserve background pause/hold and card
-budgets, and allow dedicated fallback only if the previous call demonstrably did
-not start. Current exclusive background GPU acquisition unloads foreground
-residency, so an inventory precheck alone cannot safely reuse Basalt. No warm
-reuse/default change is enabled by this source checkpoint.
+second copy of the foreground Basalt registry. The optional warm-only route
+`[preprocessing] warm_basalt_model = ""` is disabled on every shipped profile.
+It accepts an exact enabled, namespaced Basalt logical ID for direct compact
+file cards only. The scheduler checks native ownership and resident context at
+admission and again immediately before dispatch; it cannot start or switch a
+model. It yields to foreground work, preserves pause/hold and card budgets, and
+uses the ordinary dedicated worker only after a definitively unstarted warm
+attempt. A started unknown or malformed result cannot trigger replacement
+inference; the deterministic baseline remains available. The cool path retains
+normal batched preprocessing. This source route has synthetic regression proof,
+not yet a physical managed-card proof. On AdamPC, set the exact installed
+`basalt:qwen4-35b-a3b-stq3` alias only after that genuine warm compact-card proof;
+leave other devices disabled, with their ordinary hardware-appropriate models.
 
 File-card generation uses prompt contract `file-card-v13` with output schema
 `preprocess.file-card.v9`. The host assigns provenance and removes model confidence.

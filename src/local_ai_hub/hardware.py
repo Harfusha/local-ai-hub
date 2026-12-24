@@ -760,6 +760,7 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     import copy
     profile_name = profile_name if profile_name in PROFILE_OVERRIDES else "balanced"
     result = copy.deepcopy(PROFILE_OVERRIDES[profile_name])
+    result.setdefault("preprocessing", {})["warm_basalt_model"] = ""
     result.setdefault("preprocessing", {})["exclusive"] = dict(
         EXCLUSIVE_PREPROCESSING_LIMITS.get(profile_name, EXCLUSIVE_PREPROCESSING_LIMITS["balanced"])
     )

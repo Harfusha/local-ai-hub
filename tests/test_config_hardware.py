@@ -584,3 +584,18 @@ def test_stock_preprocessing_profile_preserves_explicit_model_override(tmp_path,
     config = tmp_path / "config.toml"
     config.write_text(f'[local_ai_hub]\nconfig_schema_version=1\n[hardware]\nprofile="{profile}"\nauto_tune=true\n[preprocessing]\nmodel="qwen3.5:4b-q4_K_M"\n', encoding="utf-8")
     assert load_config(config)["preprocessing"]["model"] == "qwen3.5:4b-q4_K_M"
+
+
+@pytest.mark.parametrize("value", [True, 1, [], {}])
+def test_warm_basalt_config_requires_string(value):
+    with pytest.raises(ConfigError, match="preprocessing.warm_basalt_model must be a string"):
+        validate_config({"local_ai_hub": {"config_schema_version": 1},
+                         "preprocessing": {"warm_basalt_model": value}})
+
+
+def test_warm_basalt_defaults_are_disabled_across_profiles():
+    import tomllib
+    for path in (Path("defaults.toml"), Path("src/local_ai_hub/defaults.toml")):
+        assert tomllib.loads(path.read_text(encoding="utf-8"))["preprocessing"]["warm_basalt_model"] == ""
+    for profile in PROFILE_OVERRIDES:
+        assert profile_overrides(profile)["preprocessing"]["warm_basalt_model"] == ""
