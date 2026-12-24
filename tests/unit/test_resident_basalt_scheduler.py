@@ -259,4 +259,3 @@ def test_resident_native_guard_loss_after_queue_never_sends_prompt(scheduler):
     proof = manager.status()["resident_basalt_last_admission"]
     assert proof["resident_dispatch_reason"] == "native_guard_capacity_unavailable"
     assert proof["dispatch_vram_free_bytes"] == 20 * 1024**3
-

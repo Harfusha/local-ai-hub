@@ -238,4 +238,3 @@ def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
     proof = runtime.resident_capacity_diagnostic(4096)
     assert proof["reason"] == "device_vram_reserve_low"
     assert proof["native_vram_free_bytes"] == 2047*MIB and proof["native_vram_reserve_bytes"] == 2048*MIB
-
