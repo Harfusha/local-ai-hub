@@ -50,6 +50,11 @@ class ProcessModelVerificationCache:
         self._flights = SingleFlightGroup(default_timeout_seconds=180.0)
 
     def verify(self, key: tuple[Any, ...], *, observe, verify) -> Any:
+        result, _ = self.verify_with_observation(key, observe=observe, verify=verify)
+        return result
+
+    def verify_with_observation(self, key: tuple[Any, ...], *, observe, verify) -> tuple[Any, Any]:
+        """Return the exact observation bound to verification, or None when uncached."""
         try:
             current = observe()
         except ModelFileChangeTimeUnavailable:
@@ -60,7 +65,7 @@ class ProcessModelVerificationCache:
             result = verify()
             if result is None or result is False:
                 raise ValueError("model snapshot verification did not succeed")
-            return result
+            return result, None
         except BaseException:
             with self._lock:
                 self._verified.pop(key, None)
@@ -68,7 +73,7 @@ class ProcessModelVerificationCache:
         with self._lock:
             cached = self._verified.get(key)
             if cached is not None and cached[0] == current:
-                return cached[1]
+                return cached[1], cached[0]
 
         def execute():
             before = observe()
@@ -95,7 +100,7 @@ class ProcessModelVerificationCache:
                 if self._verified.get(key) is entry:
                     self._verified.pop(key, None)
             raise ValueError("model snapshot changed before verification could be reused")
-        return entry[1]
+        return entry[1], entry[0]
 
 
 # No disk persistence: a fresh Hub process always verifies its own first use.

@@ -141,14 +141,33 @@ def verify_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> di
     return verified
 
 
-def verify_hash_manifest_once(directory: str | Path, hashes: Mapping[str, str], *,
-                              identity: tuple[str, ...] = ()) -> dict[str, str]:
-    """Reuse actual local hash verification within this Hub process.
+def observe_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> tuple:
+    """Cheap exact metadata for declared artifact identities, no content hashing."""
+    from .model_file_identity import model_file_stat_identity
 
-    Explicit verify_hash_manifest remains a full-content check; this helper
-    is only for model installation/load reuse. New file identities invalidate.
+    if not isinstance(hashes, Mapping) or not _valid_hash_manifest(hashes):
+        raise ValueError("trained model hash manifest is invalid")
+    root = Path(directory).resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError("trained model snapshot is not a directory")
+    observations = []
+    for relative in sorted(hashes):
+        path = root / relative
+        resolved = path.resolve(strict=True)
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            raise FileNotFoundError(f"required trained model file is absent: {relative}")
+        observations.append((relative, str(resolved), model_file_stat_identity(resolved)))
+    return tuple(observations)
+
+
+def verified_hash_manifest_receipt(directory: str | Path, hashes: Mapping[str, str], *,
+                                   identity: tuple[str, ...] = ()) -> tuple[dict[str, str], tuple | None]:
+    """Actual verified hashes and the exact observation bound to their proof.
+
+    No observation means the filesystem could not support reuse: recipients
+    must independently verify rather than treating an unavailable receipt as a proof.
     """
-    from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
+    from .model_file_identity import MODEL_VERIFICATION_CACHE
 
     if not isinstance(hashes, Mapping) or not _valid_hash_manifest(hashes):
         raise ValueError("trained model hash manifest is invalid")
@@ -157,21 +176,17 @@ def verify_hash_manifest_once(directory: str | Path, hashes: Mapping[str, str], 
     if not root.is_dir():
         raise NotADirectoryError("trained model snapshot is not a directory")
     key = ("hash-manifest", str(root), identity, tuple(sorted(expected.items())))
-
-    def observe():
-        observations = []
-        for relative in sorted(expected):
-            path = root / relative
-            resolved = path.resolve(strict=True)
-            info = resolved.stat()
-            if not stat.S_ISREG(info.st_mode):
-                raise FileNotFoundError(f"required trained model file is absent: {relative}")
-            observations.append((relative, str(resolved), model_file_stat_identity(resolved)))
-        return tuple(observations)
-
-    result = MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
+    result, metadata = MODEL_VERIFICATION_CACHE.verify_with_observation(
+        key, observe=lambda: observe_hash_manifest(root, expected),
         verify=lambda: verify_hash_manifest(root, expected))
-    return dict(result)
+    return dict(result), metadata
+
+
+def verify_hash_manifest_once(directory: str | Path, hashes: Mapping[str, str], *,
+                              identity: tuple[str, ...] = ()) -> dict[str, str]:
+    """Re-use actual verification for model loads, not explicit integrity checks."""
+    result, _ = verified_hash_manifest_receipt(directory, hashes, identity=identity)
+    return result
 
 
 def selected_model_revision(revision: object) -> str:

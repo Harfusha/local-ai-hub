@@ -446,3 +446,30 @@ def test_model_cache_unavailable_native_change_time_never_caches():
     for _ in range(2):
         assert cache.verify(("exact",),observe=observe,verify=verify)=="actual digest"
     assert len(calls)==2
+
+def test_verified_manifest_receipt_is_bound_to_same_successful_observation(tmp_path,monkeypatch):
+    import hashlib
+    from local_ai_hub import model_file_identity as identity
+
+    weight=tmp_path/"model.safetensors";weight.write_bytes(b"synthetic receipt")
+    expected={weight.name:hashlib.sha256(weight.read_bytes()).hexdigest()}
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    actual=trained_models.verify_hash_manifest
+    calls=[]
+    def observed(*args,**kw):
+        calls.append(True)
+        return actual(*args,**kw)
+    monkeypatch.setattr(trained_models,"verify_hash_manifest",observed)
+    key=("exact","revision")
+    verified,metadata=trained_models.verified_hash_manifest_receipt(tmp_path,expected,identity=key)
+    assert verified==expected and metadata==trained_models.observe_hash_manifest(tmp_path,expected)
+    assert trained_models.verify_hash_manifest_once(tmp_path,expected,identity=key)==expected
+    assert len(calls)==1
+    assert trained_models.verified_hash_manifest_receipt(tmp_path,expected,identity=key)==(expected,metadata)
+    assert len(calls)==1
+    def unavailable(*a,**kw):
+        raise identity.ModelFileChangeTimeUnavailable("native metadata unavailable")
+    monkeypatch.setattr(identity,"model_file_stat_identity",unavailable)
+    for _ in range(2):
+        assert trained_models.verified_hash_manifest_receipt(tmp_path,expected,identity=key)==(expected,None)
+    assert len(calls)==3
