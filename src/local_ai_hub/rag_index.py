@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import closing
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import errno
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ from .rag_chunking import (
     _simhash,
 )
 from .rag_constants import (
+    EmbeddingChunkContractUnavailable,
     ProjectPolicySyncError,
     RAG_CHUNKER_VERSION,
     _INDEX_EMBED_BATCH_SIZE,
@@ -68,6 +70,34 @@ class _RAGIndexDeletedPathChanged(RuntimeError):
 
 class RAGWorkspaceBindingConflict(ValueError):
     """Existing workspace belongs to a different or unresolved repository root."""
+
+
+_E5_MODEL = "intfloat/multilingual-e5-small"
+_E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+_E5_TOKENIZER_LOCK = threading.Lock()
+_E5_TOKENIZER_HASHES = {
+    "config.json": "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959",
+    "tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+    "tokenizer_config.json": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b",
+    "sentencepiece.bpe.model": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
+    "special_tokens_map.json": "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7",
+}
+
+
+@lru_cache(maxsize=1)
+def _local_e5_tokenizer() -> Any:
+    """Read only the already cached, verified tokenizer for the exact revision."""
+    from huggingface_hub import snapshot_download
+    from transformers import AutoTokenizer
+
+    snapshot = Path(snapshot_download(repo_id=_E5_MODEL, revision=_E5_REVISION, local_files_only=True))
+    if snapshot.name != _E5_REVISION:
+        raise ValueError("unexpected tokenizer snapshot")
+    for name, expected in _E5_TOKENIZER_HASHES.items():
+        with (snapshot / name).open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != expected:
+                raise ValueError("tokenizer artifact mismatch")
+    return AutoTokenizer.from_pretrained(snapshot, local_files_only=True, trust_remote_code=False)
 
 
 class RAGIndexMixin:
@@ -254,6 +284,27 @@ class RAGIndexMixin:
                         pass
 
                 return [part for part in self._split_chunks_by_fit(chunks, fits) if part.strip()]
+
+        if (route.get("model") == _E5_MODEL and route.get("model_revision") == _E5_REVISION
+                and route.get("backend") in {"sentence-transformers", "openvino", "auto"}
+                and not loaded_route_model):
+            max_length = min(512, getattr(embeddings, "max_seq_length", 512) or 512)
+            try:
+                # Full-index file workers share one cached tokenizer, not a loaded
+                # embedding model. No network or accelerator admission is needed.
+                with _E5_TOKENIZER_LOCK:
+                    tokenizer = _local_e5_tokenizer()
+                def fits(part: str) -> bool:
+                    return len(tokenizer.encode("passage: " + part, add_special_tokens=True,
+                                                truncation=False)) <= max_length
+                result = [part for part in self._split_chunks_by_fit(chunks, fits) if part.strip()]
+                if not all(fits(part) for part in result):
+                    raise ValueError("tokenizer could not partition source")
+                return result
+            except Exception as exc:
+                raise EmbeddingChunkContractUnavailable(
+                    "Exact E5 tokenizer unavailable; cache the pinned tokenizer before indexing."
+                ) from exc
 
         # Cold BGE-small route has a verified 512-position limit. Reserve
         # 32 UTF-8 bytes for prompt and special-token overhead; do not load it.
@@ -1421,7 +1472,13 @@ class RAGIndexMixin:
                     continue
                 future = next(iter(completed))
                 rel = pending.pop(future)
-                result_rel, file_row, records, read_count, duplicates = future.result()
+                try:
+                    result_rel, file_row, records, read_count, duplicates = future.result()
+                except EmbeddingChunkContractUnavailable as exc:
+                    preparation_stopped.set()
+                    for pending_future in pending:
+                        pending_future.cancel()
+                    return exc.result(workspace)
                 file_index += 1
                 report_progress(
                     35.0 + 15.0 * (file_index - 1) / total_changed_files,

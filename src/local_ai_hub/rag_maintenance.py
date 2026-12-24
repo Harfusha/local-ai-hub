@@ -18,6 +18,7 @@ from .rag_chunking import (
     _serialize_embedding,
 )
 from .rag_constants import (
+    EmbeddingChunkContractUnavailable,
     ProjectPolicySyncError,
     RAG_CHUNKER_VERSION,
     _INDEX_EMBED_BATCH_SIZE,
@@ -520,6 +521,8 @@ class RAGMaintenanceMixin:
                         "route": route, "route_id": route_id,
                         "provenance_changed": language != stored_language or route_id != stored_route_id,
                     })
+                except EmbeddingChunkContractUnavailable as exc:
+                    return exc.result(workspace)
                 except Exception:
                     read_uncertain_paths.add(rel)
                     continue

@@ -133,3 +133,88 @@ def test_cold_unrelated_model_is_not_resplit():
 
 def test_short_oversized_newline_chunk_splits_with_strict_progress():
     assert RAGIndexMixin._split_chunks_by_fit(["x\n"], lambda _part: False) == ["x", "\n"]
+
+
+def test_exact_cold_e5_uses_tokenizer_only_same_passage_boundary_as_warm(monkeypatch):
+    import local_ai_hub.rag_index as module
+    tokenizer = _ByteTokenizer()
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+             "backend": "openvino", "device": "NPU"}
+    source = "def configure_dispatch():\n" + "    # telemetry route marker status ...\n" * 90 + "    return 17 if current_revision == 3 else 0\n"
+    monkeypatch.setattr(module, "_local_e5_tokenizer", lambda: tokenizer, raising=False)
+    cold = RAGIndexMixin._embedding_safe_chunks(_owner(), [source], route)
+    warm = RAGIndexMixin._embedding_safe_chunks(
+        _owner(model=SimpleNamespace(tokenizer=tokenizer, max_seq_length=512), model_name=route["model"]),
+        [source], route,
+    )
+    assert len(cold) > 1 and cold == warm
+    assert "".join(cold) == source and "return 17 if current_revision == 3 else 0" in cold[-1]
+    assert all(len(tokenizer.encode("passage: " + part)) <= 512 for part in cold)
+
+
+def test_unpinned_e5_route_does_not_claim_verified_tokenizer_contract(monkeypatch):
+    import local_ai_hub.rag_index as module
+    def no_tokenizer():
+        raise AssertionError("unpinned model must not use exact E5 contract")
+    monkeypatch.setattr(module, "_local_e5_tokenizer", no_tokenizer, raising=False)
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "0" * 40, "backend": "openvino"}
+    source = "x" * 2000
+    assert RAGIndexMixin._embedding_safe_chunks(_owner(), [source], route) == [source]
+
+
+def test_exact_cold_e5_missing_tokenizer_reports_not_ready_without_guessing(monkeypatch):
+    import pytest
+    import local_ai_hub.rag_index as module
+    from local_ai_hub.rag_constants import EmbeddingChunkContractUnavailable
+
+    def missing():
+        raise FileNotFoundError("missing synthetic cache")
+
+    monkeypatch.setattr(module, "_local_e5_tokenizer", missing)
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+             "backend": "openvino", "device": "NPU"}
+    with pytest.raises(EmbeddingChunkContractUnavailable) as failure:
+        RAGIndexMixin._embedding_safe_chunks(_owner(), ["x" * 2000], route)
+    assert failure.value.result("synthetic")["error_code"] == "embedding_chunk_limit_unavailable"
+    assert failure.value.result("synthetic")["request_not_sent"] is True
+
+
+def test_exact_cold_e5_respects_operator_lower_limit(monkeypatch):
+    import local_ai_hub.rag_index as module
+    tokenizer = _ByteTokenizer()
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+             "backend": "openvino", "device": "NPU"}
+    monkeypatch.setattr(module, "_local_e5_tokenizer", lambda: tokenizer)
+    owner = _owner()
+    owner.services.embeddings.max_seq_length = 128
+    source = "code " * 100 + "answer = 17"
+    chunks = RAGIndexMixin._embedding_safe_chunks(owner, [source], route)
+    assert "".join(chunks) == source
+    assert all(len(tokenizer.encode("passage: " + part)) <= 128 for part in chunks)
+
+
+def test_exact_cold_e5_missing_tokenizer_stops_full_and_incremental_index(tmp_path, monkeypatch):
+    import local_ai_hub.rag_index as module
+    from local_ai_hub.rag import RAGStore
+
+    def missing():
+        raise FileNotFoundError("missing synthetic cache")
+    def no_embed(*_args, **_kwargs):
+        raise AssertionError("must not dispatch when tokenizer unavailable")
+
+    monkeypatch.setattr(module, "_local_e5_tokenizer", missing)
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "example.py").write_text("def answer():\n    return 17\n", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "state")},
+              "models": {"embedding": "intfloat/multilingual-e5-small", "embedding_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+                         "embedding_backend": "openvino", "embedding_device": "NPU"}, "rag": {"extensions": [".py"]}}
+    services = SimpleNamespace(embeddings=SimpleNamespace(_model=None), embed=no_embed)
+    store = RAGStore(config, services=services)
+    workspace = store.workspace_id(str(root))
+    for result in (store.index(str(root), workspace=workspace, document_languages={"example.py": "en"}),
+                   store.index_paths_step(str(root), workspace=workspace, paths=["example.py"], document_languages={"example.py": "en"})):
+        assert result["success"] is False
+        assert result["error_code"] == "embedding_chunk_limit_unavailable"
+        assert result["request_not_sent"] is True
+    assert not store.has_workspace_chunks(workspace=workspace)

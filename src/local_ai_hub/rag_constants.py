@@ -9,6 +9,18 @@ class ProjectPolicySyncError(RuntimeError):
         self.retryable = retryable
 
 
+class EmbeddingChunkContractUnavailable(RuntimeError):
+    """The selected exact embedding tokenizer cannot safely partition source."""
+
+    def result(self, workspace: str) -> dict[str, object]:
+        return {
+            "success": False, "workspace": workspace, "processed_paths": [],
+            "error_code": "embedding_chunk_limit_unavailable",
+            "error": str(self), "operation_not_started": True,
+            "request_not_sent": True, "terminal": True, "retryable": False,
+        }
+
+
 class _RAGSourceChangedBeforePublish(RuntimeError):
     """Source revision invalidated while a background publish was pending."""
 
