@@ -58,7 +58,7 @@ def test_optional_flow_validates_structure_without_upgrading_provenance():
 
 
 @pytest.mark.parametrize("valid,warm", [(True, "disabled"), (False, "disabled"), (True, "cold"),
-                                        (True, "ready"), (False, "ready"), (True, "race"),
+                                        (True, "ready"), (False, "ready"), (True, "race"), (True, "context"), (False, "context_unproven"),
                                         (False, "unknown"), (True, "cpu")])
 def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_path, monkeypatch, valid, warm):
     root, state = tmp_path / "project", tmp_path / "state"
@@ -107,13 +107,16 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         if warm == "race":
             return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
                     "request_not_sent": True, "terminal": True, "retryable": False}
+        if warm in {"context", "context_unproven"}:
+            return {"success": False, "error_code": "context_budget_exceeded", "operation_not_started": True,
+                    "request_not_sent": warm == "context", "terminal": True, "retryable": False}
         if warm == "unknown":
             return {"success": False, "outcome_unknown": True, "error_code": "gpu_outcome_unknown"}
         return {"success": True, "model": alias, "text": json.dumps({
             "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99}, "business_rules": [RULE]})}
     services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=generate_warm)
     scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False,
-                                resident_basalt_context_hint=lambda _model: 32768 if warm in {"ready", "race", "unknown"} else None)
+                                resident_basalt_context_hint=lambda _model: 32768 if warm in {"ready", "race", "unknown", "context", "context_unproven"} else None)
     rag = SimpleNamespace(workspace_id=lambda _root: "workspace")
     baseline = {"purpose": "Python source", "symbols": ["can_book"], "dependencies": [],
                 "side_effects": [], "risks": [], "tests": [], "keywords": ["capacity"]}
@@ -128,8 +131,8 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
             con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
                         (resolved, "slot.py", hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
         prep._step_file_card({"root": resolved, "phase": "file_card_enrichment"})
-        assert len(requests) == (0 if warm in {"ready", "unknown"} else 1)
-        assert len(warm_requests) == (1 if warm in {"ready", "race", "unknown"} else 0)
+        assert len(requests) == (0 if warm in {"ready", "unknown", "context_unproven"} else 1)
+        assert len(warm_requests) == (1 if warm in {"ready", "race", "unknown", "context", "context_unproven"} else 0)
         request = (warm_requests or requests)[0]
         assert set(request["schema"]["properties"]) == {"purpose", "business_rules", "process_flow"}
         assert "2:     return used < limit" in request["prompt"]
@@ -139,7 +142,7 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
             status = con.execute("SELECT status FROM file_card_enrichment").fetchone()[0]
         if warm == "unknown":
             assert status == "outcome_unknown"
-        elif warm == "ready" and not valid:
+        elif (warm == "ready" and not valid) or warm == "context_unproven":
             assert status == "terminal_failure"
         elif valid:
             assert status == "complete"
@@ -158,7 +161,7 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
 
 
 
-@pytest.mark.parametrize("mode", ["warm", "race", "stale", "foreign", "barrel", "warm_cpu_ready", "cpu_owner_race"])
+@pytest.mark.parametrize("mode", ["warm", "race", "context", "stale", "foreign", "barrel", "warm_cpu_ready", "cpu_owner_race"])
 def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, monkeypatch, mode):
     root, state = tmp_path / "project", tmp_path / "state"
     root.mkdir()
@@ -187,8 +190,8 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
     def generate(logical, prompt, system, max_tokens, temperature, **kwargs):
         assert logical == alias and kwargs["resident_basalt_only"] is True
         calls.append(logical)
-        if mode in {"race", "cpu_owner_race"}:
-            return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
+        if mode in {"race", "context", "cpu_owner_race"}:
+            return {"success": False, "error_code": "context_budget_exceeded" if mode == "context" else "resident_basalt_unavailable", "operation_not_started": True,
                     "request_not_sent": True, "terminal": True, "retryable": False}
         return {"success": True, "model": alias, "text": json.dumps({"purpose": PURPOSE, "business_rules": [RULE]})}
     services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=generate)
@@ -250,7 +253,7 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
         assert prep._project_row(str(other))["phase"] == "modules"
         if mode in {"warm", "warm_cpu_ready"}:
             assert calls == [alias] and row[0] == alias and claim[0] == "complete"
-        elif mode in {"race", "cpu_owner_race"}:
+        elif mode in {"race", "context", "cpu_owner_race"}:
             assert calls == [alias] and row[0] == "deterministic" and tuple(claim) == ("pending", 0)
         else:
             assert not calls and row[0] == ("deterministic-barrel" if mode == "barrel" else "deterministic") and claim is None
@@ -289,3 +292,56 @@ def test_scheduled_preprocessing_input_settlement_uses_context_and_operator_ceil
         "max_model_calls": 1, "max_output_tokens": 256}})
     with pytest.raises(BudgetExceededError, match="input_tokens"):
         strict.reserve(model, 915, 256).complete(input_tokens=966, output_tokens=32, confirmed=True)
+
+
+def test_warm_context_rejection_defers_one_file_and_continues_other_due_cards(tmp_path, monkeypatch):
+    root, state = tmp_path / "project", tmp_path / "state"
+    root.mkdir()
+    model, alias = "qwen3.5:4b-q4_K_M", "basalt:fixture"
+    files = {"a.py": b"def can_book(limit, used):\n    return used < limit\n",
+             "z.py": b"def can_book(limit, used):\n    return used < limit\n# second\n"}
+    for name, raw in files.items():
+        (root / name).write_bytes(raw)
+    set_operational_mode(state, "active")
+    cfg = {"server": {"state_dir": str(state)}, "preprocessing": {"enabled": True, "model": model,
+        "cascade_enabled": False, "compact_semantic": True, "prefer_deterministic_cards": True,
+        "disable_llm_card_synthesis": False, "warm_basalt_model": alias},
+        "basalt": {"enabled": True, "model": alias, "pack": "fixture.basalt", "alias": "fixture",
+                   "executable": "fixture.exe", "python": "fixture.py"}}
+    calls = []
+    def warm(logical, prompt, *_args, **_kwargs):
+        calls.append(logical)
+        if "FILE: a.py" in prompt:
+            return {"success": False, "error_code": "context_budget_exceeded", "operation_not_started": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False}
+        return {"success": True, "model": alias, "text": json.dumps({"purpose": PURPOSE, "business_rules": [RULE]})}
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("warm-only context rejection cannot activate cold lane")
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False,
+                                resident_basalt_context_hint=lambda _model: 32768)
+    services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=warm)
+    gpu = SimpleNamespace(enabled=False, ready=lambda: False, model=model, generate_many=forbidden,
+                          generate=forbidden, cpu_fallback_enabled=False)
+    prep = ProjectPreprocessor(cfg, services, SimpleNamespace(workspace_id=lambda _root: "workspace"),
+        scheduler, None, RepositoryTools(cfg), background_gpu=gpu)
+    try:
+        monkeypatch.setattr(prep, "_yield", lambda: False)
+        assert prep.register(str(root))["success"]
+        prep.deterministic = SimpleNamespace(file_card=lambda *_: {"success": True, "card": {
+            "purpose": "Python source", "symbols": ["can_book"], "dependencies": [], "side_effects": [],
+            "risks": [], "tests": [], "keywords": ["capacity"]}})
+        resolved = prep._root(str(root))
+        with closing(prep._connect()) as con, con:
+            for name, raw in files.items():
+                con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
+                            (resolved, name, hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
+        prep._step_file_card({"root": resolved, "phase": "files"})
+        prep._step_file_card({"root": resolved, "phase": "file_card_enrichment", "_warm_cards_only": True})
+        assert calls == [alias, alias]
+        with closing(prep._connect()) as con:
+            rows = dict(con.execute("SELECT f.path,c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)))
+            claims = {r[0]: (r[1], r[2]) for r in con.execute("SELECT f.path,e.status,e.attempts FROM file_refs f JOIN file_card_enrichment e ON e.content_hash=f.content_hash WHERE f.root=?", (resolved,))}
+        assert rows == {"a.py": "deterministic", "z.py": alias}
+        assert claims["a.py"] == ("pending", 0) and claims["z.py"] == ("complete", 1)
+    finally:
+        prep.close()

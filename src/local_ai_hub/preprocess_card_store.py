@@ -18,10 +18,14 @@ _RESOURCE_REJECTIONS = frozenset({
 
 ENRICHABLE_DETERMINISTIC_MODELS = ("deterministic", "deterministic-stub", "deterministic-barrel")
 ENRICHABLE_MODEL_PLACEHOLDERS = ",".join("?" for _ in ENRICHABLE_DETERMINISTIC_MODELS)
+# The exact historical context-fit message came from the pre-dispatch branch.
+# Give its first terminal claim one recovery admission; the ordinary claim
+# increment consumes it. New failures use an explicit pre-dispatch code.
 FILE_CARD_ENRICHMENT_BLOCKED = """(
     e.status='outcome_unknown'
     OR (e.status='terminal_failure' AND COALESCE(e.last_error,'') NOT IN
-        ('no_qualified_route_within_envelope','model_task_not_qualified'))
+        ('no_qualified_route_within_envelope','model_task_not_qualified')
+        AND NOT (e.attempts=1 AND COALESCE(e.last_error,'')='The complete input does not fit the active context; narrow the evidence.'))
     OR (e.status='running' AND e.lease_until>?)
     OR (e.retry_after>? AND COALESCE(e.last_error,'') NOT IN
         ('no_qualified_route_within_envelope','model_task_not_qualified'))

@@ -1550,3 +1550,35 @@ def test_resident_preprocessing_uses_only_warm_scheduler_and_preserves_unstarted
         assert runtime.calls[0]["payload"]["prompt"] == PROMPT
         assert runtime.calls[0]["payload"]["system"] == SYSTEM
         assert runtime.calls[0]["payload"]["think"] is False
+
+
+@pytest.mark.parametrize("oversize", [False, True])
+def test_resident_preprocessing_uses_available_role_context_or_proves_no_send(tmp_path, oversize):
+    from local_ai_hub.scheduler import AffinityScheduler
+    service, runtime, scheduler = _service(tmp_path)
+    model = "basalt:fixture"
+    service.config["basalt"] = {"enabled": True, "model": model, "pack": "fixture.basalt", "alias": "fixture",
+                                "executable": "fixture.exe", "python": "fixture.py", "context_tokens": 32768}
+    service.config["model_execution"]["background"] = {"context_tokens": 8192, "background_context_tokens": 8192,
+        "large_context_tokens": 16384, "max_context_tokens": 16384, "max_prompt_tokens": 12000,
+        "context_reserve_tokens": 2048}
+    scheduler.resident_basalt_context_hint = lambda selected: 32768 if selected == model else None
+    scheduler._resident_basalt_unstarted = AffinityScheduler._resident_basalt_unstarted
+    calls = []
+    def submit_warm(selected, **kwargs):
+        calls.append((selected, kwargs["context_tokens"]))
+        return kwargs["execute"]()
+    scheduler.submit_resident_basalt = submit_warm
+    prompt = "source line with data\n" * (2600 if oversize else 1100)
+    result = service._generate(model, prompt, SYSTEM, 64, 0.2, source="preprocess:file-card",
+        priority=0, internal=True, use_cache=False, format={"type": "object"},
+        allow_model_fallback=False, resident_basalt_only=True)
+    if oversize:
+        assert result["error_code"] == "context_budget_exceeded"
+        assert result["operation_not_started"] and result["request_not_sent"]
+        assert not calls and not runtime.calls
+    else:
+        assert result["success"] is True, result
+        assert calls == [(model, 16384)]
+        assert runtime.calls[0]["payload"]["prompt"] == prompt
+        assert runtime.calls[0]["payload"]["options"]["num_ctx"] == 16384

@@ -341,11 +341,11 @@ class ServiceGenerationMixin:
             prepared, base_payload, execution_profile = prepare_candidate(model)
         except ValueError as error:
             return {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
-                    "operation_not_started": True, "terminal": True, "retryable": False}
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
         if prepared.truncated:
             return {"success": False, "error_code": "context_budget_exceeded",
                     "error": "The complete input does not fit the active context; narrow the evidence.",
-                    "operation_not_started": True, "terminal": True, "retryable": False}
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
         options = dict(base_payload.get("options", {}))
         raw_semantic_query = semantic_query
         if not semantic_query and prompt:
@@ -606,12 +606,13 @@ class ServiceGenerationMixin:
                             "success": False, "model": candidate_model,
                             "error": "context cannot fit the system prompt, output schema and request prompt",
                             "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
+                            "operation_not_started": True, "request_not_sent": True,
                         }
                     candidate_prepared = fit_text(attempt_prompt, candidate_prompt_budget)
                     if candidate_prepared.truncated:
                         return {"success": False, "complete": False, "error_code": "context_budget_exceeded",
                                 "error": "The complete evidence does not fit the candidate context.",
-                                "terminal": True, "retryable": False, "operation_not_started": True}
+                                "terminal": True, "retryable": False, "operation_not_started": True, "request_not_sent": True}
                     budget_call = reserve_request_call(
                         candidate_prepared.estimated_tokens + attempt_fixed_tokens,
                         max_tokens,

@@ -395,6 +395,12 @@ class ModelExecutionPolicy:
         if safe_requested_ctx is not None and safe_requested_ctx > 0:
             # Callers may ask for more context, but cannot exceed the safe tier cap.
             target = max(target, min(safe_requested_ctx, max_ctx))
+        if (background and role_l == "file-card" and type(fixed_resident_context_tokens) is int
+                and fixed_resident_context_tokens >= 4096
+                and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}):
+            # This exact native context is already allocated. Fit within the
+            # configured background role maximum; never request a new cache.
+            target = max(target, min(max_ctx, fixed_resident_context_tokens))
         pre_resource_target = target
         adjustment_reasons: list[str] = []
 

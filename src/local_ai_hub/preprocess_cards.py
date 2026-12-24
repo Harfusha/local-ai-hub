@@ -18,6 +18,13 @@ PROJECT_PROMPT_VERSION = 40
 BUSINESS_SOURCE_SCAN_VERSION = 41
 
 
+def _warm_card_unstarted(result: dict[str, Any]) -> bool:
+    return (result.get("error_code") in {"resident_basalt_unavailable", "context_budget_exceeded"}
+            and result.get("operation_not_started") is True and result.get("request_not_sent") is True
+            and not result.get("cancelled") and not result.get("output_truncated")
+            and not file_card_outcome_uncertain(result))
+
+
 def _normalize_generated_card(data: Any) -> Any:
     """Remove empty string entries without repairing invalid types or adding claims."""
     if not isinstance(data, dict):
@@ -1546,7 +1553,7 @@ class PreprocessCardsMixin:
                 if result.get("stop_reason") == "length":
                     projected["output_truncated"] = True
                 return projected
-            if resident_basalt_only and result.get("error_code") == "resident_basalt_unavailable":
+            if resident_basalt_only and _warm_card_unstarted(result):
                 return result
             if result.get("error_code") == "model_circuit_open":
                 self._record_model_failure_trace(model, prompt, system, schema, max_tokens, source, result)
@@ -2463,12 +2470,11 @@ class PreprocessCardsMixin:
                         else:
                             args = task["prompt"], task["system"], task["schema"], int(task["max_tokens"]), str(task["source"])
                             generated = None
+                            warm_context_unavailable = False
                             if warm_available:
                                 generated = self._run_background_generate(warm_model, *args, resident_basalt_only=True)
-                                if (generated.get("error_code") == "resident_basalt_unavailable"
-                                        and generated.get("operation_not_started") is True
-                                        and generated.get("request_not_sent") is True
-                                        and not file_card_outcome_uncertain(generated)):
+                                if _warm_card_unstarted(generated):
+                                    warm_context_unavailable = generated.get("error_code") == "context_budget_exceeded"
                                     generated = None
                                 else:
                                     generated = {**generated, "_warm_basalt_attempt": True}
@@ -2476,6 +2482,13 @@ class PreprocessCardsMixin:
                                         generated = {**generated, "terminal": True, "retryable": False}
                             if generated is None:
                                 if warm_only:
+                                    if warm_context_unavailable:
+                                        # This file alone cannot fit; do not abandon other
+                                        # due cards or launch a cold model on the warm lane.
+                                        yield {"success": False, "preempted": True, "retry_after_seconds": 60.0,
+                                               "operation_not_started": True, "request_not_sent": True,
+                                               "error_code": "context_budget_exceeded"}
+                                        continue
                                     defer_remaining(index, services_module._RetryablePreprocessingError(
                                         "resident Basalt no longer available",
                                         retry_after_seconds=max(0.2, float(self.cfg.get("poll_seconds", 1.0))),
@@ -2605,7 +2618,9 @@ class PreprocessCardsMixin:
                     terminal_failure=generated.get("terminal") is True or generated.get("retryable") is False,
                     error=("model card output was truncated" if truncated else
                            "model card output was incomplete" if generated.get("success") is True else
-                           str(generated.get("error_code") if generated.get("error_code") in
+                           "context_budget_exceeded_pre_dispatch" if generated.get("error_code") == "context_budget_exceeded"
+                               and generated.get("operation_not_started") is True and generated.get("request_not_sent") is True
+                           else str(generated.get("error_code") if generated.get("error_code") in
                                {"no_qualified_route_within_envelope", "model_task_not_qualified"}
                                else generated.get("error") or generated.get("error_code") or "model generation failed")),
                 )
