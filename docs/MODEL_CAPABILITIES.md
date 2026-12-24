@@ -157,7 +157,13 @@ The preprocessing route keys are `cpu=qwen2.5-coder-prep-v4:3b`,
 Every hardware profile selects the same trained 0.5B draft, 1.5B refiner and 3B final model; these roles remain separate from the foreground model map. Device and admission depend on available hardware, not model identity. A profile named `cpu` does not guarantee acceptable latency for every
 configured foreground model.
 
-File-card generation uses prompt contract `file-card-v11` with output schema
+The optional `preprocessing.hierarchical_semantic_enabled=true` runs batched
+0.5B draft hints, then 1.5B refinement hints, then authoritative 3B file cards.
+It is semantic refinement, not native speculative token verification. A direct
+3B comparison uses `cascade_enabled=false`; the hierarchy is disabled by
+default pending measured quality and end-to-end throughput.
+
+File-card generation uses prompt contract `file-card-v13` with output schema
 `preprocess.file-card.v9`. The host assigns provenance and removes model confidence.
 The prompt asks for a source-grounded description
 of file behavior and exact quotations. It can return domain-neutral business

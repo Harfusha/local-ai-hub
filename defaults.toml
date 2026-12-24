@@ -921,6 +921,8 @@ model = "qwen2.5-coder-prep-v4:3b"
 draft_model = "qwen2.5-coder-prep-v3:0.5b"
 refiner_model = "qwen2.5-coder-prep-v3:1.5b"
 cascade_enabled = true
+# Optional batched semantic hints, not token-level speculative decoding.
+hierarchical_semantic_enabled = false
 # Optional bounded task-goal prediction; normal cache/freshness gates still apply.
 task_context_warmup = false
 # Opportunistic whole-project warmup. Every expensive unit is a low-priority,
