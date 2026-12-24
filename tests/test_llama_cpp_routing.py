@@ -183,12 +183,14 @@ class LlamaCppRoutingTests(unittest.TestCase):
             "json_schema": {"name": "vision-result", "strict": True, "schema": schema},
         }
         llama_schema = {"type": "json_schema", "schema": schema}
+        canonical_schema = {"type": "json_schema", "json_schema": {"name": "hub_response", "strict": True, "schema": schema}}
         json_object_schema = {"type": "json_object", "schema": schema}
         cases = (
-            (schema, llama_schema),
+            (schema, canonical_schema),
             ("json", {"type": "json_object"}),
-            (llama_schema, llama_schema),
+            (llama_schema, canonical_schema),
             (openai_schema, openai_schema),
+            ({**openai_schema, "schema": schema}, openai_schema),
             (json_object_schema, json_object_schema),
         )
 
@@ -204,6 +206,61 @@ class LlamaCppRoutingTests(unittest.TestCase):
                         endpoint, payload, {"served_model": "hub-qwen-3"}
                     )
                     self.assertEqual(request["response_format"], expected)
+
+    def test_native_schema_rejects_malformed_and_conflicting_wrappers(self):
+        schema = {"type": "object", "properties": {"purpose": {"type": "string"}}, "additionalProperties": False}
+        flat = {"type": "json_schema", "schema": schema}
+        nested = {"type": "json_schema", "json_schema": {"name": "hub_response", "strict": True, "schema": schema}}
+        invalid = (
+            {"type": "json_schema"},
+            {"type": "json_schema", "schema": []},
+            {"type": "json_schema", "json_schema": None},
+            {"type": "json_schema", "json_schema": {}},
+            {"type": "json_schema", "json_schema": {"schema": "object"}},
+            {**nested, "schema": {"type": "string"}},
+        )
+        for field in ("format", "response_format"):
+            for fmt in invalid:
+                with self.subTest(field=field, fmt=fmt):
+                    with self.assertRaises(ValueError):
+                        LlamaCppRouter._openai_payload("/api/generate", {field: fmt}, {})
+            result = LlamaCppRouter._openai_payload("/api/generate", {field: flat}, {})
+            self.assertEqual(result["response_format"], nested)
+        self.assertEqual(LlamaCppRouter._openai_payload("/api/generate", {"format": schema, "response_format": flat}, {})["response_format"], nested)
+        with self.assertRaises(ValueError):
+            LlamaCppRouter._openai_payload("/api/generate", {"format": schema, "response_format": {"type": "json_object"}}, {})
+        self.assertEqual(LlamaCppRouter._openai_payload("/api/generate", {"response_format": {"type": "text"}}, {})["response_format"], {"type": "text"})
+
+    def test_compact_file_card_schema_reaches_each_pinned_native_parser(self):
+        from jsonschema import ValidationError, validate
+        from local_ai_hub.preprocess_contract import COMPACT_FILE_CARD_SYSTEM, compact_file_card_schema
+        from local_ai_hub.preprocess import CARD_SCHEMA
+
+        schema = compact_file_card_schema(CARD_SCHEMA["properties"]["process_flow"])
+        payload = {"model": "gemma4:e2b-it-qat-q4_0", "prompt": "FILE: booking.py\n\nCURRENT SOURCE (authority):\n1: def booking():\n2:     return True", "system": COMPACT_FILE_CARD_SYSTEM, "format": schema, "think": False}
+        request = LlamaCppRouter._openai_payload("/api/generate", payload, {"served_model": "hub-e2b"})
+
+        # b10964 ignores flat json_schema.schema and defaults to any object;
+        # b13584 additionally supports that legacy flat form. Both accept the
+        # nested wrapper. Exercise the exact selected schema, not mock equality.
+        def projected_schema(response_format, *, accepts_flat):
+            if response_format.get("type") == "json_object":
+                return response_format.get("schema") or {"type": "object"}
+            if "json_schema" in response_format:
+                return response_format["json_schema"].get("schema") or {"type": "object"}
+            return (response_format.get("schema") if accepts_flat else None) or {"type": "object"}
+
+        valid = {"purpose": {"text": "Returns true", "start_line": 2, "end_line": 2}, "business_rules": []}
+        invalid = dict(valid, source_lines=[1, 2])
+        old = {"type": "json_schema", "schema": schema}
+        validate(invalid, projected_schema(old, accepts_flat=False))
+        for accepts_flat in (False, True):
+            with self.subTest(accepts_flat=accepts_flat):
+                selected = projected_schema(request["response_format"], accepts_flat=accepts_flat)
+                self.assertEqual(selected, schema)
+                validate(valid, selected)
+                with self.assertRaises(ValidationError):
+                    validate(invalid, selected)
 
     def test_auto_uses_only_configured_external_loopback_endpoint_on_any_hardware(self):
         self.assertTrue(LlamaCppRouter(self._config("intel"))._hardware_allows())
@@ -443,7 +500,7 @@ class LlamaCppRoutingTests(unittest.TestCase):
                 self.assertEqual(body["model"], "hub-qwen-3")
                 self.assertEqual(body["messages"][-1]["content"], "reply only PASS-27")
                 self.assertEqual(
-                    body["response_format"], {"type": "json_schema", "schema": schema}
+                    body["response_format"], {"type": "json_schema", "json_schema": {"name": "hub_response", "strict": True, "schema": schema}}
                 )
                 return _Response(lines=lines)
             self.fail(f"unexpected URL: {req.full_url}")

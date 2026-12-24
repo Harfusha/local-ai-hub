@@ -1563,6 +1563,27 @@ class LlamaCppRouter:
         return messages
 
     @staticmethod
+    def _native_response_format(fmt: Any) -> Any:
+        if not isinstance(fmt, dict) or fmt.get("type") != "json_schema":
+            return fmt
+        # b10964 silently ignores a flat schema and constrains only generic
+        # JSON objects. The nested OpenAI wrapper works on b10964 and b13584.
+        if "json_schema" in fmt:
+            wrapper = fmt["json_schema"]
+            if not isinstance(wrapper, dict) or not isinstance(wrapper.get("schema"), dict):
+                raise ValueError("native json_schema requires a nested schema object")
+            if "schema" in fmt and fmt["schema"] != wrapper["schema"]:
+                raise ValueError("native response_format contains conflicting schemas")
+            return {key: value for key, value in fmt.items() if key != "schema"}
+        schema = fmt.get("schema")
+        if not isinstance(schema, dict):
+            raise ValueError("native json_schema requires a schema object")
+        return {
+            **{key: value for key, value in fmt.items() if key != "schema"},
+            "json_schema": {"name": "hub_response", "strict": True, "schema": schema},
+        }
+
+    @staticmethod
     def _openai_payload(endpoint: str, payload: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
         options = payload.get("options", {})
         options = options if isinstance(options, dict) else {}
@@ -1599,14 +1620,13 @@ class LlamaCppRouter:
         if fmt == "json":
             result["response_format"] = {"type": "json_object"}
         elif isinstance(fmt, dict):
-            if fmt.get("type") == "json_schema" or fmt.get("type") == "json_object":
-                result["response_format"] = fmt
-            else:
-                result["response_format"] = {"type": "json_schema", "schema": fmt}
+            wrapper = fmt if fmt.get("type") in ("json_schema", "json_object") else {"type": "json_schema", "schema": fmt}
+            result["response_format"] = LlamaCppRouter._native_response_format(wrapper)
         if "response_format" in payload:
-            if "response_format" in result and result["response_format"] != payload["response_format"]:
+            explicit = LlamaCppRouter._native_response_format(payload["response_format"])
+            if "response_format" in result and result["response_format"] != explicit:
                 raise ValueError("native response_format conflicts with format")
-            result["response_format"] = payload["response_format"]
+            result["response_format"] = explicit
         return result
 
     def _managed_runner_resize_capabilities(self) -> dict[str, bool] | None:
