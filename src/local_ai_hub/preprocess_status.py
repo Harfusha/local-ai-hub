@@ -673,26 +673,29 @@ def derive_preprocess_status(
                 if rag_workspace_stats is not None
                 else None
             )
-            rag_indexed_files = (
-                max(0, int(rag_workspace.get("files", 0)))
-                if isinstance(rag_workspace, dict)
-                else None
+            # A selected store may explicitly be unavailable even while the
+            # project has historical completed file_refs. Do not turn missing
+            # measurements into an apparently empty current RAG index.
+            rag_scope_known = isinstance(rag_workspace, dict) and not (
+                rag_workspace.get("coverage_unknown") is True or rag_workspace.get("route_status") == "unavailable"
             )
-            rag_chunked_files = (
-                max(0, int(rag_workspace.get("chunked_files", 0)))
-                if isinstance(rag_workspace, dict)
-                else None
+            def rag_count(field: str) -> int | None:
+                value = rag_workspace.get(field, 0) if rag_scope_known else None
+                return value if type(value) is int and value >= 0 else None
+            rag_indexed_files = rag_count("files")
+            rag_chunked_files = rag_count("chunked_files")
+            rag_chunks = rag_count("chunks")
+            rag_read_uncertain_files = rag_count("read_uncertain_files")
+            rag_coverage_state = (
+                "unavailable" if isinstance(rag_workspace, dict) and rag_workspace.get("route_status") == "unavailable"
+                else "available" if rag_scope_known and all(count is not None for count in (
+                    rag_indexed_files, rag_chunked_files, rag_chunks, rag_read_uncertain_files))
+                else "unknown"
             )
-            rag_chunks = (
-                max(0, int(rag_workspace.get("chunks", 0)))
-                if isinstance(rag_workspace, dict)
-                else None
-            )
-            rag_read_uncertain_files = (
-                max(0, int(rag_workspace.get("read_uncertain_files", 0)))
-                if isinstance(rag_workspace, dict)
-                else None
-            )
+            rag_profile = rag_workspace.get("active_profile") if isinstance(rag_workspace, dict) else None
+            rag_epoch = rag_workspace.get("route_epoch") if isinstance(rag_workspace, dict) else None
+            rag_profile = rag_profile if rag_profile in ("legacy", "structural_e5") else None
+            rag_epoch = rag_epoch if type(rag_epoch) is int and rag_epoch >= 0 else None
 
             # Phase progress percentage
             if status_str == "complete" or phase_str == "complete":
@@ -936,6 +939,8 @@ def derive_preprocess_status(
                 "rag_indexed_files": rag_indexed_files,
                 "rag_chunked_files": rag_chunked_files, "rag_chunks": rag_chunks,
                 "rag_read_uncertain_files": rag_read_uncertain_files,
+                "rag_coverage_state": rag_coverage_state,
+                "rag_active_profile": rag_profile, "rag_route_epoch": rag_epoch,
                 "lexical_files": source_count,
                 "deterministic_files": det_count if status_str != "complete" else None,
                 "module_cards": module_count, "project_cards": project_card_count,

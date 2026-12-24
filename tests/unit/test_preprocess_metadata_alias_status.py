@@ -83,3 +83,37 @@ def test_status_projection_marks_only_metadata_alias_stale(tmp_path: Path, monke
     assert projects[str(alias)]["is_worktree"] is False
     assert result["status_counts"] == {"complete": 1, "queued": 1, "stale": 1}
     assert "metadata" in result["global_diagnostic"]
+
+
+def test_status_projection_distinguishes_unavailable_route_from_measured_empty_and_known_workspace(tmp_path: Path, monkeypatch) -> None:
+    roots = {name: tmp_path / name for name in ("selected", "empty", "legacy", "malformed")}
+    for root in roots.values():
+        root.mkdir()
+        (root / "README.md").write_text("synthetic project", encoding="utf-8")
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute("CREATE TABLE projects(root, status, phase, workspace, updated_at, stats_json, last_complete_at, last_error)")
+    con.executemany("INSERT INTO projects VALUES (?, 'complete', 'complete', ?, 0, '{}', 0, '')", [(str(root),name) for name,root in roots.items()])
+    monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_rag_workspace_stats", lambda *a: {
+        "selected": {"active_profile":"structural_e5", "route_epoch":3, "route_status":"unavailable",
+                     "coverage_unknown":True, "fully_indexed":False},
+        "empty": {},
+        "legacy": {"files":7, "chunked_files":6, "chunks":19, "read_uncertain_files":0,
+                   "active_profile":"legacy", "route_epoch":2},
+        "malformed": {"files":None,"chunked_files":5,"chunks":False},
+    })
+    monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_file_and_external_counts",
+                        lambda **kw: ({}, {}, {}, {}, {}, {}))
+    monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_derived_index_counts", lambda *a: ({}, {}, {}))
+    monkeypatch.setattr("local_ai_hub.preprocess_status.fetch_index_file_counts", lambda *a: {})
+    monkeypatch.setattr("local_ai_hub.preprocess_status.calculate_speed_and_eta", lambda **kw: ("idle", "-", 0))
+    monkeypatch.setattr("local_ai_hub.preprocess_status.format_status_details", lambda **kw: (False, "", "", None, False))
+    result=derive_preprocess_status(SimpleNamespace(_connect=lambda: con, PHASES=("inventory","complete"), enabled=True))
+    by_workspace={row["workspace"]:row for row in result["projects"]}
+    selected=by_workspace["selected"]
+    fields=("rag_indexed_files","rag_chunked_files","rag_chunks","rag_read_uncertain_files")
+    assert [selected[field] for field in fields]==[None,None,None,None]
+    assert selected["rag_coverage_state"]=="unavailable" and selected["rag_active_profile"]=="structural_e5" and selected["rag_route_epoch"]==3
+    assert [by_workspace["empty"][field] for field in fields]==[0,0,0,0] and by_workspace["empty"]["rag_coverage_state"]=="available"
+    assert [by_workspace["legacy"][field] for field in fields]==[7,6,19,0] and by_workspace["legacy"]["rag_active_profile"]=="legacy"
+    assert [by_workspace["malformed"][field] for field in fields]==[None,5,None,0] and by_workspace["malformed"]["rag_coverage_state"]=="unknown"
