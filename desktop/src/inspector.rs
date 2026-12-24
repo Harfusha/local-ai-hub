@@ -622,15 +622,21 @@ fn localized_projection(locale: crate::settings::Locale, view: &str, record: &Va
         }
     }
     if view == "Endpoint analytics" {
+        let unknown_outcomes = crate::records::endpoint_unknown_outcomes(&safe);
         for (key, label) in [
             ("calls", "Calls"),
             ("fail_calls", "Failed calls"),
-            ("success_rate", "Success rate"),
+            ("success_rate", if unknown_outcomes.is_some() { "Known-outcome success" } else { "Success rate" }),
             ("p50_ms", "Median (ms)"),
             ("p95_ms", "95th percentile (ms)"),
             ("p99_ms", "99th percentile (ms)"),
         ] {
             facts.push((label, crate::records::endpoint_row_value(key, &safe)));
+            if key == "success_rate" {
+                if let Some(unknown) = unknown_outcomes {
+                    facts.push(("Unknown outcomes", unknown.to_string()));
+                }
+            }
         }
     }
     if view == "Requests" {
@@ -1654,6 +1660,19 @@ mod tests {
         let missing = localized_projection(locale, "Plans", &json!({"task_count":3}));
         assert_eq!(missing.status, "Status unavailable");
         assert!(!missing.facts.iter().any(|(key,_)| *key == "Marked complete in this record"));
+    }
+
+    #[test]
+    fn endpoint_details_expose_unknown_outcomes_and_known_success_denominator() {
+        for (rate, unknown) in [(Some(100.0),9), (None,10)] {
+            let endpoint = json!({"type":"endpoint","name":"demo","calls":10,"fail_calls":0,
+                "unknown_calls":unknown,"success_rate":rate});
+            let detail=localized_projection(crate::settings::Locale::English,"Endpoint analytics",&endpoint);
+            let fact=|key| detail.facts.iter().find(|(k,_)| *k == key).map(|(_,v)|v.as_str());
+            assert_eq!(fact("Known-outcome success"), Some(if rate.is_some() { "100.0%" } else { "—" }));
+            assert_eq!(fact("Unknown outcomes"), Some(if unknown==9 { "9" } else { "10" }));
+            assert!(fact("Success rate").is_none());
+        }
     }
 
     #[test]

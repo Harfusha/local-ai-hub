@@ -60,6 +60,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Traffic · most calls", "Provoz · nejvíce volání"),
     ("calls", "volání"),
     ("success", "úspěšnost"),
+    ("known-outcome success", "úspěšnost známých výsledků"),
+    ("unknown outcomes", "neznámých výsledků"),
     ("Success", "Úspěšnost"),
     ("success unknown", "úspěšnost neznámá"),
     ("No endpoints in this scope with measured calls.", "V tomto rozsahu nejsou koncové body se změřeným počtem volání."),

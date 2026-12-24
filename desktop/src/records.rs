@@ -1221,6 +1221,15 @@ pub fn endpoint_value(key: &str, value: &Value) -> String {
     }
 }
 
+fn valid_unknown_outcome_count(calls: Option<u64>, unknown_calls: Option<u64>) -> Option<u64> {
+    calls.zip(unknown_calls).and_then(|(total, unknown)| (unknown > 0 && unknown <= total).then_some(unknown))
+}
+
+/// The backend's success percentage intentionally excludes unknown outcomes.
+pub fn endpoint_unknown_outcomes(item: &Value) -> Option<u64> {
+    valid_unknown_outcome_count(item["calls"].as_u64(), item["unknown_calls"].as_u64())
+}
+
 fn endpoint_has_observed_calls(calls: Option<u64>) -> bool {
     calls.is_some_and(|count| count > 0)
 }
@@ -2196,6 +2205,17 @@ mod endpoint_filter_tests {
             "failing"
         ));
         assert!(!endpoint_matches(&json!({"fail_calls": 1}), "failing"));
+    }
+
+    #[test]
+    fn endpoint_unknown_outcome_count_requires_a_consistent_reported_total() {
+        assert_eq!(endpoint_unknown_outcomes(&json!({"calls":10,"unknown_calls":9})), Some(9));
+        assert_eq!(endpoint_unknown_outcomes(&json!({"calls":10,"unknown_calls":10})), Some(10));
+        for row in [json!({"calls":10,"unknown_calls":0}), json!({"calls":10}),
+                    json!({"unknown_calls":9}), json!({"calls":1,"unknown_calls":2}),
+                    json!({"calls":1,"unknown_calls":false})] {
+            assert_eq!(endpoint_unknown_outcomes(&row), None);
+        }
     }
 
     #[test]

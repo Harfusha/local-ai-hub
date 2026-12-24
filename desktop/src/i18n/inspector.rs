@@ -100,6 +100,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Endpoint analytics", "Analýza endpointů"),
     ("Interface", "Rozhraní"),
     ("Success rate", "Míra úspěšnosti"),
+    ("Known-outcome success", "Úspěšnost známých výsledků"),
+    ("Unknown outcomes", "Neznámé výsledky"),
     ("Failed calls", "Neúspěšná volání"),
     ("Median (ms)", "Medián (ms)"),
     ("95th percentile (ms)", "95. percentil (ms)"),

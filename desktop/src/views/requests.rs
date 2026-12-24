@@ -116,6 +116,21 @@ pub(crate) fn known_request_action_label(
     translations::known_request_action_label(locale, action)
 }
 
+fn endpoint_traffic_success_text(locale: crate::settings::Locale, item: &Value) -> String {
+    let success = item["success_rate"].as_f64()
+        .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
+    let unknown = records::endpoint_unknown_outcomes(item);
+    let label = if unknown.is_some() { "known-outcome success" } else { "success" };
+    let mut text = success.map_or_else(
+        || translations::text(locale, "success unknown").into(),
+        |value| format!("{} {value:.1}%", translations::text(locale, label)),
+    );
+    if let Some(unknown) = unknown {
+        text.push_str(&format!(" · {unknown} {}", translations::text(locale, "unknown outcomes")));
+    }
+    text
+}
+
 fn render_endpoint_benchmark_group(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -175,13 +190,7 @@ fn render_endpoint_benchmark_group(
             )
         } else {
             let calls = item["calls"].as_u64().unwrap_or_default();
-            let success = item["success_rate"]
-                .as_f64()
-                .filter(|value| value.is_finite() && (0.0..=100.0).contains(value));
-            let success_text = success.map_or_else(
-                || translations::text(locale, "success unknown").into(),
-                |value| format!("{} {value:.1}%", translations::text(locale, "success")),
-            );
+            let success_text = endpoint_traffic_success_text(locale, item);
             (
                 format!("{calls} {}", translations::text(locale, "calls")),
                 success_text,
@@ -2934,6 +2943,18 @@ mod endpoint_filter_label_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn endpoint_traffic_reports_known_success_and_unknown_outcomes_in_both_languages() {
+        use crate::settings::Locale;
+        let partial = json!({"calls":10,"unknown_calls":9,"success_rate":100.0});
+        let all_unknown = json!({"calls":10,"unknown_calls":10,"success_rate":null});
+        let complete = json!({"calls":10,"unknown_calls":0,"success_rate":0.0});
+        assert_eq!(endpoint_traffic_success_text(Locale::English,&partial), "known-outcome success 100.0% · 9 unknown outcomes");
+        assert_eq!(endpoint_traffic_success_text(Locale::Czech,&partial), "úspěšnost známých výsledků 100.0% · 9 neznámých výsledků");
+        assert_eq!(endpoint_traffic_success_text(Locale::English,&all_unknown), "success unknown · 10 unknown outcomes");
+        assert_eq!(endpoint_traffic_success_text(Locale::English,&complete), "success 0.0%");
     }
 
     #[test]
