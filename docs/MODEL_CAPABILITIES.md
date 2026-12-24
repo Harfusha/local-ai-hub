@@ -88,14 +88,15 @@ Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 | `models.reranker` | `BAAI/bge-reranker-v2-m3` | Configured reranker artifact; runtime/provider availability is checked when used. |
 | `features.pull_models_during_setup` | `false` | Explicit setup download permission. Configured models do not require a quality receipt; availability is checked at runtime. |
 | `features.bounded_local_work` | `true` | The flag exposes bounded submission; runtime still checks the executor, task/path scope, applicable authorization and request/resource limits. Quality evaluations do not gate submission. |
-| `background_gpu.enabled` | `false` | Idle background GPU work requires explicit enabling and scheduler admission. |
+| `background_gpu.enabled` | `true` | Idle background preprocessing still requires compatible provider and scheduler admission; the CPU profile disables the GPU worker and retains the CPU lane. |
 
 Automatic hardware overlays and explicit user overrides produce the effective
-configuration. In particular, `medium`, `high` and `max` profiles enable semantic
-analysis, local vision, code generation and automation feature flags; `balanced`
-and above enable search summaries. Do not describe those flags as universally
-default-off. A vision route or enabled capability still needs a ready provider
-and any operation-specific authorization. See [distribution](MODEL_DISTRIBUTION.md)
+configuration. `medium`, `high` and `max` permit complex advisory analysis and
+code proposals when a selected local model has a configured provider; `balanced`
+and above permit bounded review and search summaries. Local vision additionally
+requires a configured vision-capable route; automated browser/application
+operations require explicit `[automation].enabled=true` and scoped authorization.
+The profile ceiling is not a provider-readiness claim. See [distribution](MODEL_DISTRIBUTION.md)
 for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
 ## Profile routing targets
@@ -112,13 +113,16 @@ for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
 These are conservative portable defaults from `hardware.PROFILE_OVERRIDES`
 before physical inventory and provider selection. Empty roles are intentionally
-unconfigured: CPU/integrated/low do not provision heavy, reasoning, vision,
-draft or OpenCode models. Balanced uses one bounded model (4B, or 9B if at least
-9 GiB dedicated VRAM and 16 GiB RAM are detected). Integrated uses 4B only with
-at least 24 GiB shared RAM; CPU stays 2B if at least 8 GiB is available to the
-host. A manually selected workstation profile without an adequate GPU does not
+unconfigured: CPU and integrated are auxiliary-only by default, with no
+foreground text, vision or OpenCode model. Low below 4 GiB dedicated VRAM is
+also auxiliary-only; at 4–<6 GiB a compatible explicitly configured provider may
+use bounded Qwen3.5 2B Q4 (at least 8 GiB RAM) or 4B Q4 (at least 5 GiB VRAM and
+12 GiB RAM), not heavy reasoning or code-generation actions. Balanced uses one
+bounded model (4B, or 9B if at least 9 GiB dedicated VRAM and 16 GiB RAM are
+detected). A manually selected workstation profile without adequate GPU does not
 pull workstation weights. These are capacity projections, not measured CPU/iGPU
-latency.
+latency. With no matching configured provider, the foreground model actions are
+not enabled merely because a profile lists a candidate.
 
 For a compatible Windows x64 NVIDIA host using automatic mixed native CUDA
 and Ollama routing, the existing pinned native installer selects:
@@ -140,8 +144,11 @@ dedicated or Apple unified memory; its projector and context need additional
 space. Vision remains a separately declared Qwen3.5 9B route when enabled.
 Only actual healthy provider routes and available resources permit dispatch.
 Explicit model/provider overrides retain precedence per role. One model is
-scheduled resident at a time; no automatic Vulkan. The separately trained
-embedding, reranker, preprocessing and Laya checkpoints are not substituted.
+scheduled resident at a time; no automatic Vulkan. The trained Harfusha BGE-small
+code embedding and expanded Laya checkpoint retain their pinned identities. The
+current reranker is the stock BAAI BGE v2 M3 replacement; preprocessing uses the
+selected stock Gemma E2B or Qwen3.5 4B artifact, not retired trained preprocessing
+weights. These auxiliary roles are independent of foreground provider selection.
 
 For delegation, reasoning and review, an explicit configured model takes
 precedence over the project's `model_profile`, even if the selected tag
@@ -201,7 +208,7 @@ never mixed; lexical retrieval remains available when the runtime is unavailable
 
 ## Target hardware policy (planned, not an execution claim)
 
-The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the current embedding and Laya identities until paired evidence supports a change. Stock BGE v2 M3 is the selected reranker replacement, pending verified installation; retire the degraded trained checkpoint after successful switching. Preprocessing is selected independently per hardware. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
+The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the current embedding and Laya identities until paired evidence supports a change. Stock BGE v2 M3 is the configured reranker replacement; verify the stock route on each host before retiring any degraded trained local copy. Preprocessing is selected independently per hardware. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
 
 | Effective profile | Dedicated VRAM | Proposed text models | Default capability ceiling |
 | --- | --- | --- | --- |
