@@ -54,6 +54,31 @@ outputs against a fixed held-out dataset and record the exact artifact,
 provider, hardware, revision and evaluation command. See
 [model training](MODEL_TRAINING.md) for the workflow.
 
+### Reranker decision, 2026-12-24
+
+Matched CUDA FP32 evaluation compared stock BGE with the retired fine-tuned
+checkpoint on 104 fixed queries (1,376 candidate pairs). Stock achieved 84.6%
+top-1 and MRR 0.899; the fine-tuned model achieved 74.0% and 0.816. On the
+40 exploratory code queries the top-1 results were 32/40 versus 19/40; on the
+64 public MTEB Czech/English query lists they were 56/64 versus 58/64.
+Pair throughput was 172.4 versus 170.9 pairs/s, with the same 2.44 GiB of
+framework-reserved GPU memory. The code fixture is exploratory, not a
+verified independent training split; public source qrels are separate.
+
+AdamPC now serves stock BGE v2 M3 through its existing Hub install: the
+restart completed, the live reranking endpoint selected the correct source
+candidate and reported Torch/CUDA, and the retired exact local cache was
+removed only after that proof. Embedding and Laya were unchanged. The notebook
+requires separate runtime and NPU verification before removing its old cache.
+
+Next: compare GTE multilingual (306M), mMiniLM multilingual (118M, including
+vendor OpenVINO INT8) and Jina multilingual (278M, official ONNX) with stock
+using the frozen source-anchored validation and hold-out candidate lists and
+public qrels. Record separate Czech/code and hard semantic relevance results,
+latency, RAM and actual backend; do not promote by parameter count or vendor
+scores. Keep the independently judged training pipeline available, but never
+train on automatic scores captured from the model being evaluated.
+
 Earlier reported model scores, the old hash table and publication notes remain
 in the [historical distribution snapshot](history/2026-12-01-model-distribution.md).
 They describe earlier evaluations and do not choose today's default profile or
