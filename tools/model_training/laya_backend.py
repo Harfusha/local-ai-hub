@@ -290,6 +290,12 @@ def _validate_laya_row(row: Any, *, source: Path, line_number: int) -> None:
     targets = expected if expected is not None else gold
     if not isinstance(targets, dict) or not targets or set(targets) - set(questions):
         raise ValueError(f"{label}: labels must map known question IDs to answers")
+    for question_id, target in targets.items():
+        question = questions[question_id]
+        if question.get("type") == "choice":
+            criteria = question.get("criteria")
+            if not isinstance(criteria, dict) or not isinstance(target, str) or target not in criteria:
+                raise ValueError(f"{label}: choice label must be one of the declared criteria")
     if "source_sha256" in row and (not isinstance(row["source_sha256"], str)
                                     or not _SHA256_RE.fullmatch(row["source_sha256"])):
         raise ValueError(f"{label}: source_sha256 must be a 64-character lowercase SHA-256")
@@ -306,15 +312,34 @@ def _validate_laya_row(row: Any, *, source: Path, line_number: int) -> None:
         raise ValueError(f"{label}: row exceeds the 128 KiB safety limit")
 
 
-def _row_fingerprint(row: dict[str, Any]) -> str:
-    digest = row.get("source_sha256")
-    provenance = row.get("provenance")
-    if digest is None and isinstance(provenance, dict):
-        digest = provenance.get("source_sha256")
-    if digest is not None:
-        return str(digest)
-    return hashlib.sha256(_canonical({"state": row["state"], "questions": row["questions"]})).hexdigest()
+def _row_fingerprints(row: dict[str, Any]) -> set[str]:
+    # Candidate hashes include metadata; they must never replace model-input identity.
+    state = row["state"]
+    if isinstance(state, str):
+        try:
+            decoded = json.loads(state)
+        except json.JSONDecodeError:
+            pass
+        else:
+            if isinstance(decoded, (dict, list)):
+                state = decoded
+    identities = {"input:" + hashlib.sha256(_canonical({"state": state, "questions": row["questions"]})).hexdigest()}
+    provenance = row.get("provenance") or {}
+    for digest in (row.get("source_sha256"), provenance.get("source_sha256")):
+        if digest:
+            identities.add("source:" + str(digest))
+    for key in ("repository_scope_sha256", "fixture_id", "fixture_family"):
+        if provenance.get(key):
+            identities.add(key + ":" + str(provenance[key]))
+    return identities
 
+
+def _decision_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for row in rows:
+        for name in row.get("expected", row.get("gold", {})):
+            counts[name] = counts.get(name, 0) + 1
+    return dict(sorted(counts.items()))
 
 def validate_laya_dataset_pair(train_path: Path | str, evaluation_path: Path | str) -> dict[str, Any]:
     train_rows = _read_laya_rows(train_path, split="train")
@@ -327,10 +352,10 @@ def validate_laya_dataset_pair(train_path: Path | str, evaluation_path: Path | s
     overlap = sorted(train_groups & eval_groups)
     if overlap:
         raise ValueError(f"Laya group leakage across train/evaluation datasets: {overlap[:5]}")
-    train_hashes = {_row_fingerprint(row) for row in train_rows}
-    eval_hashes = {_row_fingerprint(row) for row in evaluation_rows}
+    train_hashes = {identity for row in train_rows for identity in _row_fingerprints(row)}
+    eval_hashes = {identity for row in evaluation_rows for identity in _row_fingerprints(row)}
     if train_hashes & eval_hashes:
-        raise ValueError("Laya exact-state or source-hash leakage across train/evaluation datasets")
+        raise ValueError("Laya exact-state, source-hash, repository or fixture leakage across train/evaluation datasets")
     return {
         "train_rows": len(train_rows),
         "evaluation_rows": len(evaluation_rows),
@@ -338,6 +363,8 @@ def validate_laya_dataset_pair(train_path: Path | str, evaluation_path: Path | s
         "evaluation_groups": len(eval_groups),
         "group_overlap": [],
         "source_hash_overlap": [],
+        "train_decisions": _decision_counts(train_rows),
+        "evaluation_decisions": _decision_counts(evaluation_rows),
     }
 
 
@@ -379,14 +406,14 @@ def split_laya_dataset(
 
     owner_by_fingerprint: dict[str, str] = {}
     for row in rows:
-        fingerprint = _row_fingerprint(row)
-        earlier = owner_by_fingerprint.setdefault(fingerprint, row["group_id"])
-        union(earlier, row["group_id"])
+        for fingerprint in _row_fingerprints(row):
+            earlier = owner_by_fingerprint.setdefault(fingerprint, row["group_id"])
+            union(earlier, row["group_id"])
     components: dict[str, set[str]] = {}
     for group in groups:
         components.setdefault(find(group), set()).add(group)
     if len(components) < 2:
-        raise ValueError("duplicate/source-hash links leave fewer than two independent Laya groups")
+        raise ValueError("duplicate, source-hash, repository or fixture links leave fewer than two independent Laya groups")
     sizes = {key: 0 for key in components}
     for row in rows:
         sizes[find(row["group_id"])] += 1

@@ -1070,3 +1070,36 @@ def test_embedding_and_laya_dataset_manifests_remain_available(tmp_path: Path) -
                            train_path=train, output_path=tmp_path / "laya-manifest.json")
     assert laya["manifest"]["train_only"] is True
     assert laya["manifest"]["snapshot_id"] == "snapshot-fixture"
+
+
+def test_laya_split_rejects_duplicate_input_and_project_leakage(tmp_path: Path) -> None:
+    from tools.model_training.laya_backend import validate_laya_dataset_pair, split_laya_dataset
+
+    def row(id, group, scope, state):
+        target = {"source": "indexed"}
+        digest = hashlib.sha256(id.encode()).hexdigest()
+        item = _laya_row(id, group, provenance={
+            "data_class": "local_scoped", "candidate_id": id, "candidate_sha256": digest,
+            "repository_scope_sha256": scope,
+            "label_provenance": {"status": "verified", "method": "local_operator_confirmation",
+                "rubric_version": "laya-target-rubric-v1", "target_sha256": _target_sha256(target)},
+        })
+        item["state"] = state
+        item["source_sha256"] = digest
+        return item
+
+    a = row("a", "one", "a" * 64, {"same": True})
+    b = row("b", "two", "b" * 64, '{"same":true}')
+    c = row("c", "three", "a" * 64, {"different": True})
+    d = row("d", "four", "d" * 64, {"isolated": True})
+    train, evaluation, source = (tmp_path / f"{name}.jsonl" for name in ("train", "eval", "source"))
+    _write_jsonl(train, [a])
+    for other in (b, c):
+        _write_jsonl(evaluation, [other])
+        with pytest.raises(ValueError, match="leakage"):
+            validate_laya_dataset_pair(train, evaluation)
+    _write_jsonl(source, [a, b, c, d])
+    split_laya_dataset(source, train, evaluation)
+    groups = [{json.loads(line)["id"] for line in path.read_text().splitlines()} for path in (train, evaluation)]
+    assert {"a", "b", "c"} in groups
+    assert {"d"} in groups
