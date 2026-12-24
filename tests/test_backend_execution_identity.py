@@ -22,7 +22,7 @@ def string(value):
     return struct.pack("<Q", len(raw)) + raw
 
 
-def gguf_bytes(*, split=1):
+def gguf_bytes(*, split=1, kv_dimensions=()):
     entries = [
         ("general.architecture", 8, string("test")), ("general.file_type", 4, struct.pack("<I", 15)),
         ("test.context_length", 4, struct.pack("<I", 8192)),
@@ -34,6 +34,7 @@ def gguf_bytes(*, split=1):
         ("tokenizer.ggml.tokens", 9, struct.pack("<IQ", 8, 2) + string("a") + string("b")),
         ("split.count", 4, struct.pack("<I", split)),
     ]
+    entries.extend(("test.attention." + key, 4, struct.pack("<I", value)) for key, value in kv_dimensions)
     return b"GGUF" + struct.pack("<IQQ", 3, 1, len(entries)) + b"".join(
         string(key) + struct.pack("<I", kind) + value for key, kind, value in entries) + b"test-only-tensor-bytes"
 
@@ -53,6 +54,21 @@ def test_cpu_memory_estimate_uses_exact_gguf_header_and_context(tmp_path):
     assert estimate["required_memory_bytes"] == math.ceil(model.stat().st_size * 1.25) + expected_kv
     assert module.inspect_gguf_cpu_memory(model, 8193) is None
     assert module.inspect_gguf_cpu_memory(model, 4096, slots=0) is None
+
+
+def test_cpu_memory_estimate_reserves_explicit_wider_kv_and_swa_heads(tmp_path):
+    model = tmp_path / "wide-kv.gguf"
+    model.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 16), ("value_length", 32),
+                                                 ("key_length_swa", 64), ("value_length_swa", 16))))
+    estimate = module.inspect_gguf_cpu_memory(model, 4096, slots=2)
+    assert estimate is not None
+    # Embedding width / attention heads is only 8, not the actual K/V dimension.
+    expected_kv = 4096 * 2 * 4 * 4 * 2 * (64 + 32)
+    assert estimate["kv_cache_bytes"] == expected_kv
+    assert estimate["required_memory_bytes"] == math.ceil(model.stat().st_size * 1.25) + expected_kv
+    invalid = tmp_path / "invalid-kv.gguf"
+    invalid.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 0),)))
+    assert module.inspect_gguf_cpu_memory(invalid, 4096) is None
 
 
 def test_managed_runtime_cpu_estimate_uses_configured_model_file(tmp_path):

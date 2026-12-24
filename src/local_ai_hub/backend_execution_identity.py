@@ -255,6 +255,8 @@ def inspect_gguf_cpu_memory(
             needed_suffixes = (
                 ".context_length", ".block_count", ".embedding_length",
                 ".attention.head_count", ".attention.head_count_kv",
+                ".attention.key_length", ".attention.value_length",
+                ".attention.key_length_swa", ".attention.value_length_swa",
             )
             for _ in range(count):
                 key = reader.string(maximum=65535)
@@ -281,8 +283,20 @@ def inspect_gguf_cpu_memory(
             if (_path_descriptor_key(os.fstat(handle.fileno())) != _path_descriptor_key(info)
                     or _path_descriptor_key(path.stat()) != _path_descriptor_key(info)):
                 return None
+        # Some architectures (Gemma 4) have wide K/V heads independent of
+        # embedding width, and different sliding-window dimensions. Reserve the
+        # larger dimensions at every position/layer; the actual cache can be smaller.
+        default_head_dim = width / heads
+        key_dims, value_dims = [default_head_dim], [default_head_dim]
+        for suffix, dims in (("attention.key_length", key_dims), ("attention.key_length_swa", key_dims),
+                             ("attention.value_length", value_dims), ("attention.value_length_swa", value_dims)):
+            if prefix + suffix in metadata:
+                dim = metadata[prefix + suffix]
+                if type(dim) is not int or dim <= 0:
+                    return None
+                dims.append(dim)
         allocated_context = context_tokens * slots
-        kv_bytes = math.ceil(allocated_context * layers * width * 4 * (kv_heads / heads))
+        kv_bytes = math.ceil(allocated_context * layers * kv_heads * 2 * (max(key_dims) + max(value_dims)))
         estimate = {
             "size_bytes": info.st_size,
             "context_tokens": context_tokens,
