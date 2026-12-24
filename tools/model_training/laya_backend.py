@@ -639,6 +639,15 @@ def _load_evaluation_report(config: dict[str, Any], checkpoint: Path, *, device:
     return {"report": serialized, "overall": report.overall, "config": report.config}
 
 
+def _metric_delta(before: dict[str, Any], after: dict[str, Any]) -> dict[str, float]:
+    return {
+        name: round(float(after[name]) - float(before[name]), 8)
+        for name in sorted(set(before) & set(after))
+        if isinstance(before[name], (int, float)) and not isinstance(before[name], bool)
+        and isinstance(after[name], (int, float)) and not isinstance(after[name], bool)
+    }
+
+
 def benchmark_laya_from_config(
     config: dict[str, Any],
     *,
@@ -702,16 +711,23 @@ def benchmark_laya_from_config(
                 raise ValueError(f"Laya before/after reports are incomparable: {identity} differs")
         before_metrics = baseline_report.get("overall", {})
         after_metrics = measured["overall"]
-        common = sorted(set(before_metrics) & set(after_metrics))
-        delta = {
-            name: round(float(after_metrics[name]) - float(before_metrics[name]), 8)
-            for name in common
-            if isinstance(before_metrics[name], (int, float)) and not isinstance(before_metrics[name], bool)
-            and isinstance(after_metrics[name], (int, float)) and not isinstance(after_metrics[name], bool)
+        before_by_purpose = baseline_report.get("slices", {}).get("qid", {})
+        after_by_purpose = measured["report"].get("slices", {}).get("qid", {})
+        result["summary"] = {
+            "base": before_metrics, "candidate": after_metrics,
+            "delta": _metric_delta(before_metrics, after_metrics),
+            "by_purpose": {
+                purpose: {"base": before_by_purpose[purpose], "candidate": after_by_purpose[purpose],
+                          "delta": _metric_delta(before_by_purpose[purpose], after_by_purpose[purpose])}
+                for purpose in sorted(set(before_by_purpose) & set(after_by_purpose))
+            },
         }
-        result["summary"] = {"base": before_metrics, "candidate": after_metrics, "delta": delta}
     else:
-        result["summary"] = {"base": measured["overall"]}
+        result["summary"] = {
+            "base": measured["overall"],
+            "by_purpose": {purpose: {"base": metrics} for purpose, metrics in
+                           measured["report"].get("slices", {}).get("qid", {}).items()},
+        }
     _write_json_atomic(output, result)
     return result
 
