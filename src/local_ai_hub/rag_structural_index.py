@@ -3,10 +3,12 @@ from __future__ import annotations
 
 from contextlib import closing
 import hashlib
+import json
 import math
 import re
 from pathlib import Path
 import stat
+import struct
 import time
 from typing import Any
 import uuid
@@ -74,6 +76,32 @@ def _verify_encoder(store: Any, model: Any) -> None:
         raise ValueError("isolated shadow encoder configuration required") from exc
 
 
+def _normalized_vector(vector: Any, dimension: int) -> bool:
+    try:
+        return (isinstance(vector, (list, tuple)) and len(vector) == dimension
+                and all(type(v) in (int, float) and math.isfinite(v) for v in vector)
+                and math.isclose(math.fsum(v * v for v in vector), 1.0, rel_tol=0.01))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def pack_structural_vector(vector: Any, dimension: int) -> bytes | str | None:
+    return _serialize_embedding(vector) if _normalized_vector(vector, dimension) else None
+
+
+def structural_blob_valid(blob: Any, dimension: int) -> bool:
+    try:
+        if isinstance(blob, (bytes, memoryview)) and len(blob) == dimension * 4:
+            vector = struct.unpack(f"={dimension}f", blob)
+        elif isinstance(blob, str):
+            vector = json.loads(blob)
+        else:
+            return False
+        return _normalized_vector(vector, dimension)
+    except (TypeError, ValueError, struct.error):
+        return False
+
+
 def _encode(model: Any, texts: list[str], identity: dict[str, Any], *, query: bool = False) -> tuple[str | None, list[bytes | str]]:
     if not texts:
         return None, []
@@ -107,15 +135,51 @@ def _encode(model: Any, texts: list[str], identity: dict[str, Any], *, query: bo
         if not isinstance(vectors, (list, tuple)) or len(vectors) != len(batch):
             raise RuntimeError("shadow embedding result count differs")
         for vector in vectors:
-            if (not isinstance(vector, (list, tuple)) or len(vector) != identity["dimension"]
-                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in vector)
-                    or not math.isclose(math.fsum(v * v for v in vector), 1.0, rel_tol=0.01)):
-                raise RuntimeError("shadow embedding vector is invalid or not normalized")
-            blob = _serialize_embedding(vector)
+            blob = pack_structural_vector(vector, identity["dimension"])
             if blob is None:
-                raise RuntimeError("shadow embedding vector could not be serialized")
+                raise RuntimeError("shadow embedding vector is invalid or not normalized")
             packed.append(blob)
     return space, packed
+
+
+def build_structural_records(relative: str, raw: bytes, identity: dict[str, Any], *,
+                             language: str | None = None, route_id: str | None = None) -> tuple:
+    try:
+        raw.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise ValueError("source is not exact UTF-8") from exc
+    if b"\x00" in raw:
+        raise ValueError("source contains binary NUL; not a structural text file")
+    embed_tokenizer = embedding_contracts.local_e5_tokenizer()
+    rerank_tokenizer = reranker_contracts.local_bge_reranker_tokenizer()
+    spans = build_structural_spans(
+        relative, raw,
+        embedding_tokens=lambda text: len(embed_tokenizer.encode("passage: " + _embedding_text(text),
+                                                                 add_special_tokens=True, truncation=False)),
+        reranker_tokens=lambda text: len(rerank_tokenizer.encode("", text_pair=text,
+                                                                add_special_tokens=True, truncation=False)),
+        embedding_limit=identity["max_seq_length"],
+    )
+    texts = [_embedding_text(span.retrieval_text) for span in spans]
+    input_shas = [_sha(("passage: " + text).encode("utf-8")) for text in texts]
+    source_sha = _sha(raw)
+    file_hash = stable_hash({"protocol": STRUCTURAL_CONTEXT_PROTOCOL, "identity": identity,
+                             "path": relative, "source_sha256": source_sha, "embedding_inputs": input_shas,
+                             **({"language": language, "route_id": route_id} if route_id is not None else {})})
+    return spans, texts, input_shas, source_sha, file_hash
+
+
+def managed_chunk_hash(identity: dict[str, Any], path: str, language: str, route_id: str, input_sha: str) -> str:
+    """Bind actual contextual input, not a normalized raw-only fragment."""
+    return stable_hash({"protocol": STRUCTURAL_CONTEXT_PROTOCOL, "identity": identity,
+                        "path": path, "language": language, "route_id": route_id,
+                        "embedding_input_sha256": input_sha})
+
+
+def structural_span_row(workspace: str, number: int, span: Any) -> tuple[Any, ...]:
+    return (workspace, span.path, number, STRUCTURAL_CONTEXT_PROTOCOL, span.source_sha256,
+            span.start_char, span.end_char, span.start_byte, span.end_byte, span.raw_sha256,
+            span.context, span.context_sha256, span.retrieval_sha256)
 
 
 def index_manual_file(store: Any, root: Path | str, relative: str, *, embedding_model: Any) -> dict[str, Any]:
@@ -131,29 +195,7 @@ def index_manual_file(store: Any, root: Path | str, relative: str, *, embedding_
     identity = store._storage_variant_identity
     with store._get_workspace_lock(workspace):
         raw, witness = _read_source(canonical, path)
-        try:
-            raw.decode("utf-8", errors="strict")  # Fail before any model/tokenizer work.
-        except UnicodeDecodeError as exc:
-            raise ValueError("source is not exact UTF-8") from exc
-        if b"\x00" in raw:
-            raise ValueError("source contains binary NUL; not a structural text file")
-        embed_tokenizer = embedding_contracts.local_e5_tokenizer()
-        rerank_tokenizer = reranker_contracts.local_bge_reranker_tokenizer()
-        spans = build_structural_spans(
-            relative, raw,
-            embedding_tokens=lambda text: len(embed_tokenizer.encode("passage: " + _embedding_text(text),
-                                                                     add_special_tokens=True, truncation=False)),
-            reranker_tokens=lambda text: len(rerank_tokenizer.encode("", text_pair=text,
-                                                                    add_special_tokens=True, truncation=False)),
-            embedding_limit=identity["max_seq_length"],
-        )
-        texts = [_embedding_text(span.retrieval_text) for span in spans]
-        # E5 applies this document prefix internally; pass only contextual
-        # text to the encoder, but bind the actual prefixed model input.
-        input_shas = [_sha(("passage: " + text).encode("utf-8")) for text in texts]
-        source_sha = _sha(raw)
-        file_hash = stable_hash({"protocol": STRUCTURAL_CONTEXT_PROTOCOL, "identity": identity,
-                                 "path": relative, "source_sha256": source_sha, "embedding_inputs": input_shas})
+        spans, texts, input_shas, source_sha, file_hash = build_structural_records(relative, raw, identity)
         space, vectors = _encode(embedding_model, texts, identity)
 
         def verify_current() -> None:
@@ -187,9 +229,7 @@ def index_manual_file(store: Any, root: Path | str, relative: str, *, embedding_
                 con.execute("INSERT INTO chunks VALUES(?,?,?,?,?,?,?)",
                             (workspace, relative, number, chunk_hash, span.raw, vector, space))
                 con.execute("INSERT INTO rag_structural_spans VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (workspace, relative, number, STRUCTURAL_CONTEXT_PROTOCOL, source_sha,
-                             span.start_char, span.end_char, span.start_byte, span.end_byte, span.raw_sha256,
-                             span.context, span.context_sha256, span.retrieval_sha256))
+                            structural_span_row(workspace, number, span))
                 con.execute("INSERT OR REPLACE INTO content_rag_chunks "
                             "(content_hash,embedding_space,chunk_index,chunk_text,embedding_blob,created_at) VALUES(?,?,?,?,?,?)",
                             (file_hash, space, number, text, vector, time.time()))

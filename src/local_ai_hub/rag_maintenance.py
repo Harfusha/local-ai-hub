@@ -96,7 +96,7 @@ class RAGMaintenanceMixin:
                WHERE f.workspace=? AND
                  (v.version IS NOT ? OR v.source_hash IS NOT f.source_hash)
                LIMIT 1""",
-            (workspace, RAG_CHUNKER_VERSION),
+            (workspace, self._rag_chunker_version()),
         ).fetchone()
         if remaining is not None:
             return
@@ -296,6 +296,11 @@ class RAGMaintenanceMixin:
 
         This avoids repeatedly walking a cold repository for each micro-step.
         """
+        structural_identity = getattr(self, "_managed_structural_identity", None)
+        structural = structural_identity is not None
+        if structural:
+            from .rag_structural_index import (build_structural_records, managed_chunk_hash, structural_span_row,
+                                               pack_structural_vector, structural_blob_valid, _read_source, _sha)
         root_path = Path(root).resolve()
         if not root_path.is_dir():
             return {"success": False, "error": f"root directory does not exist: {root_path}"}
@@ -362,12 +367,18 @@ class RAGMaintenanceMixin:
                     ).fetchone() is not None
                 )
             chunker_reindex_required = (
-                workspace_has_index and stored_chunker_version != RAG_CHUNKER_VERSION
+                workspace_has_index and stored_chunker_version != self._rag_chunker_version()
             )
             initialize_chunker_version = not workspace_has_index
+            if structural and chunker_reindex_required:
+                return {"success": False, "workspace": workspace, "error_code": "structural_rebuild_required",
+                        "rebuild_required": True, "retryable": False, "terminal": True}
             with closing(self._connect()) as con:
                 stored_space = self._stored_workspace_embedding_space(con, workspace)
                 reindex_target = self._stored_workspace_reindex_target(con, workspace)
+                if structural and reindex_target:
+                    return {"success": False, "workspace": workspace, "error_code": "structural_rebuild_required",
+                            "rebuild_required": True, "retryable": False, "terminal": True}
                 if stored_space is None and not reindex_target:
                     unbound_vectors = con.execute(
                         """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
@@ -376,6 +387,9 @@ class RAGMaintenanceMixin:
                            AND NOT (typeof(embedding)='blob' AND embedding=X'5B5D') LIMIT 1""",
                         (workspace,),
                     ).fetchone()
+                    if structural and unbound_vectors is not None:
+                        return {"success": False, "workspace": workspace, "error_code": "structural_rebuild_required",
+                                "rebuild_required": True, "retryable": False, "terminal": True}
                     if unbound_vectors is not None:
                         document_space = self._document_workspace_embedding_space(con, workspace)
                         if document_space is not None:
@@ -488,7 +502,10 @@ class RAGMaintenanceMixin:
                     if override is not None and len(str(override).encode("utf-8")) > max_bytes:
                         # An explicitly oversized override is a policy denial,
                         # even if the current file is small.
-                        policy_deleted.add(rel)
+                        if structural:
+                            read_uncertain_paths.add(rel)
+                        else:
+                            policy_deleted.add(rel)
                         continue
                     # A cached lexical snapshot cannot prove the file is still
                     # identical. Re-read the bounded live bytes at the final
@@ -497,6 +514,15 @@ class RAGMaintenanceMixin:
                     if raw is None:
                         read_uncertain_paths.add(rel)
                         continue
+                    if structural:
+                        try:
+                            raw.decode("utf-8", errors="strict")
+                            if b"\x00" in raw or relative_path.as_posix() != rel:
+                                raise ValueError("unsupported structural original")
+                        except (UnicodeDecodeError, ValueError):
+                            self._publish_workspace_read_uncertainty(workspace, {rel})
+                            return {"success": False, "workspace": workspace, "error_code": "structural_source_unsupported",
+                                    "unsupported_paths": [rel], "processed_paths": [], "retryable": False, "terminal": True}
                     text = decode_rag_text(raw)
                     if text is None:
                         read_uncertain_paths.add(rel)
@@ -510,16 +536,32 @@ class RAGMaintenanceMixin:
                     stored_language, stored_route_id, _stored_source_hash = old_provenance.get(rel, (None, None, None))
                     language = document_languages[rel] if rel in document_languages else stored_language
                     language, route = self._embedding_document_route(language)
-                    chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
                     route_id = self._document_route_id(route)
-                    cache_hash = stable_hash({
-                        "content_hash": file_hash, "language": language, "route_id": route_id,
-                    })
+                    structural_fields = {}
+                    if structural:
+                        if route_id is None:
+                            return {"success": False, "workspace": workspace, "error_code": "embedding_route_unavailable",
+                                    "processed_paths": [], "retryable": False, "terminal": True}
+                        try:
+                            spans, inputs, input_shas, source_sha, cache_hash = build_structural_records(
+                                rel, raw, structural_identity, language=language, route_id=route_id)
+                        except Exception:
+                            return {"success": False, "workspace": workspace, "error_code": "structural_chunk_contract_unavailable",
+                                    "unsupported_paths": [rel], "processed_paths": [], "retryable": False, "terminal": True}
+                        chunks = [span.raw for span in spans]
+                        structural_fields = {"structural_spans": spans, "embedding_inputs": inputs,
+                                             "embedding_input_shas": input_shas, "structural_source_sha256": source_sha}
+                    else:
+                        chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
+                        cache_hash = stable_hash({
+                            "content_hash": file_hash, "language": language, "route_id": route_id,
+                        })
                     file_data.append({
                         "rel": rel, "stat": stat, "file_hash": file_hash, "cache_hash": cache_hash,
                         "chunks": chunks, "max_bytes": max_bytes, "language": language,
                         "route": route, "route_id": route_id,
                         "provenance_changed": language != stored_language or route_id != stored_route_id,
+                        **structural_fields,
                     })
                 except EmbeddingChunkContractUnavailable as exc:
                     return exc.result(workspace)
@@ -563,7 +605,13 @@ class RAGMaintenanceMixin:
                 if stored_space is not None:
                     embedding_space = stored_space
             else:
-                embedding_space = _space_override or self._embedding_space_id()
+                if structural and stored_space:
+                    if self._embedding_space_is_resolved() and self._embedding_space_id() != stored_space:
+                        return {"success": False, "workspace": workspace, "error_code": "structural_embedding_space_mismatch",
+                                "rebuild_required": True, "retryable": False, "terminal": True}
+                    embedding_space = stored_space
+                else:
+                    embedding_space = _space_override or self._embedding_space_id()
                 embedding_space_resolved = bool(stored_space or self._embedding_space_is_resolved())
                 if reindex_target:
                     embedding_space = reindex_target
@@ -609,7 +657,8 @@ class RAGMaintenanceMixin:
                     ).fetchall()
                     for r in rows:
                         row_space = str(r[4] or "").strip()
-                        if embedding_space and row_space == embedding_space:
+                        if (embedding_space and row_space == embedding_space
+                                and (not structural or structural_blob_valid(r[3], structural_identity["dimension"]))):
                             old_chunks[(str(r[0]), int(r[1]), str(r[2]))] = (r[3], row_space)
 
             # A cold non-BGE sentence-transformers route has no trustworthy
@@ -625,7 +674,7 @@ class RAGMaintenanceMixin:
                 for item in file_data if isinstance(item.get("route"), dict)
             }
             cold_known_bge = route_models == {"harfusha/local-ai-hub-bge-small-en-v1-5-code"}
-            has_pending_cache_miss = any(
+            has_pending_cache_miss = not structural and any(
                 old_chunks.get((item["rel"], chunk_no, stable_hash({
                     "chunk_hash": _fragment_hash(chunk),
                     "language": item["language"],
@@ -648,7 +697,9 @@ class RAGMaintenanceMixin:
                 and route_models == {runtime_model.casefold()}
                 and not cold_known_bge
             ):
-                prepared = prepare_contract()
+                route_gate = getattr(type(self.services), "_run_embedding_route", None)
+                prepared = (self.services._run_embedding_route(runtime, prepare_contract)
+                            if callable(route_gate) else prepare_contract())
                 if not isinstance(prepared, dict) or prepared.get("success") is not True:
                     failure = dict(prepared) if isinstance(prepared, dict) else {}
                     failure.update({"workspace": workspace, "processed_paths": []})
@@ -693,11 +744,17 @@ class RAGMaintenanceMixin:
                 rel = item["rel"]
                 records: list[dict[str, Any]] = []
                 for chunk_no, chunk in enumerate(item["chunks"]):
-                    source_chunk_hash = _fragment_hash(chunk)
-                    chash = (
-                        stable_hash({"chunk_hash": source_chunk_hash, "language": item["language"], "route_id": item["route_id"]})
-                        if item["language"] is not None or item["route_id"] is not None else source_chunk_hash
-                    )
+                    if structural:
+                        chash = managed_chunk_hash(structural_identity, rel, item["language"], item["route_id"],
+                                                   item["embedding_input_shas"][chunk_no])
+                        embedding_text = item["embedding_inputs"][chunk_no]
+                    else:
+                        source_chunk_hash = _fragment_hash(chunk)
+                        chash = (
+                            stable_hash({"chunk_hash": source_chunk_hash, "language": item["language"], "route_id": item["route_id"]})
+                            if item["language"] is not None or item["route_id"] is not None else source_chunk_hash
+                        )
+                        embedding_text = chunk
                     cached = old_chunks.get((rel, chunk_no, chash))
                     embedding = cached[0] if cached is not None else None
                     records.append({
@@ -705,7 +762,7 @@ class RAGMaintenanceMixin:
                         "embedding_space": cached[1] if embedding is not None and cached is not None else "",
                     })
                     if embedding is None and item["route"] is not None:
-                        all_missing_texts.append(chunk)
+                        all_missing_texts.append(embedding_text)
                         missing_pointers.append((f_idx, len(records) - 1))
                     elif embedding is None:
                         records[-1]["embedding"] = ""
@@ -754,7 +811,8 @@ class RAGMaintenanceMixin:
                         item = file_data[f_idx]
                         record = item["records"][rec_idx]
                         cached = cached_chunks.get((item["cache_hash"], record["chunk_no"]))
-                        if cached and cached[0] == text and cached[1]:
+                        if (cached and cached[0] == text and cached[1]
+                                and (not structural or structural_blob_valid(cached[1], structural_identity["dimension"]))):
                             record["embedding"] = cached[1]
                             record["embedding_space"] = embedding_space
                             reused_chunks += 1
@@ -780,7 +838,8 @@ class RAGMaintenanceMixin:
                             (embedding_space, *batch_h),
                         ).fetchall()
                         for r in rows:
-                            if r[0] and r[1] and str(r[0]) not in global_chunks:
+                            if (r[0] and r[1] and str(r[0]) not in global_chunks
+                                    and (not structural or structural_blob_valid(r[1], structural_identity["dimension"]))):
                                 global_chunks[str(r[0])] = r[1]
 
                 if global_chunks:
@@ -879,6 +938,10 @@ class RAGMaintenanceMixin:
                                 "error": "embedding count mismatch during background RAG path step",
                             }
                         current_space = self._embedding_space_id(vectors_result)
+                        if structural and ((stored_space and current_space != stored_space)
+                                           or (reused_chunks and current_space != embedding_space)):
+                            return {"success": False, "workspace": workspace, "error_code": "structural_embedding_space_mismatch",
+                                    "rebuild_required": True, "retryable": False, "terminal": True, "processed_paths": []}
                         if batch_embedding_space is not None and current_space != batch_embedding_space:
                             return {
                                 "success": False, "error_code": "embedding_identity_changed",
@@ -898,7 +961,8 @@ class RAGMaintenanceMixin:
                                 embedding_space = batch_embedding_space
                             embedding_space_resolved = True
                         for (f_idx, rec_idx), vector in zip(batch_pointers, vectors):
-                            embedding = _serialize_embedding(vector)
+                            embedding = (pack_structural_vector(vector, structural_identity["dimension"])
+                                         if structural else _serialize_embedding(vector))
                             if embedding is None:
                                 return {
                                     "success": False, "error_code": "invalid_embedding_vector",
@@ -929,6 +993,12 @@ class RAGMaintenanceMixin:
                 if valid_reused_identity and len(reused_spaces) == 1:
                     batch_embedding_space = next(iter(reused_spaces))
 
+            if structural and not stored_space and batch_embedding_space is None:
+                # A published empty file is valid evidence, not proof of an
+                # encoder space. Bind only the first actual vector result.
+                embedding_space = ""
+                embedding_space_resolved = False
+
             if callable(should_yield) and should_yield():
                 return {
                     "success": True, "workspace": workspace, "preempted": True,
@@ -940,15 +1010,28 @@ class RAGMaintenanceMixin:
             # Re-validate after each SQLite busy/backoff, not merely after
             # embeddings: an editor may have changed the file during retry.
             def assert_current_sources() -> None:
-                stale_sources = sorted(
-                    item["rel"] for item in file_data
-                    if not _rag_source_still_current(
-                        root_path, item["rel"], expected_hash=item["file_hash"],
-                        expected_size=int(item["stat"].st_size),
-                        expected_mtime_ns=int(item["stat"].st_mtime_ns),
-                        max_bytes=int(item["max_bytes"]),
+                if structural:
+                    stale = []
+                    for item in file_data:
+                        stat = item["stat"]
+                        try:
+                            raw, witness = _read_source(root_path, root_path / item["rel"])
+                            if (witness[:4] != (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                                    or _sha(raw) != item["structural_source_sha256"]):
+                                stale.append(item["rel"])
+                        except RuntimeError:
+                            stale.append(item["rel"])
+                    stale_sources = sorted(stale)
+                else:
+                    stale_sources = sorted(
+                        item["rel"] for item in file_data
+                        if not _rag_source_still_current(
+                            root_path, item["rel"], expected_hash=item["file_hash"],
+                            expected_size=int(item["stat"].st_size),
+                            expected_mtime_ns=int(item["stat"].st_mtime_ns),
+                            max_bytes=int(item["max_bytes"]),
+                        )
                     )
-                )
                 if stale_sources:
                     raise _RAGSourceChangedBeforePublish(stale_sources)
                 for rel in requested_deleted:
@@ -1041,11 +1124,17 @@ class RAGMaintenanceMixin:
                         started_at=publish_started, stage="insert_chunks",
                         budget_seconds=publish_budget_seconds,
                     )
+                    if structural:
+                        con.executemany("INSERT INTO rag_structural_spans VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+                            structural_span_row(workspace, i, span)
+                            for item in file_data for i, span in enumerate(item["structural_spans"])])
                     if fts_exists:
                         self._insert_chunk_fts_rows(
                             con,
                             [(c[0], c[1], c[2], c[4]) for c in chunks_to_insert],
                         )
+                    elif structural:
+                        raise RuntimeError("managed structural raw lexical index unavailable")
                     _check_rag_publish_budget(
                         started_at=publish_started, stage="insert_fts",
                         budget_seconds=publish_budget_seconds,
@@ -1058,24 +1147,36 @@ class RAGMaintenanceMixin:
                         started_at=publish_started, stage="insert_files",
                         budget_seconds=publish_budget_seconds,
                     )
-                    for i in range(0, len(all_rels), 500):
-                        batch_rels = all_rels[i:i + 500]
-                        placeholders = ",".join("?" for _ in batch_rels)
-                        con.execute(
+                    if structural:
+                        con.executemany(
                             "INSERT OR REPLACE INTO content_rag_chunks "
-                            "(content_hash,embedding_space,chunk_index,chunk_text,embedding_blob,created_at) "
-                            "SELECT f.content_hash,c.embedding_space,c.chunk_no,c.text,c.embedding,? "
-                            "FROM chunks c JOIN files f ON f.workspace=c.workspace AND f.path=c.path "
-                            f"WHERE c.workspace=? AND c.path IN ({placeholders}) "
-                            "AND c.embedding IS NOT NULL AND length(c.embedding)>0 AND c.embedding_space<>'' "
-                            "AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]') "
-                            "AND NOT (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')",
-                            (time.time(), workspace, *batch_rels),
-                        )
+                            "(content_hash,embedding_space,chunk_index,chunk_text,embedding_blob,created_at) VALUES(?,?,?,?,?,?)",
+                            [(item["cache_hash"], record["embedding_space"], number,
+                              item["embedding_inputs"][number], record["embedding"], time.time())
+                             for item in file_data for number, record in enumerate(item["records"])])
                         _check_rag_publish_budget(
-                            started_at=publish_started, stage="insert_content_cas",
+                            started_at=publish_started, stage="insert_structural_content_cas",
                             budget_seconds=publish_budget_seconds,
                         )
+                    else:
+                        for i in range(0, len(all_rels), 500):
+                            batch_rels = all_rels[i:i + 500]
+                            placeholders = ",".join("?" for _ in batch_rels)
+                            con.execute(
+                                "INSERT OR REPLACE INTO content_rag_chunks "
+                                "(content_hash,embedding_space,chunk_index,chunk_text,embedding_blob,created_at) "
+                                "SELECT f.content_hash,c.embedding_space,c.chunk_no,c.text,c.embedding,? "
+                                "FROM chunks c JOIN files f ON f.workspace=c.workspace AND f.path=c.path "
+                                f"WHERE c.workspace=? AND c.path IN ({placeholders}) "
+                                "AND c.embedding IS NOT NULL AND length(c.embedding)>0 AND c.embedding_space<>'' "
+                                "AND NOT (typeof(c.embedding)='text' AND trim(c.embedding)='[]') "
+                                "AND NOT (typeof(c.embedding)='blob' AND c.embedding=X'5B5D')",
+                                (time.time(), workspace, *batch_rels),
+                            )
+                            _check_rag_publish_budget(
+                                started_at=publish_started, stage="insert_content_cas",
+                                budget_seconds=publish_budget_seconds,
+                            )
                     for rel in set(deleted_paths or []) | policy_deleted:
                         con.execute(
                             "DELETE FROM project_file_owners WHERE workspace=? AND root=? AND path=?",
@@ -1127,7 +1228,7 @@ class RAGMaintenanceMixin:
                         con.executemany(
                             """INSERT OR REPLACE INTO rag_file_chunker_versions
                                (workspace,path,source_hash,version) VALUES(?,?,?,?)""",
-                            [(workspace, item["rel"], item["file_hash"], RAG_CHUNKER_VERSION)
+                            [(workspace, item["rel"], item["file_hash"], self._rag_chunker_version())
                              for item in file_data],
                         )
                         con.executemany(
@@ -1147,6 +1248,8 @@ class RAGMaintenanceMixin:
                         started_at=publish_started, stage="update_workspace_metadata",
                         budget_seconds=publish_budget_seconds,
                     )
+                    if structural:
+                        assert_current_sources()
 
             try:
                 retry_busy(
@@ -1224,5 +1327,7 @@ class RAGMaintenanceMixin:
             "policy_deleted_paths": sorted(policy_deleted),
             "read_uncertain_paths": sorted(read_uncertain_paths),
             "reindex_required": chunker_reindex_required,
+            **({"processed_source_sha256": {item["rel"]: item["structural_source_sha256"] for item in file_data}}
+               if structural else {}),
         }
 

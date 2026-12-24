@@ -12,6 +12,7 @@ from typing import Any
 from .cache import stable_hash
 from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
 from .rag_storage import RAGStorageMixin, rag_index_fingerprint
+from .rag import RAGStore
 from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
 from .sqlite_support import connect_sqlite
 
@@ -108,11 +109,18 @@ class StructuralE5ShadowStore(RAGStorageMixin):
         return base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
 
     def __init__(self, config: dict[str, Any]):
+        super().__init__(self._isolated_storage_config(config))
+
+    def _isolated_storage_config(self, config: dict[str, Any], *, managed: bool = False) -> dict[str, Any]:
         identity = _shadow_identity(config)
+        if managed:
+            # Managed rows use ordinary RAG provenance (SHA1, document route,
+            # root binding). Never reinterpret the manual witness database.
+            identity["storage_contract"] = "managed-structural-v1"
         self._storage_variant_identity = identity
         self.identity_json = json.dumps(identity, sort_keys=True, separators=(",", ":"))
         base = Path(config["server"]["state_dir"]).resolve()
-        directory = self.shadow_directory(config)
+        directory = base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
         _check_shadow_directory(base, directory)
         db_path = directory / "rag.sqlite3"
         cache_path = directory / "cache.sqlite"
@@ -123,7 +131,8 @@ class StructuralE5ShadowStore(RAGStorageMixin):
                 "embedding_device": identity["device"], "embedding_digest": identity["digest"],
                 "embedding_dimension": identity["dimension"], "embedding_normalized": True,
                 "allow_hf_downloads": False},
-            "openvino": {**config.get("openvino", {}), "cache_dir": str(directory / "openvino-cache")},
+            "openvino": ({**config.get("openvino", {})} if managed else
+                         {**config.get("openvino", {}), "cache_dir": str(directory / "openvino-cache")}),
             "cpu_retrieval": {**config.get("cpu_retrieval", {}), "embedding_max_seq_length": identity["max_seq_length"]}}
         fingerprint = stable_hash({"base": rag_index_fingerprint(isolated), "storage_variant": identity})
         if db_path.is_file() and db_path.stat().st_size:
@@ -135,7 +144,7 @@ class StructuralE5ShadowStore(RAGStorageMixin):
                 raise RuntimeError("structural shadow identity unavailable; original preserved") from exc
         elif cache_path.is_file() and cache_path.stat().st_size:
             raise RuntimeError("structural shadow identity unavailable for existing cache; original preserved")
-        super().__init__(isolated)
+        return isolated
 
     def index_manual_file(self, root: Path | str, relative: str, *, embedding_model: Any) -> dict[str, Any]:
         """Explicit one-file shadow publication; not a qualified RAG runtime."""
@@ -185,3 +194,83 @@ class StructuralE5ShadowStore(RAGStorageMixin):
 def create_e5_structural_shadow_store(config: dict[str, Any]) -> StructuralE5ShadowStore:
     """Create only explicitly requested, separately identified shadow storage."""
     return StructuralE5ShadowStore(config)
+
+
+class _ManagedEmbeddingServices:
+    """Use one explicitly selected canonical service owner, never a new scheduler."""
+
+    def __init__(self, services: Any, embedding_model: Any):
+        self._services = services
+        self.embeddings = embedding_model
+
+    def embed(self, texts: list[str], **options: Any) -> dict[str, Any]:
+        return self._services.embed(texts, _selected_embedder=self.embeddings, **options)
+
+
+class ManagedStructuralE5Store(RAGStore):
+    """Normal incremental publisher over separately identified structural storage."""
+
+    indexing_ready = False  # Search/selector/activation are separate slices.
+    _isolated_storage_config = StructuralE5ShadowStore._isolated_storage_config
+    _initialize_storage_variant_schema = StructuralE5ShadowStore._initialize_storage_variant_schema
+
+    def __init__(self, services: Any, embedding_model: Any):
+        if not services._structural_embedding_route_matches(embedding_model):
+            raise ValueError("unowned managed E5 structural route")
+        cfg = embedding_model.config
+        self._managed_policy_state_dir = cfg["server"]["state_dir"]
+        isolated = self._isolated_storage_config(cfg, managed=True)
+        self._managed_structural_identity = self._storage_variant_identity
+        super().__init__(isolated, _ManagedEmbeddingServices(services, embedding_model))
+
+    def _rag_chunker_version(self) -> str:
+        return STRUCTURAL_CONTEXT_PROTOCOL
+
+    def project_context(self, root: str | Path) -> Any:
+        api = self.project_config_api()
+        return api.resolve_project_context(root, self._managed_policy_state_dir) if api is not None else None
+
+    def index_paths_step(self, root: str, *, workspace: str, **options: Any) -> dict[str, Any]:
+        if workspace != self.workspace_id(root) or "_space_override" in options or "_identity_retry" in options:
+            return {"success": False, "error_code": "structural_workspace_mismatch",
+                    "operation_not_started": True, "retryable": False, "terminal": True}
+        return super().index_paths_step(root, workspace=workspace, **options)
+
+    def indexed_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
+        found = super().indexed_paths(workspace=workspace, paths=paths)
+        if not found:
+            return found
+        verified = set()
+        requested = sorted(found)
+        with closing(self._connect()) as con:
+            for offset in range(0, len(requested), 500):
+                batch = requested[offset:offset+500]
+                placeholders = ",".join("?" for _ in batch)
+                verified.update(row[0] for row in con.execute(
+                    "SELECT f.path FROM files f WHERE f.workspace=? AND f.path IN (" + placeholders + ") "
+                    "AND (SELECT COUNT(*) FROM rag_structural_spans s WHERE s.workspace=f.workspace AND s.path=f.path)=f.chunk_count",
+                    (workspace, *batch)))
+        return verified
+
+    def chunker_migration_paths(self, *args: Any, **kwargs: Any) -> list[str]:
+        return []  # Explicit selected-workspace rebuild only, never automatic.
+
+    def paths_needing_reindex(self, *args: Any, **kwargs: Any) -> list[str]:
+        return []
+
+    def index(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("managed structural full index not enabled")
+
+    def search(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("managed structural search not enabled")
+
+    def ingest_document(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("managed structural derived ingest not enabled")
+
+    def ingest_diagram(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("managed structural diagram ingest not enabled")
+
+
+def create_managed_e5_structural_store(services: Any, *, embedding_model: Any) -> ManagedStructuralE5Store:
+    """Explicit managed publisher, not a global store selector."""
+    return ManagedStructuralE5Store(services, embedding_model)

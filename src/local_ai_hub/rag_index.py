@@ -363,12 +363,15 @@ class RAGIndexMixin:
         ).fetchone()
         return str(row[0]) if row is not None and row[0] else None
 
+    def _rag_chunker_version(self) -> str:
+        return RAG_CHUNKER_VERSION
+
     def _workspace_chunker_index_is_current(
         self, con: sqlite3.Connection, workspace: str,
     ) -> bool:
         stored = self._stored_workspace_chunker_version(con, workspace)
         if stored is not None:
-            return stored == RAG_CHUNKER_VERSION
+            return stored == self._rag_chunker_version()
         has_files = con.execute(
             "SELECT 1 FROM files WHERE workspace=? LIMIT 1", (workspace,),
         ).fetchone()
@@ -382,7 +385,7 @@ class RAGIndexMixin:
     ) -> None:
         con.execute(
             "INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
-            (self._workspace_chunker_version_key(workspace), RAG_CHUNKER_VERSION),
+            (self._workspace_chunker_version_key(workspace), self._rag_chunker_version()),
         )
 
     @staticmethod
@@ -1085,7 +1088,7 @@ class RAGIndexMixin:
                 ).fetchall()
             }
             stored_chunker_version = self._stored_workspace_chunker_version(con, workspace)
-        chunker_version_changed = stored_chunker_version != RAG_CHUNKER_VERSION
+        chunker_version_changed = stored_chunker_version != self._rag_chunker_version()
         old_files = {r[0]: {
             "mtime_ns": int(r[1]), "size": int(r[2]), "content_hash": r[3],
             "source_hash": r[4] or r[3], "language": r[5], "route_id": r[6],
@@ -1578,7 +1581,9 @@ class RAGIndexMixin:
                 and route_models == {runtime_model.casefold()}
                 and not cold_known_bge
             ):
-                prepared = prepare_contract()
+                route_gate = getattr(type(self.services), "_run_embedding_route", None)
+                prepared = (self.services._run_embedding_route(runtime, prepare_contract)
+                            if callable(route_gate) else prepare_contract())
                 if not isinstance(prepared, dict) or prepared.get("success") is not True:
                     failure = dict(prepared) if isinstance(prepared, dict) else {}
                     failure.update({"workspace": workspace, "processed_paths": []})
