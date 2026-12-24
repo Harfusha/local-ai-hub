@@ -259,7 +259,11 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
         return {"success": False, "complete": False, "error_code": code, "error": message,
                 "operation_not_started": True, "terminal": True, "retryable": False}
 
-    if route.get("local_only") is True and not (provider == "ollama" or provider.startswith("llama.cpp")):
+    basalt = getattr(runtime, "basalt", None)
+    owns_basalt = (provider == "basalt-cuda" and basalt is not None
+                    and basalt.supports(str(payload.get("model", "")))
+                    and basalt.runtime.ready is not None)
+    if route.get("local_only") is True and not (provider == "ollama" or provider.startswith("llama.cpp") or owns_basalt):
         return reject("external_dispatch_not_allowed", "This operation is configured for the local inference backend.")
     if (advisory_local_vision_generation(source, route)
             and endpoint == "/api/generate" and not payload.get("tools")):

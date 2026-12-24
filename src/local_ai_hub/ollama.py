@@ -333,6 +333,15 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         self._managed_owner: dict[str, Any] | None = None
         self._managed_process: subprocess.Popen[Any] | None = None
         self.model_policy = ModelExecutionPolicy(config)
+        from .basalt_provider import BasaltProvider, BasaltRoute
+        self.basalt = None
+        self.basalt_error = None
+        try:
+            basalt_route = BasaltRoute.from_config(config)
+            if basalt_route is not None:
+                self.basalt = BasaltProvider(basalt_route)
+        except (ValueError, OSError) as exc:
+            self.basalt_error = str(exc)
         self.llama_cpp_managed = LlamaCppManagedRuntime(config)
         mixed_managed = (isinstance(config.get("llama_cpp"), dict)
                          and config["llama_cpp"].get("managed_with_ollama") is True)
@@ -361,6 +370,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         return self.llama_cpp.cpu_memory_estimate_for_model(model, context_tokens, deadline=deadline)
 
     def adaptive_moe_fit_for_model(self, model: str, *, task_strategy: str | None = None) -> bool:
+        basalt = getattr(self, "basalt", None)
+        if basalt is not None and basalt.supports(model):
+            return True
         return self.llama_cpp.adaptive_moe_fit_for_model(model, task_strategy=task_strategy)
 
     def _llama_version_label(self) -> str:
@@ -1004,6 +1016,27 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     "retryable": False,
                     "_lah_provider": "llama.cpp-cpu",
                 }
+        basalt = getattr(self, "basalt", None)
+        if (not force_ollama and isinstance(payload, dict) and basalt is not None
+                and basalt.supports(str(payload.get("model", "")))):
+            from .basalt_transport import PROVIDER
+            from .work_contracts import claim_work_model_first_attempt
+            rejection = admit_transport(self, endpoint, payload, provider=PROVIDER, device_kind="gpu")
+            if rejection is not None:
+                return rejection
+            if claim_work_model_first_attempt() is False:
+                return {"error": "work model-call budget exhausted", "terminal": True,
+                        "retryable": False, "_lah_provider": PROVIDER}
+            dispatches: list[float] = []
+            effort = payload.get("reasoning_effort")
+            if effort is None and payload.get("think") is True:
+                profile = self.model_policy.profile(str(payload["model"]), task_strategy=task_strategy)
+                effort = profile.reasoning_effort
+            result = basalt.request_stream(endpoint, payload, deadline=request_deadline,
+                should_stop=should_stop, on_chunk=on_chunk, on_thinking=on_thinking,
+                on_dispatch=dispatches.append, effort=effort)
+            LlamaCppRouter._report_request_attempts(on_request_attempt, dispatches, result)
+            return result
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
         mixed_selected = (
@@ -1872,6 +1905,12 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         return device if isinstance(device, str) and device.startswith("SYCL") else None
 
     def stop_managed_server(self) -> bool:
+        basalt = getattr(self, "basalt", None)
+        if basalt is not None:
+            try:
+                basalt.runtime.close()
+            except RuntimeError:
+                return False
         if llama_cpp_managed_selected(self.config):
             return self.llama_cpp_managed.stop()
         try:
@@ -2024,6 +2063,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                         "installed": True, "backend": "llama.cpp", "size_bytes": None,
                         "context_length": context if type(context) is int and context > 0 else None,
                     }
+            self._append_basalt_listing(models, listing_details)
             self._meta_cache["installed"] = models
             self._meta_cache["model_listing_snapshot"] = {
                 "complete": inventory_complete,
@@ -2051,6 +2091,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 }
                 for name in llama_models if isinstance(name, str) and name.strip()
             }
+            self._append_basalt_listing(llama_models, llama_listing_details)
             self._meta_cache["installed"] = llama_models
             self._meta_cache["model_listing_snapshot"] = {
                 "complete": True,
@@ -2074,6 +2115,21 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             names = snapshot.get("names", [])
             return list(names) if isinstance(names, list) else []
         return list(self._meta_cache.get("installed", []))
+
+    def _append_basalt_listing(self, names: list[str], details: dict[str, Any]) -> None:
+        basalt = getattr(self, "basalt", None)
+        if basalt is None:
+            return
+        route = basalt.route
+        try:
+            size = route.native.pack.stat().st_size
+        except OSError:
+            return
+        if route.logical_model not in names:
+            names.append(route.logical_model)
+        details[route.logical_model.casefold()] = {"installed": True, "backend": "basalt-cuda",
+            "size_bytes": size, "context_length": route.native.context, "digest": None,
+            "qualification": "unverified"}
 
     def model_listing_inventory(self) -> dict[str, Any]:
         """Return installed rows with whether the active provider answered completely."""

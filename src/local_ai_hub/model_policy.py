@@ -276,7 +276,13 @@ class ModelExecutionPolicy:
         return None
 
     def _configured_runtime_context_limit(self, model: str) -> int | None:
-        """Return a configured llama.cpp context cap for a routed model."""
+        """Return a configured native runtime context cap for a routed model."""
+        basalt_cfg = self.config.get("basalt", {})
+        if (isinstance(basalt_cfg, Mapping) and basalt_cfg.get("enabled") is True
+                and basalt_cfg.get("model") == _clean_str(model).strip()):
+            value = basalt_cfg.get("context_tokens")
+            if type(value) is int and value >= 4096:
+                return value
         llama_cfg = self.config.get("llama_cpp", {})
         if not isinstance(llama_cfg, Mapping):
             return None

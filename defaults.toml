@@ -125,6 +125,25 @@ reranker_device = "auto"
 cloud_fallback_enabled = false
 cloud_provider = ""
 
+[basalt]
+# Optional managed Basalt provider, activated only for compatible hardware and
+# an explicitly installed model/runtime. No background preload or external URL.
+enabled = false
+model = "basalt:qwen4-35b-a3b-stq3"
+alias = "qwen4-stq3"
+executable = ""
+python = ""
+pack = ""
+context_tokens = 32768
+spec = 8
+resident_budget_gib = 6
+ram_cap_bytes = 10000000000
+vram_cap_bytes = 13958643712
+ram_reserve_mib = 6144
+vram_reserve_mib = 2048
+allow_tools = false
+allow_images = false
+
 [llama_cpp]
 # `auto` discovers an existing loopback llama.cpp server without downloading.
 # `on` explicitly selects managed llama.cpp; setup pins and provisions runtime/model.

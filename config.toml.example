@@ -35,6 +35,16 @@ allow_hf_downloads = false
 # mode = "auto" # off | auto (external only) | on (managed install)
 model_load_timeout_seconds = 600
 
+[basalt]
+# Native NVIDIA Blackwell-only candidate. Keep disabled until the local
+# executable/pack and scheduler route have been physically qualified.
+enabled = false
+# model = "basalt:qwen4-35b-a3b-stq3"
+# executable = "C:/AI/runtimes/basalt/bin/basalt.exe"
+# python = "C:/AI/runtimes/basalt/.venv/Scripts/python.exe"
+# pack = "C:/AI/models/research/basalt/model.basalt"
+# context_tokens = 32768
+
 [code_intelligence]
 # Enable Hub-managed Serena semantic and symbol operations.
 enabled = true
