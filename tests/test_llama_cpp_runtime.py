@@ -1949,6 +1949,41 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 if wanted:
                     self.assertEqual(args[-2:], ["--models-memory-margin", "1"])
 
+    def test_pinned_named_managed_cuda_vision_enables_runner_memory_reporting(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+        with tempfile.TemporaryDirectory() as temp:
+            model = "qwen3.5:9b-nvfp4-vision"
+            entry = {"model_filename": "model.gguf", "model_sha256": "a" * 64,
+                     "mmproj_filename": "projector.gguf", "mmproj_sha256": "b" * 64}
+            text = {"model_filename": "text.gguf", "model_sha256": "c" * 64}
+            supported = frozenset({"--models-memory-margin"})
+            base = {"mode": "on", "backend": "cuda", "managed_model_logicals": [model],
+                    "models": {model: entry, "text": text}, "fallback_to_ollama": False,
+                    "lazy_load_models": True, "allow_cpu_fallback": False}
+            cases = [
+                ("lazy", base, {}, "CUDA0", supported, True),
+                ("mixed", {**base, "lazy_load_models": False, "managed_with_ollama": True}, {}, "CUDA0", supported, True),
+                ("unsupported", base, {}, "CUDA0", frozenset(), False),
+                ("cpu", base, {}, "none", supported, False),
+                ("disabled", base, {"vision": False}, "CUDA0", supported, False),
+                ("unselected", {**base, "managed_model_logicals": ["text"]}, {}, "CUDA0", supported, False),
+                ("ordinary", {**base, "lazy_load_models": False}, {}, "CUDA0", supported, False),
+                ("fallback", {**base, "fallback_to_ollama": True}, {}, "CUDA0", supported, False),
+                ("no-projector", {**base, "models": {model: text}}, {}, "CUDA0", supported, False),
+                ("no-projector-pin", {**base, "models": {model: {**entry, "mmproj_sha256": ""}}}, {}, "CUDA0", supported, False),
+                ("no-model-pin", {**base, "models": {model: {**entry, "model_sha256": "bad"}}}, {}, "CUDA0", supported, False),
+            ]
+            for label, settings, features, device, caps, wanted in cases:
+                with self.subTest(label=label):
+                    runtime = LlamaCppManagedRuntime({"server": {"state_dir": temp}, "llama_cpp": settings,
+                        "models": {"vision": model}, "features": features})
+                    args = runtime._router_start_args(Path("llama-server.exe"), 12438, device, caps)
+                    self.assertEqual("--models-memory-margin" in args, wanted)
+                    self.assertEqual(args[args.index("--models-max") + 1], "1")
+                    if wanted:
+                        self.assertEqual(args[-2:], ["--models-memory-margin", "1"])
+
     def test_fixed_moe_profile_enables_runner_memory_reporting_when_supported(self):
         from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
 

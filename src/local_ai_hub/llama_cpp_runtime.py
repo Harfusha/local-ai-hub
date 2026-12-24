@@ -1108,12 +1108,29 @@ class LlamaCppManagedRuntime:
         return commit_available < model_bytes + 4 * 1024**3
 
     def _runner_memory_reporting_needed(self) -> bool:
-        """Enable runner allocation telemetry for MoE placement or native CUDA file-card context."""
+        """Enable runner allocation telemetry for MoE, CUDA file cards and pinned managed vision."""
         if getattr(self, "_preprocessing_cuda", None) is not None and self.cuda_selected:
             return True
         models = self.llama_config.get("models", {})
         if not isinstance(models, dict):
             return False
+        features = self.config.get("features", {})
+        if (self.cuda_selected and self.llama_config.get("mode") == "on"
+                and managed_cuda_admission(self.llama_config)
+                and self.llama_config.get("fallback_to_ollama") is not True
+                and isinstance(features, dict) and features.get("vision", True) is not False):
+            for name in managed_model_names(self.llama_config):
+                entry = models.get(name)
+                if isinstance(entry, dict) and all(
+                    isinstance(entry.get(filename_key), str)
+                    and Path(entry[filename_key]).name == entry[filename_key]
+                    and entry[filename_key].lower().endswith(".gguf")
+                    and isinstance(entry.get(digest_key), str)
+                    and re.fullmatch(r"[0-9a-f]{64}", entry[digest_key]) is not None
+                    for filename_key, digest_key in (("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256"))
+                ):
+                    # Ask the native runner for measured memory/context; do not infer placement from this declaration.
+                    return True
         return any(
             isinstance(entry, dict) and (
                 entry.get("moe_cache_fit") is True
