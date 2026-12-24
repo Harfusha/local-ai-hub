@@ -114,3 +114,27 @@ is not an automatic default, a resident assertion, or an admission bypass.
 Insufficient role/context budget rejects the explicit request before dispatch
 rather than silently shortening it. The scheduler still receives the exact
 effective context, and native planning/owned-process checks remain decisive.
+
+The managed proxy now also adapts the selected fixed native context for
+requests without an explicit window. It widens inherited request-ledger
+defaults only for this exact route, preserving explicitly configured operator
+limits and caller caps. Positive output ceilings are fitted against actual
+native tokenization (not the Hub's approximate token counter) at the full
+fixed window; a lower explicitly requested logical window remains bounded.
+OpenCode metadata may advertise the verified 256k context and a 64k output
+ceiling for this model only; the gateway and scheduler still enforce the
+specific selected route.
+
+Offline proposed AdamPC configuration (not applied): selected STQ3 entry
+`context_tokens = 262144`, `prefill_chunk_tokens = 4096`, `kv = "nvfp4"`,
+`resident_budget_gib = 3`, `vram_reserve_mib = 2560`; retain spec 8, 10 GB
+owned RAM cap, 16 GB VRAM-delta cap and 6144 MiB RAM reserve. Set generic/fast
+logical defaults to 65536, smart/OpenCode to 131072, large context 131072,
+maximum 262144 and prompt maximum 258048 in these four tiers. Existing native
+reasoning Qwen27 (65536), vision (8192) and background profile projections
+were checked unchanged in the prospective configuration. The global ledger
+and model role selections remain unchanged. After controlled idle restart,
+prove exact 256k native startup and one full synthetic archive chat request;
+record native input count, all five facts, actual resource ceilings and
+settled ledger usage. Previously observed native benchmark remains independent
+of this unperformed live managed request.

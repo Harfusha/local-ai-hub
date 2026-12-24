@@ -299,10 +299,40 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
     if output is not None and (type(output) is not int or output < 1):
         return reject("invalid_output_budget", "The requested output must be a positive integer.")
     if context is not None and output is not None and model_input_tokens(payload) + output > context:
-        return reject("context_budget_exceeded", "Input and output do not fit the active model context.")
+        from .model_policy import explicit_basalt_context_limit
+        # Native fit-max-tokens uses the real tokenizer; a positive output ceiling
+        # is not an entitlement to exceed the fixed context or ledger.
+        native_fit = (source.startswith("proxy:") and owns_basalt
+                      and context == explicit_basalt_context_limit(runtime, str(payload.get("model", "")), context)
+                      and model_input_tokens(payload) < context and output <= context)
+        if not native_fit:
+            return reject("context_budget_exceeded", "Input and output do not fit the active model context.")
     if budget is not None:
         budget.check("local inference")
     return None
+
+
+def _native_proxy_budget_config(config: Mapping[str, Any], runtime: Any, payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Widen inherited defaults only for the exact measured native route."""
+    from .model_policy import explicit_basalt_context_limit
+    model = payload.get("model")
+    if not isinstance(model, str):
+        return config
+    options = payload.get("options", {})
+    requested = options.get("num_ctx") if isinstance(options, Mapping) else None
+    limit = explicit_basalt_context_limit(runtime, model, requested)
+    if limit is None:
+        return config
+    section = config.get("execution_budget", {})
+    if not isinstance(section, Mapping) or not isinstance(section.get("limits", {}), Mapping):
+        return config  # Normal configuration validation will reject it.
+    limits = dict(section.get("limits", {}))
+    explicit = config.get("_explicit_execution_budget_limits")
+    explicit = set(explicit) if isinstance(explicit, (list, tuple)) else set(limits)
+    for key in ("max_input_tokens_per_call", "max_input_tokens", "max_output_tokens"):
+        if key not in explicit:
+            limits[key] = max(limit, limits.get(key, 0))
+    return {**config, "execution_budget": {**section, "limits": limits}}
 
 
 def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
@@ -390,7 +420,10 @@ def request_budgeted(function: Callable[..., Any]) -> Callable[..., Any]:
                 workflow = "hardware_benchmark"
             elif function.__name__ == "delegate_profile":
                 workflow = "delegate"
-            budget = budget or ExecutionBudget.from_request(config, payload, action=workflow)
+            budget_config = (_native_proxy_budget_config(config, getattr(self, "runtime", None), payload)
+                             if native_proxy_action is not None and budget is None
+                             and not supplied.get("model_route_requested") else config)
+            budget = budget or ExecutionBudget.from_request(budget_config, payload, action=workflow)
             with execution_budget_scope(budget):
                 budget.check(function.__name__)
                 result = function(self, *args, **kwargs)

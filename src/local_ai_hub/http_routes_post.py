@@ -420,8 +420,12 @@ class HTTPPostRoutesMixin:
         if auto_model_route and isinstance(payload, dict) and repository_root:
             chat_payload = {**payload, "root": repository_root}
         try:
+            from .model_policy import explicit_basalt_context_limit
+            selected = normalize_opencode_model_id(chat_payload.get("model")) if isinstance(chat_payload, dict) else None
+            native_output_ceiling = (explicit_basalt_context_limit(app.runtime, selected, None)
+                                     if isinstance(selected, str) and selected in configured_models else None)
             request, wants_stream = to_ollama_chat(
-                chat_payload, configured_models, auto_model=auto_model,
+                chat_payload, configured_models, auto_model=auto_model, native_output_ceiling=native_output_ceiling,
             )
         except (TypeError, ValueError) as exc:
             self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})

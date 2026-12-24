@@ -408,3 +408,76 @@ def test_proxy_explicit_measured_fixed_context_cold_admission_is_exact(tmp_path,
     unverified=service.proxy_request('/api/chat',request(context),source='proxy:agent')
     assert unverified['_local_ai_execution']['num_ctx']==(16384 if available is None else 8192)
     assert scheduler.calls[-1]['request_context_tokens']==unverified['_local_ai_execution']['num_ctx']
+
+
+def _long_proxy_fixture(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    name = 'basalt:qwen4-35b-a3b-stq3'
+    service.config['_execution_manifest'] = {}
+    service.config['_explicit_execution_budget_limits'] = []
+    service.config['execution_budget'] = {'limits': {'max_input_tokens_per_call':65536,
+        'max_input_tokens':262144,'max_output_tokens':32768}}
+    service.config['models']['general'] = name
+    service.config['models']['opencode'] = name
+    service.config['basalt'] = {'enabled':True,'model':name,'pack':'fixture.basalt','alias':'fixture',
+        'executable':'basalt.exe','python':'python.exe','context_tokens':262144,'prefill_chunk_tokens':4096}
+    for tier in ('generic','opencode'):
+        service.config['model_execution'][tier] = {'context_tokens':65536,'large_context_tokens':131072,
+            'max_context_tokens':262144,'max_prompt_tokens':258048,'context_reserve_tokens':4096}
+    service.model_policy = ModelExecutionPolicy(service.config)
+    service._available_vram_mb = lambda: None
+    runtime.basalt = SimpleNamespace(supports=lambda target: target==name,inventory=lambda:{'complete':True,'models':[]},
+        ready_for_model=lambda target:target==name, explicit_long_context_limit=lambda target:262144 if target==name else None)
+    original_request = runtime.request
+    def checked(endpoint,payload,**kwargs):
+        assert admit_transport(runtime,endpoint,payload,provider='basalt-cuda',device_kind='gpu') is None
+        return original_request(endpoint,payload,**kwargs)
+    runtime.request=checked
+    return service,runtime,scheduler,name
+
+
+@pytest.mark.parametrize('source,explicit_ctx', [('proxy:agent',262144),('proxy:opencode',None)])
+def test_proven_long_proxy_ledger_and_native_fit_preserve_complete_synthetic_input(tmp_path,source,explicit_ctx):
+    import hashlib
+    from local_ai_hub.execution_admission import model_input_tokens
+    service,runtime,scheduler,name = _long_proxy_fixture(tmp_path)
+    rows=[]
+    for i in range(5400):
+        h=hashlib.sha256(f'synthetic archive/{i}'.encode()).hexdigest()
+        rows.append(f'Catalog record {i:04d} | zone {i%37:02d} | batch {i%53:02d} | serial {h[:10]} | status {("verified","pending","archived","reviewed")[i%4]} | note routine register inspection.\n')
+    content='Synthetic archive. Return selected facts.\n'+''.join(rows)
+    opts = {'num_ctx':explicit_ctx,'num_predict':-1} if explicit_ctx is not None else {}
+    request={'model':name,'messages':[{'role':'user','content':content}],'options':opts,
+        'execution_budget':{'max_model_calls':1,'max_retries':0}}
+    estimate=model_input_tokens(request)
+    assert 180000 < estimate < 210000
+    # Synthetic replay only: native count from the prior measured fixture is represented as an observed provider usage field.
+    runtime.behavior=lambda **kwargs: {'response':'ERROR','done':True,'done_reason':'stop',
+        'prompt_eval_count':208415,'eval_count':50,'_lah_provider':'basalt-cuda'}
+    result=service.proxy_request('/api/chat',request,source=source)
+    assert result.get('response')=='ERROR',result
+    sent=runtime.calls[0]['payload']
+    assert sent['messages'][-1]['content']==content
+    assert sent['options']['num_ctx']==sent['options']['num_predict']==262144
+    assert scheduler.calls[0]['request_context_tokens']==262144
+    assert result['execution_budget']['limits']['max_input_tokens_per_call']==262144
+    assert result['execution_budget']['limits']['max_output_tokens']==262144
+    assert result['execution_budget']['usage']['input_tokens']==208415
+    assert result['execution_budget']['usage']['output_tokens']==50
+
+
+def test_measured_long_proxy_keeps_explicit_lower_context_output_and_operator_budget(tmp_path):
+    service,runtime,scheduler,name=_long_proxy_fixture(tmp_path)
+    result=service.proxy_request('/api/chat',{'model':name,'messages':[{'role':'user','content':'Small synthetic input.'}],
+        'options':{'num_ctx':8192,'num_predict':128},'execution_budget':{'max_output_tokens':128}},source='proxy:agent')
+    assert result.get('response')=='ERROR',result
+    assert runtime.calls[0]['payload']['options']['num_ctx']==8192
+    assert runtime.calls[0]['payload']['options']['num_predict']==128
+    assert result['execution_budget']['limits']['max_output_tokens']==128
+    service.config['_explicit_execution_budget_limits']=['max_input_tokens_per_call']
+    result=service.proxy_request('/api/chat',{'model':name,'messages':[{'role':'user','content':' ' + 'token ' * 90000}],
+        'options':{'num_ctx':262144},'execution_budget':{'max_model_calls':1}},source='proxy:agent')
+    assert result['error_code']=='execution_budget_exceeded',result
+    assert len(runtime.calls)==1

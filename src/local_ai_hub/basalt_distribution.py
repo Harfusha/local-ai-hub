@@ -38,6 +38,49 @@ STQ3_REFERENCE = {
 }
 
 
+def reference_long_context_limit(settings: Mapping[str, Any], proof: Mapping[str, Any]) -> int | None:
+    """The tested STQ3 native settings, independent from aliases and file paths."""
+    context = settings.get("context_tokens")
+    ram = settings.get("ram_cap_bytes", 10_000_000_000)
+    vram = settings.get("vram_cap_bytes", 13 * 1024**3)
+    host_reserve = settings.get("ram_reserve_mib", 6144)
+    gpu_reserve = settings.get("vram_reserve_mib", 2048)
+    if (type(context) is not int or context not in (131072, 262144)
+            or type(settings.get("prefill_chunk_tokens")) is not int or settings.get("prefill_chunk_tokens") != 4096
+            or settings.get("native_profile", "stable") != "stable"
+            or settings.get("kv") != "nvfp4" or settings.get("spec", 8) != 8
+            or settings.get("resident_budget_gib") != 3 or settings.get("allow_images") is True
+            or settings.get("gpu_index", 0) != 0
+            or type(ram) is not int or not 0 < ram <= 10_000_000_000
+            or type(vram) is not int or not 0 < vram <= 16_000_000_000
+            or type(host_reserve) is not int or host_reserve < 6144
+            or type(gpu_reserve) is not int or gpu_reserve < 2560
+            or proof.get("runtime_version") != WINDOWS_X64_V011["version"]
+            or proof.get("pack", {}).get("sha256") != STQ3_REFERENCE["sha256"]
+            or proof.get("engine", {}).get("sha256") != WINDOWS_X64_V011["engine_sha256"]):
+        return None
+    return context
+
+
+def configured_long_context_reference_limit(route: Mapping[str, Any]) -> int | None:
+    """Installer metadata only: use a preexisting stat-bound artifact receipt."""
+    import json
+    from pathlib import Path
+    from .basalt_identity import valid_basalt_file_receipt
+    try:
+        path = Path(route["identity_proof"])
+        if not path.is_absolute() or path.stat().st_size > 256 * 1024:
+            return None
+        proof = json.loads(path.read_text(encoding="utf-8"))
+        if (proof.get("schema") != "basalt-execution-proof/1"
+                or not valid_basalt_file_receipt(Path(route["pack"]), proof.get("pack"))
+                or not valid_basalt_file_receipt(Path(route["executable"]), proof.get("engine"))):
+            return None
+        return reference_long_context_limit(route, proof)
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        return None
+
+
 def registered_basalt_install_candidate(hardware: Mapping[str, Any], *, requested_profile: str = "auto") -> dict[str, Any]:
     """Return exact review metadata only for the measured registered pack class.
 

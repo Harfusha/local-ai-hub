@@ -96,8 +96,8 @@ def observed_basalt_context(runtime: Any, model: str) -> int | None:
 
 
 def explicit_basalt_context_limit(runtime: Any, model: str, requested: Any) -> int | None:
-    """Only a long explicit request consults the already configured native provider."""
-    if type(requested) is not int or requested <= 65536:
+    """Consult the exact configured fixed native route, including adaptive requests."""
+    if requested is not None and (type(requested) is not int or requested <= 0):
         return None
     provider = getattr(getattr(runtime, "fast", runtime), "basalt", None)
     resolver = getattr(provider, "explicit_long_context_limit", None)
@@ -392,8 +392,8 @@ class ModelExecutionPolicy:
             max_ctx = min(max_ctx, model_ctx_limit)
             background_ctx = min(background_ctx, model_ctx_limit)
         explicit_native = (not background and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
-                           and type(requested_ctx) is int and type(explicit_native_context_limit) is int
-                           and 65536 < requested_ctx <= explicit_native_context_limit)
+                           and type(explicit_native_context_limit) is int
+                           and explicit_native_context_limit in (131072, 262144))
         if max_ctx > 65536:
             # A larger already-resident cache is measured capacity, not a model-name guess.
             # Cold loads remain bounded until the specific runner/context is proven.
@@ -481,7 +481,10 @@ class ModelExecutionPolicy:
         target = max(4096, int(min(max_ctx, max(4096, target)) * safe_context_factor))
         if target < before_factor:
             adjustment_reasons.append("context_budget_factor")
-        available_prompt = target - max(256, safe_out) - reserve
+        # The exact fixed native route tokenizes and fits an output ceiling to its
+        # actual remaining context. A requested ceiling is not promised output.
+        native_fits_output = explicit_native and target == explicit_native_context_limit
+        available_prompt = target - (256 if native_fits_output else max(256, safe_out)) - reserve
         if available_prompt < 1:
             raise ValueError("context cannot fit requested output, reserve and prompt")
 

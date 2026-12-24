@@ -938,6 +938,11 @@ def load_config(
             for key in pin_keys - applicable_pins:
                 effective_models.pop(key, None)
     validate_config(data)
+    # Separate explicit operator budget limits from shipped defaults for measured fixed native contexts.
+    data["_explicit_execution_budget_limits"] = sorted({key for layer in (user, runtime)
+        if isinstance(layer.get("execution_budget", {}), dict)
+        if isinstance(layer.get("execution_budget", {}).get("limits", {}), dict)
+        for key in layer.get("execution_budget", {}).get("limits", {})})
     data["_hardware"] = detected
     # Share the execution projection with capability discovery.
     from .model_capability_matrix import capability_evidence_path, load_capability_projections

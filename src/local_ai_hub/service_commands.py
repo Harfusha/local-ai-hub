@@ -530,6 +530,7 @@ class ServiceCommandMixin:
         clean.setdefault("keep_alive", self.config.get("ollama", {}).get("keep_alive", "-1"))
         clean.pop("priority", None)
         proxy_profile = None
+        explicit_limit = None
         semantic_query = ""
         if endpoint in {"/api/generate", "/api/chat"}:
             promptish = clean.get("prompt", clean.get("messages", []))
@@ -610,7 +611,7 @@ class ServiceCommandMixin:
                 fixed_resident_context_tokens=fixed_basalt_ctx,
                 explicit_native_context_limit=explicit_limit,
             )
-            if explicit_limit is not None and proxy_profile.num_ctx != requested_context:
+            if explicit_limit is not None and requested_context is not None and proxy_profile.num_ctx != requested_context:
                 return {"success": False, "error_code": "context_budget_exceeded",
                         "error": "The explicit native context exceeds the configured route or active context policy.",
                         "request_not_sent": True, "operation_not_started": True,
@@ -725,10 +726,13 @@ class ServiceCommandMixin:
                 if budget is not None and endpoint in {"/api/generate", "/api/chat"} and not model_load:
                     options = dict(dispatch_payload.get("options") or {})
                     input_count = model_input_tokens(dispatch_payload)
-                    if "num_predict" not in options:
+                    native_fits_output = (explicit_limit is not None
+                                          and options.get("num_ctx") == explicit_limit)
+                    if "num_predict" not in options or (explicit_limit is not None and options.get("num_predict") == -1):
+                        context = int(options.get("num_ctx", 0))
                         options["num_predict"] = min(
                             int(budget.limits["max_output_tokens"]),
-                            max(1, int(options.get("num_ctx", 0)) - input_count),
+                            context if native_fits_output else max(1, context - input_count),
                         )
                         dispatch_payload["options"] = options
                     try:

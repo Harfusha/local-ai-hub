@@ -513,3 +513,15 @@ def test_auto_model_route_requires_absolute_root_and_configured_model(tmp_path):
             "model": "gemma4:12b-128k", "root": str(tmp_path.resolve()),
             "messages": [{"role": "user", "content": "hello"}],
         }, {"gemma4:12b-128k"})
+
+
+def test_opencode_exact_native_output_ceiling_never_applies_to_default_or_auto():
+    payload={"model":"basalt:long","messages":[{"role":"user","content":"Synthetic request"}],"max_tokens":65536}
+    with pytest.raises(ValueError,match="output token"):
+        to_ollama_chat(payload,{"basalt:long"})
+    translated,_=to_ollama_chat(payload,{"basalt:long"},native_output_ceiling=262144)
+    assert translated["options"]["num_predict"]==65536
+    with pytest.raises(ValueError,match="output token"):
+        to_ollama_chat({**payload,"max_tokens":262145},{"basalt:long"},native_output_ceiling=262144)
+    with pytest.raises(ValueError,match="output token"):
+        to_ollama_chat({**payload,"model":"auto","root":str(Path.cwd())},{"basalt:long"},auto_model="basalt:long",native_output_ceiling=262144)

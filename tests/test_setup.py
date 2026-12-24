@@ -4200,3 +4200,18 @@ def test_opencode_native_basalt_limits_are_model_specific():
     native["basalt:qwen4"]["opencode_output_tokens"]=50000
     caps, limits=setup._opencode_native_model_limits("basalt:qwen4",roles,policies,native)
     assert not caps["tools"] and limits["output"]==31744
+
+
+def test_opencode_verified_long_native_context_metadata_is_model_local(monkeypatch):
+    roles={"opencode":"basalt:long", "reasoning":"other"}
+    policies={"opencode":{"max_context_tokens":262144},"smart":{"max_context_tokens":65536}}
+    native={"basalt:long":{"context_tokens":262144,"allow_tools":True,"prefill_chunk_tokens":4096}}
+    monkeypatch.setattr("local_ai_hub.basalt_distribution.configured_long_context_reference_limit",
+                        lambda route: 262144 if route is native["basalt:long"] else None)
+    _, limits=setup._opencode_native_model_limits("basalt:long",roles,policies,native)
+    assert limits=={"context":262144,"output":65536}
+    _, ordinary=setup._opencode_native_model_limits("other",roles,policies,native)
+    assert ordinary=={"context":65536,"output":setup.OPENCODE_OUTPUT_TOKEN_LIMIT}
+    monkeypatch.setattr("local_ai_hub.basalt_distribution.configured_long_context_reference_limit", lambda route:None)
+    _, unverified=setup._opencode_native_model_limits("basalt:long",roles,policies,native)
+    assert unverified["context"] < 262144

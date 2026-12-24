@@ -1233,9 +1233,12 @@ def _opencode_model_context_limit(
         "max_context_tokens",
         policy.get("large_context_tokens", policy.get("context_tokens", 16384)),
     )
-    if isinstance(configured, bool) or not isinstance(configured, int) or not 4096 <= configured <= 131072:
-        configured = 16384
     route = (native_routes or {}).get(model_id, {})
+    from local_ai_hub.basalt_distribution import configured_long_context_reference_limit
+    measured_context = configured_long_context_reference_limit(route)
+    ceiling = measured_context or 131072
+    if isinstance(configured, bool) or not isinstance(configured, int) or not 4096 <= configured <= ceiling:
+        configured = 16384
     native_context = route.get("context_tokens")
     if type(native_context) is int and native_context >= 4096:
         configured = min(configured, native_context)
@@ -1251,10 +1254,12 @@ def _opencode_native_model_limits(model_id: str, models_cfg: dict[str, Any], exe
     # The configured native window includes input and output. Advertise a useful
     # output budget (rather than the legacy 2k cap) while leaving prompt room;
     # explicit overrides still fit the actual window and gateway max completion.
-    requested_output = route.get("opencode_output_tokens", min(32768, context // 2))
+    from local_ai_hub.basalt_distribution import configured_long_context_reference_limit
+    output_ceiling = 65536 if configured_long_context_reference_limit(route) and context > 65536 else 32768
+    requested_output = route.get("opencode_output_tokens", min(output_ceiling, context // 2))
     if type(requested_output) is not int or requested_output <= 0:
-        requested_output = min(32768, context // 2)
-    limit = min(32768, context - 1024, requested_output)
+        requested_output = min(output_ceiling, context // 2)
+    limit = min(output_ceiling, context - 1024, requested_output)
     return {"tools": route.get("allow_tools") is True, "input": ["text"], "output": ["text"]}, {"context": context, "output": limit}
 
 

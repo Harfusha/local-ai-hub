@@ -122,6 +122,7 @@ def to_ollama_chat(
     allowed_models: set[str] | frozenset[str],
     *,
     auto_model: str | None = None,
+    native_output_ceiling: int | None = None,
 ) -> tuple[dict[str, Any], bool]:
     """Validate an OpenAI chat request and translate it to queued Ollama chat."""
     if not isinstance(request, dict):
@@ -152,7 +153,8 @@ def to_ollama_chat(
     options: dict[str, Any] = {}
     max_tokens = request.get("max_completion_tokens", request.get("max_tokens"))
     if max_tokens is not None:
-        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= _MAX_OUTPUT_TOKENS:
+        ceiling = native_output_ceiling if not is_auto and native_output_ceiling in (131072, 262144) else _MAX_OUTPUT_TOKENS
+        if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or not 1 <= max_tokens <= ceiling:
             raise ValueError("invalid output token limit")
         options["num_predict"] = max_tokens
     for key, low, high in (("temperature", 0.0, 2.0), ("top_p", 0.0, 1.0)):

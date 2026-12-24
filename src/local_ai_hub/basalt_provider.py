@@ -121,22 +121,19 @@ class BasaltProvider:
 
     def explicit_long_context_limit(self, model: str) -> int | None:
         """Existing measured STQ3 placement setting, not residency or a load permit."""
-        from .basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
+        from .basalt_distribution import reference_long_context_limit
         c = self.route.native
-        if (not self.supports(model) or c.native_profile != "stable"
-                or c.context not in (131072, 262144) or c.prefill_chunk_tokens != 4096
-                or c.kv != "nvfp4" or c.spec != 8 or c.resident_budget_gib != 3
-                or c.vision or c.gpu_index != 0
-                or not 0 < c.ram_cap_bytes <= 10_000_000_000
-                or not 0 < c.vram_cap_bytes <= 16_000_000_000
-                or c.ram_reserve_mib < 6144 or c.vram_reserve_mib < 2560):
+        if not self.supports(model) or c.context <= 65536 or c.prefill_chunk_tokens is None:
             return None
         proof = self._identity_proof()
-        if (proof is None or proof.get("runtime_version") != WINDOWS_X64_V011["version"]
-                or proof.get("pack", {}).get("sha256") != STQ3_REFERENCE["sha256"]
-                or proof.get("engine", {}).get("sha256") != WINDOWS_X64_V011["engine_sha256"]):
+        if proof is None:
             return None
-        return c.context
+        return reference_long_context_limit({"context_tokens": c.context,
+            "native_profile": c.native_profile, "prefill_chunk_tokens": c.prefill_chunk_tokens,
+            "kv": c.kv, "spec": c.spec, "resident_budget_gib": c.resident_budget_gib,
+            "allow_images": c.vision, "gpu_index": c.gpu_index,
+            "ram_cap_bytes": c.ram_cap_bytes, "vram_cap_bytes": c.vram_cap_bytes,
+            "ram_reserve_mib": c.ram_reserve_mib, "vram_reserve_mib": c.vram_reserve_mib}, proof)
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         if not self.supports(model) or self.runtime.ready is None:
