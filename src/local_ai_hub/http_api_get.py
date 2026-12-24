@@ -37,7 +37,7 @@ def _model_list_response(runtime: Any) -> dict[str, Any]:
         item = {
             "id": model,
             "object": "model",
-            "owned_by": "ollama",
+            "owned_by": "basalt" if backend == "basalt-cuda" else "ollama",
             "installed": installed,
             "loaded": None,
             "size_bytes": size_bytes if type(size_bytes) is int and size_bytes > 0 else None,

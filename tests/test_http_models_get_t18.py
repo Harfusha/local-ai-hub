@@ -366,3 +366,19 @@ def test_tiered_model_listing_reads_optional_digest_from_inventory_tier() -> Non
     assert runtime.model_listing_digest("listed-model") == "b" * 64
     reader.assert_called_once_with("listed-model")
     runtime.smart.model_listing_digest.assert_not_called()
+
+
+def test_basalt_api_list_and_resident_projection_preserve_native_identity():
+    runtime = SimpleNamespace(
+        model_listing_details=lambda: [{"name": "basalt:qwen4", "backend": "basalt-cuda", "installed": True,
+                                        "size_bytes": 1234, "context_length": 32768}],
+        loaded_model_inventory=lambda **_kwargs: {"backend_available": True, "complete": True,
+            "models": [{"name": "basalt:qwen4", "backend": "basalt-cuda", "status": "loaded",
+                        "placement_observed": False, "placement_source": "basalt_native_plan",
+                        "context_length": 32768}]},
+    )
+    listing = _model_list_response(runtime)["data"][0]
+    assert listing["owned_by"] == "basalt" and listing["backend"] == "basalt-cuda"
+    resident = HTTPAdminMixin._resident_model_snapshot(runtime)["loaded_model_details"][0]
+    assert resident["backend"] == "basalt-cuda" and resident["context_length"] == 32768
+    assert resident["placement_observed"] is False and resident["vram_bytes"] is None
