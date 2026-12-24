@@ -1,0 +1,121 @@
+from __future__ import annotations
+from contextlib import closing
+import hashlib
+import struct
+import time
+
+from local_ai_hub import reranker_contracts
+from local_ai_hub.rag_structural_index import managed_chunk_hash, _sha
+from local_ai_hub.rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
+from test_managed_structural_index import prepared, update, rows, service
+from test_rag_structural_store import snapshot
+
+
+def test_managed_search_current_and_stale(prepared):
+    a,b,store,svc,owner,legacy,legacy_hashes=prepared
+    (a/'a.py').write_bytes('def work():\r\n    return "ž"\r\n'.encode())
+    (b/'b.py').write_bytes(b'def other(): pass')
+    assert update(store,a,'a.py')['success'] and update(store,b,'b.py')['success']
+    second=rows(store,b,'chunks')
+    result=store.search('different query',workspace=store.workspace_id(str(a)),use_reranker=False,semantic_only=True)
+    assert result['success'], result
+    assert result['results'][0]['source_current_verified'] and 'ž' in result['results'][0]['text']
+    assert result['vector_scan_complete'] and result['vector_rows_scored']>=1
+    assert owner.calls[-1]==(['different query'],True)
+    again=store.search('different query',workspace=store.workspace_id(str(a)),use_reranker=False,semantic_only=True)
+    assert again['success'] and again['search_cache']['hit'],again
+    (a/'a.py').write_bytes(b'changed')
+    stale=store.search('different query',workspace=store.workspace_id(str(a)),use_reranker=False,semantic_only=True)
+    assert not stale['success'] and not stale['results'] and stale['error_code']=='structural_evidence_changed'
+    assert rows(store,b,'chunks')==second and snapshot(legacy.db_path.parent)==legacy_hashes
+
+
+def test_exact_keyset_hit_after_4096_and_occurrence_dedup(prepared,monkeypatch):
+    a,b,store,svc,owner,legacy,legacy_hashes=prepared
+    file=a/'all.py'; file.write_bytes(b'x\n')
+    assert update(store,a,'all.py')['success']
+    ws=store.workspace_id(str(a))
+    f=rows(store,a,'files','path')[0]
+    # Seed a large internally consistent synthetic publication, not 4097
+    # separate native embedding calls. The actual managed keyset search runs.
+    raw=b'x\n'*4097;file.write_bytes(raw)
+    source_sha=_sha(raw);file_hash='f'*64;text='x\n';context='Context\n'
+    chunk_hash=managed_chunk_hash(store._managed_structural_identity,'all.py',f[6],f[7],_sha(('passage: '+context+text).encode()))
+    near=struct.pack('=384f',0.0,1.0,*([0.0]*382))
+    far=struct.pack('=384f',1.0,0.0,*([0.0]*382))
+    with closing(store._connect()) as con:
+        con.execute('PRAGMA foreign_keys=ON')
+        con.execute('DELETE FROM chunks WHERE workspace=?',(ws,))
+        con.execute('UPDATE files SET size=?,content_hash=?,source_hash=?,chunk_count=? WHERE workspace=?',
+                    (len(raw),file_hash,hashlib.sha1(raw,usedforsecurity=False).hexdigest(),4097,ws))
+        con.executemany('INSERT INTO chunks VALUES(?,?,?,?,?,?,?)',
+                        [(ws,'all.py',i,chunk_hash,text,far if i>=4095 else near,'a'*64) for i in range(4097)])
+        con.executemany('INSERT INTO rag_structural_spans VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                        [(ws,'all.py',i,STRUCTURAL_CONTEXT_PROTOCOL,source_sha,i*2,(i+1)*2,i*2,(i+1)*2,
+                          _sha(text.encode()),context,_sha(context.encode()),_sha((context+text).encode())) for i in range(4097)])
+        con.executemany('INSERT INTO content_rag_chunks VALUES(?,?,?,?,?,?)',
+                        [(file_hash,'a'*64,i,context+text,far if i>=4095 else near,0.0) for i in range(4097)])
+        con.commit()
+    import local_ai_hub.rag_retrieval as retrieval
+    monkeypatch.setattr(retrieval,'_CENTROID_FILTER_ENABLED',True)
+    monkeypatch.setattr(store,'_centroid_index_for_search',lambda *a,**k: (_ for _ in ()).throw(AssertionError('managed centroid disabled')))
+    result=store.search('different query',workspace=ws,top_k=2,use_reranker=False,semantic_only=True)
+    assert result['success'], result
+    assert result['vector_rows_scored']==4097 and result['vector_scan_complete'] is True
+    assert [r['chunk_no'] for r in result['results']]==[4095,4096]
+    assert result['results'][0]['content_hash']==result['results'][1]['content_hash']
+    assert result['results'][1]['start_byte']==8192
+    assert snapshot(legacy.db_path.parent)==legacy_hashes
+    import threading
+    event=threading.Event()
+    original=retrieval._fine_cosine_scores
+    def cancel_after_batch(*args):
+        scores=original(*args)
+        event.set()
+        return scores
+    monkeypatch.setattr(retrieval,'_fine_cosine_scores',cancel_after_batch)
+    cancelled=store.search('another query',workspace=ws,semantic_only=True,use_reranker=False,cancel_event=event)
+    assert not cancelled['success'] and not cancelled['results'] and cancelled['cancelled']
+    expired=store.search('new query',workspace=ws,semantic_only=True,use_reranker=False,deadline=time.perf_counter()-1)
+    assert not expired['success'] and not expired['results']
+
+
+def test_wrong_space_no_reindex_and_raw_lexical_fallback(prepared,monkeypatch):
+    a,b,store,svc,owner,legacy,_=prepared
+    (a/'a.py').write_bytes(b'def work(): return 42')
+    assert update(store,a,'a.py')['success']
+    ws=store.workspace_id(str(a))
+    owner.override={'embedding_space_id':'c'*64}
+    monkeypatch.setattr(store,'_request_workspace_reindex',lambda *a: (_ for _ in ()).throw(AssertionError('never auto-reindex')))
+    miss=store.search('work',workspace=ws,semantic_only=True,use_reranker=False)
+    assert not miss['success'] and not miss['results'] and miss['reindex_required'],miss
+    fallback=store.search('work',workspace=ws,use_reranker=False)
+    assert fallback['success'] and fallback['degraded'] and fallback['retrieval_mode']=='lexical_fallback',fallback
+    assert fallback['results'][0]['source_current_verified']
+    with closing(store._connect()) as con:
+        assert store._stored_workspace_embedding_space(con,ws)=='a'*64
+        assert store._stored_workspace_reindex_target(con,ws) is None
+
+
+def test_context_only_rerank_never_claims_raw_window(prepared,monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub.rag_structural_store import create_managed_e5_structural_store
+    a,b,store,svc,owner,legacy,_=prepared
+    (a/'a.py').write_bytes(b'def work(): return 42')
+    assert update(store,a,'a.py')['success']
+    rr=SimpleNamespace(config={'models':{'reranker':reranker_contracts.BGE_RERANKER,
+                       'reranker_revision':reranker_contracts.BGE_REVISION,
+                       'reranker_backend':'openvino','reranker_device':'NPU.0'}},
+                       model_name=reranker_contracts.BGE_RERANKER,max_length=512,backend='openvino',device='NPU.0')
+    reopened=create_managed_e5_structural_store(svc,embedding_model=owner,reranker=rr)
+    def rerank(model,query,docs,**options):
+        assert model is rr and options['allow_cpu_fallback'] is False
+        assert docs[0]!='def work(): return 42' and query=='different  query'
+        return {'success':True,'model':rr.model_name,'backend':'openvino','device':'NPU.0',
+                'results':[{'index':0,'score':.9,'rerank_window':{'start_char':0,'end_char':1,
+                           'coordinate_space':'stored_candidate_text','protocol':reranker_contracts.WINDOW_PROTOCOL}}]}
+    monkeypatch.setattr(reranker_contracts,'windowed_rerank',rerank)
+    result=reopened.search('different  query',workspace=store.workspace_id(str(a)),semantic_only=True)
+    assert result['success'] and result['reranked'],result
+    hit=result['results'][0]
+    assert hit['rerank_context_only'] and hit['rerank_window'] is None and hit['text']=='def work(): return 42'

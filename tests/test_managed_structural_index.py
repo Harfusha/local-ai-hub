@@ -140,8 +140,7 @@ def test_explicit_canonical_workspace_and_no_other_api(prepared):
     assert not result["success"] and not owner.calls
     with pytest.raises(RuntimeError,match="not enabled"):
         store.index(str(a),workspace=store.workspace_id(str(a)))
-    with pytest.raises(RuntimeError,match="not enabled"):
-        store.search("x",workspace=store.workspace_id(str(a)))
+    assert store.search("x",workspace=store.workspace_id(str(a)),semantic_only=True)["results"]==[]
     assert not store.indexing_ready
 
 

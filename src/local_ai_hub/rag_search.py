@@ -268,6 +268,8 @@ class RAGSearchMixin:
         return result
 
     def search(self, query: str, *, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, semantic_only: bool = False, lexical_only: bool = False, language: str | None = None) -> dict[str, Any]:
+        managed = getattr(self, "_managed_structural_identity", None) is not None
+
         def finish(result: dict[str, Any]) -> dict[str, Any]:
             if (semantic_only and result.get("degraded") is True and not result.get("results")
                     and result.get("fallback") not in (None, "empty_index")):
@@ -283,6 +285,17 @@ class RAGSearchMixin:
                     "error_code": "cancelled" if cancelled else "deadline_exceeded",
                     "reason": "search was cancelled" if cancelled else "search deadline was exceeded"}
 
+        if managed:
+            if _search_limit_reached(deadline, cancel_event):
+                return route_wait_failure()
+            from .rag_structural_retrieval import managed_query
+            try:
+                query = managed_query(self, query, lexical_only=lexical_only)
+                if type(top_k) is not int or not 1 <= top_k <= 16:
+                    raise ValueError("top_k must be 1-16 for managed structural retrieval")
+            except (RuntimeError, ValueError, OSError):
+                return {"success": False, "workspace": workspace, "results": [],
+                        "error_code": "structural_query_invalid", "operation_not_started": True}
         clean_query = normalize_query(query)
         # Respect an explicit OpenVINO CPU fallback opt-in. Other backends
         # remain on their selected device, including during background load.
@@ -291,6 +304,8 @@ class RAGSearchMixin:
         backend = getattr(reranker, "active_backend", None) or getattr(reranker, "backend", None)
         allow_cpu_fallback = (backend == "openvino" and isinstance(openvino, dict)
                               and openvino.get("cpu_fallback") is True)
+        if managed:
+            allow_cpu_fallback = False
         if semantic_only and lexical_only:
             return {"success": False, "terminal": True, "retryable": False,
                     "error": "semantic_only and lexical_only cannot both be enabled"}
@@ -304,6 +319,9 @@ class RAGSearchMixin:
         retrieval_options = {"lexical_only": True} if lexical_only else (
             {"semantic_only": True, "embedding_query": embedding_query} if semantic_only else {}
         )
+        if managed and not lexical_only:
+            embedding_query = query
+            retrieval_options["embedding_query"] = query
         if language is not None:
             retrieval_options["embedding_language"] = language
         document_route_identity = "none"
@@ -334,7 +352,11 @@ class RAGSearchMixin:
                 "workspace": workspace, "revision": revision, "generation": index_generation,
                 "query": clean_query, "top_k": top_k, "reranker": use_reranker,
                 **({"reranker_windowing": "exact-pair-windows-v1", "reranker_window_max_length": getattr(reranker, "max_length", None)}
-                   if use_reranker and self.config.get("rag", {}).get("reranker_windowing") is True else {}),
+                   if use_reranker and (managed or self.config.get("rag", {}).get("reranker_windowing") is True) else {}),
+                **({"managed_route": self._managed_structural_identity,
+                    "reranker_model": getattr(reranker, "model_name", None),
+                    "reranker_config": {k: getattr(reranker, "config", {}).get("models", {}).get(k)
+                                        for k in ("reranker_revision", "reranker_backend", "reranker_device")}} if managed else {}),
                 "allow_cpu_fallback": allow_cpu_fallback,
                 "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
                 "language": language,
@@ -342,7 +364,7 @@ class RAGSearchMixin:
                 "document_route_evidence": document_route_identity,
                 "semantic_query": embedding_query,
                 "scope_path": scope_path,
-                "chunker_version": RAG_CHUNKER_VERSION,
+                "chunker_version": self._rag_chunker_version() if managed else RAG_CHUNKER_VERSION,
                 "stored_chunker_version": stored_chunker_version,
                 "embedding_space": space if cache_identity_known else None,
                 "embedding_dimension": dimension,
@@ -499,6 +521,9 @@ class RAGSearchMixin:
                     result["reindex_scheduled"] = False
                 else:
                     result.update(route_wait_failure())
+                if managed and result.get("results"):
+                    result.update({"success": False, "results": [], "fully_indexed": False,
+                                   "error_code": "structural_route_evidence_changed"})
                 return finish(result)
             if (latest_query_identity != embedding_route_identity
                     or latest_document_route_identity != document_route_identity):
@@ -519,13 +544,18 @@ class RAGSearchMixin:
                 result.pop("embedding_space_id", None)
                 result.pop("reindex_scheduled", None)
                 result.pop("reindex_schedule_error", None)
+                if managed and result.get("results"):
+                    result.update({"success": False, "results": [], "fully_indexed": False,
+                                   "error_code": "structural_route_evidence_changed"})
                 return finish(result)
         if result.get("reindex_required") is True and (
             result.get("fallback") == "embedding_space_mismatch"
             or "embedding_space_rebuild_pending" in (result.get("fallbacks") or ())
         ):
             target_space = result.get("embedding_space_id")
-            if isinstance(target_space, str) and target_space:
+            if managed:
+                result["reindex_scheduled"] = False
+            elif isinstance(target_space, str) and target_space:
                 try:
                     self._request_workspace_reindex(workspace, target_space)
                     result["reindex_scheduled"] = True
@@ -534,6 +564,20 @@ class RAGSearchMixin:
                     result["reindex_schedule_error"] = str(exc)
             else:
                 result["reindex_scheduled"] = False
+        if managed:
+            if result.get("reindex_required") is True:
+                result["reindex_scheduled"] = False
+            from .rag_structural_retrieval import verify_managed_results
+            try:
+                result = verify_managed_results(self, workspace, result, generation, publication,
+                                                deadline=deadline, cancel_event=cancel_event)
+            except (RuntimeError, ValueError, OSError, sqlite3.Error):
+                self.search_flight.cache.delete(key)
+                if _search_limit_reached(deadline, cancel_event):
+                    return route_wait_failure()
+                return {"success": False, "workspace": workspace, "results": [], "degraded": True,
+                        "fully_indexed": False, "error_code": "structural_evidence_changed",
+                        "retryable": True, "reindex_scheduled": False}
         return finish(result) if isinstance(result, dict) else result
 
     @staticmethod

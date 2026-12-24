@@ -304,6 +304,7 @@ class RAGRetrievalMixin:
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
     def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True) -> dict[str, Any]:
+        managed = getattr(self, "_managed_structural_identity", None) is not None
         query_route = None
         if not lexical_only:
             route_options = {"language": embedding_language} if embedding_language is not None else {}
@@ -328,7 +329,7 @@ class RAGRetrievalMixin:
                         "reindex_required": True, "embedding_space_id": active_space,
                     }
 
-        if semantic_only and not has_chunks:
+        if (semantic_only or managed) and not has_chunks:
             if uncertain_paths:
                 return {
                     "success": True, "workspace": workspace, "results": [],
@@ -453,6 +454,32 @@ class RAGRetrievalMixin:
                     **query_result, "success": False,
                     "error_code": "invalid_query_embedding",
                 }
+        if managed and query_result.get("success"):
+            space = self._embedding_space_id(query_result)
+            with closing(self._connect()) as con:
+                con.execute("BEGIN")
+                try:
+                    route_sql = self._document_route_sql(con, "f", qualified_document_routes,
+                                                         deadline=deadline,cancel_event=cancel_event)
+                except TimeoutError:
+                    return deadline_result("document_routes")
+                con.set_progress_handler(lambda: int(_search_limit_reached(deadline, cancel_event)),1000)
+                try:
+                    invalid = (not self._embedding_space_is_resolved(query_result)
+                               or self._stored_workspace_embedding_space(con,workspace)!=space
+                               or con.execute("SELECT 1 FROM chunks c WHERE c.workspace=? AND "
+                                              "(COALESCE(c.embedding_space,'')<>? OR c.embedding IS NULL OR "
+                                              "NOT EXISTS (SELECT 1 FROM files f WHERE f.workspace=c.workspace AND f.path=c.path AND ("+route_sql+"))) LIMIT 1",
+                                              (workspace,space)).fetchone() is not None)
+                except sqlite3.OperationalError:
+                    if _search_limit_reached(deadline,cancel_event):
+                        return deadline_result("structural_route_check")
+                    raise
+                finally:
+                    con.set_progress_handler(None,0)
+            if invalid:
+                document_route_mismatch=True
+                query_result={"success":False,"error_code":"structural_embedding_space_mismatch"}
         if not query_result.get("success"):
             failure_fields = _embedding_failure_fields(query_result)
             failure_code = failure_fields["embedding_error_code"]
@@ -541,7 +568,7 @@ class RAGRetrievalMixin:
             fallbacks.append(str(query_result.get("fallback") or "embedding_backend"))
 
         rag_cfg = self.config.get("rag", {})
-        candidate_limit = min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
+        candidate_limit = 16 if managed else min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
         query_dim = len(query_vec) if isinstance(query_vec, (list, tuple)) else int(getattr(query_vec, "size", 0))
         configured_batch = int(rag_cfg.get("search_batch_size", 512))
         batch_size = min(8192, max(32, configured_batch))
@@ -560,6 +587,7 @@ class RAGRetrievalMixin:
         # exact so the prefilter cannot hide their only matching chunks.
         if (
             _CENTROID_FILTER_ENABLED
+            and not managed
             and np is not None
             and embedding_space_resolved
             and not scope_path
@@ -696,6 +724,10 @@ class RAGRetrievalMixin:
                                     matrix[index] = vector
                             except (TypeError, ValueError, OverflowError, json.JSONDecodeError):
                                 continue
+                    if managed and (not np.isfinite(matrix).all()
+                                    or not np.all(np.isclose(np.einsum("ij,ij->i",matrix,matrix), 1.0, rtol=0.01))):
+                        return {"success":False,"workspace":workspace,"results":[],"degraded":True,
+                                "fully_indexed":False,"error_code":"structural_vector_invalid"}
                     scores = _fine_cosine_scores(matrix, q)
                     local_count = min(candidate_limit, len(batch))
                     if local_count < len(batch):
@@ -725,6 +757,7 @@ class RAGRetrievalMixin:
 
                     for index, row in enumerate(batch):
                         raw = row[2]
+                        vector = []
                         try:
                             if isinstance(raw, (bytes, memoryview)) and len(raw) % 4 == 0:
                                 vector = struct.unpack(f"{len(raw) // 4}f", raw)
@@ -735,11 +768,15 @@ class RAGRetrievalMixin:
                             score = self._cosine(query_vec, vector) if len(vector) == len(query_vec) else 0.0
                         except (TypeError, ValueError, OverflowError, struct.error, json.JSONDecodeError):
                             score = 0.0
+                        if managed and (len(vector)!=len(query_vec) or not all(math.isfinite(v) for v in vector)
+                                        or not math.isclose(math.fsum(v*v for v in vector),1.0,rel_tol=0.01)):
+                            return {"success":False,"workspace":workspace,"results":[],"degraded":True,
+                                    "fully_indexed":False,"error_code":"structural_vector_invalid"}
                         offer(row, score)
             has_stale_embedding_rows = self._workspace_has_stale_vectors(con, workspace, embedding_space)
             if _search_limit_reached(deadline, cancel_event):
                 return deadline_result("vector_metadata")
-            can_repair_metadata = embedding_space_resolved and rows_seen > 0 and not has_stale_embedding_rows
+            can_repair_metadata = not managed and embedding_space_resolved and rows_seen > 0 and not has_stale_embedding_rows
             if can_repair_metadata:
                 try:
                     stored_embedding_space = self._stored_workspace_embedding_space(con, workspace)
@@ -761,6 +798,10 @@ class RAGRetrievalMixin:
                 fallbacks.append("embedding_space_metadata")
 
         if has_stale_embedding_rows:
+            if managed:
+                return {"success":False,"workspace":workspace,"results":[],"degraded":True,
+                        "fully_indexed":False,"error_code":"structural_embedding_space_mismatch",
+                        "reindex_required":True,"reindex_scheduled":False}
             fallbacks.append("embedding_space_rebuild_pending")
 
         if rows_seen == 0:
@@ -850,7 +891,8 @@ class RAGRetrievalMixin:
         fts_raw = (
             {"status": "NOT_REQUESTED", "candidates": []}
             if semantic_only
-            else self._search_fts_candidates(query, workspace, candidate_limit, scope_path, embedding_space, uncertain_paths)
+            else self._search_fts_candidates(query, workspace, candidate_limit, scope_path, embedding_space, uncertain_paths,
+                                             **({"deadline":deadline,"cancel_event":cancel_event} if managed else {}))
         )
         fts_result = (
             fts_raw if isinstance(fts_raw, dict)
@@ -908,6 +950,15 @@ class RAGRetrievalMixin:
                     for c in target_candidates:
                         c["text"] = chunk_text
 
+        if managed and use_reranker:
+            from .rag_structural_retrieval import managed_candidates, managed_reranker_route
+            rr_route = managed_reranker_route(self.reranker)
+            if rr_route is not None:
+                try:
+                    structural = managed_candidates(self,workspace,candidates)
+                except (RuntimeError, ValueError, sqlite3.Error):
+                    return {"success":False,"workspace":workspace,"results":[],"degraded":True,
+                            "fully_indexed":False,"error_code":"structural_evidence_changed"}
         reranked = False
         reranker_failed = False
         reranker_status = "NOT_REQUESTED" if not use_reranker else "NO_CANDIDATES"
@@ -921,7 +972,7 @@ class RAGRetrievalMixin:
                     or getattr(self.reranker, "device", None)
                     or ""
                 ).strip().lower()
-                if reranker_device and reranker_device not in {"unknown", "none"}:
+                if reranker_device and reranker_device not in {"unknown", "none"} and (not managed or rr_route is not None):
                     try:
                         rerank_options = {
                             "top_k": top_k,
@@ -935,11 +986,11 @@ class RAGRetrievalMixin:
                             # the optional cross-encoder exhausts its budget.
                             remaining = max(0.0, deadline - time.perf_counter())
                             rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
-                        documents = [c["text"] for c in candidates]
-                        if rag_cfg.get("reranker_windowing") is True:
+                        documents = [c.retrieval_text for c,_ in structural] if managed else [c["text"] for c in candidates]
+                        if managed or rag_cfg.get("reranker_windowing") is True:
                             from .reranker_contracts import windowed_rerank
 
-                            rr = windowed_rerank(self.reranker, query, documents, **rerank_options)
+                            rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
                         else:
                             rr = self.reranker.rerank(query, documents, **rerank_options)
                         if any(rr.get(flag) is True for flag in (
@@ -969,6 +1020,16 @@ class RAGRetrievalMixin:
                                 "retryable": False, "error": rr.get("error") or "search cancelled",
                                 "results": [], "reranked": False,
                             }
+                        if managed and rr.get("success"):
+                            from .reranker_contracts import BGE_RERANKER
+                            returned=rr.get("results")
+                            if (rr.get("model")!=BGE_RERANKER or str(rr.get("backend","")).casefold()!=rr_route[0]
+                                    or str(rr.get("device","")).casefold()!=rr_route[1]
+                                    or not isinstance(returned,list) or len(returned)!=min(top_k,len(candidates))
+                                    or any(type(r.get("index")) is not int or not 0<=r["index"]<len(candidates)
+                                           or not isinstance(r.get("rerank_window"),dict) or not math.isfinite(float(r.get("score"))) for r in returned)
+                                    or len({r["index"] for r in returned})!=len(returned)):
+                                rr={"success":False,"error_code":"structural_reranker_identity_mismatch"}
                         if rr.get("success"):
                             ordered: list[dict[str, Any]] = []
                             for item in rr["results"]:
@@ -1085,6 +1146,7 @@ class RAGRetrievalMixin:
             "fallback_used": fts_failed,
             "reindex_required": has_stale_embedding_rows,
             **({"embedding_space_id": embedding_space} if has_stale_embedding_rows and embedding_space_resolved else {}),
+            **({"vector_rows_scored":rows_seen,"vector_scan_complete":not bool(uncertain_paths) and not has_stale_embedding_rows} if managed else {}),
             "hybrid": is_hybrid,
             "graphrag_enriched": graphrag_enriched,
             "results": candidates[:top_k],

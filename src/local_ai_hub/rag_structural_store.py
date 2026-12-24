@@ -214,14 +214,14 @@ class ManagedStructuralE5Store(RAGStore):
     _isolated_storage_config = StructuralE5ShadowStore._isolated_storage_config
     _initialize_storage_variant_schema = StructuralE5ShadowStore._initialize_storage_variant_schema
 
-    def __init__(self, services: Any, embedding_model: Any):
+    def __init__(self, services: Any, embedding_model: Any, reranker: Any = None):
         if not services._structural_embedding_route_matches(embedding_model):
             raise ValueError("unowned managed E5 structural route")
         cfg = embedding_model.config
         self._managed_policy_state_dir = cfg["server"]["state_dir"]
         isolated = self._isolated_storage_config(cfg, managed=True)
         self._managed_structural_identity = self._storage_variant_identity
-        super().__init__(isolated, _ManagedEmbeddingServices(services, embedding_model))
+        super().__init__(isolated, _ManagedEmbeddingServices(services, embedding_model), reranker)
 
     def _rag_chunker_version(self) -> str:
         return STRUCTURAL_CONTEXT_PROTOCOL
@@ -261,8 +261,18 @@ class ManagedStructuralE5Store(RAGStore):
     def index(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("managed structural full index not enabled")
 
-    def search(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        raise RuntimeError("managed structural search not enabled")
+    @staticmethod
+    def _postprocess_search_payload(result: dict[str, Any], top_k: int) -> dict[str, Any]:
+        # Contextual input identity may recur at distinct raw source occurrences.
+        seen = set()
+        unique = []
+        for item in result.get("results", []):
+            key = (item.get("path"), item.get("chunk_no"))
+            if key not in seen:
+                seen.add(key)
+                unique.append(item)
+        return {**result, "results": unique[:top_k]}
+
 
     def ingest_document(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("managed structural derived ingest not enabled")
@@ -271,6 +281,7 @@ class ManagedStructuralE5Store(RAGStore):
         raise RuntimeError("managed structural diagram ingest not enabled")
 
 
-def create_managed_e5_structural_store(services: Any, *, embedding_model: Any) -> ManagedStructuralE5Store:
+def create_managed_e5_structural_store(services: Any, *, embedding_model: Any,
+                                       reranker: Any = None) -> ManagedStructuralE5Store:
     """Explicit managed publisher, not a global store selector."""
-    return ManagedStructuralE5Store(services, embedding_model)
+    return ManagedStructuralE5Store(services, embedding_model, reranker)
