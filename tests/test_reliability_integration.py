@@ -112,11 +112,22 @@ class _FailingRuntime:
     def loaded_model_details(self):
         return []
 
+    def __init__(self, preparation_detail):
+        self.preparation_detail = preparation_detail
+
     def prepare_model(self, *_args, **_kwargs):
-        raise RuntimeError("synthetic load failure")
+        exc = RuntimeError("synthetic load failure")
+        if self.preparation_detail is not None:
+            exc.preparation_stage, exc.preparation_reason = self.preparation_detail
+        raise exc
 
 
-def test_model_prepare_failure_fails_queue_and_retains_unknown_gpu_reservation(tmp_path: Path):
+@pytest.mark.parametrize(("detail", "stage", "reason"), [
+    (None, "model_preparation", "unclassified_failure"),
+    (("native_readiness", "owned_ram_cap_exceeded"), "native_readiness", "owned_ram_cap_exceeded"),
+    (("native_readiness", "synthetic private path"), "model_preparation", "unclassified_failure"),
+])
+def test_model_prepare_failure_fails_queue_and_retains_unknown_gpu_reservation(tmp_path: Path, detail, stage, reason):
     config = {
         "scheduler": {
             "max_parallel": 1,
@@ -128,11 +139,20 @@ def test_model_prepare_failure_fails_queue_and_retains_unknown_gpu_reservation(t
         "models": {},
         "model_execution": {},
     }
-    scheduler = AffinityScheduler(_FailingRuntime(), config)
+    scheduler = AffinityScheduler(_FailingRuntime(detail), config)
     try:
         result = scheduler.submit("broken", source="test", execute=lambda: {"success": True}, wait_timeout=2)
         assert result["success"] is False
         assert "model preparation failed" in result["error"]
+        assert result["error_code"] == "model_preparation_failed"
+        assert result["preparation_failure"] == {
+            "model": "broken", "stage": stage, "reason": reason, "generation_dispatched": False,
+        }
+        assert result["outcome_unknown"] is True
+        assert result["retryable"] is False
+        assert not result.get("operation_not_started")
+        assert "synthetic load failure" not in repr(result["preparation_failure"])
+        assert scheduler.status()["last_model_preparation_failure"] == result["preparation_failure"]
         blocked = scheduler.submit("broken", source="test", execute=lambda: {"success": True}, wait_timeout=1)
         assert blocked["error_code"] == "gpu_outcome_unknown"
         assert blocked["outcome_unknown"] is True

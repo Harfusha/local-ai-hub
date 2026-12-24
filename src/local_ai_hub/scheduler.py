@@ -340,6 +340,7 @@ class Job:
     capacity_retry_at: float = 0.0
     capacity_estimate_required: bool = False
     model_switch_receipt: dict[str, Any] | None = None
+    preparation_failure: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
     resident_basalt_context: int | None = None
     request_dependent_resident_relevance: bool = False
@@ -1953,6 +1954,9 @@ class AffinityScheduler:
                 "_lah_scheduler_fairness_wait_ms": round(job.fairness_wait_ms, 1),
                 "_lah_scheduler_background": job.background,
             }
+            if job.preparation_failure is not None:
+                result.update(error_code="model_preparation_failed",
+                              preparation_failure=dict(job.preparation_failure), terminal=True, retryable=False)
             if job.gpu_outcome_unknown or job.cpu_outcome_unknown:
                 result.update(outcome_unknown=True, terminal=True, retryable=False)
             elif (not job.started_at and admission.get("state") == "rejected"
@@ -3681,6 +3685,7 @@ class AffinityScheduler:
         started = time.perf_counter()
         prepare_duration_ms = 0.0
         error = ""
+        preparation_failure = None
         cancelled = False
         admission_rejected = False
         post_unload_admission: dict[str, Any] | None = None
@@ -3801,7 +3806,22 @@ class AffinityScheduler:
                         else:
                             uncertain_preparation()
                 else:
-                    error = f"{type(exc).__name__}: {exc}"[:300]
+                    # Only typed, locally enumerated native preparation reasons are safe
+                    # to expose via status. Never include a native exception body.
+                    from .basalt_runtime import _PREPARATION_REASONS, _RESOURCE_REASONS
+                    stage = getattr(exc, "preparation_stage", None)
+                    reason = getattr(exc, "preparation_reason", None)
+                    valid_stages = {"native_plan", "resource_admission", "native_launch", "native_readiness", "cleanup"}
+                    valid_reasons = {*_PREPARATION_REASONS.values(), *_RESOURCE_REASONS,
+                                     "cancelled", "deadline_expired", "os_error", "invalid_configuration",
+                                     "unclassified_failure"}
+                    if not (isinstance(stage, str) and stage in valid_stages
+                            and isinstance(reason, str) and reason in valid_reasons):
+                        stage, reason = "model_preparation", "unclassified_failure"
+                    preparation_failure = {
+                        "model": target, "stage": stage, "reason": reason, "generation_dispatched": False,
+                    }
+                    error = f"{stage}: {reason}"
                     with self._cond:
                         if bool(getattr(exc, "operation_not_started", False)):
                             self._switch_not_started = True
@@ -3904,6 +3924,8 @@ class AffinityScheduler:
                 self._active_since = 0.0
             elif error:
                 self._stats["model_switch_failures"] += 1
+                if preparation_failure is not None:
+                    self._last_model_preparation_failure = dict(preparation_failure)
                 if execution_resource is None:
                     self._model_blocked_until[target] = time.monotonic() + self.switch_failure_cooldown
                     self._model_last_error[target] = error
@@ -3914,7 +3936,10 @@ class AffinityScheduler:
                 for job in failed:
                     self._pending.remove(job)
                     job.error = f"model preparation failed: {error}"
-                    if execution_resource is not None:
+                    job.preparation_failure = preparation_failure
+                    if execution_resource is None:
+                        job.gpu_outcome_unknown = bool(self._internal_gpu_uncertain)
+                    else:
                         record = self._cpu_model_leases.get(resource_key, {})
                         job.cpu_outcome_unknown = bool(record.get("outcome_unknown"))
                     job.finished_at = time.monotonic()
@@ -4368,6 +4393,7 @@ class AffinityScheduler:
                     or any(not j.background and j.capacity_retry_at <= now for j in self._pending)
                 ) and now - self._last_foreground_activity >= self.background_idle_grace,
                 "blocked_models": {m: max(0, int((until - now) * 1000)) for m, until in self._model_blocked_until.items() if until > now},
+                "last_model_preparation_failure": getattr(self, "_last_model_preparation_failure", None),
                 "last_foreground_activity_ms": max(0, int((now - self._last_foreground_activity) * 1000)),
                 "stats": dict(self._stats),
                 "cache_stats": cache_stats,
