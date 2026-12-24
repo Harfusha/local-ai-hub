@@ -46,7 +46,7 @@ _INSTALL_INTENT_RE = re.compile(
 _INSTALL_SEMANTIC_TERMS = ("install", "installation", "setup", "bootstrap", "getting started")
 
 # Increment when chunk boundaries or chunk extraction semantics change.
-RAG_CHUNKER_VERSION = "python-ast-contiguous-gaps-v3"
+RAG_CHUNKER_VERSION = "python-ast-contiguous-gaps-v4"
 
 _CENTROID_FILTER_ENABLED = False
 _CENTROID_FILTER_MIN_CHUNKS = 10_000

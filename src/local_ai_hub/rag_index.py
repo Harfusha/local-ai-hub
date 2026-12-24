@@ -25,7 +25,6 @@ from .rag_chunking import (
     _rag_source_still_current,
     _read_bounded_file,
     _serialize_embedding,
-    _simhash,
 )
 from .rag_constants import (
     EmbeddingChunkContractUnavailable,
@@ -40,20 +39,6 @@ from .scheduler import QueueFullError
 from .request_budget import BudgetExceededError
 
 
-def _simhash_band_keys(fingerprint: int, max_hamming: int) -> tuple[tuple[int, int], ...]:
-    """Return LSH bands that preserve all SimHash matches within the threshold."""
-    if max_hamming >= 64:
-        return ()
-    band_count = max(1, max_hamming + 1)
-    base_width, extra_bits = divmod(64, band_count)
-    keys: list[tuple[int, int]] = []
-    offset = 0
-    for band in range(band_count):
-        width = base_width + (1 if band < extra_bits else 0)
-        key = (fingerprint >> offset) & ((1 << width) - 1)
-        keys.append((band, key))
-        offset += width
-    return tuple(keys)
 from .sqlite_support import is_busy_error, retry_busy, write_transaction
 
 
@@ -1373,8 +1358,6 @@ class RAGIndexMixin:
         file_rows: list[tuple[Any, ...]] = []
         reused_chunks = 0
         changed_indices: list[int] = []
-        dedup_near_duplicates = bool(rag_cfg.get("dedup_near_duplicates", True))
-        max_hamming = int(rag_cfg.get("near_duplicate_max_hamming", 4))
         near_duplicates_skipped = 0
 
         preparation_stopped = threading.Event()
@@ -1400,34 +1383,15 @@ class RAGIndexMixin:
             route_id = route_id_by_path[rel]
             cache_hash = stable_hash({"content_hash": file_hash, "language": language, "route_id": route_id})
             file_chunks = self._embedding_safe_chunks(self._chunks(text, path=rel), route)
-            seen_simhashes: set[int] = set()
-            simhash_bands: dict[tuple[int, int], set[int]] = {}
             chunk_seq = 0
             records: list[dict[str, Any]] = []
             skipped_duplicates = 0
-            for chunk_index, chunk in enumerate(file_chunks):
+            for chunk in file_chunks:
                 if preparation_stopped.is_set():
                     return rel, None, (), 0, 0
-                if (
-                    dedup_near_duplicates and len(chunk) > 80
-                    and (seen_simhashes or chunk_index + 1 < len(file_chunks))
-                ):
-                    fp = _simhash(chunk)
-                    if fp != 0:
-                        if max_hamming >= 64:
-                            candidates = seen_simhashes
-                        else:
-                            candidates: set[int] = set()
-                            for band_key in _simhash_band_keys(fp, max_hamming):
-                                candidates.update(simhash_bands.get(band_key, ()))
-                        if any((fp ^ prior).bit_count() <= max_hamming for prior in candidates):
-                            skipped_duplicates += 1
-                            continue
-                        seen_simhashes.add(fp)
-                        if max_hamming < 64:
-                            for band_key in _simhash_band_keys(fp, max_hamming):
-                                simhash_bands.setdefault(band_key, set()).add(fp)
-
+                # Similarity is not source identity: even one differing token
+                # may carry the answer. Preserve every occurrence as incremental
+                # indexing does; exact hash/space reuse below shares vectors only.
                 source_chunk_hash = _fragment_hash(chunk)
                 chunk_hash = (
                     stable_hash({"chunk_hash": source_chunk_hash, "language": language, "route_id": route_id})

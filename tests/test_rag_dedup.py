@@ -7,19 +7,7 @@ from pathlib import Path
 import pytest
 
 from local_ai_hub.rag import RAGStore, _simhash, _fragment_hash
-from local_ai_hub.rag_index import _simhash_band_keys
 from local_ai_hub.rag_chunking import _simhash_shingle_hash
-
-
-def test_simhash_bands_cover_all_near_matches_within_threshold():
-    base = 0x9E3779B97F4A7C15
-    for threshold in (0, 1, 3, 7):
-        base_bands = set(_simhash_band_keys(base, threshold))
-        for distance in range(threshold + 1):
-            flipped_bits = sum(1 << ((index * 11) % 64) for index in range(distance))
-            nearby = base ^ flipped_bits
-            assert base_bands.intersection(_simhash_band_keys(nearby, threshold))
-    assert _simhash_band_keys(base, 64) == ()
 
 
 def test_simhash_vectorized_path_matches_python_reference(monkeypatch):
@@ -113,7 +101,7 @@ def test_simhash_matches_bitwise_reference():
         assert _simhash(text) == expected
 
 
-def test_rag_index_skips_near_duplicate_chunks(tmp_path: Path):
+def test_rag_index_preserves_all_occurrences_and_reuses_identical_embeddings(tmp_path: Path):
     root = tmp_path / "project"
     root.mkdir()
 
@@ -172,7 +160,16 @@ def test_rag_index_skips_near_duplicate_chunks(tmp_path: Path):
 
     res = store.index(str(root))
     assert res["success"] is True
-    assert res["near_duplicates_skipped"] >= 1
+    # All source occurrences remain addressable even when text repeats; the
+    # exact-content embedding cache computes a vector only once per hash/space.
+    from contextlib import closing
+    expected = store._chunks(content, path="module.py")
+    with closing(store._connect()) as con:
+        rows = con.execute("SELECT chunk_no,text FROM chunks WHERE path='module.py' ORDER BY chunk_no").fetchall()
+    assert [(int(row[0]), str(row[1])) for row in rows] == list(enumerate(expected))
+    assert len(set(expected)) < len(expected)
+    assert len(services.embedded) == len(set(expected))
+    assert res["near_duplicates_skipped"] == 0
 
 
 def test_iter_files_uses_scandir_and_prunes_ignored_directories(tmp_path: Path, monkeypatch):
@@ -194,3 +191,54 @@ def test_iter_files_uses_scandir_and_prunes_ignored_directories(tmp_path: Path, 
     store.config = {"rag": {"extensions": [".py"], "ignore_dirs": [".git", "build"]}}
 
     assert [p.relative_to(root).as_posix() for p in store._iter_files(root)] == ["src/main.py"]
+
+
+def test_full_and_incremental_index_preserve_answer_bearing_near_duplicate_tail(tmp_path):
+    from types import SimpleNamespace
+    from contextlib import closing
+
+    class Tokenizer:
+        def encode(self, text, *, text_pair=None, add_special_tokens=True, truncation=False):
+            assert truncation is False
+            # Dense synthetic token budget mimics a 512-token embedding limit
+            # without a model; actual E5 tokenizer parity verified separately.
+            return list(range(len(re.findall(r"\w+|[^\w\s]", text)) + 2))
+        def __call__(self, texts, **kwargs):
+            return {"input_ids": [self.encode(text, add_special_tokens=True, truncation=False) for text in texts]}
+
+    root = tmp_path / "project"
+    root.mkdir()
+    sources = {
+        "current_dispatch.py": "def configure_dispatch():\n" + "    # telemetry route marker status ...\n" * 90 + "    return 17 if current_revision == 3 else 0\n",
+        "billing_current.py": "def approved_credit(active, limit, used):\n" + "    # audit credit approval ledger state ...\n" * 90 + "    return active and limit > 0 and used < limit\n",
+    }
+    markers = {"current_dispatch.py": "return 17 if current_revision == 3 else 0", "billing_current.py": "return active and limit > 0 and used < limit"}
+    for path, text in sources.items():
+        (root / path).write_bytes(text.encode("utf-8"))
+    for incremental in (False, True):
+        services = _Services()
+        model_name = "intfloat/multilingual-e5-small"
+        revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+        services.embeddings = SimpleNamespace(_model=SimpleNamespace(tokenizer=Tokenizer(), max_seq_length=512),
+                                              _loaded_model_name=model_name, _embedding_prompt=lambda _: "passage: ")
+        store = RAGStore({"server": {"state_dir": str(tmp_path / str(incremental))},
+                          "models": {"embedding": model_name, "embedding_revision": revision, "embedding_backend": "openvino", "embedding_device": "NPU"},
+                          "rag": {"extensions": [".py"], "dedup_near_duplicates": True}}, services)
+        route = store._embedding_retrieval_route("document", language="en")
+        services.route = {key: route.get(key) for key in ("model", "backend", "device", "model_digest", "model_revision")}
+        workspace = store.workspace_id(str(root))
+        expected = {}
+        for path, text in sources.items():
+            parts = store._embedding_safe_chunks(store._chunks(text, path=path), route)
+            assert len(parts) == 2 and "".join(parts) == text
+            assert (_simhash(parts[0]) ^ _simhash(parts[1])).bit_count() <= 4
+            assert markers[path] not in parts[0] and markers[path] in parts[1]
+            expected[path] = parts
+        kwargs = {"workspace": workspace, "document_languages": {path: "en" for path in sources}}
+        result = (store.index_paths_step(str(root), paths=list(sources), **kwargs) if incremental
+                  else store.index(str(root), **kwargs))
+        assert result["success"] is True, result
+        with closing(store._connect()) as con:
+            for path, parts in expected.items():
+                rows = con.execute("SELECT chunk_no,text FROM chunks WHERE workspace=? AND path=? ORDER BY chunk_no", (workspace, path)).fetchall()
+                assert [(int(row[0]), str(row[1])) for row in rows] == list(enumerate(parts))
