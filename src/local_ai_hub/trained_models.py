@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import stat
+from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Mapping, cast
 
@@ -21,6 +23,76 @@ TRAINED_MODEL_FILES: dict[str, list[str]] = {
         "sentencepiece.bpe.model", "special_tokens_map.json", "README.md",
     ],
 }
+
+
+TRAINED_BGE_EMBEDDER = "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+TRAINED_BGE_REVISION = "7bdcdf89c776fadc557b189c42b754d89d7832d1"
+TRAINED_BGE_WEIGHT_SHA256 = "1498c33b81574971cbbd14fb29a6a4936db2a87729fb417744055ea33ea79851"
+_TRAINED_BGE_WEIGHT_BYTES = 133_462_128
+
+
+def local_trained_bge_weight_bytes() -> int | None:
+    return pinned_local_weight_bytes(TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION,
+                                    TRAINED_BGE_WEIGHT_SHA256, _TRAINED_BGE_WEIGHT_BYTES)
+
+
+def pinned_local_weight_bytes(repo_id: str, revision: str, weight_sha256: str, weight_size: int) -> int | None:
+    """Metadata-only capacity estimate for one exact known single-weight pin.
+
+    The physical owner still verifies its configured hash before loading.
+    Unknown, ambiguous or changed-size sources must not admit execution.
+    """
+    from .reparse_points import _is_symlink_or_reparse_point
+
+    if (not isinstance(repo_id, str) or repo_id not in TRAINED_MODEL_FILES or not _pinned_revision(revision)
+            or not isinstance(weight_sha256, str) or re.fullmatch(r"[a-f0-9]{64}", weight_sha256) is None
+            or type(weight_size) is not int or weight_size <= 0):
+        return None
+    try:
+        from huggingface_hub import snapshot_download
+
+        snapshot = Path(snapshot_download(repo_id=repo_id, revision=revision, local_files_only=True))
+        repo = snapshot.parent.parent
+        if (snapshot.name != revision or snapshot.parent.name != "snapshots"
+                or repo.name != "models--" + repo_id.replace("/", "--")
+                or any(not item.is_dir() or _is_symlink_or_reparse_point(item)
+                       for item in (repo, snapshot.parent, snapshot))):
+            return None
+        repository = repo.resolve(strict=True)
+        root = snapshot.resolve(strict=True)
+        if root != repository / "snapshots" / revision:
+            return None
+        entries = list(islice(root.iterdir(), 33))
+        if (len(entries) > 32 or any(item.name != "model.safetensors"
+                and item.suffix.lower() in {".safetensors", ".bin", ".pt", ".pth"} for item in entries)):
+            return None
+        source = root / "model.safetensors"
+        weight = source
+        if weight.is_symlink():
+            # Only the standard, content-addressed HF blob link is unambiguous.
+            # Never follow a junction, arbitrary filename, or out-of-repo target.
+            blobs = repository / "blobs"
+            if _is_symlink_or_reparse_point(blobs):
+                return None
+            target = weight.resolve(strict=True)
+            if target != blobs / weight_sha256:
+                return None
+            weight = target
+        if _is_symlink_or_reparse_point(weight):
+            return None
+        info = weight.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size != weight_size:
+            return None
+        # A concurrent replacement must not turn a verified estimate into a
+        # smaller, unrelated file. No digest/loaded-model claim is made here.
+        current = weight.lstat()
+        if (source.resolve(strict=True) != weight or _is_symlink_or_reparse_point(weight)
+                or (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (
+                    current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)):
+            return None
+        return weight_size
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return None
 
 
 def _pinned_revision(revision: object) -> bool:

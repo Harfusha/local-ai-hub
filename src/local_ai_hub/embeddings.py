@@ -1565,19 +1565,28 @@ class EmbeddingModel:
             if self.backend == "ollama" or (self.backend == "auto" and "/" not in self.model_name):
                 weight = ollama_weight_bytes(self.ollama_url, self._ollama_model_name)
             elif self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code":
-                # Pinned installs need not contain refs/main. Estimate the
-                # same verified snapshot the encoder loads, without downloads.
-                from .trained_models import resolve_runtime_trained_model
+                # The exact installed stock-code pin has a known weight size.
+                # Advisory capacity must not stream 133MB per warm miss;
+                # physical load still resolves and verifies the configured hash.
+                from .trained_models import (TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256,
+                                             local_trained_bge_weight_bytes, resolve_runtime_trained_model)
 
                 models = self.config.get("models", {})
-                try:
-                    snapshot = resolve_runtime_trained_model(
-                        self.model_name, models.get("embedding_revision", ""),
-                        models.get("embedding_sha256", ""), allow_download=False,
-                    )
-                except (ImportError, OSError, RuntimeError, ValueError):
-                    return denied("embedding_snapshot_unavailable")
-                weight = local_weight_bytes(snapshot)
+                if (models.get("embedding_revision") == TRAINED_BGE_REVISION
+                        and models.get("embedding_sha256") == TRAINED_BGE_WEIGHT_SHA256):
+                    weight = local_trained_bge_weight_bytes()
+                    if weight is None:
+                        return denied("embedding_snapshot_unavailable")
+                else:
+                    # Other explicit pins retain their existing verified route.
+                    try:
+                        snapshot = resolve_runtime_trained_model(
+                            self.model_name, models.get("embedding_revision", ""),
+                            models.get("embedding_sha256", ""), allow_download=False,
+                        )
+                    except (ImportError, OSError, RuntimeError, ValueError):
+                        return denied("embedding_snapshot_unavailable")
+                    weight = local_weight_bytes(snapshot)
             elif e5_cuda_precision_contract(self.config) is not None:
                 weight = local_e5_weight_bytes()
             else:

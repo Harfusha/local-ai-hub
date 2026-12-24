@@ -234,3 +234,97 @@ def test_stock_bge_estimate_fails_closed_for_reparse_metadata(pinned_stock_bge, 
         return info
     monkeypatch.setattr(os, "lstat", reparse_lstat)
     assert contract.local_bge_weight_bytes() is None
+
+@pytest.fixture
+def pinned_trained_bge(tmp_path, monkeypatch):
+    import hashlib
+
+    payload = b"synthetic trained code embedding weights"
+    digest = hashlib.sha256(payload).hexdigest()
+    root = tmp_path / "models--Harfusha--local-ai-hub-bge-small-en-v1-5-code" / "snapshots" / trained_models.TRAINED_BGE_REVISION
+    root.mkdir(parents=True)
+    (root / "model.safetensors").write_bytes(payload)
+    for name in ("config.json", "tokenizer.json", "tokenizer_config.json", "modules.json", "1_Pooling/config.json"):
+        path = root / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"{}")
+    calls = []
+
+    def snapshot_download(**kwargs):
+        calls.append(kwargs)
+        return str(root)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+    monkeypatch.setattr(trained_models, "TRAINED_BGE_WEIGHT_SHA256", digest)
+    monkeypatch.setattr(trained_models, "_TRAINED_BGE_WEIGHT_BYTES", len(payload))
+    return root, payload, digest, calls
+
+
+def test_trained_bge_shared_admission_estimates_without_rehash(pinned_trained_bge, monkeypatch, tmp_path):
+    from local_ai_hub import gpu_sharing, embeddings as runtime
+
+    root, payload, digest, calls = pinned_trained_bge
+    cfg = {"server": {"state_dir": str(tmp_path / "state")}, "models": {
+        "embedding": trained_models.TRAINED_BGE_EMBEDDER, "embedding_revision": trained_models.TRAINED_BGE_REVISION,
+        "embedding_sha256": digest, "embedding_backend": "sentence-transformers", "embedding_device": "cuda:0",
+        "allow_hf_downloads": False}}
+    encoder = runtime.EmbeddingModel(cfg)
+    verified = []
+    real_verify = trained_models.verify_hash_manifest
+
+    def observe_verify(*args, **kwargs):
+        verified.append((args, kwargs))
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(trained_models, "verify_hash_manifest", observe_verify)
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: True)
+    admissions=[]
+    monkeypatch.setattr(gpu_sharing,"claim_shared_capacity",
+                        lambda store,size,cfg,kind: admissions.append(size) or ("test","generation"))
+    monkeypatch.setattr(encoder,"_candidate_specs",lambda **kw:[("sentence-transformers","cuda:0")])
+    assert encoder._claim_embedding_gpu()==("test","generation")
+    assert encoder._claim_embedding_gpu()==("test","generation")
+    assert admissions==[gpu_sharing.estimate_weight_budget(len(payload))]*2
+    assert verified==[] and len(calls)==2
+    assert all(c=={"repo_id":trained_models.TRAINED_BGE_EMBEDDER,"revision":trained_models.TRAINED_BGE_REVISION,
+                   "local_files_only":True} for c in calls)
+
+    class WouldLoad(BaseException):
+        pass
+    load_attempts=[]
+    def no_native(*args,**kwargs):
+        load_attempts.append(True)
+        raise WouldLoad()
+    monkeypatch.setattr(runtime,"load_model",no_native)
+    with pytest.raises(WouldLoad):
+        encoder._load_candidate(0)
+    assert len(verified)==1 and len(load_attempts)==1
+    # Advisory size can remain known after same-size mutation; full load
+    # verification must detect the changed bytes before starting native code.
+    (root/"model.safetensors").write_bytes(b"X"*len(payload))
+    assert encoder._claim_embedding_gpu()==("test","generation") and len(verified)==1
+    assert encoder._load_candidate(0) is False
+    assert len(verified)==2 and len(load_attempts)==1
+    assert "SHA-256 mismatch" in encoder._load_error
+
+
+def test_trained_bge_capacity_variant_size_missing_and_ambiguity_fail_closed(pinned_trained_bge,monkeypatch):
+    from local_ai_hub import gpu_sharing, embeddings as runtime
+    root,payload,digest,_=pinned_trained_bge
+    model=runtime.EmbeddingModel.__new__(runtime.EmbeddingModel)
+    model.backend="auto";model.model_name=trained_models.TRAINED_BGE_EMBEDDER
+    model.config={"models":{"embedding_revision":trained_models.TRAINED_BGE_REVISION,"embedding_sha256":digest}}
+    claims=[]
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority",lambda:True)
+    monkeypatch.setattr(gpu_sharing,"claim_shared_capacity",lambda *a,**kw: claims.append(a[1]) or ("test","generation"))
+    weight=root/"model.safetensors"
+    assert trained_models.local_trained_bge_weight_bytes()==len(payload)
+    weight.write_bytes(payload[:2]);assert model._claim_embedding_gpu() is False
+    weight.unlink();assert model._claim_embedding_gpu() is False
+    weight.write_bytes(payload);extra=root/"pytorch_model.bin";extra.write_bytes(b"other")
+    assert model._claim_embedding_gpu() is False
+    extra.unlink()
+    wrong=root.parent/("0"*40);wrong.mkdir();(wrong/weight.name).write_bytes(payload)
+    monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=lambda **kw:str(wrong)))
+    assert model._claim_embedding_gpu() is False
+    assert claims==[]

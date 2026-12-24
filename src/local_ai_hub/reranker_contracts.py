@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import stat
-from itertools import islice
 import threading
 import time
 from functools import lru_cache
@@ -27,59 +25,10 @@ _LOCK = threading.Lock()
 
 
 def local_bge_weight_bytes() -> int | None:
-    """Advisory shared-capacity estimate for the exact stock pin; not verification.
+    """Advisory shared-capacity estimate for the exact stock pin; not verification."""
+    from .trained_models import pinned_local_weight_bytes
 
-    The physical owner still hashes the configured weights before model load.
-    Recheck metadata on every estimate, without streaming 2.27 GB per request.
-    """
-    from .reparse_points import _is_symlink_or_reparse_point
-
-    try:
-        from huggingface_hub import snapshot_download
-
-        snapshot = Path(snapshot_download(repo_id=BGE_RERANKER, revision=BGE_REVISION, local_files_only=True))
-        repo = snapshot.parent.parent
-        if (snapshot.name != BGE_REVISION or snapshot.parent.name != "snapshots"
-                or repo.name != "models--BAAI--bge-reranker-v2-m3"
-                or any(not item.is_dir() or _is_symlink_or_reparse_point(item)
-                       for item in (repo, snapshot.parent, snapshot))):
-            return None
-        repository = repo.resolve(strict=True)
-        root = snapshot.resolve(strict=True)
-        if root != repository / "snapshots" / BGE_REVISION:
-            return None
-        entries = list(islice(root.iterdir(), 33))
-        if (len(entries) > 32 or any(item.name != "model.safetensors"
-                and item.suffix.lower() in {".safetensors", ".bin", ".pt", ".pth"} for item in entries)):
-            return None
-        source = root / "model.safetensors"
-        weight = source
-        if weight.is_symlink():
-            # Only the standard, content-addressed HF blob link is unambiguous.
-            # Never follow a junction, arbitrary filename, or out-of-repo target.
-            blobs = repository / "blobs"
-            if _is_symlink_or_reparse_point(blobs):
-                return None
-            target = weight.resolve(strict=True)
-            if target != blobs / BGE_WEIGHT_SHA256:
-                return None
-            weight = target
-        if _is_symlink_or_reparse_point(weight):
-            return None
-        info = weight.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size != _BGE_WEIGHT_BYTES:
-            return None
-        # A concurrent replacement must not turn a verified estimate into a
-        # smaller, unrelated file. No digest/loaded-model claim is made here.
-        current = weight.lstat()
-        if (source.resolve(strict=True) != weight or _is_symlink_or_reparse_point(weight)
-                or (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != (
-                    current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)):
-            return None
-        return _BGE_WEIGHT_BYTES
-    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
-        return None
-
+    return pinned_local_weight_bytes(BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256, _BGE_WEIGHT_BYTES)
 
 @lru_cache(maxsize=1)
 def _cached_tokenizer() -> Any:
