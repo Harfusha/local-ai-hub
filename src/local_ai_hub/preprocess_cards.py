@@ -46,6 +46,37 @@ def _has_grounded_purpose_claim(data: Any, source_text: str) -> bool:
     ))
 
 
+_HIERARCHICAL_HINT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "properties": {
+        "purpose": {"type": "string", "maxLength": 300},
+        "quote": {"type": "string", "maxLength": 500},
+        "symbols": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 80}},
+        "dependencies": {"type": "array", "maxItems": 16, "items": {"type": "string", "maxLength": 80}},
+    },
+    "required": ["purpose", "quote", "symbols", "dependencies"],
+}
+
+
+def _ground_hierarchical_hint(data: Any, source: str) -> dict[str, Any]:
+    """Keep candidate facts as hints only, never attach them as final cards."""
+    if not isinstance(data, dict):
+        return {}
+    purpose, quote = data.get("purpose"), data.get("quote")
+    result: dict[str, Any] = {}
+    if (isinstance(purpose, str) and purpose.strip() and isinstance(quote, str)
+            and quote.strip() and quote in source and purpose.strip() not in source):
+        result.update(purpose=purpose.strip()[:300], quote=quote[:500])
+    for key in ("symbols", "dependencies"):
+        values = data.get(key)
+        if isinstance(values, list):
+            supported = list(dict.fromkeys(v.strip()[:80] for v in values
+                                          if isinstance(v, str) and v.strip() and v.strip() in source))[:16]
+            if supported:
+                result[key] = supported
+    return result
+
+
 def _decision_process_flow_omitted(
     guards: list[dict[str, Any]], process_evidence: list[dict[str, Any]],
 ) -> bool:
@@ -1360,12 +1391,15 @@ class PreprocessCardsMixin:
         else:
             worker_enabled = worker_ready = False
         worker_model = getattr(self.background_gpu, "model", model) if self.background_gpu is not None else model
-        if (self.background_gpu is not None and model == worker_model
+        supports_model = getattr(self.background_gpu, "supports_preprocessing_model", None)
+        dedicated_model = model == worker_model or (callable(supports_model) and supports_model(model) is True)
+        if (self.background_gpu is not None and dedicated_model
                 and (worker_enabled or worker_ready or active_cpu_fallback)):
             try:
                 result = self.background_gpu.generate(
                     prompt=prompt, system=system, schema=schema, max_tokens=int(max_tokens), source=source,
                     preprocessing=True, temperature=0.2,
+                    **({"model": model} if model != worker_model else {}),
                 )
             except (services_module._RetryablePreprocessingError, services_module._NonRetryablePreprocessingError):
                 raise
@@ -1653,11 +1687,16 @@ class PreprocessCardsMixin:
                 self._set_project(root, phase="serena_optional", force_refresh=0)
             return True
 
+        graph = self._role_graph()
         configured_model = self._configured_preprocessing_model()
-        configured_candidates = self._file_card_fallbacks(configured_model) if configured_model else ()
+        hierarchical = graph.hierarchical
+        # All three distinct trained roles form one chain: only the target may
+        # publish. For legacy one-/two-role profiles preserve existing fallback.
+        configured_candidates = self._file_card_fallbacks(configured_model) if configured_model and not hierarchical else ()
         background_model = configured_model
         candidates = tuple(configured_candidates)
         draft_model = self._configured_preprocessing_draft_model()
+        refiner_model = graph.refiner_model if hierarchical else None
         resilience_cfg = self.config.get("resilience", {})
         max_configured_fallbacks = max(0, services_module._safe_int(resilience_cfg.get("max_model_fallbacks"), 2))
         eligible_candidates = candidates[:max_configured_fallbacks] if resilience_cfg.get("model_fallback_enabled", True) else ()
@@ -1665,7 +1704,7 @@ class PreprocessCardsMixin:
             "Extract basic file-card claims as JSON with purpose, symbols, and dependencies. "
             "Do not invent facts; the source is authoritative."
         )
-        if draft_model not in eligible_candidates:
+        if not hierarchical and draft_model not in eligible_candidates:
             draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
         pending_tasks: list[dict[str, services_module.Any]] = []
@@ -1949,11 +1988,13 @@ class PreprocessCardsMixin:
                     packed_input = estimate_tokens(str(task["prompt"])) + estimate_tokens(str(task["system"]))
                     packed_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
                     draft_call = int(bool(draft_model and task.get("draft_prompt")))
+                    refiner_call = int(bool(refiner_model and draft_call))
                     if draft_call:
                         draft_input = estimate_tokens(str(task["draft_prompt"])) + estimate_tokens(str(task["draft_system"]))
                         draft_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
                         draft_hint_tokens = estimate_tokens("x" * 1800)
-                        packed_input = max(packed_input + draft_hint_tokens, draft_input)
+                        packed_input = max(packed_input + draft_hint_tokens * (draft_call + refiner_call),
+                                           draft_input + draft_hint_tokens * refiner_call)
                     limits = {
                         "timeout_seconds": min(float(self.cfg.get("background_request_timeout_seconds", 300)),
                                                float(self.config.get("server", {}).get("request_timeout_seconds", 300))),
@@ -2099,6 +2140,58 @@ class PreprocessCardsMixin:
                 pause_deferred_model(generated, candidate)
             return generated
 
+        def hierarchical_stage_payload(task: dict[str, Any], model: str, stage: str) -> dict[str, Any]:
+            source_text = str(task["_file_card_source"])
+            hint = task.get("_hierarchical_draft_hint", {})
+            prompt = ("SOURCE (authority):\n" + source_text[:4000] if stage == "draft" else
+                      "UNVERIFIED PROPOSAL (correct or discard):\n" + services_module.json_dumps(hint, ensure_ascii=False)
+                      + "\n\nSOURCE (authority):\n" + source_text)
+            system = ("Draft a concise file purpose, exact supporting quote, symbols and dependencies. Extract source facts only."
+                      if stage == "draft" else
+                      "Refine the provisional file-card hint using the source as authority. Correct unsupported claims; provide a concise purpose and exact supporting quote. Return only useful source facts.")
+            return {"model": model, "prompt": prompt, "system": system, "schema": _HIERARCHICAL_HINT_SCHEMA,
+                    "max_tokens": 384 if stage == "draft" else 512, "temperature": 0.2,
+                    "source": f"preprocess:{stage}-card", "_execution_budget": task["_execution_budget"]}
+
+        def accept_hierarchical_stage(task: dict[str, Any], model: str, stage: str, result: Any) -> dict[str, Any] | None:
+            if not isinstance(result, dict):
+                return unknown_background_result()
+            if (file_card_outcome_uncertain(result) or result.get("cancelled") or result.get("preempted")
+                    or result.get("output_truncated") is True or result.get("stop_reason") == "length"):
+                return result
+            pause_deferred_model(result, model)
+            if result.get("success") is not True or not _completed_cache_result(result) or str(result.get("model") or model) != model:
+                return None
+            grounded = _ground_hierarchical_hint(result.get("data") or result.get("card"), str(task["_file_card_source"]))
+            if grounded:
+                task[f"_hierarchical_{stage}_hint"] = grounded
+            return None
+
+        def prepare_hierarchical_stage(task: dict[str, Any], model: str, stage: str) -> dict[str, Any] | None:
+            if model_pause_remaining(model) > 0:
+                return None
+            if self._gpu_yield():
+                return {"success": False, "preempted": True, "operation_not_started": True, "retryable": True}
+            payload = hierarchical_stage_payload(task, model, stage)
+            try:
+                result = self._run_background_generate(model, payload["prompt"], payload["system"], payload["schema"],
+                                                       payload["max_tokens"], payload["source"], allow_model_fallback=False)
+            except services_module._RetryablePreprocessingError as exc:
+                if exc.error_code != "model_circuit_open":
+                    raise
+                pause_model(model, exc.retry_after_seconds)
+                return None
+            return accept_hierarchical_stage(task, model, stage, result)
+
+        def append_hierarchical_hints(task: dict[str, Any]) -> None:
+            hints = {stage: task[f"_hierarchical_{stage}_hint"] for stage in ("draft", "refiner")
+                     if task.get(f"_hierarchical_{stage}_hint")}
+            if hints:
+                marker = "\n\nCURRENT SOURCE (authority):"
+                task["prompt"] = task["prompt"].replace(marker,
+                    "\n\nUNVERIFIED HIERARCHICAL HINTS (verify against CURRENT SOURCE):\n"
+                    + services_module.json_dumps(hints, ensure_ascii=False) + marker, 1)
+
         def prepare_draft_card(
             task: dict[str, services_module.Any], meta: tuple[Any, str, Any, dict[str, Any] | None],
         ) -> dict[str, Any] | None:
@@ -2227,7 +2320,13 @@ class PreprocessCardsMixin:
                 args = task["prompt"], task["system"], task["schema"], int(task["max_tokens"]), str(task["source"])
                 try:
                     with execution_budget_scope(task["_execution_budget"]):
-                        draft_unresolved = prepare_draft_card(task, claimed_meta[index])
+                        if hierarchical:
+                            draft_unresolved = prepare_hierarchical_stage(task, draft_model, "draft")
+                            if draft_unresolved is None and refiner_model:
+                                draft_unresolved = prepare_hierarchical_stage(task, refiner_model, "refiner")
+                            append_hierarchical_hints(task)
+                        else:
+                            draft_unresolved = prepare_draft_card(task, claimed_meta[index])
                         if draft_unresolved is not None:
                             generated = draft_unresolved
                         else:
@@ -2252,14 +2351,54 @@ class PreprocessCardsMixin:
         if use_background_gpu:
             from .request_budget import BudgetExceededError, execution_budget_scope
             draft_failures: dict[int, dict[str, services_module.Any]] = {}
-            for index, (task, meta) in enumerate(zip(claimed_tasks, claimed_meta)):
-                try:
-                    with execution_budget_scope(task["_execution_budget"]):
-                        draft_unresolved = prepare_draft_card(task, meta)
-                        if draft_unresolved is not None:
-                            draft_failures[index] = draft_unresolved
-                except BudgetExceededError as exc:
-                    draft_failures[index] = exc.result()
+            stages = ((draft_model, "draft"), (refiner_model, "refiner")) if hierarchical else ((draft_model, "legacy"),)
+            for model, stage in stages:
+                supports_model = getattr(self.background_gpu, "supports_preprocessing_model", None)
+                if hierarchical and callable(supports_model) and supports_model(model) is True:
+                    if model_pause_remaining(model) > 0:
+                        continue
+                    indexes = [index for index in range(len(claimed_tasks)) if index not in draft_failures]
+                    if self._gpu_yield():
+                        draft_failures.update({index: {"success": False, "preempted": True,
+                                                       "operation_not_started": True, "retryable": True}
+                                               for index in indexes})
+                        continue
+                    try:
+                        results = self.background_gpu.generate_many(
+                            [hierarchical_stage_payload(claimed_tasks[index], model, stage) for index in indexes],
+                            preprocessing=True,
+                        ) if indexes else []
+                    except Exception:
+                        results = None
+                    if not isinstance(results, list) or len(results) != len(indexes):
+                        results = [unknown_background_result() for _ in indexes]
+                    uncertain = False
+                    for index, result in zip(indexes, results):
+                        failure = accept_hierarchical_stage(claimed_tasks[index], model, stage, result)
+                        if failure is not None:
+                            draft_failures[index] = failure
+                            uncertain = uncertain or file_card_outcome_uncertain(failure)
+                    if uncertain:
+                        # No further stage may switch the backend while a prior
+                        # physical result remains unresolved.
+                        draft_failures.update({index: {"success": False, "preempted": True,
+                                                       "operation_not_started": True, "retryable": True}
+                                               for index in indexes if index not in draft_failures})
+                    continue
+                for index, (task, meta) in enumerate(zip(claimed_tasks, claimed_meta)):
+                    if index in draft_failures:
+                        continue
+                    try:
+                        with execution_budget_scope(task["_execution_budget"]):
+                            draft_unresolved = (prepare_hierarchical_stage(task, model, stage) if hierarchical
+                                                else prepare_draft_card(task, meta))
+                            if draft_unresolved is not None:
+                                draft_failures[index] = draft_unresolved
+                    except BudgetExceededError as exc:
+                        draft_failures[index] = exc.result()
+            if hierarchical:
+                for task in claimed_tasks:
+                    append_hierarchical_hints(task)
             batch_indexes = [index for index in range(len(claimed_tasks)) if index not in draft_failures]
             try:
                 batch_results = self.background_gpu.generate_many(

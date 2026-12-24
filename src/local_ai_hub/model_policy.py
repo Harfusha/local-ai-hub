@@ -13,7 +13,7 @@ def preprocessing_generation_route(source: str) -> dict[str, str]:
     """Describe the actual preprocessing stage at either provider boundary."""
     stage = source.removeprefix("preprocess:").replace("-", "_")
     purpose = {
-        "file_card": "file_card", "draft_card": "draft_card",
+        "file_card": "file_card", "draft_card": "draft_card", "refiner_card": "refiner_card",
         "module": "module_card", "project": "project_card",
         "project_business_page": "project_business_logic",
     }.get(stage, "preprocess")

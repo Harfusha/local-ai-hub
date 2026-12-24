@@ -19,6 +19,12 @@ class PreprocessRoleGraph:
     refiner_model: str | None
     fallback_enabled: bool
     fallback_models: tuple[str, ...]
+    hierarchical_semantic_enabled: bool = False
+
+    @property
+    def hierarchical(self) -> bool:
+        return bool(self.hierarchical_semantic_enabled and self.cascade_enabled and self.primary_model and self.draft_model and self.refiner_model
+                    and len({self.primary_model, self.draft_model, self.refiner_model}) == 3)
 
     @property
     def effective_phases(self) -> tuple[str, ...]:
@@ -27,7 +33,9 @@ class PreprocessRoleGraph:
             phases.append("draft")
         if self.refiner_model:
             phases.append("refiner")
-        if self.fallback_models:
+        if self.hierarchical:
+            phases.append("target")
+        elif self.fallback_models:
             phases.append("fallback")
         return tuple(phases)
 
@@ -71,6 +79,7 @@ class PreprocessControlsMixin:
 
         primary = str(prep_cfg.get("model") or models.get("background_code") or "").strip()
         cascade_enabled = bool(prep_cfg.get("cascade_enabled", True))
+        hierarchical_semantic_enabled = prep_cfg.get("hierarchical_semantic_enabled") is True
         fallback_enabled = bool(resilience.get("model_fallback_enabled", True))
 
         draft_model = None
@@ -89,7 +98,7 @@ class PreprocessControlsMixin:
             # proposed. A tiny card failure must never pull in the foreground
             # fast/heavy role graph. Runtime availability, task budget,
             # foreground priority and current resource admission decide use.
-            if cascade_enabled:
+            if cascade_enabled and not (hierarchical_semantic_enabled and draft_model and refiner_model and len({primary, draft_model, refiner_model}) == 3):
                 for c in (refiner_model, draft_model):
                     if c and c not in fallback_models:
                         fallback_models.append(c)
@@ -101,6 +110,7 @@ class PreprocessControlsMixin:
             refiner_model=refiner_model,
             fallback_enabled=fallback_enabled,
             fallback_models=tuple(fallback_models),
+            hierarchical_semantic_enabled=hierarchical_semantic_enabled,
         )
 
     def _configured_preprocessing_model(self) -> str:
