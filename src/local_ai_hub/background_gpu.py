@@ -488,6 +488,35 @@ class IdleGPUWorker:
         return bool(estimate and type(free) is int and
                     free * 1024**2 >= estimate["required_memory_bytes"] + 1024**3)
 
+    def _verified_background_model_details(self, model: str) -> list[dict[str, Any]]:
+        """Resolve isolated native preset IDs only from fresh actual residency."""
+        config = getattr(self, "_bg_config", {})
+        cuda = bool(config.get("_preprocessing_cuda"))
+        igpu = bool(config.get("_preprocessing_igpu"))
+        if not cuda and not igpu:
+            return self.runtime.loaded_model_details()
+        if cuda and igpu:
+            return []
+        entry = config.get("llama_cpp", {}).get("models", {}).get(model)
+        if not isinstance(entry, dict):
+            return []
+        alias, endpoint = entry.get("served_model"), entry.get("url")
+        if alias != _native_preprocessing_alias(model) or not isinstance(endpoint, str):
+            return []
+        # Standalone llama.cpp returns the opaque served preset as its name;
+        # unlike mixed mode it does not project the configured logical tag.
+        inventory = self.runtime.llama_cpp.loaded_model_inventory(force_refresh=True)
+        if (not isinstance(inventory, dict) or inventory.get("complete") is not True
+                or not isinstance(inventory.get("models"), list) or len(inventory["models"]) != 1):
+            return []
+        row = inventory["models"][0]
+        if (not isinstance(row, dict) or row.get("status") != "loaded"
+                or row.get("served_model") != alias or row.get("endpoint_url") != endpoint
+                or row.get("backend") != ("llama.cpp-cuda" if cuda else "llama.cpp-sycl")
+                or row.get("name") not in (alias, model) or row.get("model") != row.get("name")):
+            return []
+        return [{**row, "name": model, "model": model}]
+
     def _acquire_session(self, requested_model: str | None = None) -> bool:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
@@ -537,7 +566,7 @@ class IdleGPUWorker:
                         self._stop_and_release_gpu()
                         return False
                     self.runtime.prepare_model(model, unload_others=True)
-                    details = self.runtime.loaded_model_details()
+                    details = self._verified_background_model_details(model)
                     if not any(str(row.get("name", "")) == model for row in details):
                         raise RuntimeError("background stage model load could not be verified")
                     with self._lock:
@@ -596,7 +625,7 @@ class IdleGPUWorker:
                 # Preserve observed placement for diagnostics. CPU expert placement,
                 # SSD-backed MoE and ordinary CPU offload are valid routes; a global
                 # fraction cannot distinguish them from an unsafe allocation.
-                details = self.runtime.loaded_model_details()
+                details = self._verified_background_model_details(model)
                 with self._lock:
                     self._model_details = [dict(item) for item in details]
                 row = next((x for x in details if str(x.get("name", "")) == model), None)

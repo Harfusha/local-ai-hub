@@ -668,3 +668,97 @@ def test_foreground_busy_uses_only_explicitly_enabled_cpu_fallback(monkeypatch, 
         result = worker.generate_many([{"prompt": "test"}])[0]
     assert bool(result.get("success")) is allowed
     assert len(calls) == int(allowed)
+
+
+@pytest.mark.parametrize("switch", [False, True])
+@pytest.mark.parametrize("scenario", ["loaded", "igpu", "loading", "missing", "wrong_alias", "wrong_endpoint", "wrong_backend", "ambiguous", "incomplete"])
+def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, scenario):
+    from copy import deepcopy
+    from local_ai_hub.background_gpu import _native_preprocessing_alias
+    from local_ai_hub.llama_cpp import LlamaCppRouter
+
+    model = "qwen3.5:4b-q4_K_M"
+    alias = _native_preprocessing_alias(model)
+    cuda = scenario != "igpu"
+    endpoint = "http://127.0.0.1:12441" if cuda else "http://127.0.0.1:12439"
+    config = {
+        "_preprocessing_cuda" if cuda else "_preprocessing_igpu": {"name": "fixture"},
+        "llama_cpp": {"mode": "on", "models": {
+            model: {"url": endpoint, "served_model": alias},
+        }},
+    }
+    adapter_config = deepcopy(config)
+    if scenario == "wrong_endpoint":
+        adapter_config["llama_cpp"]["models"][model]["url"] = "http://127.0.0.1:12442"
+    device = "CUDA0" if cuda else "SYCL0"
+    if scenario == "wrong_backend":
+        device = "none"
+    router = LlamaCppRouter(adapter_config, managed_runtime=SimpleNamespace(status=lambda: {"mode": device}))
+    model_reads = []
+
+    def model_info(url, **kwargs):
+        model_reads.append((url, kwargs.get("force_refresh"), kwargs.get("strict")))
+        if scenario == "incomplete":
+            raise TimeoutError("synthetic inventory failure")
+        if scenario == "missing":
+            return {}
+        key = "other-model" if scenario == "wrong_alias" else alias
+        rows = {key: {"status": {"value": "loading" if scenario == "loading" else "loaded"}}}
+        if scenario == "ambiguous":
+            rows["other-model"] = {"status": {"value": "loaded"}}
+        return rows
+
+    monkeypatch.setattr(router, "_model_info", model_info)
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._closed = False
+    worker.enabled = True
+    worker.model = model
+    worker.config = {"server": {}}
+    worker._bg_config = config
+    worker.idle_seconds = 0.0
+    worker._startup_circuit_open = False
+    worker._stop_unconfirmed = False
+    worker._lock = threading.RLock()
+    worker._setup_lock = threading.RLock()
+    worker._lease = switch
+    worker._resident_model = "other-model" if switch else None
+    worker._active = 0
+    worker._cancel = threading.Event()
+    worker._retry_after = 0.0
+    worker.profile_retry_cooldown = 120.0
+    worker.start_failure_retry_initial = 120.0
+    worker.start_failure_retry_max = 900.0
+    worker.start_failure_max_attempts = 3
+    worker._stats = {"sessions": 0, "profile_rejections": 0, "start_failures": 0, "failed": 0}
+    worker._first_card_session = None
+    worker._last_error = None
+    worker._consecutive_start_failures = 0
+    worker.scheduler = SimpleNamespace(acquire_background_gpu=lambda *_args: True)
+    worker._foreground_requested = lambda: False
+    worker._cuda_preprocessing_fit = lambda _model: True
+    worker.runtime = SimpleNamespace(
+        is_online=lambda: switch, ensure_running=lambda: True,
+        managed_profile_status=lambda: {"managed": True},
+        prepare_model=lambda *_args, **_kwargs: [],
+        loaded_model_details=router.loaded_model_details, llama_cpp=router,
+    )
+    stops = []
+    def stop():
+        stops.append(True)
+        worker._lease = False
+        worker._resident_model = None
+        return True
+    worker._stop_and_release_gpu = stop
+
+    accepted = scenario in {"loaded", "igpu"}
+    assert worker._acquire_session() is accepted
+    assert worker._lease is accepted
+    assert worker._resident_model == (model if accepted else None)
+    assert bool(stops) is not accepted
+    assert len(model_reads) == 1 and model_reads[0][1:] == (True, True)
+    if accepted:
+        row = worker._model_details[0]
+        assert row["name"] == row["model"] == model
+        assert row["served_model"] == alias
+        assert row["endpoint_url"] == endpoint and row["status"] == "loaded"
+        assert row["backend"] == ("llama.cpp-cuda" if cuda else "llama.cpp-sycl")
