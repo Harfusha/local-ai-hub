@@ -403,9 +403,15 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 on_request_attempt=on_request_attempt, task_strategy=task_strategy,
             )
         if endpoint == "/api/show":
+            model = payload.get("name", payload.get("model", "")) if isinstance(payload, dict) else ""
+            basalt = getattr(self, "basalt", None)
+            if basalt is not None and basalt.supports(str(model)):
+                if isinstance(payload, dict) and payload.get("model", model) != model:
+                    return {"error": "Conflicting Basalt model identity"}
+                result = basalt.model_capability_metadata(str(model))
+                return result if isinstance(result, dict) else {"error": "Basalt model metadata unavailable"}
             router = getattr(self, "llama_cpp", None)
             describe = getattr(router, "model_capabilities", None)
-            model = payload.get("name", "") if isinstance(payload, dict) else ""
             if callable(describe):
                 result = describe(str(model))
                 if isinstance(result, dict):

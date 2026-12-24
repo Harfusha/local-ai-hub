@@ -85,3 +85,13 @@ def test_basalt_listing_preserves_legacy_inventory_failure():
     runtime.basalt = SimpleNamespace(listing=lambda: [{"name": "basalt:qwen4", "backend": "basalt-cuda", "pack_size_bytes": 123, "context_length": 32768}], inventory=lambda: {"complete": True,"models": []})
     assert runtime.installed_models() == ["basalt:qwen4"]
     assert runtime.model_listing_inventory()["complete"] is False
+
+
+def test_basalt_show_uses_only_exact_native_metadata_without_loading():
+    runtime=object.__new__(OllamaRuntime)
+    runtime.config={"ollama":{"enabled":False}}
+    runtime.basalt=SimpleNamespace(supports=lambda model:model=="basalt:qwen4",
+        model_capability_metadata=lambda model:{"model":model,"capabilities":[],"capabilities_complete":False})
+    result=runtime.request("/api/show",{"name":"basalt:qwen4"})
+    assert result["capabilities"]==[] and not result["capabilities_complete"]
+    assert runtime.request("/api/show",{"name":"basalt:qwen4","model":"foreign"})["error"]

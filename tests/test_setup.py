@@ -4168,3 +4168,18 @@ def test_disabled_profile_roles_are_not_provisioned():
         assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"]["model"]]
         cfg["preprocessing"].update(cascade_enabled=True, draft_model="draft-fixture", refiner_model="refiner-fixture")
         assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"][role] for role in ("model", "draft_model", "refiner_model")]
+
+
+def test_opencode_native_basalt_limits_are_model_specific():
+    roles={"opencode":"basalt:qwen4", "reasoning":"qwen3.8:27b-iq3-s"}
+    policies={"opencode":{"max_context_tokens":131072},"smart":{"max_context_tokens":65536}}
+    native={"basalt:qwen4":{"context_tokens":32768,"allow_tools":True}}
+    caps, limits=setup._opencode_native_model_limits("basalt:qwen4",roles,policies,native)
+    assert caps=={"tools":True,"input":["text"],"output":["text"]}
+    assert limits=={"context":32768,"output":16384}
+    _, fallback=setup._opencode_native_model_limits("qwen3.8:27b-iq3-s",roles,policies,native)
+    assert fallback=={"context":65536,"output":setup.OPENCODE_OUTPUT_TOKEN_LIMIT}
+    native["basalt:qwen4"]["allow_tools"]=False
+    native["basalt:qwen4"]["opencode_output_tokens"]=50000
+    caps, limits=setup._opencode_native_model_limits("basalt:qwen4",roles,policies,native)
+    assert not caps["tools"] and limits["output"]==31744

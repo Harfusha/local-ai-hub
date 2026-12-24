@@ -1205,8 +1205,9 @@ def _opencode_model_context_limit(
     model_id: str,
     models_cfg: dict[str, Any],
     execution_cfg: dict[str, Any],
+    native_routes: dict[str, dict[str, Any]] | None = None,
 ) -> int:
-    """Return the configured Hub context ceiling for an OpenCode model catalog entry."""
+    """Return the model-specific configured Hub and native context ceiling."""
     role_models = {
         role: value.strip() for role, value in models_cfg.items()
         if isinstance(value, str) and value.strip()
@@ -1232,8 +1233,28 @@ def _opencode_model_context_limit(
         policy.get("large_context_tokens", policy.get("context_tokens", 16384)),
     )
     if isinstance(configured, bool) or not isinstance(configured, int) or not 4096 <= configured <= 131072:
-        return 16384
+        configured = 16384
+    route = (native_routes or {}).get(model_id, {})
+    native_context = route.get("context_tokens")
+    if type(native_context) is int and native_context >= 4096:
+        configured = min(configured, native_context)
     return configured
+
+
+def _opencode_native_model_limits(model_id: str, models_cfg: dict[str, Any], execution_cfg: dict[str, Any],
+                                  basalt_routes: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, int]]:
+    context = _opencode_model_context_limit(model_id, models_cfg, execution_cfg, basalt_routes)
+    route = basalt_routes.get(model_id)
+    if route is None:
+        return {"tools": True, "input": ["text"], "output": ["text"]}, {"context": context, "output": OPENCODE_OUTPUT_TOKEN_LIMIT}
+    # The configured native window includes input and output. Advertise a useful
+    # output budget (rather than the legacy 2k cap) while leaving prompt room;
+    # explicit overrides still fit the actual window and gateway max completion.
+    requested_output = route.get("opencode_output_tokens", min(32768, context // 2))
+    if type(requested_output) is not int or requested_output <= 0:
+        requested_output = min(32768, context // 2)
+    limit = min(32768, context - 1024, requested_output)
+    return {"tools": route.get("allow_tools") is True, "input": ["text"], "output": ["text"]}, {"context": context, "output": limit}
 
 
 def sync_opencode_plugin_config(
@@ -1300,25 +1321,27 @@ def sync_opencode_plugin_config(
         return False
     provider_models: dict[str, Any] = {}
     execution_cfg = cfg.get("model_execution", {}) if isinstance(cfg.get("model_execution"), dict) else {}
+    from local_ai_hub.basalt_routes import configured_basalt_routes
+    basalt_routes = configured_basalt_routes(cfg)
     for role in ("opencode", "general", "fast_code", "heavy_code", "reasoning"):
         model_id = models_cfg.get(role)
         if (not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 256
                 or any(ord(char) < 0x21 or ord(char) > 0x7E for char in model_id)):
             continue
         model_id = model_id.strip()
+        capabilities, limits = _opencode_native_model_limits(model_id, models_cfg, execution_cfg, basalt_routes)
         provider_models[model_id] = {
             "name": f"Local AI Hub / {model_id}",
             "modelID": model_id,
-            "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-            # Advertise the configured policy ceiling. Hub inference admission
-            # still lowers the effective context when live VRAM is unknown/low.
-            "limit": {"context": _opencode_model_context_limit(model_id, models_cfg, execution_cfg), "output": OPENCODE_OUTPUT_TOKEN_LIMIT},
+            "capabilities": capabilities,
+            "limit": limits,
         }
+    capabilities, limits = _opencode_native_model_limits(preferred_model, models_cfg, execution_cfg, basalt_routes)
     provider_models["auto"] = {
         "name": "Local AI Hub / Auto",
         "modelID": "auto",
-        "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-        "limit": {"context": _opencode_model_context_limit(preferred_model, models_cfg, execution_cfg), "output": OPENCODE_OUTPUT_TOKEN_LIMIT},
+        "capabilities": capabilities,
+        "limit": limits,
     }
     desired_provider = {
         "name": "Local AI Hub",
