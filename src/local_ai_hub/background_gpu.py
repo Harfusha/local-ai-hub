@@ -1522,7 +1522,9 @@ class IdleGPUWorker:
         cuda = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
         candidate = cuda or getattr(self, "_bg_config", {}).get("_preprocessing_igpu")
         qualified_device = getattr(self.runtime, "qualified_preprocessing_device", lambda: None)()
-        preferred = "cuda" if cuda else "integrated_gpu"
+        cpu_policy_only = (self.cfg.get("enabled") is False and self.cpu_fallback_enabled
+                           and not self.enabled)
+        preferred = "cpu" if cpu_policy_only else "cuda" if cuda else "integrated_gpu"
         return {
             "enabled": self.enabled,
             "model": self.model,
@@ -1530,7 +1532,8 @@ class IdleGPUWorker:
             "preprocessing_accelerator": {
                 "preferred": preferred,
                 "qualified": bool(qualified_device),
-                "reason": ("verified_owned_cuda_device" if cuda else "verified_owned_sycl_device") if qualified_device else
+                "reason": "cpu_preprocessing_policy" if cpu_policy_only else
+                    ("verified_owned_cuda_device" if cuda else "verified_owned_sycl_device") if qualified_device else
                     ("isolated_cuda_candidate_not_running_or_unqualified" if cuda else "isolated_sycl_candidate_not_running_or_unqualified") if candidate else "isolated_non_vulkan_igpu_provider_unavailable",
                 "device": qualified_device,
                 "endpoint": ("http://127.0.0.1:12441" if cuda else "http://127.0.0.1:12439") if candidate else None,

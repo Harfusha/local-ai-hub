@@ -632,7 +632,8 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     path.write_text('[local_ai_hub]\nconfig_schema_version = 1\n[hardware]\nprofile = "' + profile + '"\nauto_tune = true\n', encoding="utf-8")
     cfg = load_config(path)
     prep = cfg["preprocessing"]
-    expected_prep = "gemma4:e2b-it-qat-q4_0" if profile in {"cpu", "integrated", "low"} else "qwen3.5:4b-q4_K_M"
+    # This fixture has no GPU, even when a workstation profile is forced.
+    expected_prep = "gemma4:e2b-it-qat-q4_0"
     assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == ("", "", expected_prep)
     assert prep["compact_semantic"]
     assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
@@ -641,7 +642,7 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
     assert cfg["features"]["preprocessing"] and cfg["features"]["rag"] and cfg["features"]["reranker"]
     assert FeatureSet.from_config(cfg).preprocessing
-    assert cfg["background_gpu"]["enabled"] is (profile not in {"cpu", "low"})
+    assert cfg["background_gpu"]["enabled"] is False
     assert cfg["background_gpu"]["cpu_fallback_enabled"]
     assert not cfg["ollama"]["enable_vulkan"]
 
@@ -673,3 +674,49 @@ def test_warm_basalt_defaults_are_disabled_across_profiles():
         assert tomllib.loads(path.read_text(encoding="utf-8"))["preprocessing"]["warm_basalt_model"] == ""
     for profile in PROFILE_OVERRIDES:
         assert profile_overrides(profile)["preprocessing"]["warm_basalt_model"] == ""
+
+@pytest.mark.parametrize("profile,gpus,ram,gpu_enabled", [
+    ("integrated", [{"vendor": "intel", "integrated": True, "vram_mb": 128}], 32, False),
+    ("integrated", [{"vendor": "amd", "integrated": True, "vram_mb": 512}], 32, False),
+    *[(name, [], 32, False) for name in ("balanced", "medium", "high", "max")],
+    *[(name, [{"vendor": "nvidia", "vram_mb": 5662}], 32, False)
+      for name in ("balanced", "medium", "high", "max")],
+    ("balanced", [{"vendor": "nvidia", "vram_mb": 6144}], 8, False),
+    ("balanced", [{"vendor": "nvidia", "vram_mb": 6144}], 16, True),
+    ("medium", [{"vendor": "nvidia", "vram_mb": 10240}], 16, True),
+    ("high", [{"vendor": "nvidia", "vram_mb": 16303}], 32, True),
+    ("max", [{"vendor": "nvidia", "vram_mb": 24576}], 32, True),
+])
+def test_preprocessing_defaults_only_use_qwen_gpu_with_discrete_capacity(
+    profile, gpus, ram, gpu_enabled,
+):
+    cfg = profile_overrides(profile, {"gpus": gpus, "ram": {"total_gb": ram}})
+    expected = "qwen3.5:4b-q4_K_M" if gpu_enabled else "gemma4:e2b-it-qat-q4_0"
+    assert cfg["preprocessing"]["model"] == expected
+    assert cfg["background_gpu"].get("enabled", True) is gpu_enabled
+    assert cfg["background_gpu"].get("cpu_fallback_enabled", True) is True
+    assert cfg["features"]["reranker"] is True
+    assert cfg["preprocessing"]["cascade_enabled"] is False
+
+
+@pytest.mark.parametrize("profile", ["integrated", "high"])
+def test_explicit_preprocessing_override_remains_authoritative(tmp_path, monkeypatch, profile):
+    detected = {"profile": profile, "platform": "win32", "arch": "AMD64",
+                "gpus": [{"vendor": "intel", "name": "Intel Arc Graphics", "integrated": True}],
+                "ram": {"total_gb": 32}, "npus": [{"vendor": "intel"}]}
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _: detected)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n'
+        '[hardware]\nprofile="' + profile + '"\n'
+        '[preprocessing]\nmodel="qwen3.5:4b-q4_K_M"\n'
+        '[background_gpu]\nenabled=true\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg["preprocessing"]["model"] == "qwen3.5:4b-q4_K_M"
+    assert cfg["background_gpu"]["enabled"] is True
+    assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
+    assert cfg["laya"]["enabled"] and cfg["features"]["preprocessing"]
+    assert cfg["features"]["rag"] and cfg["features"]["reranker"]
+    assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"

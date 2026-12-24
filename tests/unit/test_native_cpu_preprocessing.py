@@ -276,3 +276,23 @@ def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recov
     igpu_runtime = LlamaCppManagedRuntime({**cfg, **igpu})
     igpu_runtime._write_preset(device="SYCL0", supported_options=caps, require_capabilities=True)
     assert "cache-ram = 512" in (igpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+
+def test_intentional_cpu_preprocessing_status_does_not_claim_missing_igpu(tmp_path, monkeypatch):
+    from local_ai_hub import background_gpu as module
+    cfg = {"server": {"state_dir": str(tmp_path)},
+           "preprocessing": {"model": "local-prep"},
+           "background_gpu": {"enabled": False, "cpu_fallback_enabled": True}}
+    monkeypatch.setattr(module, "OllamaRuntime", lambda *_a, **_kw: SimpleNamespace())
+    worker = module.IdleGPUWorker(cfg, SimpleNamespace(foreground_idle_seconds=lambda: 0.0))
+    try:
+        monkeypatch.setattr(worker, "ready", lambda **_kw: True)
+        status = worker.status()
+        assert status["preprocessing_accelerator"] == {
+            "preferred": "cpu", "qualified": False,
+            "reason": "cpu_preprocessing_policy", "device": None,
+            "endpoint": None, "fallback": "managed_ollama_or_cpu",
+        }
+        assert status["cpu_fallback"]["enabled"] is True
+        assert status["cpu_fallback"]["server_online"] is False
+    finally:
+        worker._executor.shutdown(wait=True)

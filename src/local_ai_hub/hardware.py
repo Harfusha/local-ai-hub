@@ -551,7 +551,9 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "flash_attention": True,
             "num_threads": max(1, (os.cpu_count() or 4) - 2),
         },
-        "background_gpu": {"enabled": True, "parallel": 2, "file_batch_size": 1, "module_batch_size": 1},
+        # E2B CPU is the measured portable default; SYCL requires an explicit qualified opt-in.
+        "background_gpu": {"enabled": False, "cpu_fallback_enabled": True, "parallel": 2,
+                           "file_batch_size": 1, "module_batch_size": 1},
         "cpu_retrieval": {"embedding_batch_size": 4, "reranker_batch_size": 2, "reranker_max_length": 512, "embedding_trust_remote_code": False},
         "deterministic": {"context_raw_evidence": 3, "context_max_chars": 3600},
         "search": {"context_top_k": 8, "max_snippets_per_file": 2},
@@ -828,6 +830,19 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
                                      opencode=smart if advanced else "")
             else:
                 models = _text_roles(affordable)
+    # A forced workstation tier does not create physical GPU capacity. Keep
+    # the independently available CPU preprocessing lane when the measured
+    # Qwen artifact cannot fit even its small context. User/runtime overrides
+    # are merged after this default (including an explicitly qualified iGPU).
+    if observed and profile_name in {"balanced", "medium", "high", "max"}:
+        capable = ram_gb >= 12 and any(
+            not gpu.get("integrated") and type(gpu.get("vram_mb")) is int
+            and gpu["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB
+            for gpu in gpus
+        )
+        if not capable:
+            result["preprocessing"]["model"] = _GEMMA_E2B_PREPROCESS
+            result["background_gpu"].update(enabled=False, cpu_fallback_enabled=True)
     result["models"] = models
     result["features"]["vision"] = bool(models["vision"])
     # Do not keep named legacy subagent models in the provisioning list.
