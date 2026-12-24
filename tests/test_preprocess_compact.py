@@ -56,8 +56,10 @@ def test_optional_flow_validates_structure_without_upgrading_provenance():
     assert "process_flow" not in data and len(data["evidence"]) == 1
 
 
-@pytest.mark.parametrize("valid", [True, False])
-def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_path, monkeypatch, valid):
+@pytest.mark.parametrize("valid,warm", [(True, "disabled"), (False, "disabled"), (True, "cold"),
+                                        (True, "ready"), (False, "ready"), (True, "race"),
+                                        (False, "unknown"), (True, "cpu")])
+def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_path, monkeypatch, valid, warm):
     root, state = tmp_path / "project", tmp_path / "state"
     root.mkdir()
     raw = b"def can_book(limit, used):\n    return used < limit\n"
@@ -68,15 +70,37 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         "enabled": True, "model": model, "cascade_enabled": False, "compact_semantic": True,
         "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,
     }}
+    alias = "basalt:fixture"
+    if warm != "disabled":
+        cfg["preprocessing"]["warm_basalt_model"] = alias
+        cfg["basalt"] = {"enabled": warm != "cpu", "model": alias, "pack": "fixture.basalt",
+                         "alias": "fixture", "executable": "fixture.exe", "python": "fixture.py"}
     requests = []
+    warm_requests = []
     def generate_many(tasks, **_kwargs):
         requests.extend(tasks)
         return [{"success": True, "model": model, "data": {
             "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99},
             "business_rules": [RULE]}} for task in tasks]
     gpu = SimpleNamespace(enabled=True, ready=lambda: True, model=model, generate_many=generate_many, cpu_fallback_enabled=False)
-    services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0)
-    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    def generate(prompt, system, schema, max_tokens, source, **_kwargs):
+        requests.append({"prompt": prompt, "system": system, "schema": schema})
+        return {"success": True, "model": model, "data": {"purpose": PURPOSE, "business_rules": [RULE]}}
+    gpu.generate = generate
+    def generate_warm(logical, prompt, system, max_tokens, temperature, **kwargs):
+        assert logical == alias and kwargs["resident_basalt_only"] is True
+        assert kwargs["source"] == "preprocess:file-card" and kwargs["allow_model_fallback"] is False
+        warm_requests.append({"prompt": prompt, "system": system, "schema": kwargs["format"]})
+        if warm == "race":
+            return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False}
+        if warm == "unknown":
+            return {"success": False, "outcome_unknown": True, "error_code": "gpu_outcome_unknown"}
+        return {"success": True, "model": alias, "text": json.dumps({
+            "purpose": PURPOSE if valid else {**PURPOSE, "end_line": 99}, "business_rules": [RULE]})}
+    services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=generate_warm)
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False,
+                                resident_basalt_context_hint=lambda _model: 32768 if warm in {"ready", "race", "unknown"} else None)
     rag = SimpleNamespace(workspace_id=lambda _root: "workspace")
     baseline = {"purpose": "Python source", "symbols": ["can_book"], "dependencies": [],
                 "side_effects": [], "risks": [], "tests": [], "keywords": ["capacity"]}
@@ -91,16 +115,25 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
             con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
                         (resolved, "slot.py", hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
         prep._step_file_card({"root": resolved, "phase": "file_card_enrichment"})
-        assert len(requests) == 1
-        assert set(requests[0]["schema"]["properties"]) == {"purpose", "business_rules", "process_flow"}
-        assert "2:     return used < limit" in requests[0]["prompt"]
-        assert "DETERMINISTIC BASELINE" not in requests[0]["prompt"]
+        assert len(requests) == (0 if warm in {"ready", "unknown"} else 1)
+        assert len(warm_requests) == (1 if warm in {"ready", "race", "unknown"} else 0)
+        request = (warm_requests or requests)[0]
+        assert set(request["schema"]["properties"]) == {"purpose", "business_rules", "process_flow"}
+        assert "2:     return used < limit" in request["prompt"]
+        assert "DETERMINISTIC BASELINE" not in request["prompt"]
         with closing(prep._connect()) as con:
             row = con.execute("SELECT c.model,c.card_json FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
+            status = con.execute("SELECT status FROM file_card_enrichment").fetchone()[0]
+        if warm == "unknown":
+            assert status == "outcome_unknown"
+        elif warm == "ready" and not valid:
+            assert status == "terminal_failure"
+        elif valid:
+            assert status == "complete"
         data = json.loads(row[1])
         assert data["symbols"] == ["can_book"] and "capacity" in data["keywords"]
         if valid:
-            assert row[0] == model and data["epistemic_class"] == "llm_draft"
+            assert row[0] == (alias if warm == "ready" else model) and data["epistemic_class"] == "llm_draft"
             assert data["business_rules"] == [RULE["text"]]
             assert data["evidence"][0]["quote"] == "def can_book(limit, used):\n    return used < limit"
             assert "confidence" not in data

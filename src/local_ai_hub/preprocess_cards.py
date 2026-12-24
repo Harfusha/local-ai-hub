@@ -1387,7 +1387,7 @@ class PreprocessCardsMixin:
 
     def _run_background_generate(
         self, model: str, prompt: str, system: str, schema: Any, max_tokens: int, source: str,
-        *, allow_model_fallback: bool = False,
+        *, allow_model_fallback: bool = False, resident_basalt_only: bool = False,
     ) -> dict[str, Any]:
         from . import preprocess as services_module
         from .request_budget import ExecutionBudget, current_execution_budget, execution_budget_scope
@@ -1411,7 +1411,7 @@ class PreprocessCardsMixin:
             budget = ExecutionBudget.from_request(self.config, {"execution_budget": limits})
             with execution_budget_scope(budget):
                 return self._run_background_generate(model, prompt, system, schema, max_tokens, source,
-                                                     allow_model_fallback=allow_model_fallback)
+                                                     allow_model_fallback=allow_model_fallback, resident_basalt_only=resident_basalt_only)
         from .operational_mode import load_operational_mode, operational_mode_gate_error, preprocessing_mode_ready
         from .scheduler import (
             QueueFullError, SchedulerAdmissionTimeoutError, SchedulerCancelledError, SchedulerTimeoutError,
@@ -1461,7 +1461,7 @@ class PreprocessCardsMixin:
         worker_model = getattr(self.background_gpu, "model", model) if self.background_gpu is not None else model
         supports_model = getattr(self.background_gpu, "supports_preprocessing_model", None)
         dedicated_model = model == worker_model or (callable(supports_model) and supports_model(model) is True)
-        if (self.background_gpu is not None and dedicated_model
+        if (not resident_basalt_only and self.background_gpu is not None and dedicated_model
                 and (worker_enabled or worker_ready or active_cpu_fallback)):
             try:
                 result = self.background_gpu.generate(
@@ -1495,6 +1495,7 @@ class PreprocessCardsMixin:
                     # never the generic foreground model fallback chain.
                     allow_model_fallback=False,
                     route=preprocessing_generation_route(source),
+                    **({"resident_basalt_only": True} if resident_basalt_only else {}),
                 )
             except (services_module._RetryablePreprocessingError, services_module._NonRetryablePreprocessingError):
                 raise
@@ -1516,6 +1517,8 @@ class PreprocessCardsMixin:
                 if result.get("stop_reason") == "length":
                     projected["output_truncated"] = True
                 return projected
+            if resident_basalt_only and result.get("error_code") == "resident_basalt_unavailable":
+                return result
             if result.get("error_code") == "model_circuit_open":
                 self._record_model_failure_trace(model, prompt, system, schema, max_tokens, source, result)
                 retry_after = result.get("retry_after_seconds", 60.0)
@@ -1555,6 +1558,9 @@ class PreprocessCardsMixin:
                 "prompt_budget": result.get("prompt_budget"),
                 "fallback_used": bool(result.get("fallback_used", False)),
             }
+
+        if resident_basalt_only:
+            return self.scheduler._resident_basalt_unstarted()
 
         # Defensive fallback for tests/minimal embeddings that construct the
         # preprocessor without the Local AI idle GPU worker.
@@ -1775,6 +1781,16 @@ class PreprocessCardsMixin:
         if not hierarchical and draft_model not in eligible_candidates:
             draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
+        # Optional exact provider alias: never part of ordinary model fallback.
+        from .basalt_routes import configured_basalt_model_ids
+        warm_model = self.cfg.get("warm_basalt_model", "")
+        if (not self.cfg.get("compact_semantic", False) or hierarchical or draft_model
+                or not isinstance(warm_model, str) or warm_model == background_model
+                or warm_model not in configured_basalt_model_ids(self.config, distinct_only=True)):
+            warm_model = ""
+        if warm_model:
+            accepted_models.add(warm_model)
+
         pending_tasks: list[dict[str, services_module.Any]] = []
         pending_meta: list[tuple[services_module.sqlite3.Row, str, str, dict[str, services_module.Any] | None]] = []
         progressed = False
@@ -2039,7 +2055,9 @@ class PreprocessCardsMixin:
         # Do not even start/lease the background GPU until the full foreground idle
         # grace is satisfied. This avoids pointless unload/reload churn between users.
         use_background_gpu = False
-        if self.background_gpu is not None:
+        hint = getattr(self.scheduler, "resident_basalt_context_hint", None)
+        warm_available = bool(warm_model and callable(hint) and hint(warm_model))
+        if self.background_gpu is not None and not warm_available:
             worker_enabled = bool(getattr(self.background_gpu, "enabled", True))
             worker_ready = bool(getattr(self.background_gpu, "ready", lambda: worker_enabled)())
             use_background_gpu = worker_ready
@@ -2409,9 +2427,27 @@ class PreprocessCardsMixin:
                             generated = draft_unresolved
                         else:
                             args = task["prompt"], task["system"], task["schema"], int(task["max_tokens"]), str(task["source"])
-                            generated = self._run_background_generate(attempted_model, *args)
-                            generated = fallback_scheduled_card(task, generated, attempted_model)
+                            generated = None
+                            if warm_available:
+                                generated = self._run_background_generate(warm_model, *args, resident_basalt_only=True)
+                                if (generated.get("error_code") == "resident_basalt_unavailable"
+                                        and generated.get("operation_not_started") is True
+                                        and generated.get("request_not_sent") is True
+                                        and not file_card_outcome_uncertain(generated)):
+                                    generated = None
+                                else:
+                                    generated = {**generated, "_warm_basalt_attempt": True}
+                                    if generated.get("success") is not True:
+                                        generated = {**generated, "terminal": True, "retryable": False}
+                            if generated is None:
+                                generated = self._run_background_generate(attempted_model, *args)
+                                generated = fallback_scheduled_card(task, generated, attempted_model)
                     yield generated
+                    if generated.get("_warm_basalt_attempt") and file_card_outcome_uncertain(generated):
+                        defer_remaining(index + 1, services_module._RetryablePreprocessingError(
+                            "previous warm preprocessing outcome is unknown", retry_after_seconds=60,
+                        ))
+                        return
                 except BudgetExceededError as exc:
                     yield exc.result()
                 except services_module._RetryablePreprocessingError as exc:
@@ -2543,6 +2579,7 @@ class PreprocessCardsMixin:
             if generated_model not in accepted_models or (not compact and not self._valid_enriched_file_card(generated.get("data"))):
                 recorded = self._finish_file_card_enrichment(
                     claim, success=False, error="model card failed schema or model validation",
+                    terminal_failure=generated.get("_warm_basalt_attempt") is True,
                 )
                 if recorded:
                     with self._stats_lock:
@@ -2563,6 +2600,7 @@ class PreprocessCardsMixin:
                 if not self._valid_enriched_file_card(expanded):
                     self._finish_file_card_enrichment(
                         claim, success=False, error="compact card failed source line or schema validation",
+                        terminal_failure=generated.get("_warm_basalt_attempt") is True,
                     )
                     continue
                 generated = {**generated, "data": expanded}
@@ -2579,6 +2617,7 @@ class PreprocessCardsMixin:
                     or not _has_grounded_purpose_claim(grounded_data, latest_source)):
                 self._finish_file_card_enrichment(
                     claim, success=False, error="model card claim is missing source-grounded evidence",
+                    terminal_failure=generated.get("_warm_basalt_attempt") is True,
                 )
                 continue
             if not self._store_file_card(root, item, card_key, grounded_data,

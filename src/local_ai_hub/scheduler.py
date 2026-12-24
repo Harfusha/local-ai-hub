@@ -1477,6 +1477,13 @@ class AffinityScheduler:
         owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
         return observed_basalt_context(owner, model)
 
+    def resident_basalt_context_hint(self, model: str) -> int | None:
+        """Scheduling hint only; never authorizes or reserves a backend call."""
+        with self._cond:
+            if not self._resident_basalt_idle_locked(model):
+                return None
+        return self._resident_basalt_context(model)
+
     def submit_resident_basalt(self, model: str, *, source: str, execute: Callable[[], dict[str, Any]],
                                context_tokens: int, wait_timeout: float | None = None,
                                cancel_event: threading.Event | None = None) -> dict[str, Any]:

@@ -121,10 +121,16 @@ class ServiceGenerationMixin:
         adaptive_output: bool = False,
         raw: bool = False,
         stop: list[str] | None = None,
+        resident_basalt_only: bool = False,
     ) -> dict[str, Any]:
         if type(raw) is not bool or (stop is not None and (not isinstance(stop, list) or len(stop) > 16
                                     or any(type(value) is not str or not 1 <= len(value) <= 256 for value in stop))):
             raise ValueError("raw must be boolean and stop must contain at most 16 bounded strings")
+        if resident_basalt_only and (source != "preprocess:file-card" or not internal or allow_model_fallback or use_cache):
+            raise ValueError("resident-only generation is restricted to internal, uncached file cards")
+        resident_context = self.scheduler.resident_basalt_context_hint(model) if resident_basalt_only else None
+        if resident_basalt_only and resident_context is None:
+            return self.scheduler._resident_basalt_unstarted()
         raw_mode = raw
         parent_deadline = current_deadline()
         request_budget = current_execution_budget()
@@ -194,7 +200,7 @@ class ServiceGenerationMixin:
         original_prompt, original_system = prompt, system
 
         def candidate_text(candidate_model: str) -> tuple[str, str]:
-            if raw_mode or source == "complete_code":
+            if raw_mode or resident_basalt_only or source == "complete_code":
                 return original_prompt, original_system
             from .caveman_instructions import caveman_flags, compact_local_prompt
             # Fine-tuned preprocessing keeps its existing global policy.
@@ -301,6 +307,7 @@ class ServiceGenerationMixin:
                 output_tokens=max_tokens, background=source.startswith("preprocess:"), vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
+                fixed_resident_context_tokens=resident_context,
             )
             candidate_limit = min(int(saving.get("max_local_input_tokens", 56000)),
                                   hint.prompt_budget_tokens) - candidate_fixed_tokens
@@ -321,6 +328,7 @@ class ServiceGenerationMixin:
                 preserve_explicit_think=raw_mode or source.startswith("preprocess:"), vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
+                fixed_resident_context_tokens=resident_context,
             )
             if candidate_prepared.estimated_tokens + candidate_fixed_tokens > candidate_profile.prompt_budget_tokens:
                 raise ValueError("selected context cannot fit the prepared prompt and system input")
@@ -571,6 +579,7 @@ class ServiceGenerationMixin:
                     output_tokens=max_tokens, background=source.startswith("preprocess:"),
                     vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
                     resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
+                    fixed_resident_context_tokens=resident_context,
                 )
 
                 def run(candidate_model: str = candidate, candidate_state: dict[str, Any] = candidate_state) -> dict[str, Any]:
@@ -633,6 +642,7 @@ class ServiceGenerationMixin:
                         vram_free_mb=vram_free,
                         context_budget_factor=context_budget_factor,
                         resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
+                        fixed_resident_context_tokens=resident_context,
                     )
                     if format:
                         payload["format"] = format
@@ -986,11 +996,19 @@ class ServiceGenerationMixin:
                                     "timed_out": not cancel_event.is_set(), "operation_not_started": True,
                                     "request_not_sent": True, "error_code": "cancelled" if cancel_event.is_set() else "model_request_timeout",
                                     "terminal": True, "retryable": False, "_cacheable": False}
-                        result = self.scheduler.submit(
-                            candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
-                            wait_timeout=max(0.05, request_deadline - time.monotonic()),
-                            cancel_event=cancel_event, task_strategy=task_strategy, **scheduler_options,
-                        )
+                        if resident_basalt_only:
+                            result = self.scheduler.submit_resident_basalt(
+                                candidate, source=source, execute=run,
+                                context_tokens=candidate_hint.num_ctx,
+                                wait_timeout=max(0.05, request_deadline - time.monotonic()),
+                                cancel_event=cancel_event,
+                            )
+                        else:
+                            result = self.scheduler.submit(
+                                candidate, source=source if index == 0 else f"{source}:fallback", execute=run, priority=priority,
+                                wait_timeout=max(0.05, request_deadline - time.monotonic()),
+                                cancel_event=cancel_event, task_strategy=task_strategy, **scheduler_options,
+                            )
                 except SchedulerCancelledError as exc:
                     if shared_work is not None:
                         shared_work.retain_until(exc.job.done)
@@ -1075,7 +1093,7 @@ class ServiceGenerationMixin:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return mode_pause_result
-                if result.get("error_code") in {"queue_limit", "gpu_outcome_unknown", "cpu_outcome_unknown", "opencode_priority", "execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing", "execution_scope_blocked"}:
+                if result.get("error_code") in {"resident_basalt_unavailable", "queue_limit", "gpu_outcome_unknown", "cpu_outcome_unknown", "opencode_priority", "execution_budget_exceeded", "execution_contract_mismatch", "execution_scope_missing", "execution_scope_blocked"}:
                     if probe_generation is not None:
                         self.breakers.abandon_probe(breaker_key, probe_generation=probe_generation)
                     return result

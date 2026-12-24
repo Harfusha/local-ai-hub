@@ -1523,3 +1523,30 @@ def test_preprocessing_direct_generation_never_uses_background_thinking(tmp_path
                                priority=0, internal=True, use_cache=False, route=route)
     assert result["success"], result
     assert runtime.calls[-1]["payload"]["think"] is False
+
+@pytest.mark.parametrize("race", [False, True])
+def test_resident_preprocessing_uses_only_warm_scheduler_and_preserves_unstarted(tmp_path, race):
+    from local_ai_hub.scheduler import AffinityScheduler
+    service, runtime, scheduler = _service(tmp_path)
+    model = "basalt:fixture"
+    scheduler.resident_basalt_context_hint = lambda selected: 32768 if selected == model else None
+    scheduler._resident_basalt_unstarted = AffinityScheduler._resident_basalt_unstarted
+    warm_calls = []
+    def submit_warm(selected, **kwargs):
+        warm_calls.append((selected, kwargs))
+        return scheduler._resident_basalt_unstarted() if race else kwargs["execute"]()
+    scheduler.submit_resident_basalt = submit_warm
+    result = service._generate(model, PROMPT, SYSTEM, 64, 0.2,
+        source="preprocess:file-card", priority=0, internal=True, use_cache=False,
+        format={"type": "object"}, allow_model_fallback=False, resident_basalt_only=True)
+    assert len(warm_calls) == 1 and warm_calls[0][0] == model
+    assert not scheduler.calls
+    if race:
+        assert result["error_code"] == "resident_basalt_unavailable"
+        assert result["operation_not_started"] and result["request_not_sent"]
+        assert not runtime.calls
+    else:
+        assert result["success"] is True
+        assert runtime.calls[0]["payload"]["prompt"] == PROMPT
+        assert runtime.calls[0]["payload"]["system"] == SYSTEM
+        assert runtime.calls[0]["payload"]["think"] is False
