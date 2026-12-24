@@ -148,7 +148,7 @@ def verify_hash_manifest_once(directory: str | Path, hashes: Mapping[str, str], 
     Explicit verify_hash_manifest remains a full-content check; this helper
     is only for model installation/load reuse. New file identities invalidate.
     """
-    from .model_file_identity import MODEL_VERIFICATION_CACHE
+    from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 
     if not isinstance(hashes, Mapping) or not _valid_hash_manifest(hashes):
         raise ValueError("trained model hash manifest is invalid")
@@ -166,8 +166,7 @@ def verify_hash_manifest_once(directory: str | Path, hashes: Mapping[str, str], 
             info = resolved.stat()
             if not stat.S_ISREG(info.st_mode):
                 raise FileNotFoundError(f"required trained model file is absent: {relative}")
-            observations.append((relative, str(resolved), info.st_dev, info.st_ino,
-                                 info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+            observations.append((relative, str(resolved), model_file_stat_identity(resolved)))
         return tuple(observations)
 
     result = MODEL_VERIFICATION_CACHE.verify(key, observe=observe,

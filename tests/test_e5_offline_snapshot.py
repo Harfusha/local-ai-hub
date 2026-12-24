@@ -249,3 +249,17 @@ def test_e5_verified_snapshot_is_reused_per_hub_process(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="SHA-256 mismatch"):
         contracts.verified_local_e5_snapshot()
     assert len(calls)==3
+
+def test_e5_source_same_size_restored_mtime_invalidates_cached_proof(tmp_path,monkeypatch):
+    import os
+    from local_ai_hub import model_file_identity as identity
+
+    root,_,_=_cached_fixture(tmp_path,monkeypatch)
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    prior=contracts.verified_local_e5_snapshot()
+    weight=root/"model.safetensors";old=weight.stat()
+    weight.write_bytes(b"X"*old.st_size)
+    os.utime(weight,ns=(old.st_atime_ns,old.st_mtime_ns))
+    assert not prior.still_matches()
+    with pytest.raises(ValueError,match="SHA-256 mismatch"):
+        contracts.verified_local_e5_snapshot()

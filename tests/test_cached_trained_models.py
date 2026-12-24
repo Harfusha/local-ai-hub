@@ -433,3 +433,16 @@ def test_process_model_cache_never_publishes_false_or_changed_verification():
     assert cache.verify(key,observe=lambda:state[0],verify=succeeds)=="observed digest"
     assert cache.verify(key,observe=lambda:state[0],verify=succeeds)=="observed digest"
     assert len(calls)==4
+
+def test_model_cache_unavailable_native_change_time_never_caches():
+    from local_ai_hub.model_file_identity import ProcessModelVerificationCache, ModelFileChangeTimeUnavailable
+    cache=ProcessModelVerificationCache()
+    calls=[]
+    def observe():
+        raise ModelFileChangeTimeUnavailable("synthetic filesystem without change time")
+    def verify():
+        calls.append(True)
+        return "actual digest"
+    for _ in range(2):
+        assert cache.verify(("exact",),observe=observe,verify=verify)=="actual digest"
+    assert len(calls)==2

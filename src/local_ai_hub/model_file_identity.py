@@ -14,6 +14,25 @@ SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 _SNAPSHOT_MAX_FILES = 8192
 
 
+class ModelFileChangeTimeUnavailable(OSError):
+    """No reliable cheap change identity; do not cache verification."""
+
+
+def model_file_stat_identity(path: Path) -> tuple[int, ...]:
+    """Actual file identity, including NTFS ChangeTime instead of birth time."""
+    info = path.stat()
+    change_time = info.st_ctime_ns
+    if os.name == "nt":
+        # Reuse the existing Windows file-attributes reader. Python's
+        # st_ctime_ns on Windows is creation time even when mtime is restored.
+        from .repo_tools_search_backend import RepoToolsSearchBackendMixin
+
+        change_time = RepoToolsSearchBackendMixin._windows_change_time(path)
+        if change_time is None or change_time <= 0:
+            raise ModelFileChangeTimeUnavailable("native file change time unavailable")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, change_time)
+
+
 class ProcessModelVerificationCache:
     """Successful local model verification for this Hub process only.
 
@@ -33,6 +52,15 @@ class ProcessModelVerificationCache:
     def verify(self, key: tuple[Any, ...], *, observe, verify) -> Any:
         try:
             current = observe()
+        except ModelFileChangeTimeUnavailable:
+            with self._lock:
+                self._verified.pop(key, None)
+            # If the filesystem lacks an actual change identity, preserve the
+            # old full verification contract for this physical load only.
+            result = verify()
+            if result is None or result is False:
+                raise ValueError("model snapshot verification did not succeed")
+            return result
         except BaseException:
             with self._lock:
                 self._verified.pop(key, None)

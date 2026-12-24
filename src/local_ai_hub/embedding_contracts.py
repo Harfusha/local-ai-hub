@@ -77,12 +77,17 @@ class VerifiedE5Snapshot:
     repository: Path
     weight_digest: str
     observations: tuple[tuple[str, tuple[Path, tuple[int, int, int, int]]], ...]
+    change_observations: tuple[tuple[Path, tuple[int, ...]], ...] = ()
 
     def still_matches(self) -> bool:
+        from .model_file_identity import model_file_stat_identity
+
         try:
             _check_e5_source_layout(self.path, self.repository)
-            return all(_source_observation(self.path / name, self.repository) == identity
-                       for name, identity in self.observations)
+            return (all(_source_observation(self.path / name, self.repository) == identity
+                        for name, identity in self.observations)
+                    and all(model_file_stat_identity(path) == identity
+                            for path, identity in self.change_observations))
         except (OSError, ValueError, RuntimeError):
             return False
 
@@ -136,7 +141,7 @@ def local_e5_weight_bytes() -> int | None:
 
 def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
     """Verify exact installed E5 once per identity in the long-lived Hub."""
-    from .model_file_identity import MODEL_VERIFICATION_CACHE
+    from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 
     root, repository = _local_e5_snapshot_path()
     key = ("e5-source", str(root), _E5_MODEL, _E5_REVISION, tuple(sorted(_E5_SOURCE_FILES.items())))
@@ -150,7 +155,7 @@ def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
             resolved, before = _source_observation(root / name, repository)
             if before[2] != size:
                 raise ValueError(f"E5 source artifact size mismatch: {name}")
-            observations.append((name, (resolved, before)))
+            observations.append((name, (resolved, before), model_file_stat_identity(resolved)))
         return tuple(observations)
 
     return MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
@@ -158,8 +163,12 @@ def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
 
 
 def _verify_local_e5_snapshot(root: Path, repository: Path, *, check=None) -> VerifiedE5Snapshot:
+    from .model_file_identity import ModelFileChangeTimeUnavailable, model_file_stat_identity
+
     _check_e5_source_layout(root, repository)
     observations = []
+    change_observations = []
+    change_identity_available = True
     for name, (size, expected) in sorted(_E5_SOURCE_FILES.items()):
         if check is not None:
             check()
@@ -167,6 +176,11 @@ def _verify_local_e5_snapshot(root: Path, repository: Path, *, check=None) -> Ve
         resolved, before = _source_observation(path, repository)
         if before[2] != size:
             raise ValueError(f"E5 source artifact size mismatch: {name}")
+        try:
+            change_before = model_file_stat_identity(resolved)
+        except ModelFileChangeTimeUnavailable:
+            change_before = None
+            change_identity_available = False
         digest = hashlib.sha256()
         with resolved.open("rb") as handle:
             if _file_identity(os.fstat(handle.fileno())) != before:
@@ -182,7 +196,12 @@ def _verify_local_e5_snapshot(root: Path, repository: Path, *, check=None) -> Ve
         if _source_observation(path, repository) != (resolved, before):
             raise ValueError(f"E5 source artifact changed: {name}")
         observations.append((name, (resolved, before)))
-    verified = VerifiedE5Snapshot(root, repository, _E5_SOURCE_FILES["model.safetensors"][1], tuple(observations))
+        if change_before is not None:
+            if model_file_stat_identity(resolved) != change_before:
+                raise ValueError(f"E5 source artifact changed: {name}")
+            change_observations.append((resolved, change_before))
+    verified = VerifiedE5Snapshot(root, repository, _E5_SOURCE_FILES["model.safetensors"][1],
+                                  tuple(observations), tuple(change_observations) if change_identity_available else ())
     if not verified.still_matches():
         raise ValueError("E5 source snapshot changed during verification")
     return verified
