@@ -707,7 +707,8 @@ def test_install_failure_reports_the_failed_stage_and_reason(paths, monkeypatch)
 
 def _test_native_inventory(profile):
     return {"profile":"high" if profile == "auto" else profile,"platform":"win32","arch":"AMD64",
-            "ram":{"total_gb":32},"gpus":[{"vendor":"nvidia","vram_mb":16384}],"npus":[]}
+            "os":"windows","os_version":"10.0.26300","ram":{"total_gb":32,"available_gb":20},
+            "gpus":[{"vendor":"nvidia","backend":"cuda","compute_cap":12.0,"driver":"621.47","vram_mb":16384,"vram_free_mb":15000}],"npus":[]}
 
 
 def test_fresh_windows_review_and_cli_staging_use_same_native_candidate(paths, monkeypatch):
@@ -720,12 +721,18 @@ def test_fresh_windows_review_and_cli_staging_use_same_native_candidate(paths, m
     rows=[row for row in plan["models"] if row["source"]=="Native CUDA"]
     assert {row["model"] for row in rows}=={"minicpm5:15b-a2.5b-q4-k-m","qwen3.8:27b-iq3-s"}
     assert all(row["selected"] and row["bytes"]>0 and row["runtime_admitted"] is None for row in rows)
+    basalt=[row for row in plan["models"] if row["source"]=="Basalt candidate"]
+    assert len(basalt)==1 and basalt[0]["model"]=="basalt:qwen4-35b-a3b-stq3" and not basalt[0]["selected"]
+    assert basalt[0]["provisioning_state"]=="candidate_not_provisioned" and basalt[0]["runtime_admitted"] is None
+    assert basalt[0]["bytes"]==28_511_192_485 and basalt[0]["runtime_version"]=="0.11.0"
     assert not any(row["source"]=="Managed llama.cpp" for row in plan["models"])
     assert plan["backend"]=="preserve" and plan["recommended_backend"]=="preserve"
     reviewed=(scratch/"config.toml").read_bytes()
     raw=tomllib.loads(reviewed.decode("utf-8"))
     assert raw["llama_cpp"]["lazy_load_models"] and raw["llama_cpp"]["allow_cpu_fallback"] is False
     assert raw["models"]["reasoning"]=="qwen3.8:27b-iq3-s"
+    assert raw.get("basalt",{}).get("enabled") is not True
+    assert raw["models"]["fast_code"]=="minicpm5:15b-a2.5b-q4-k-m"
     assert windows_setup.verify_review({**request,"review_id":plan["review_id"]},scratch)["review_id"]==plan["review_id"]
     cfg=windows_setup.setup.load_hub_config(str(scratch/"config.toml"))
     args=argparse.Namespace(profile="high",ollama_model=None,skip_model_pull=False,
@@ -753,7 +760,7 @@ def test_fresh_windows_review_never_overrides_explicit_policy_or_optout(paths,mo
     _home,scratch=paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
     plan=windows_setup.review_installation(selection,scratch)
-    assert not any(row["source"]=="Native CUDA" for row in plan["models"])
+    assert not any(row["source"] in {"Native CUDA","Basalt candidate"} for row in plan["models"])
     assert tomllib.loads((scratch/"config.toml").read_text(encoding="utf-8")).get("llama_cpp",{}).get("lazy_load_models") is not True
 
 

@@ -3,7 +3,7 @@ from local_ai_hub.basalt_hardware import basalt_hardware_candidate
 
 
 def inventory(vram=16303, free=15000, cap=12.0, driver="621.47", ram=32.4, available=20, **extra):
-    return {"os": "windows", "arch": "amd64", "ram": {"total_gb": ram, "available_gb": available},
+    return {"os": "windows", "os_version": "10.0.26300", "arch": "amd64", "ram": {"total_gb": ram, "available_gb": available},
             "gpus": [{"vendor": "nvidia", "backend": "cuda", "compute_cap": cap,
                       "driver": driver, "vram_mb": vram, "vram_free_mb": free}], **extra}
 
@@ -14,9 +14,10 @@ def test_16gb_reference_is_candidate_never_a_qualified_device():
     candidate = result["candidate"]
     assert candidate["pack"].endswith("3.000bpw-16GB.basalt")
     assert candidate["context_tokens"] == 32768 and candidate["vram_reserve_mib"] == 2048
-    assert candidate["host_physical_cap_mib"] == 10240
+    assert candidate["host_physical_cap_bytes"] == 10_000_000_000
+    assert candidate["host_physical_cap_mib"] == 9536
     assert candidate["available_vram_after_reserve_mib"] == 12952
-    assert candidate["host_budget_available_mib"] == 10240
+    assert candidate["host_budget_available_mib"] == 9536
     assert candidate["qualification"] == "unverified"
 
 
@@ -61,3 +62,46 @@ def test_explicit_cpu_and_multi_gpu_and_arm_do_not_auto_activate():
 def test_amd_and_igpu_inventory_no_candidate():
     host=inventory();host["gpus"]=[{"vendor": "amd", "backend": "vulkan"}, {"vendor": "intel", "integrated":True}]
     assert basalt_hardware_candidate(host)["reason"] == "no_nvidia_cuda_device"
+
+
+@pytest.mark.parametrize("driver,reason", [("580.95.04", "linux_driver_below_580_95_05"),
+    ("615.71.08", "linux_driver_615_reply_loop")])
+def test_linux_driver_exact_version_constraints(driver, reason):
+    result=basalt_hardware_candidate(inventory(os="linux",driver=driver))
+    assert not result["compatible"] and result["reason"]==reason
+
+
+@pytest.mark.parametrize("driver", ["580.95.05", "615.71.09", "621.47"])
+def test_linux_valid_driver_still_diagnostic_only(driver):
+    result=basalt_hardware_candidate(inventory(os="linux",driver=driver))
+    assert result["compatible"] and result["status"]=="platform_candidate_only" and result["candidate"] is None
+    assert not result["auto_activate"]
+
+
+@pytest.mark.parametrize("build", [None,"10.0.18361","unknown"])
+def test_windows_requires_known_supported_build(build):
+    result=basalt_hardware_candidate(inventory(os_version=build))
+    assert not result["compatible"] and result["reason"]=="windows_build_unknown_or_unsupported"
+
+
+def test_windows_arm64_requires_r616_and_windows11():
+    old=basalt_hardware_candidate(inventory(arch="arm64",cap=12.1,driver="615.99"))
+    assert old["reason"]=="windows_arm64_requires_r616_41"
+    old_os=basalt_hardware_candidate(inventory(arch="arm64",cap=12.1,driver="616.41",os_version="10.0.19045"))
+    assert old_os["reason"]=="windows_build_unknown_or_unsupported"
+    result=basalt_hardware_candidate(inventory(arch="arm64",cap=12.1,driver="616.41"))
+    assert result["compatible"] and result["status"]=="platform_candidate_only" and result["candidate"] is None
+
+
+def test_registered_candidate_exact_pinned_artifact_only():
+    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate, STQ3_REFERENCE, WINDOWS_X64_V011
+    plan=registered_basalt_install_candidate(inventory())
+    assert not plan["provisioned"] and not plan["physically_qualified"] and not plan["auto_activate"]
+    assert plan["pack"]["sha256"]==STQ3_REFERENCE["sha256"]
+    assert plan["pack"]["size_bytes"]==28_511_192_485
+    assert STQ3_REFERENCE["revision"] in plan["pack"]["url"] and "/main/" not in plan["pack"]["url"]
+    assert plan["runtime"]==WINDOWS_X64_V011 and plan["runtime"]["size_bytes"]==106_434_979
+    assert plan["reference_settings"]["resident_budget_gib"]==4
+    assert plan["reference_settings"]["ram_cap_bytes"]==10_000_000_000
+    for host in (inventory(vram=8192),inventory(vram=12288),inventory(vram=24576),inventory(ram=24),inventory(os="linux"),inventory(cap=8.9)):
+        assert registered_basalt_install_candidate(host)=={}

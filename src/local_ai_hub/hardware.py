@@ -440,6 +440,7 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
     inventory = {
         "platform": sys_platform(),
         "os": platform.system().lower(),
+        "os_version": platform.version(),
         "arch": platform.machine().lower(),
         "cpu": {"name": platform.processor() or platform.machine(), "logical_cores": os.cpu_count() or 1},
         "ram": {"total_gb": total_gb, "available_gb": round(available / (1024 ** 3), 1) if available else 0.0},

@@ -321,6 +321,8 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
     if native_plan:
         setup.apply_fresh_native_text_plan(config_path, native_plan)
         cfg = load_config(config_path)
+        if "basalt_candidate" in native_plan:
+            cfg["_basalt_install_candidate"] = native_plan["basalt_candidate"]
     if "extra_agent_files" in request:
         agents = cfg["agents"]
         standard = {os.path.normcase(path) for path in agents.get("extra_mcp_json_paths", [])}
@@ -437,6 +439,15 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
                 models[-1]["runtime_admitted"] = None
         else:
             add(MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
+    basalt_candidate = cfg.get("_basalt_install_candidate")
+    if isinstance(basalt_candidate, dict) and basalt_candidate.get("status") == "registered_candidate":
+        pack = basalt_candidate["pack"]
+        add(pack["logical_model"], "Basalt candidate",
+            "Registered reference pack; separate provisioning and local acceptance needed (not selected)",
+            False, pack["size_bytes"])
+        models[-1].update({"runtime_admitted": None, "provisioning_state": "candidate_not_provisioned",
+            "pack_revision": pack["revision"], "pack_sha256": pack["sha256"],
+            "runtime_version": basalt_candidate["runtime"]["version"]})
     laya = cfg.get("laya", {})
     runtime = laya.get("runtime", {})
     if laya.get("enabled", True) and not runtime.get("checkpoint_path"):

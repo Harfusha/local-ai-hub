@@ -6197,6 +6197,13 @@ def fresh_native_text_plan(raw: dict[str, Any], effective: dict[str, Any], insta
         plan["configuration"]["features"].pop("vision", None)
     if "model_load_timeout_seconds" in raw.get("llama_cpp", {}):
         plan["configuration"]["llama_cpp"].pop("model_load_timeout_seconds", None)
+    # Basalt distribution is review-only until artifact provisioning and local
+    # scheduler acceptance exist. Do not select or download it in this plan.
+    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate
+    basalt = registered_basalt_install_candidate(effective.get("_hardware", {}),
+        requested_profile=str(effective.get("hardware", {}).get("profile", "auto")))
+    if basalt:
+        plan["basalt_candidate"] = basalt
     return plan
 
 
@@ -6283,6 +6290,8 @@ def prepared_setup_config(
             effective = load_hub_config(str(prepared))
             log("Selected native CUDA models for on-demand loading: " + ", ".join(native_plan["assets"]) +
                 f" ({sum(item['size_bytes'] for item in native_plan['assets'].values()) / 1024**3:.2f} GiB weights).")
+            if "basalt_candidate" in native_plan:
+                log("Registered Basalt STQ3 candidate requires separate provisioning and local scheduler acceptance; using native CUDA fallback for now.")
         target = expand(str(effective.get("setup", {}).get("install_dir", install_dir)))
         if target != install_dir:
             raise ValueError("The effective configuration changes the reviewed installation directory")
