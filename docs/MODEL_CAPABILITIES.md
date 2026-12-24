@@ -359,3 +359,9 @@ Dated model inventories and RTX measurements are preserved in the
 They do not identify today's installed models or validate this branch. The
 [current capability inventory](LOCAL_MODEL_CAPABILITY_INVENTORY.md) maps source
 surfaces to their controlling contracts.
+
+### Optional Basalt reference provisioning (Windows x64 CLI)
+
+For a **fresh** compatible native CUDA installation only, explicitly enable local model provisioning in the setup choices JSON (`"pull_ollama_models": true`), then pass `--provision-basalt --basalt-uv C:/path/uv.exe --basalt-python C:/path/python.exe --basalt-cuda-dir C:/path/CUDA13/bin --basalt-models-root C:/AI/models` to `tools/setup.py --non-interactive --setup-choices <choices.json>`. All paths must name explicit local prerequisites; Python 3.12–3.14 and CUDA 13 cuBLAS/Lt must already be installed. Optional `--basalt-existing-pack` and `--basalt-existing-archive` reuse exact pinned files in place. Setup refuses incompatible hardware, explicit provider overrides, old installs, or skip-model-pull; it does not install drivers or acquire unrelated model downloads. The 28.51 GB pack and 106 MB release archive retain their original immutable identities; private environment storage is extra.
+
+The optional stage runs after native fallback provisioning and verifies the native doctor without loading weights. The setup report's `model_provisioning.basalt_reference` is `provisioned_not_qualified` on success or `unavailable` on failure; no Basalt role or provider is enabled. A future explicit local scheduler acceptance is required before choosing a supported Basalt role. Graphical setup still shows the candidate without selecting it until local prerequisite selection is integrated.

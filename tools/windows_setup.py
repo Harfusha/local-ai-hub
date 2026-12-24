@@ -445,7 +445,7 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
     if basalt_review:
         pack = basalt_candidate["pack"]
         add(pack["logical_model"], "Basalt candidate",
-            "Optional reference pack; provisioning is not yet available; native fallback retained",
+            "Optional reference pack; provisioning requires explicit local prerequisites through CLI; native fallback retained",
             False, pack["size_bytes"])
         models[-1].update(basalt_review)
     laya = cfg.get("laya", {})
@@ -548,7 +548,7 @@ def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any
     plan = verify_review(request, work)
     if request.get("provision_basalt"):
         # Stage A only. Never claim or perform a deferred Basalt installation.
-        raise ValueError("Basalt provisioning is not yet available. Deselect it to install the reviewed native fallback.")
+        raise ValueError("Graphical Basalt provisioning is not yet available. Use the documented setup CLI with explicit local prerequisites, or deselect it to install the reviewed native fallback.")
     plan["choices"]["pull_ollama_models"] = any(
         model["source"] in {"Ollama", "Native CUDA"} and model["selected"] for model in plan["models"]
     )

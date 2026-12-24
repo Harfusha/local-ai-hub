@@ -415,7 +415,7 @@ def configure(args: Any, cfg: dict[str, Any], install_dir: Path, *, argv: list[s
         "--skip-service", "--skip-ollama-install", "--skip-token-economy",
         "--skip-companion-skills", "--skip-local-nlp-preload", "--skip-laya-runtime",
         "--skip-ast-index", "--skip-performance", "--skip-profiling",
-        "--skip-desktop", "--with-desktop", "--ollama-model", "--setup-choices",
+        "--skip-desktop", "--with-desktop", "--ollama-model", "--setup-choices", "--provision-basalt",
     }
     explicit = any(item.split("=", 1)[0] in explicit_flags for item in argv)
     interactive = args.interactive is True or (

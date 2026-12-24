@@ -211,7 +211,7 @@ internal sealed class Wizard : Form
                 break;
             case 5:
                 if (Flag(request, "provision_basalt"))
-                    throw new InvalidOperationException("Basalt provisioning is not yet available. Go back and deselect it to install the native fallback.");
+                    throw new InvalidOperationException("Graphical Basalt provisioning is not yet available. Go back and deselect it to install the native fallback, or use the documented setup CLI.");
                 SaveDraft();
                 request["review_id"] = Value(review, "review_id");
                 step = 6;
@@ -660,7 +660,7 @@ internal sealed class Wizard : Form
         Add(download);
         Add(preload);
         var basaltCandidate = Items(inspection?["models"]).FirstOrDefault(item => Value(item, "source") == "Basalt candidate");
-        var basalt = Checkbox("Optional Basalt provisioning (not yet available)", Flag(request, "provision_basalt"));
+        var basalt = Checkbox("Optional Basalt provisioning (explicit CLI prerequisites required)", Flag(request, "provision_basalt"));
         basalt.Enabled = basaltCandidate is not null && Flag(basaltCandidate, "provisioning_available");
         if (!basalt.Enabled) basalt.Checked = false;
         if (basaltCandidate is not null)
@@ -962,7 +962,7 @@ internal sealed class Wizard : Form
             lines.Add("Some downloads have no size in the model catalog. Cached models can reduce transfer size.");
         foreach (var item in Items(review?["models"]).Where(item => Value(item, "source") == "Basalt candidate"))
             lines.Add($"Basalt candidate: {SizeOf(item["minimum_download_bytes"])} pack + archive, plus unknown private Python environment. " +
-                (Flag(item, "provisioning_requested") ? "Requested but not yet installable. Go back and deselect Basalt before installing." : "Not selected; native CUDA fallback retained."));
+                (Flag(item, "provisioning_requested") ? "Requested but not available through the graphical installer. Go back and deselect Basalt before installing." : "Not selected; native CUDA fallback retained."));
         lines.Add("");
         lines.Add("Optional components");
         foreach (var (key, label) in Options.Where(pair => !pair.Key.StartsWith("agent_", StringComparison.Ordinal) && pair.Key is not ("service" or "pull_ollama_models" or "download_hf_models")))

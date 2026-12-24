@@ -866,10 +866,89 @@ def test_basalt_review_rejects_unavailable_or_invalid_selection(paths, monkeypat
         windows_setup.review_installation(request, scratch)
 
 
-def test_cli_basalt_deferred_choice_refuses_before_config_or_install(monkeypatch, capsys):
+def test_cli_basalt_missing_prerequisites_refuses_before_config_or_install(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["setup.py", "--provision-basalt", "--non-interactive"])
     monkeypatch.setattr(windows_setup.setup, "select_config_source", lambda *a: pytest.fail("must not access installation"))
     with pytest.raises(SystemExit) as exc:
         windows_setup.setup.main()
     assert exc.value.code == 2
-    assert "Basalt provisioning is not yet available" in capsys.readouterr().err
+    assert "requires explicit --basalt-uv" in capsys.readouterr().err
+
+
+@pytest.fixture
+def basalt_cli_paths(tmp_path):
+    uv = tmp_path / "uv.exe"; uv.write_bytes(b"not executed")
+    py = tmp_path / "python.exe"; py.write_bytes(b"not executed")
+    cuda = tmp_path / "cuda"; cuda.mkdir()
+    for name in ("cublas64_13.dll", "cublasLt64_13.dll"):
+        (cuda / name).write_bytes(b"not loaded")
+    return {"provision_basalt": True, "basalt_uv": uv, "basalt_python": py,
+            "basalt_cuda_dir": cuda, "basalt_models_root": tmp_path / "models"}
+
+
+def test_fresh_cli_basalt_request_is_ephemeral_and_preserves_native_roles(paths, monkeypatch, basalt_cli_paths):
+    home, scratch = paths
+    root = home / "direct-basalt"
+    source = scratch / "direct-basalt.toml"
+    source.write_text(f'[local_ai_hub]\nconfig_schema_version=1\n[setup]\ninstall_dir="{root.as_posix()}"\n[server]\nstate_dir="{(root/"state").as_posix()}"\n', encoding="utf-8")
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", _test_native_inventory)
+    cfg = windows_setup.setup.load_hub_config(str(source))
+    flags = {key: None for key in ("skip_tools", "skip_token_economy", "skip_agent_config", "skip_service",
+        "skip_companion_skills", "skip_laya_runtime", "skip_ast_index", "skip_performance", "skip_profiling")}
+    args = argparse.Namespace(profile="high", ollama_model=None, skip_model_pull=False, **flags, **basalt_cli_paths,
+        persisted_setup_choices={"pull_ollama_models": True}, persist_config_choices=True)
+    monkeypatch.setattr("local_ai_hub.basalt_provision.provision_basalt_reference", lambda **kw: pytest.fail("must not provision during review"))
+    with windows_setup.setup.prepared_setup_config(args, source, cfg, root) as (prepared, effective):
+        request = effective["_setup_basalt_provision"]
+        assert request["models_root"] == basalt_cli_paths["basalt_models_root"] and request["runtime_root"] == root / "state" / "runtime"
+        assert request["requested"] is True and request["allow_download"] is True
+        assert effective["models"]["fast_code"] == "minicpm5:15b-a2.5b-q4-k-m" and effective["models"]["reasoning"] == "qwen3.8:27b-iq3-s"
+        raw = tomllib.loads(prepared.read_text(encoding="utf-8"))
+        assert "_setup_basalt_provision" not in raw and raw.get("basalt", {}).get("enabled") is not True
+        assert raw["llama_cpp"]["lazy_load_models"] is True
+    assert not root.exists() and not basalt_cli_paths["basalt_models_root"].exists()
+    args.profile = "cpu"
+    with pytest.raises(ValueError, match="exact compatible fresh native"):
+        with windows_setup.setup.prepared_setup_config(args, source, cfg, root):
+            pytest.fail("incompatible review")
+
+
+def test_basalt_setup_stage_only_calls_worker_after_fallback(monkeypatch, basalt_cli_paths):
+    calls = []
+    def worker(**request):
+        calls.append(request)
+        return {"status": "provisioned_not_qualified", "provisioned": True, "physically_qualified": False}
+    monkeypatch.setattr("local_ai_hub.basalt_provision.provision_basalt_reference", worker)
+    setup = windows_setup.setup
+    assert setup.provision_basalt_for_setup({}, native_fallback_ready=True)["status"] == "not_selected"
+    request = {"requested": True, "allow_download": True}
+    cfg = {"_setup_basalt_provision": request, "basalt": {"enabled": False}}
+    assert setup.provision_basalt_for_setup(cfg, native_fallback_ready=False)["status"] == "unavailable"
+    assert calls == []
+    result = setup.provision_basalt_for_setup(cfg, native_fallback_ready=True)
+    assert result["status"] == "provisioned_not_qualified" and calls == [request] and cfg["basalt"]["enabled"] is False
+    def fail(**request):
+        raise RuntimeError("doctor failed")
+    monkeypatch.setattr("local_ai_hub.basalt_provision.provision_basalt_reference", fail)
+    assert setup.provision_basalt_for_setup(cfg, native_fallback_ready=True) == {"status": "unavailable", "provisioned": False, "physically_qualified": False, "error": "doctor failed"}
+    assert cfg["basalt"]["enabled"] is False
+
+
+@pytest.mark.parametrize("override", [{"provision_basalt": False}, {"skip_model_pull": True}, {"generate_only": True}, {"full_reinstall": True}, {"ollama_model": ["other"]}])
+def test_basalt_cli_paths_reject_other_modes(basalt_cli_paths, override):
+    with pytest.raises(ValueError, match="require.*--provision-basalt|requires normal fresh setup"):
+        windows_setup.setup.basalt_setup_paths(argparse.Namespace(**{**basalt_cli_paths, **override}))
+
+
+def test_cli_basalt_existing_install_refused_before_lock(tmp_path, monkeypatch, basalt_cli_paths):
+    root = tmp_path / "existing"; root.mkdir()
+    config = root / "config.toml"; config.write_text("existing operator config")
+    argv = ["setup.py", "--non-interactive", "--provision-basalt", "--basalt-uv", str(basalt_cli_paths["basalt_uv"]),
+            "--basalt-python", str(basalt_cli_paths["basalt_python"]), "--basalt-cuda-dir", str(basalt_cli_paths["basalt_cuda_dir"]),
+            "--basalt-models-root", str(basalt_cli_paths["basalt_models_root"])]
+    monkeypatch.setattr(sys, "argv", argv)
+    setup = windows_setup.setup
+    monkeypatch.setattr(setup, "select_config_source", lambda *a: (config, {}, root))
+    monkeypatch.setattr(setup, "installation_update_lock", lambda *a: pytest.fail("must not acquire lock for existing target"))
+    assert setup.main() == 1 and config.read_text() == "existing operator config"
+    assert not (root/"setup-report.json").exists()

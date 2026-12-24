@@ -226,6 +226,17 @@ def _prepare_environment(root: Path, engine: Path, model_dir: Path, *, uv: Path,
     return interpreter, {"schema": 1, "ok": True, "checks": {item["id"]: item["status"] for item in checks}}
 
 
+def validate_basalt_local_prerequisites(*, uv_executable: Path, python_executable: Path,
+                                        cuda_dll_dir: Path) -> tuple[Path, Path, Path]:
+    """Filesystem-only preflight shared with setup; no interpreter or engine execution."""
+    uv = _absolute_local(uv_executable, exists=True)
+    python = _absolute_local(python_executable, exists=True)
+    cuda = _absolute_local(cuda_dll_dir, exists=True, directory=True)
+    for name in ("cublas64_13.dll", "cublasLt64_13.dll"):
+        _absolute_local(cuda / name, exists=True)
+    return uv, python, cuda
+
+
 def provision_basalt_reference(hardware: dict[str, Any], *, requested: bool, allow_download: bool,
                                requested_profile: str, models_root: Path, runtime_root: Path,
                                uv_executable: Path, python_executable: Path, cuda_dll_dir: Path,
@@ -245,11 +256,8 @@ def provision_basalt_reference(hardware: dict[str, Any], *, requested: bool, all
     if type(disk_reserve_bytes) is not int or disk_reserve_bytes < 0:
         raise ValueError("Invalid disk reserve")
     runtime, pack = candidate["runtime"], candidate["pack"]
-    uv = _absolute_local(uv_executable, exists=True)
-    python = _absolute_local(python_executable, exists=True)
-    cuda = _absolute_local(cuda_dll_dir, exists=True, directory=True)
-    for name in ("cublas64_13.dll", "cublasLt64_13.dll"):
-        _absolute_local(cuda / name, exists=True)
+    uv, python, cuda = validate_basalt_local_prerequisites(uv_executable=uv_executable,
+        python_executable=python_executable, cuda_dll_dir=cuda_dll_dir)
     root = _absolute_local(runtime_root) / "basalt-v0.11.0-windows-x64"
     archive = _absolute_local(existing_archive) if existing_archive is not None else root.parent / runtime["archive"]
     if archive.name != runtime["archive"] or (existing_archive is not None and not archive.is_file()):

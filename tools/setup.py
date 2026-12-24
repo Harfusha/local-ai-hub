@@ -6207,6 +6207,43 @@ def fresh_native_text_plan(raw: dict[str, Any], effective: dict[str, Any], insta
     return plan
 
 
+def basalt_setup_paths(args: argparse.Namespace) -> dict[str, Path]:
+    """One-shot explicit CLI prerequisite choices; never persisted as Hub roles."""
+    required = {"uv_executable": "basalt_uv", "python_executable": "basalt_python",
+                "cuda_dll_dir": "basalt_cuda_dir", "models_root": "basalt_models_root"}
+    optional = {"existing_pack": "basalt_existing_pack", "existing_archive": "basalt_existing_archive"}
+    values = {key: getattr(args, flag, None) for key, flag in {**required, **optional}.items()}
+    if not getattr(args, "provision_basalt", False):
+        if any(value is not None for value in values.values()):
+            raise ValueError("Basalt prerequisite arguments require --provision-basalt")
+        return {}
+    if any(getattr(args, key, False) for key in ("skip_model_pull", "ollama_model", "generate_only", "full_reinstall", "host_project_root", "host_adapter")):
+        raise ValueError("--provision-basalt requires normal fresh setup with selected native model provisioning")
+    if any(values[key] is None for key in required):
+        raise ValueError("--provision-basalt requires explicit --basalt-uv, --basalt-python, --basalt-cuda-dir and --basalt-models-root paths")
+    from local_ai_hub.basalt_provision import _absolute_local, validate_basalt_local_prerequisites
+    paths = {key: _absolute_local(Path(value), exists=key in optional) for key, value in values.items() if value is not None}
+    validate_basalt_local_prerequisites(uv_executable=paths["uv_executable"], python_executable=paths["python_executable"], cuda_dll_dir=paths["cuda_dll_dir"])
+    if paths["models_root"].exists() and not paths["models_root"].is_dir():
+        raise ValueError("Basalt models root must be a directory")
+    return paths
+
+
+def provision_basalt_for_setup(cfg: dict[str, Any], *, native_fallback_ready: bool) -> dict[str, Any]:
+    request = cfg.get("_setup_basalt_provision")
+    if not request:
+        return {"status": "not_selected", "provisioned": False, "physically_qualified": False}
+    if not native_fallback_ready:
+        return {"status": "unavailable", "provisioned": False, "physically_qualified": False,
+                "error": "Native CUDA fallback provisioning did not succeed"}
+    from local_ai_hub.basalt_provision import provision_basalt_reference
+    try:
+        return provision_basalt_reference(**request)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        return {"status": "unavailable", "provisioned": False, "physically_qualified": False,
+                "error": str(exc) or type(exc).__name__}
+
+
 def apply_fresh_native_text_plan(path: Path, plan: dict[str, Any]) -> None:
     """Persist just the selected plan into a disposable reviewed config."""
     changes = plan["configuration"]
@@ -6285,6 +6322,9 @@ def prepared_setup_config(
         effective = load_hub_config(str(prepared))
         native_plan = fresh_native_text_plan(tomllib.loads(prepared.read_text(encoding="utf-8")), effective, install_dir,
             allow_download=not getattr(args, "skip_model_pull", False) and not getattr(args, "ollama_model", None))
+        basalt_paths = basalt_setup_paths(args)
+        if basalt_paths and not native_plan.get("basalt_candidate"):
+            raise ValueError("Basalt provisioning requires an exact compatible fresh native candidate and model provisioning opt-in")
         if native_plan:
             apply_fresh_native_text_plan(prepared, native_plan)
             effective = load_hub_config(str(prepared))
@@ -6297,6 +6337,16 @@ def prepared_setup_config(
             raise ValueError("The effective configuration changes the reviewed installation directory")
         state = expand(str(effective.get("server", {}).get("state_dir", install_dir / "state")))
         validate_install_paths(install_dir, state, source_root=SOURCE_ROOT)
+        if basalt_paths:
+            candidate = native_plan["basalt_candidate"]
+            for key, registry_key in (("existing_pack", "pack"), ("existing_archive", "runtime")):
+                if key in basalt_paths and basalt_paths[key].name != candidate[registry_key]["filename" if registry_key == "pack" else "archive"]:
+                    raise ValueError("Explicit existing Basalt artifact must match the pinned filename")
+            effective["_setup_basalt_provision"] = {**basalt_paths, "hardware": effective["_hardware"],
+                "requested": True, "allow_download": True,
+                "requested_profile": str(effective.get("hardware", {}).get("profile", "auto")),
+                "runtime_root": state / "runtime"}
+            log("Selected optional Basalt provisioning: exact pinned pack and runtime; native CUDA fallback will remain configured. No inference qualification during setup.")
         if effective.get("mcp_http", {}).get("enabled") and (
             effective["mcp_http"].get("port", 11436) == effective.get("server", {}).get("port", 11435)
         ):
@@ -6323,7 +6373,13 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=None, help="Import/replace config from this path. Without it, reruns preserve the installed config.")
     parser.add_argument("--profile", choices=["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"])
     parser.add_argument("--skip-model-pull", action="store_true", default=None)
-    parser.add_argument("--provision-basalt", action="store_true", help="Request optional Basalt provisioning (currently unavailable; no download or activation)")
+    parser.add_argument("--provision-basalt", action="store_true", help="Explicitly provision the registered Basalt candidate without routing or inference activation")
+    parser.add_argument("--basalt-uv", type=Path, help="Existing absolute uv executable")
+    parser.add_argument("--basalt-python", type=Path, help="Existing absolute Python 3.12–3.14 executable")
+    parser.add_argument("--basalt-cuda-dir", type=Path, help="Existing absolute CUDA 13 cuBLAS and cuBLASLt DLL directory")
+    parser.add_argument("--basalt-models-root", type=Path, help="Absolute centralized model directory, e.g. C:/AI/models")
+    parser.add_argument("--basalt-existing-pack", type=Path, help="Reuse an exact pinned pack in place (no copy)")
+    parser.add_argument("--basalt-existing-archive", type=Path, help="Reuse an exact official runtime archive in place")
     parser.add_argument("--ollama-model", action="append", help="Limit model provisioning to this configured Ollama model (repeatable)")
     parser.add_argument("--skip-local-nlp-preload", action="store_true")
     parser.add_argument("--skip-laya-runtime", action="store_true", default=None)
@@ -6369,9 +6425,10 @@ def main() -> int:
     parser.add_argument("--superpowers-entrypoint", type=Path, help="Absolute Gemini CLI JavaScript entrypoint for a native Node launcher.")
     parser.add_argument("--superpowers-consent", action="store_true", help="Explicitly acknowledge third-party Gemini extension installation risks.")
     args = parser.parse_args()
-    if args.provision_basalt:
-        # Stage A only: do not acquire an installation lock or mutate a target.
-        parser.error("Basalt provisioning is not yet available. Omit --provision-basalt to install the native fallback.")
+    try:
+        basalt_setup_paths(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     _ADOPT_UNOWNED_HUB_BLOCKS = bool(args.adopt_existing_hub_blocks)
     _REPLACE_EDITED_HUB_BLOCKS = bool(args.replace_edited_hub_blocks)
     _REFRESH_HUB_SKILLS = bool(args.refresh_hub_skills) or _REPLACE_EDITED_HUB_BLOCKS
@@ -6439,6 +6496,9 @@ def main() -> int:
 
     try:
         config_source, cfg, install_dir = select_config_source(args.config)
+        if args.provision_basalt and any((install_dir / item).exists() or (install_dir / item).is_symlink()
+                                         for item in ("config.toml", "config.runtime.toml", "tools/service.py")):
+            raise ValueError("Basalt setup provisioning is limited to a fresh native installation; existing configuration was not changed")
         if not args.generate_only:
             state_dir = expand(str(cfg.get("server", {}).get("state_dir", install_dir / "state")))
             validate_install_paths(install_dir, state_dir, source_root=SOURCE_ROOT)
@@ -6625,6 +6685,7 @@ def install_managed_runtime(
     ollama_setup_ok: bool | None = None
     ollama_model_report: dict[str, Any] = {}
     native_preprocessing_report: dict[str, Any] = {}
+    basalt_provision_report: dict[str, Any] = {"status": "not_selected", "provisioned": False, "physically_qualified": False}
     managed_llama_cpp_selected = False
     managed_llama_cpp_ok: bool | None = None
     service_ok = True
@@ -6783,7 +6844,7 @@ def install_managed_runtime(
     def activate_candidate_after_swap() -> tuple[bool, str]:
         nonlocal activation_error, candidate_service_registration_attempted
         nonlocal candidate_service_may_be_running, ollama_setup_ok, ollama_model_report, native_preprocessing_report
-        nonlocal managed_llama_cpp_selected, managed_llama_cpp_ok, service_ok
+        nonlocal managed_llama_cpp_selected, managed_llama_cpp_ok, service_ok, basalt_provision_report
         nonlocal external_setup_started
         migrated, detail = migrate_state_after_swap()
         if not migrated:
@@ -6802,6 +6863,9 @@ def install_managed_runtime(
             managed_llama_cpp_selected = (llama_cpp_managed_selected(cfg)
                                           or llama_cpp_backend_selection(cfg) == "ollama + llama.cpp (managed)")
             managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
+            if cfg.get("_setup_basalt_provision"):
+                install_phase(args, "Provisioning optional Basalt artifacts without inference")
+                basalt_provision_report = provision_basalt_for_setup(cfg, native_fallback_ready=managed_llama_cpp_ok is True)
         except (Exception, KeyboardInterrupt) as exc:
             activation_error = exc
             return False, f"configured model provisioning failed: {str(exc) or type(exc).__name__}"
@@ -7372,6 +7436,8 @@ def install_managed_runtime(
         )
     if native_preprocessing_report.get("unavailable"):
         manual_actions.append("Native preprocessing model unavailable: " + ", ".join(native_preprocessing_report["unavailable"]))
+    if basalt_provision_report["status"] == "unavailable":
+        manual_actions.append("Optional Basalt provisioning incomplete; native CUDA routing was not changed: " + basalt_provision_report["error"])
     if not args.skip_token_economy:
         if token_economy_result.get("error"):
             manual_actions.append(
@@ -7576,6 +7642,7 @@ def install_managed_runtime(
             "ollama_setup_ok": ollama_setup_ok,
             "ollama_models": ollama_model_report,
             "native_preprocessing_models": native_preprocessing_report,
+            "basalt_reference": basalt_provision_report,
             "ollama_model_pull_failures": ollama_model_report["unavailable"],
             "fp4_model_catalog": fp4_model_catalog,
             "managed_llama_cpp_selected": managed_llama_cpp_selected,
