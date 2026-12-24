@@ -311,6 +311,8 @@ def test_native_route_identity_and_explicit_vision_capability():
     assert FeatureSet(cfg).vision
     cfg["llama_cpp"].update(managed_with_ollama=True, managed_model_logicals=["other"])
     assert not FeatureSet(cfg).tasks
+    cfg["llama_cpp"].update(mode="on", managed_with_ollama=False)
+    assert not FeatureSet(cfg).tasks
     cfg["basalt"] = {"enabled":True,"models":{"selected":{"pack":"C:/models/text.basalt"},
                                                        "image":{"pack":"C:/models/image.basalt"}}}
     cfg["_hardware"] = {"profile":"high","basalt":{"compatible":True,"candidate":{"pack":"theoretical"}}}

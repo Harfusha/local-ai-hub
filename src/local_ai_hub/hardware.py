@@ -960,6 +960,72 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
             "ollama_subagents": _advisory_profiles(mini, mini, smart)}
 
 
+def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
+    """Plan registered Windows CUDA foreground routes, without provisioning or activation.
+
+    This is a capacity candidate, not an installed-model/readiness receipt. The
+    installer must provision these exact assets and validate provider/resource
+    fit before adopting the returned configuration. CPU and shared-memory
+    profiles remain auxiliary-only; their retrieval/preprocessing is separate.
+    """
+    if detected.get("platform") != "win32" or str(detected.get("arch", "")).lower() not in {"amd64", "x86_64"}:
+        return {}
+    profile = detected.get("profile")
+    if profile not in {"balanced", "medium", "high", "max"}:
+        return {}
+    vram = max((_safe_vram(gpu.get("vram_mb", 0)) for gpu in detected.get("gpus", [])
+                if isinstance(gpu, dict) and gpu.get("vendor") == "nvidia" and not gpu.get("integrated")), default=0)
+    ram = detected.get("ram", {}).get("total_gb", 0)
+    if type(ram) not in (int, float) or not math.isfinite(ram) or ram < 12 or vram < 6 * 1024:
+        return {}
+    from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
+
+    full = profile in {"high", "max"} and vram >= 15 * 1024 and ram >= 24
+    if vram < 10 * 1024 or profile == "balanced":
+        fast = _QWEN_4
+        smart = ""
+        context = 8192 if vram < 8 * 1024 else 16384
+    elif vram < 12 * 1024 or ram < 16:
+        fast = smart = _MINI_IQ3
+        context = 16384
+    else:
+        fast = _MINI_Q4
+        smart = _QWEN_27_IQ3 if full else fast
+        context = 32768 if full else 16384
+    # Even on Max, IQ3 is the known reference; Q4 requires its own physical fit.
+    named_roles = _text_roles(fast, fast, smart, draft=fast if smart else "", opencode=smart if full else "")
+    logicals = list(dict.fromkeys([fast] + ([smart] if smart else [])))
+    assets = {}
+    routes = {}
+    for index, logical in enumerate(logicals):
+        asset = MANAGED_MODEL_ASSETS.get(logical)
+        if asset is None:
+            return {}
+        repo, revision, filename, size, digest = asset
+        # This is only a minimum fit screen. KV cache, runtime buffers and
+        # current free memory still require actual provider admission.
+        if size + 2 * 1024**3 >= vram * 1024**2:
+            return {}
+        assets[logical] = {"repo": repo, "revision": revision, "filename": filename, "size_bytes": size, "sha256": digest}
+        routes[logical] = {"url": "http://127.0.0.1:12438", "served_model": f"hub-native-{index+1}",
+                           "model_filename": filename, "model_sha256": digest, "context_length": context,
+                           "gpu_layers": 99, "parallel": 1, "flash_attention": "on",
+                           "cache_type_k": "q4_0", "cache_type_v": "q4_0",
+                           "batch_size": 128, "ubatch_size": 32, "load_mode": "dio", "no_host": True, "fit": "off"}
+    execution = {"parallel": 1, "context_tokens": context, "max_context_tokens": context,
+                 "large_context_tokens": context, "max_prompt_tokens": context - 4096}
+    return {"candidate_only": True, "physically_qualified": False, "profile": profile,
+            "assets": assets, "policy": {"provision_without_start": True, "lazy_load_models": True,
+                                          "allow_cpu_fallback": False, "minimum_vram_reserve_bytes": 2 * 1024**3},
+            "configuration": {"models": named_roles, "features": {"vision": False},
+                "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": False,
+                    "managed_model_logicals": logicals, "models": routes, "fallback_to_ollama": False,
+                    "model_load_timeout_seconds": 600},
+                "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
+                "model_execution": {role: dict(execution) for role in ("background", "fast", "smart", "generic", "opencode")},
+                "ollama_subagents": _advisory_profiles(fast, fast, smart)}}
+
+
 def _deep_merge_dict(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     import copy
     if not isinstance(override, dict):
