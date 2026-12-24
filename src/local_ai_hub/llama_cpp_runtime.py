@@ -127,6 +127,14 @@ SYCL_WINDOWS_X64 = (
     "18820bc29cd38ceb664034acd426a59b3bae3704c580added5fd17dd1ddd632e",
     "zip",
 )
+# Separate, verified SYCL archive for the isolated iGPU preprocessing worker.
+# Foreground SYCL and CPU retain their existing b10964 pin.
+SYCL_PREPROCESSING_VERSION = "b13584"
+SYCL_PREPROCESSING_WINDOWS_X64 = (
+    "llama-b13584-bin-win-sycl-x64.zip",
+    "8a5e9ba6ad4a54e07de13dfc000f5be6450e3fa6acf1bde15cc5c68eac809915",
+    "zip",
+)
 VULKAN_VERSION = "b13584"
 VULKAN_WINDOWS_X64 = ("llama-b13584-bin-win-vulkan-x64.zip", "7d4e626f47b5e200819ab21745386cd745dbcf0e8fc5015418ee30740eb5cf0f", "zip")
 CUDA_VERSION = "b13584"
@@ -222,7 +230,7 @@ class LlamaCppManagedRuntime:
         self.runtime_dir = self.state_dir / "runtime" / runtime_name
         self.model_dir = self.state_dir / "models" / "llama.cpp"
         if self._preprocessing_igpu is not None:
-            self.runtime_dir = self.runtime_dir.with_name(runtime_name + "-preprocessing")
+            self.runtime_dir = self.runtime_dir.with_name(f"llama.cpp-{SYCL_PREPROCESSING_VERSION}-preprocessing")
             self.model_dir = Path(self._preprocessing_igpu["model_dir"]).resolve()
         if self._preprocessing_cuda is not None:
             self.runtime_dir = self.runtime_dir.with_name(runtime_name + "-preprocessing")
@@ -448,7 +456,16 @@ class LlamaCppManagedRuntime:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         gpus = (self.config.get("_hardware", {}) or {}).get("gpus", [])
-        if self.cuda_selected:
+        if self._preprocessing_igpu is not None:
+            intel_gpu = any("intel" in str(row.get("vendor", "")).lower()
+                            or "intel" in str(row.get("name", "")).lower()
+                            for row in gpus if isinstance(row, dict))
+            if (self._host_platform() != ("win32", "amd64") or not intel_gpu
+                    or self.cuda_selected or self.vulkan_selected):
+                raise RuntimeError("Isolated SYCL preprocessing requires Windows x64 and a detected Intel GPU")
+            assets = (SYCL_PREPROCESSING_WINDOWS_X64,)
+            version = SYCL_PREPROCESSING_VERSION
+        elif self.cuda_selected:
             nvidia_gpu = any("nvidia" in str(row.get("vendor", "")).lower() for row in gpus if isinstance(row, dict))
             if self._host_platform() != ("win32", "amd64") or not nvidia_gpu:
                 raise RuntimeError("Managed CUDA llama.cpp requires Windows x64 and a detected NVIDIA GPU")

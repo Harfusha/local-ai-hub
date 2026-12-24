@@ -1245,6 +1245,21 @@ class LlamaCppRouter:
         self._models["__loaded_details__"] = (time.monotonic(), rows)
         return list(rows)
 
+    def _owned_exclusive_inventory_route(self, url: str) -> tuple[tuple[int, int], tuple[tuple[str, str], ...]] | None:
+        """Only attest the exact owned managed listener and its configured preset pairs."""
+        managed = self.managed_runtime
+        try:
+            port, pairs = managed._configured_routes()
+            if type(port) is not int or url != f"http://127.0.0.1:{port}":
+                return None
+            identity = managed.process_identity()
+            if (not isinstance(identity, tuple) or len(identity) != 2
+                    or any(type(value) is not int or value <= 0 for value in identity)):
+                return None
+            return identity, tuple(pairs)
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
+            return None
+
     def loaded_model_inventory(
         self,
         *,
@@ -1286,6 +1301,11 @@ class LlamaCppRouter:
                 device = ""
             backend = "llama.cpp-cuda" if device.startswith("CUDA") else "llama.cpp-vulkan" if device.startswith("Vulkan") or self.settings.get("backend") == "vulkan" else "llama.cpp-cpu" if device == "none" else "llama.cpp-sycl"
         runner_resize_capabilities = self._managed_runner_resize_capabilities()
+        managed_cuda = managed_cuda_admission(self.settings)
+        ollama = self.config.get("ollama", {})
+        exclusive_managed = (not managed_cuda and mode == "on" and self.managed_runtime is not None
+                             and isinstance(ollama, dict) and ollama.get("enabled") is not True
+                             and self.settings.get("managed_with_ollama") is not True)
         for url, configured_names in by_endpoint.items():
             if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
                 for name in configured_names:
@@ -1293,10 +1313,15 @@ class LlamaCppRouter:
                     endpoint_status[name] = "unknown"
                 continue
             try:
+                owner_before = self._owned_exclusive_inventory_route(url) if exclusive_managed else None
                 served = self._model_info(
                     url, should_stop=should_stop, deadline=deadline,
-                    force_refresh=force_refresh, strict=True,
+                    force_refresh=force_refresh or exclusive_managed, strict=True,
                 )
+                owned_pairs = (owner_before[1] if owner_before is not None
+                               and self._owned_exclusive_inventory_route(url) == owner_before else ())
+                if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
+                    raise TimeoutError("llama.cpp model inventory ownership check deadline exceeded")
                 active_rows: list[dict[str, Any]] = []
                 for served_id, detail in served.items():
                     status = detail.get("status") if isinstance(detail, dict) else None
@@ -1305,16 +1330,29 @@ class LlamaCppRouter:
                         raise ValueError("llama.cpp model inventory omitted a usable load status")
                     if state in {"loaded", "loading"}:
                         logical_name = served_id
-                        if managed_cuda_admission(self.settings):
+                        owned_alias = False
+                        if managed_cuda:
                             for logical in configured_names:
                                 entry = models.get(logical, {})
                                 if isinstance(entry, dict) and str(entry.get("served_model") or logical).strip() == served_id:
                                     logical_name = logical
                                     break
+                        elif exclusive_managed:
+                            matches = [logical for logical in configured_names
+                                       if isinstance(entry := models.get(logical), dict)
+                                       and str(entry.get("served_model") or logical).strip() == served_id]
+                            if len(matches) == 1 and (served_id, matches[0]) in owned_pairs:
+                                logical_name = matches[0]
+                                owned_alias = True
                         for logical, recovery in self._active_recoveries.copy().items():
                             if recovery.get("served_model") == served_id and self._valid_recovery_entry(logical) is not None:
                                 logical_name = str(recovery.get("recovery_original_alias") or logical)
+                                owned_alias = True
                                 break
+                        if exclusive_managed and not owned_alias:
+                            # Raw IDs can collide with configured logical names; do not
+                            # let an unverified/ambiguous resident reach an unload lease.
+                            raise ValueError("unverified managed model inventory alias")
                         active_rows.append({
                             "name": logical_name,
                             "model": logical_name,
