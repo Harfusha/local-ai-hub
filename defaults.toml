@@ -437,7 +437,7 @@ compress_local_input = true
 default_repo_context_tokens = 8000
 max_diff_tokens = 24000
 max_local_input_tokens = 56000
-max_local_output_tokens = 8192
+max_local_output_tokens = 32768
 compression_chunk_tokens = 8000
 # Cloud model input/output rates used for USD savings estimates.
 cloud_input_token_cost_usd_per_million = 3.0
@@ -798,7 +798,7 @@ direct_smart_enabled = true
 direct_smart_complexity_score = 4
 direct_smart_risk_score = 4
 explorer_max_tokens = 3072
-worker_max_tokens = 6144
+worker_max_tokens = 32768
 critic_max_tokens = 8192
 canonical_max_chars = 6000
 # Foreground execution uses one fast-tier pass, then escalates to the smart tier only when justified.
