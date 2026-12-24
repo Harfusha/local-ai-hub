@@ -117,6 +117,58 @@ def test_cache_publishes_atomically_and_reuses_exact_identity(tmp_path: Path) ->
     assert not list((tmp_path / "state" / "onnx-exports" / ".locks").iterdir())
 
 
+def test_cache_hit_reuses_verified_source_and_artifact_tree_hashes(tmp_path, monkeypatch):
+    import local_ai_hub.onnx_export_cache as module
+    from local_ai_hub import model_file_identity
+    source = _model(tmp_path)
+    state = tmp_path / "state"
+    first = _export(OnnxExportCache(state), source)
+    # A fresh Hub process has no cached verification of the on-disk export.
+    monkeypatch.setattr(model_file_identity, "MODEL_VERIFICATION_CACHE", model_file_identity.ProcessModelVerificationCache())
+    raw = module._tree_fingerprint
+    calls = []
+    def counted(path, **kwargs):
+        calls.append(path)
+        return raw(path, **kwargs)
+    monkeypatch.setattr(module, "_tree_fingerprint", counted)
+    validators = []
+    def validator(path):
+        validators.append(path)
+        return _valid(path)
+    for _ in range(2):
+        hit = _export(OnnxExportCache(state), source, validator=validator)
+        assert hit.cache_hit is True and hit.path == first.path
+    assert calls == [source.resolve(), first.path]  # once each, including source recheck after validation
+    assert validators == [first.path, first.path]  # validation contract remains unchanged
+
+    artifact = first.path / "model.onnx"
+    before = artifact.stat()
+    artifact.write_bytes(b"corrupt onnx!")
+    os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert artifact.stat().st_size == before.st_size and artifact.stat().st_mtime_ns == before.st_mtime_ns
+    with pytest.raises(ExistingCacheError):
+        _export(OnnxExportCache(state), source)
+    assert calls[-1] == first.path and artifact.read_bytes() == b"corrupt onnx!"
+
+
+def test_cache_hit_detects_source_change_during_validator_with_restored_mtime(tmp_path):
+    source = _model(tmp_path)
+    state = tmp_path / "state"
+    first = _export(OnnxExportCache(state), source)
+    assert _export(OnnxExportCache(state), source).cache_hit
+    weight = source / "weights.bin"
+    before = weight.stat()
+    def validator(path):
+        weight.write_bytes(b"other weights")
+        os.utime(weight, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return _valid(path)
+    with pytest.raises(ModelChangedError):
+        _export(OnnxExportCache(state), source, validator=validator)
+    assert first.path.is_dir() and weight.stat().st_size == before.st_size
+    second = _export(OnnxExportCache(state), source)
+    assert second.cache_hit is False and second.cache_key != first.cache_key
+
+
 def test_cache_refuses_modified_artifact_without_overwriting(tmp_path: Path) -> None:
     model = _model(tmp_path)
     cache = OnnxExportCache(tmp_path / "state")

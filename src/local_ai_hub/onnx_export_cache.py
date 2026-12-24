@@ -125,7 +125,7 @@ class OnnxExportCache:
         # Bounded content fingerprint permits lookup without copying model data.
         scan_started = time.monotonic()
         scan_deadline = scan_started + self.scan_timeout_seconds
-        source_fingerprint = _tree_fingerprint(
+        source_fingerprint = _tree_fingerprint_once(
             source,
             max_files=self.max_model_files,
             max_bytes=self.max_model_bytes,
@@ -177,7 +177,7 @@ class OnnxExportCache:
                     max_bytes=self.max_export_bytes,
                     deadline=time.monotonic() + self.export_timeout_seconds,
                 )
-                if _tree_fingerprint(
+                if _tree_fingerprint_once(
                     source,
                     max_files=self.max_model_files,
                     max_bytes=self.max_model_bytes,
@@ -490,6 +490,60 @@ def _bounded_tree_entries(
         pending.extend(reversed(subdirs))
 
 
+def _tree_observation(
+    root: Path, *, max_files: int, max_bytes: int, deadline: float,
+    allow_hf_blob_links: bool = False,
+) -> tuple:
+    """Observe the same bounded tree and allowed blob links without reading content."""
+    from .model_file_identity import model_file_stat_identity
+
+    _reject_reparse_chain(root.absolute())
+    entries = []
+    found_file = False
+    for path, info, data_path, link_info in _bounded_tree_entries(
+        root, max_files=max_files, max_bytes=max_bytes, deadline=deadline,
+        allow_hf_blob_links=allow_hf_blob_links,
+    ):
+        relative = path.relative_to(root).as_posix()
+        if stat.S_ISDIR(info.st_mode):
+            entries.append(("D", relative))
+            continue
+        found_file = True
+        if link_info is not None:
+            layout = _hf_cache_layout(root)
+            _ensure_hf_link_unchanged(path, root, layout, link_info, data_path)
+        identity = model_file_stat_identity(data_path)
+        after = data_path.lstat()
+        if (_is_reparse_point(after) or not _same_file(info, after)
+                or identity[:4] != (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)):
+            raise ModelChangedError(f"file changed while observing model identity: {relative}")
+        if link_info is not None:
+            _ensure_hf_link_unchanged(path, root, layout, link_info, data_path)
+        entries.append(("F", relative, str(data_path), identity,
+                        (link_info.st_dev, link_info.st_ino, link_info.st_size, link_info.st_mtime_ns) if link_info is not None else None))
+    if time.monotonic() > deadline:
+        raise ExportCacheError("model tree scan exceeded the configured time limit")
+    if not found_file:
+        raise ValueError("model directory contains no regular files")
+    return tuple(entries)
+
+
+def _tree_fingerprint_once(
+    root: Path, *, max_files: int, max_bytes: int, deadline: float,
+    allow_hf_blob_links: bool = False,
+) -> str:
+    """Reuse successful installed tree verification in this Hub process only."""
+    from .model_file_identity import MODEL_VERIFICATION_CACHE
+
+    options = dict(max_files=max_files, max_bytes=max_bytes, deadline=deadline,
+                   allow_hf_blob_links=allow_hf_blob_links)
+    return MODEL_VERIFICATION_CACHE.verify(
+        ("onnx-tree-v2", os.path.normcase(str(root)), max_files, max_bytes, allow_hf_blob_links),
+        observe=lambda: _tree_observation(root, **options),
+        verify=lambda: _tree_fingerprint(root, **options),
+    )
+
+
 def _tree_fingerprint(
     root: Path,
     *,
@@ -672,7 +726,7 @@ def _validate_cache_entry(
             max_bytes=max_bytes,
             deadline=deadline,
         )
-        digest = _tree_fingerprint(path / "artifact", max_files=max_files, max_bytes=max_bytes, deadline=deadline)
+        digest = _tree_fingerprint_once(path / "artifact", max_files=max_files, max_bytes=max_bytes, deadline=deadline)
         if manifest.get("artifact_sha256") != digest:
             raise ValueError("artifact digest mismatch")
     except Exception as exc:

@@ -192,6 +192,43 @@ def _onnx_file_digest(path: Path) -> str | None:
         return None
 
 
+def _onnx_snapshot_digest_once(snapshot: Path) -> str | None:
+    from .model_file_identity import MODEL_VERIFICATION_CACHE, _SNAPSHOT_MAX_FILES
+    from .onnx_export_cache import _tree_observation
+
+    try:
+        return MODEL_VERIFICATION_CACHE.verify(
+            ("onnx-reranker-source-digest", str(snapshot.resolve(strict=True)), _SNAPSHOT_MAX_BYTES),
+            observe=lambda: _tree_observation(snapshot, max_files=_SNAPSHOT_MAX_FILES,
+                max_bytes=_SNAPSHOT_MAX_BYTES, deadline=float("inf"), allow_hf_blob_links=True),
+            verify=lambda: _snapshot_digest(snapshot),
+        )
+    except BudgetExceededError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def _onnx_file_digest_once(path: Path) -> str | None:
+    from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
+    from .onnx_export_cache import _reject_reparse_chain
+
+    try:
+        resolved = path.resolve(strict=True)
+        def observe() -> tuple[int, ...]:
+            _reject_reparse_chain(path.absolute())
+            if path.resolve(strict=True) != resolved or not path.is_file() or path.stat().st_size <= 0:
+                raise ValueError("unsafe ONNX artifact")
+            return model_file_stat_identity(resolved)
+
+        return MODEL_VERIFICATION_CACHE.verify(("onnx-reranker-file-digest", str(resolved)),
+                                               observe=observe, verify=lambda: _onnx_file_digest(path))
+    except BudgetExceededError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
     if val is None or isinstance(val, bool):
         return default
@@ -724,6 +761,7 @@ class Reranker:
                 ))
             onnx_artifact_path: Path | None = None
             onnx_artifact_digest: str | None = None
+            reuse_onnx_identity = not capture_digest and not isinstance(qualification, dict)
             if backend.casefold() == "onnx" or backend.casefold().startswith("onnx-"):
                 try:
                     from importlib import import_module
@@ -737,7 +775,8 @@ class Reranker:
                 if qualified_snapshot is None:
                     raise ValueError("ONNX reranking requires an already-installed local model snapshot")
                 resolved_model_name = str(qualified_snapshot)
-                before_digest = _snapshot_digest(qualified_snapshot)
+                before_digest = (_onnx_snapshot_digest_once(qualified_snapshot) if reuse_onnx_identity
+                                 else _snapshot_digest(qualified_snapshot))
                 if before_digest is None:
                     raise ValueError("local reranker snapshot identity is unavailable")
 
@@ -782,7 +821,8 @@ class Reranker:
                 if selected_onnx is None:
                     raise ValueError("cached CrossEncoder export does not contain model.onnx")
                 onnx_relative_path, onnx_artifact_path = selected_onnx
-                onnx_artifact_digest = _onnx_file_digest(onnx_artifact_path)
+                onnx_artifact_digest = (_onnx_file_digest_once(onnx_artifact_path) if reuse_onnx_identity
+                                        else _onnx_file_digest(onnx_artifact_path))
                 if onnx_artifact_digest is None:
                     raise ValueError("cached CrossEncoder ONNX artifact changed or is unreadable")
                 kwargs["device"] = "cpu"
@@ -875,7 +915,9 @@ class Reranker:
                             raise
                         model = CrossEncoder(self.model_name, **kwargs)
                 if qualified_snapshot is not None:
-                    after_digest = _snapshot_digest(qualified_snapshot)
+                    after_digest = (_onnx_snapshot_digest_once(qualified_snapshot)
+                                    if onnx_artifact_path is not None and reuse_onnx_identity
+                                    else _snapshot_digest(qualified_snapshot))
                     if after_digest != before_digest:
                         raise ValueError("reranker snapshot changed between verification and load")
                     if isinstance(qualification, dict) and after_digest != qualification.get("model_digest"):
@@ -883,7 +925,8 @@ class Reranker:
                     self._snapshot_path = qualified_snapshot
                     self._snapshot_digest_value = after_digest
                 if onnx_artifact_path is not None:
-                    loaded_digest = _onnx_file_digest(onnx_artifact_path)
+                    loaded_digest = (_onnx_file_digest_once(onnx_artifact_path) if reuse_onnx_identity
+                                     else _onnx_file_digest(onnx_artifact_path))
                     if loaded_digest is None or loaded_digest != onnx_artifact_digest:
                         raise ValueError("cached ONNX artifact changed while CrossEncoder loaded it")
                     self._loaded_onnx_artifact_sha256 = loaded_digest

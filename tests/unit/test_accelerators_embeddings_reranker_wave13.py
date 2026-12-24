@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
@@ -395,6 +396,43 @@ def test_onnx_reranker_cached_snapshot_stays_local(monkeypatch, tmp_path):
     assert factory.call_count == 1
     assert Path(factory.call_args.args[0]) == export
     assert all(call.kwargs.get("local_files_only") is True for call in factory.call_args_list)
+
+
+def test_onnx_reranker_reuses_local_source_and_artifact_verification_across_loads(monkeypatch, tmp_path):
+    import local_ai_hub.reranker as module
+    snapshot = tmp_path / "snapshot"
+    snapshot.mkdir()
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (snapshot / "model.safetensors").write_bytes(b"fixture")
+    export = tmp_path / "export"
+    export.mkdir()
+    artifact = export / "model.onnx"
+    artifact.write_bytes(b"synthetic onnx")
+    factory = MagicMock(return_value=MagicMock())
+    reranker = Reranker({"server": {"state_dir":str(tmp_path / "state")}, "models": {"reranker":"example/reranker"}})
+    reranker._candidate_specs = MagicMock(return_value=[("onnx-directml", "DmlExecutionProvider")])
+    monkeypatch.setattr(reranker, "_local_snapshot_for_model", lambda: snapshot)
+    source_raw, artifact_raw = module._snapshot_digest, module._onnx_file_digest
+    source_hashes, artifact_hashes = [], []
+    monkeypatch.setattr(module, "_snapshot_digest", lambda path: source_hashes.append(path) or source_raw(path))
+    monkeypatch.setattr(module, "_onnx_file_digest", lambda path: artifact_hashes.append(path) or artifact_raw(path))
+    with patch.dict("sys.modules", {"sentence_transformers": MagicMock(CrossEncoder=factory),
+                                    "optimum": MagicMock(), "optimum.onnxruntime": MagicMock()}), patch(
+        "local_ai_hub.onnx_export_cache.OnnxExportCache.export", return_value=MagicMock(path=export)
+    ), patch("local_ai_hub.reranker.load_model", side_effect=lambda _owner, *, uses_cuda, factory: factory()):
+        assert reranker._load_candidate(0) is True, reranker._load_error
+        assert reranker._load_candidate(0) is True, reranker._load_error
+        assert source_hashes == [snapshot] and artifact_hashes == [artifact]
+        # Mutation during load is still detected even though mtime is restored.
+        def change_during_load(*args, **kwargs):
+            info = artifact.stat()
+            artifact.write_bytes(b"corrupted onnx")
+            os.utime(artifact, ns=(info.st_atime_ns, info.st_mtime_ns))
+            return MagicMock()
+        factory.side_effect = change_during_load
+        assert reranker._load_candidate(0) is False
+        assert "changed while CrossEncoder loaded" in reranker._load_error
+        assert len(source_hashes) == 1 and len(artifact_hashes) == 2
 
 
 def test_onnx_embedding_missing_model_does_not_substitute_different_model():
