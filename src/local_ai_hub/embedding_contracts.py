@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import stat
 import threading
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,111 @@ _E5_TOKENIZER_HASHES = {
     "sentencepiece.bpe.model": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865",
     "special_tokens_map.json": "d05497f1da52c5e09554c0cd874037a083e1dc1b9cfd48034d1c717f1afc07a7",
 }
+
+
+# Exact source checkpoint and SentenceTransformers metadata from the verified
+# public revision. Tokenizer-only callers keep the much smaller contract above.
+_E5_SOURCE_FILES = {
+    "model.safetensors": (470641600, "1a55775f53449dac10a2bcbc312469fac40b96d53198c407081a831f81c98477"),
+    "modules.json": (387, "c6e29747481e8b5dd2b58401966aeac910de39092f90cda9a704b1545f902b04"),
+    "1_Pooling/config.json": (200, "987f7a67a38fa564c849bb5d277c52ab9088a84368fc0be31a354125aebb12a0"),
+    "sentence_bert_config.json": (57, "948201d8329907aae938fa62f9ceeed53f5694dacc2b87b9f3b78b37ee986529"),
+    **{name: (size, _E5_TOKENIZER_HASHES[name]) for name, size in {
+        "config.json": 655, "tokenizer.json": 17082730,
+        "tokenizer_config.json": 443, "sentencepiece.bpe.model": 5069051,
+        "special_tokens_map.json": 167,
+    }.items()},
+}
+
+
+def _file_identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _source_observation(path: Path, repository: Path) -> tuple[Path, tuple[int, int, int, int]]:
+    resolved = path.resolve(strict=True)
+    if repository not in resolved.parents:
+        raise ValueError("E5 snapshot artifact escapes its exact repository")
+    info = resolved.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("E5 snapshot artifact is not a regular file")
+    return resolved, _file_identity(info)
+
+
+def _check_e5_source_layout(root: Path, repository: Path) -> None:
+    # The loader may prefer an alternate cached IR or optional model config
+    # over the verified source weights. Do not silently admit such artifacts.
+    docs = {"README.md", "LICENSE", "LICENSE.txt", ".gitattributes"}
+    expected_roots = {name.split("/", 1)[0] for name in _E5_SOURCE_FILES}
+    for child in root.iterdir():
+        if child.name in docs:
+            _source_observation(child, repository)
+        elif child.name not in expected_roots:
+            raise ValueError(f"unverified E5 source artifact: {child.name}")
+        elif child.name == "1_Pooling":
+            if child.is_symlink() or not child.is_dir() or child.resolve(strict=True) != child:
+                raise ValueError("unexpected E5 pooling directory")
+            for entry in child.iterdir():
+                if entry.name != "config.json":
+                    raise ValueError("unverified E5 pooling artifact")
+
+
+@dataclass(frozen=True)
+class VerifiedE5Snapshot:
+    path: Path
+    repository: Path
+    weight_digest: str
+    observations: tuple[tuple[str, tuple[Path, tuple[int, int, int, int]]], ...]
+
+    def still_matches(self) -> bool:
+        try:
+            _check_e5_source_layout(self.path, self.repository)
+            return all(_source_observation(self.path / name, self.repository) == identity
+                       for name, identity in self.observations)
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+
+def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
+    """Resolve and verify the exact cached nine-file model once per owned load."""
+    from huggingface_hub import snapshot_download
+
+    snapshot = Path(snapshot_download(repo_id=_E5_MODEL, revision=_E5_REVISION, local_files_only=True))
+    if (snapshot.name != _E5_REVISION or snapshot.parent.name != "snapshots"
+            or snapshot.parent.parent.name != "models--intfloat--multilingual-e5-small" or snapshot.is_symlink()):
+        raise ValueError("unexpected E5 snapshot identity")
+    repository = snapshot.parent.parent.resolve(strict=True)
+    root = snapshot.resolve(strict=True)
+    if repository.name != "models--intfloat--multilingual-e5-small" or root != repository / "snapshots" / _E5_REVISION:
+        raise ValueError("unexpected E5 snapshot directory")
+    _check_e5_source_layout(root, repository)
+    observations = []
+    for name, (size, expected) in sorted(_E5_SOURCE_FILES.items()):
+        if check is not None:
+            check()
+        path = root / name
+        resolved, before = _source_observation(path, repository)
+        if before[2] != size:
+            raise ValueError(f"E5 source artifact size mismatch: {name}")
+        digest = hashlib.sha256()
+        with resolved.open("rb") as handle:
+            if _file_identity(os.fstat(handle.fileno())) != before:
+                raise ValueError(f"E5 source artifact changed: {name}")
+            for block in iter(lambda: handle.read(1024 * 1024), b""):
+                if check is not None:
+                    check()
+                digest.update(block)
+            if _file_identity(os.fstat(handle.fileno())) != before:
+                raise ValueError(f"E5 source artifact changed: {name}")
+        if digest.hexdigest() != expected:
+            raise ValueError(f"E5 source artifact SHA-256 mismatch: {name}")
+        if _source_observation(path, repository) != (resolved, before):
+            raise ValueError(f"E5 source artifact changed: {name}")
+        observations.append((name, (resolved, before)))
+    verified = VerifiedE5Snapshot(root, repository, _E5_SOURCE_FILES["model.safetensors"][1], tuple(observations))
+    if not verified.still_matches():
+        raise ValueError("E5 source snapshot changed during verification")
+    return verified
 
 
 @lru_cache(maxsize=1)

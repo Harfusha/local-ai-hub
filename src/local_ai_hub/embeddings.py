@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, TieredCache, stable_hash
-from .embedding_contracts import _E5_MODEL, _E5_REVISION, local_e5_tokenizer as _local_e5_tokenizer
+from .embedding_contracts import _E5_MODEL, _E5_REVISION, local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot
 from .priority_gate import CooperativePriorityGate
 from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
@@ -336,7 +336,7 @@ def _safe_int(val: Any, default: int, min_val: int = 0) -> int:
 
 def _openvino_export_cache_path(
     config: dict[str, Any], model_name: str, *, revision: str | None,
-    max_seq_length: int, device: str,
+    max_seq_length: int, device: str, verified_source_digest: str | None = None,
 ) -> Path:
     """Return a versioned local path for a reusable SentenceTransformers OpenVINO IR."""
     root = configured_state_dir(config, create=True) / "openvino-models"
@@ -353,6 +353,7 @@ def _openvino_export_cache_path(
         "max_seq_length": int(max_seq_length),
         "device": str(device).upper(),
         "packages": versions,
+        **({"verified_source_digest": verified_source_digest} if verified_source_digest is not None else {}),
     })
     return root / key
 
@@ -1013,6 +1014,7 @@ class EmbeddingModel:
             models = self.config.get("models", {})
             configured_revision = models.get("embedding_revision")
             resolved_model_name = self.model_name
+            verified_e5 = None
             expected_snapshot_digest = getattr(self._execution_local, "qualified_pin_digest", None)
             qualified_deadline = getattr(self._execution_local, "qualified_pin_deadline", None)
             qualified_cancel_event = getattr(self._execution_local, "qualified_cancel_event", None)
@@ -1057,10 +1059,28 @@ class EmbeddingModel:
                                     and not backend.startswith("onnx-")),
                 ))
                 configured_revision = None
+            if (snapshot_pin is None and backend == "openvino" and self.model_name == _E5_MODEL
+                    and configured_revision == _E5_REVISION and models.get("allow_hf_downloads") is not True):
+                try:
+                    verified_e5 = verified_local_e5_snapshot(check=lambda: check_auxiliary_budget("local E5 source identity"))
+                    configured_digest = models.get("embedding_digest")
+                    if configured_digest and (not isinstance(configured_digest, str)
+                            or configured_digest.removeprefix("sha256:").lower() != verified_e5.weight_digest):
+                        raise ValueError("configured E5 source digest differs from the verified checkpoint")
+                except (AuxiliaryAdmissionError, BudgetExceededError):
+                    raise
+                except Exception as exc:
+                    # A bad source checkpoint is not a hardware failure: never
+                    # let another candidate bypass the same identity check.
+                    raise AuxiliaryAdmissionError({"success": False, "error": f"Local E5 source verification failed: {exc}",
+                        "error_code": "embedding_model_identity_invalid", "terminal": True,
+                        "retryable": False, "operation_not_started": True}) from exc
+                resolved_model_name = str(verified_e5.path)
+                kwargs["trust_remote_code"] = False
             if isinstance(configured_revision, str) and configured_revision.strip():
                 from .trained_models import selected_model_revision
                 kwargs["revision"] = selected_model_revision(configured_revision)
-            if snapshot_pin is not None:
+            if snapshot_pin is not None or verified_e5 is not None:
                 kwargs.pop("revision", None)
             if backend == "openvino":
                 # SentenceTransformers is still an nn.Module and calls .to(device) on
@@ -1103,13 +1123,14 @@ class EmbeddingModel:
                     return _load_st(name, kw), None, False
                 if snapshot_pin is not None:
                     return _load_st(str(snapshot_pin.path), kw), None, False
-                revision = kw.get("revision")
+                revision = _E5_REVISION if verified_e5 is not None else kw.get("revision")
                 cache_path = _openvino_export_cache_path(
                     self.config,
                     name,
                     revision=revision if isinstance(revision, str) else None,
                     max_seq_length=self.max_seq_length,
                     device=str(device),
+                    **({"verified_source_digest": verified_e5.weight_digest} if verified_e5 is not None else {}),
                 )
                 if _openvino_export_cache_ready(cache_path):
                     local_kwargs = dict(kw)
@@ -1162,6 +1183,12 @@ class EmbeddingModel:
                             ov_model.compile()
                 if backend == "onnx-directml" and ":" in str(device):
                     verify_pinned_onnx_device(getattr(model[0], "auto_model", None), str(device))
+                if verified_e5 is not None:
+                    observed_revision = self._resolved_model_revision(model)
+                    if (observed_revision is not None and observed_revision != _E5_REVISION) or not verified_e5.still_matches():
+                        raise AuxiliaryAdmissionError({"success": False, "error": "Verified E5 source changed or loaded revision differs",
+                            "error_code": "embedding_model_identity_invalid", "terminal": True,
+                            "retryable": False, "operation_not_started": True})
                 if backend == "openvino" and export_cache_path is not None and not loaded_from_export_cache:
                     _persist_openvino_export(model, export_cache_path)
                 return model
@@ -1198,8 +1225,8 @@ class EmbeddingModel:
                     local_digest = None
             self._record_model_provenance(
                 identity, model=model,
-                digest=snapshot_pin.digest if snapshot_pin is not None else local_digest,
-                revision=(self._resolved_model_revision(model)
+                digest=snapshot_pin.digest if snapshot_pin is not None else verified_e5.weight_digest if verified_e5 is not None else local_digest,
+                revision=(_E5_REVISION if verified_e5 is not None else self._resolved_model_revision(model)
                          or self._snapshot_revision_from_path(resolved_model_name)),
             )
             self._fallback_reason = self._load_error if index > 0 else None
