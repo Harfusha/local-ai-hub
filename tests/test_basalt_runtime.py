@@ -1,0 +1,101 @@
+from pathlib import Path
+from unittest.mock import Mock, patch
+import time
+
+import pytest
+from local_ai_hub.basalt_runtime import BasaltConfig, BasaltRuntime, GIB, MIB, validate_plan
+
+
+def config():
+    return BasaltConfig(Path('basalt.exe'), Path('python.exe'), Path('model.basalt'), 'native-model')
+
+
+def plan():
+    return {'model': 'native-pack', 'arch': 'qwen4exp', 'cards': [{'visible':0,'smi':0}],
+            'memory': {'verdict':'ram','context':32768,'kv':'int8',
+                       'cards':[{'device':0,'used':12*GIB,'free':15*GIB}],
+                       'host': {'expert_bytes':12*GIB,'pinned':500*MIB,'ple':0,'pageable':0,'available':20*GIB}}}
+
+
+def test_native_plan_accepts_bounded_residency():
+    validate_plan(plan(), config(), 20*GIB)
+
+
+@pytest.mark.parametrize('mutate', [
+    lambda p: p['memory'].update(verdict='no'),
+    lambda p: p['cards'][0].update(smi=1),
+    lambda p: p['memory']['cards'][0].update(free=13*GIB),
+    lambda p: p['memory']['cards'][0].update(used=14*GIB),
+    lambda p: p['memory']['host'].update(pinned=5*GIB),
+    lambda p: p['memory']['host'].pop('pageable'),
+    lambda p: p['memory'].update(context=1024),
+])
+def test_native_plan_rejects_bad_budget_or_identity(mutate):
+    p = plan(); mutate(p)
+    with pytest.raises(RuntimeError):
+        validate_plan(p, config(), 20*GIB)
+
+
+def test_native_plan_respects_actual_physical_memory():
+    with pytest.raises(RuntimeError):
+        validate_plan(plan(), config(), 8*GIB)
+
+
+def test_constructor_does_not_spawn_and_close_only_owned_handle():
+    with patch('local_ai_hub.basalt_runtime.popen_managed') as spawn, patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True) as kill:
+        runtime = BasaltRuntime(config()); runtime.close()
+        spawn.assert_not_called(); kill.assert_not_called()
+        process = Mock(pid=123); process.poll.return_value=None
+        runtime._process=process; runtime.close()
+        kill.assert_called_once_with(123,process_handle=process,grace_seconds=3)
+
+
+def test_ownership_checks_listener_pid_and_loopback():
+    runtime=BasaltRuntime(config());runtime._port=32123
+    runtime._process=Mock(pid=77);runtime._process.poll.return_value=None
+    connection=Mock(status='LISTEN',pid=77);connection.laddr.ip='127.0.0.1';connection.laddr.port=32123
+    with patch('local_ai_hub.basalt_runtime.psutil.net_connections',return_value=[connection]):
+        assert runtime._owns_listener()
+        connection.pid=88;assert not runtime._owns_listener()
+        connection.pid=77;connection.laddr.ip='0.0.0.0';assert not runtime._owns_listener()
+
+
+def test_no_stream_before_ready_and_no_actual_request():
+    runtime=BasaltRuntime(config())
+    with pytest.raises(RuntimeError):
+        with runtime.open_stream('/v1/chat/completions',{'model':'native-model'},deadline=time.monotonic()+1):
+            pytest.fail('must not dispatch')
+
+
+def test_rejects_redirect_or_changed_route_before_send():
+    from contextlib import contextmanager
+    runtime=BasaltRuntime(config());runtime._port=32001;runtime._key='private-key'
+    @contextmanager
+    def fake_open(request,deadline,should_stop,before_send,on_dispatch):
+        assert request.get_header('Authorization')=='Bearer private-key'
+        before_send(request.full_url,('127.0.0.1',32001))
+        before_send(request.full_url,('127.0.0.1',32001))
+        yield Mock()
+    with patch.object(runtime,'_owns_listener',return_value=True), patch('local_ai_hub.basalt_runtime._open_interruptible_response',fake_open):
+        with pytest.raises(RuntimeError,match='route identity changed'):
+            with runtime._open('/health',None,time.monotonic()+1,None):
+                pytest.fail('redirect must not dispatch')
+
+
+def test_start_requires_native_health_and_model_identity(tmp_path):
+    runtime=BasaltRuntime(config());process=Mock(pid=321);process.poll.return_value=None
+    health={'service':'basalt','model':'native-model','loaded':True,'api_key':True,'max_context':32768}
+    model={'id':'native-model','owned_by':'basalt','status':{'value':'loaded'},'context_length':32768,'basalt':{'gpu_ids':[0],'kv':'int8'}}
+    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
+        ready=runtime.start(timeout=10)
+        assert ready.native_model=='native-pack' and ready.architecture=='qwen4exp'
+        assert runtime.ready is ready
+        runtime.close()
+    assert runtime.ready is None and runtime._key is None
+
+
+def test_start_cancelled_before_spawn():
+    runtime=BasaltRuntime(config())
+    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_spawn') as spawn:
+        with pytest.raises(InterruptedError):runtime.start(cancelled=lambda:True)
+        spawn.assert_not_called()

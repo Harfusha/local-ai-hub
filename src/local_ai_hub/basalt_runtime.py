@@ -1,0 +1,296 @@
+"""Owned, scheduler-started native Basalt v0.11 provider (one local pack)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
+
+import psutil
+
+from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
+from .process_utils import popen_managed, terminate_tree
+
+MIB = 1024**2
+GIB = 1024**3
+
+
+@dataclass(frozen=True)
+class BasaltConfig:
+    executable: Path
+    python: Path
+    pack: Path
+    alias: str
+    gpu_index: int = 0
+    context: int = 32768
+    kv: str = "int8"
+    spec: int = 0
+    resident_budget_gib: int = 6
+    ram_cap_bytes: int = 10_000_000_000
+    vram_cap_bytes: int = 13 * GIB
+    ram_reserve_mib: int = 6144
+    vram_reserve_mib: int = 2048
+    cuda_dll_dir: Path | None = None
+    vision: bool = False
+
+
+@dataclass(frozen=True)
+class BasaltReadiness:
+    alias: str
+    native_model: str
+    architecture: str
+    gpu_index: int
+    context: int
+    plan: dict[str, Any]
+    health: dict[str, Any]
+    model: dict[str, Any]
+    load_seconds: float
+
+
+def _nonnegative(obj: dict[str, Any], key: str) -> int:
+    value = obj.get(key)
+    if type(value) is not int or value < 0:
+        raise RuntimeError(f"Invalid Basalt plan field: {key}")
+    return value
+
+
+def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: int) -> None:
+    """Reject native refusal, bad device identity and over-budget planned residency."""
+    try:
+        memory = plan['memory']; cards = memory['cards']; host = memory['host']; devices = plan['cards']
+        if memory['verdict'] not in ('fits', 'ram') or len(cards) != 1 or len(devices) != 1:
+            raise RuntimeError('Basalt native feasibility refused')
+        card = cards[0]; device = devices[0]
+        if (card['device'] != 0 or device['visible'] != 0 or device['smi'] != cfg.gpu_index
+                or memory['context'] != cfg.context or memory['kv'] != cfg.kv):
+            raise RuntimeError('Basalt plan device/context mismatch')
+        if not isinstance(plan['model'], str) or not plan['model'] or not isinstance(plan['arch'], str) or not plan['arch']:
+            raise RuntimeError('Basalt model identity missing')
+        used = _nonnegative(card, 'used'); free = _nonnegative(card, 'free')
+        if used > cfg.vram_cap_bytes or free - used < cfg.vram_reserve_mib * MIB:
+            raise RuntimeError('Basalt VRAM budget/reserve exceeded')
+        # expert_bytes is full complement, not actual resident RAM; cap only that term.
+        ram = min(_nonnegative(host, 'expert_bytes'), cfg.resident_budget_gib * GIB)
+        ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
+        available = min(physical_available, _nonnegative(host, 'available'))
+        if ram > cfg.ram_cap_bytes or available - ram < cfg.ram_reserve_mib * MIB:
+            raise RuntimeError('Basalt RAM budget/reserve exceeded')
+    except (KeyError, TypeError, IndexError) as exc:
+        raise RuntimeError('Invalid Basalt native plan') from exc
+
+
+class BasaltRuntime:
+    """Explicit start/close; never discovers or adopts foreign listeners/processes."""
+    def __init__(self, config: BasaltConfig):
+        self.config = config
+        self._process = None
+        self._temp = None
+        self._key = None
+        self._port = None
+        self._ready: BasaltReadiness | None = None
+        self._lock = threading.RLock()
+
+    @property
+    def ready(self) -> BasaltReadiness | None:
+        return self._ready if self._process is not None and self._process.poll() is None else None
+
+    @property
+    def base_url(self) -> str:
+        if self._port is None:
+            raise RuntimeError('Basalt has not started')
+        return f'http://127.0.0.1:{self._port}'
+
+    def _validate_config(self) -> None:
+        c = self.config
+        for path in (c.executable, c.python, c.pack):
+            if not path.is_absolute() or not path.is_file():
+                raise ValueError('Basalt requires explicit existing absolute local files')
+        if c.pack.suffix.lower() != '.basalt' or not re.fullmatch(r'[A-Za-z0-9._:-]+', c.alias):
+            raise ValueError('Invalid Basalt pack or alias')
+        if c.cuda_dll_dir is not None and (not c.cuda_dll_dir.is_absolute() or not c.cuda_dll_dir.is_dir()):
+            raise ValueError('Invalid Basalt CUDA directory')
+        if (c.gpu_index < 0 or c.context <= 0 or c.spec < 0 or c.resident_budget_gib <= 0
+                or min(c.ram_cap_bytes, c.vram_cap_bytes, c.ram_reserve_mib, c.vram_reserve_mib) <= 0):
+            raise ValueError('Invalid Basalt resource settings')
+
+    def _environment(self) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not re.search(r'(TOKEN|API_KEY|HF_HOME|HUGGING_FACE_HUB_TOKEN)', k, re.I)}
+        if self.config.cuda_dll_dir:
+            env['PATH'] = str(self.config.cuda_dll_dir) + os.pathsep + env.get('PATH', '')
+        env.update(CUDA_VISIBLE_DEVICES=str(self.config.gpu_index), HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1')
+        return env
+
+    def _entry(self) -> dict[str, Any]:
+        c = self.config
+        return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv, 'max-context': c.context,
+                'max-running': 1, 'ple-io': 'direct', 'resident-budget-gib': c.resident_budget_gib,
+                'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib,
+                'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off', 'stall-seconds': 120}
+
+    def _spawn(self, args: list[str], output: Any):
+        return popen_managed(args, cwd=str(self.config.executable.parent.parent), env=self._environment(),
+                             stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT)
+
+    @staticmethod
+    def _check(deadline: float, cancelled: Callable[[], bool] | None) -> None:
+        if cancelled is not None and cancelled():
+            raise InterruptedError('Basalt operation cancelled')
+        if time.monotonic() >= deadline:
+            raise TimeoutError('Basalt operation deadline expired')
+
+    def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
+        e = self._entry()
+        args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
+        for name in ('kv', 'max-context', 'max-running', 'ple-io', 'resident-budget-gib', 'ram-reserve-mib', 'vram-reserve-mib', 'prompt-cache', 'spec'):
+            args += ['--' + name, str(e[name])]
+        args += ['--gpu-plan']
+        if self.config.vision:
+            args += ['--vision']
+        log = directory / 'plan.txt'
+        with log.open('wb') as output:
+            self._process = self._spawn(args, output)
+            while self._process.poll() is None:
+                self._check(deadline, cancelled)
+                time.sleep(.1)
+            if self._process.returncode:
+                raise RuntimeError('Basalt native plan failed')
+        self._process = None
+        plan = None
+        for line in log.read_text(encoding='utf-8', errors='replace').splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get('memory'), dict):
+                plan = row
+        if plan is None:
+            raise RuntimeError('Basalt native memory plan absent')
+        validate_plan(plan, self.config, psutil.virtual_memory().available)
+        return plan
+
+    def _owns_listener(self) -> bool:
+        process = self._process
+        if process is None or process.poll() is not None:
+            return False
+        try:
+            listeners = [c for c in psutil.net_connections(kind='tcp') if c.status == psutil.CONN_LISTEN
+                         and c.laddr and c.laddr.port == self._port]
+            return bool(listeners) and all(c.pid == process.pid and c.laddr.ip == '127.0.0.1' for c in listeners)
+        except (psutil.Error, OSError):
+            return False
+
+    @contextmanager
+    def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None):
+        if path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
+            raise ValueError('Unsupported Basalt endpoint')
+        url = self.base_url + path
+        key = self._key
+        if key is None or not self._owns_listener():
+            raise RuntimeError('Basalt owned listener unavailable')
+        sent = False
+
+        def before_send(target: str, peer: Any) -> None:
+            nonlocal sent
+            if sent or target != url or tuple(peer[:2]) != ('127.0.0.1', self._port) or not self._owns_listener():
+                raise RuntimeError('Basalt route identity changed')
+            sent = True
+
+        request = Request(url, data=None if body is None else json.dumps(body).encode(),
+                          headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        with _open_interruptible_response(request, deadline, should_stop, before_send=before_send, on_dispatch=on_dispatch) as response:
+            with _cancel_response_on_stop(response, should_stop, deadline):
+                yield response
+
+    @contextmanager
+    def open_stream(self, path: str, body: dict[str, Any], *, deadline: float, should_stop: Any = None, on_dispatch: Any = None):
+        if self.ready is None:
+            raise RuntimeError('Basalt is not ready')
+        if path not in ('/v1/chat/completions', '/v1/completions') or body.get('model') != self.config.alias:
+            raise ValueError('Basalt stream requires exact configured model alias')
+        with self._open(path, body, deadline, should_stop, on_dispatch) as response:
+            yield response
+
+    def request_json(self, path: str, body: dict[str, Any] | None = None, timeout: float = 10,
+                     should_stop: Any = None) -> dict[str, Any]:
+        if body is not None and body.get('model') != self.config.alias:
+            raise ValueError('Basalt request requires exact configured model alias')
+        with self._open(path, body, time.monotonic() + timeout, should_stop) as response:
+            result = json.load(response)
+        if not isinstance(result, dict):
+            raise RuntimeError('Invalid Basalt JSON response')
+        return result
+
+    def start(self, cancelled: Callable[[], bool] | None = None, timeout: float = 300) -> BasaltReadiness:
+        with self._lock:
+            if self.ready is not None:
+                return self.ready
+            self.close()
+            self._validate_config()
+            started = time.monotonic(); deadline = started + timeout
+            self._check(deadline, cancelled)
+            self._temp = tempfile.TemporaryDirectory(prefix='lah-basalt-')
+            directory = Path(self._temp.name)
+            try:
+                plan = self._plan(directory, min(deadline, started + 90), cancelled)
+                self._check(deadline, cancelled)
+                with socket.socket() as sock:
+                    sock.bind(('127.0.0.1', 0)); self._port = sock.getsockname()[1]
+                self._key = secrets.token_urlsafe(32)
+                key_file = directory / 'api-key'; key_file.write_text(self._key, encoding='utf-8')
+                config_file = directory / 'config.json'
+                config_file.write_text(json.dumps({'version': 2, 'models': [self._entry()], 'server': {
+                    'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
+                self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
+                                             '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
+                while self._process.poll() is None:
+                    self._check(deadline, cancelled)
+                    if self._owns_listener():
+                        try:
+                            health = self.request_json('/health', timeout=min(5, deadline-time.monotonic()), should_stop=cancelled)
+                            if health.get('loaded') is True:
+                                models = self.request_json('/v1/models', timeout=min(5, deadline-time.monotonic()), should_stop=cancelled)
+                                data = models.get('data', [])
+                                if (health.get('service') != 'basalt' or health.get('api_key') is not True
+                                        or health.get('model') != self.config.alias or health.get('max_context') != self.config.context
+                                        or len(data) != 1 or data[0].get('id') != self.config.alias
+                                        or data[0].get('owned_by') != 'basalt' or data[0].get('status', {}).get('value') != 'loaded'
+                                        or data[0].get('context_length') != self.config.context
+                                        or data[0].get('basalt', {}).get('gpu_ids') != [0]
+                                        or data[0].get('basalt', {}).get('kv') != self.config.kv):
+                                    raise RuntimeError('Basalt native readiness identity mismatch')
+                                self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
+                                                              self.config.context, plan, health, data[0], time.monotonic()-started)
+                                return self._ready
+                        except HTTPError as exc:
+                            if exc.code != 503:
+                                raise RuntimeError('Basalt readiness HTTP rejected') from None
+                        except (URLError, ConnectionError, OSError):
+                            self._check(deadline, cancelled)
+                    time.sleep(.2)
+                raise RuntimeError('Basalt owned server exited before readiness')
+            except BaseException:
+                self.close()
+                raise
+
+    def close(self) -> None:
+        with self._lock:
+            self._ready = None
+            process = self._process
+            if process is not None and process.poll() is None:
+                if not terminate_tree(process.pid, process_handle=process, grace_seconds=3):
+                    raise RuntimeError('Basalt owned process could not be stopped')
+            self._process = None
+            self._key = None; self._port = None
+            if self._temp is not None:
+                self._temp.cleanup(); self._temp = None
