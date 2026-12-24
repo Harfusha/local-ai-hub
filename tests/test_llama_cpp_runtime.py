@@ -63,6 +63,94 @@ def test_preprocessing_does_not_accept_old_ollama_ownership(tmp_path, monkeypatc
     assert runtime.managed_profile_status()["pid"] is None
 
 
+@pytest.mark.parametrize("first_role,device", [("cuda", "CUDA0"), ("cpu", "none")])
+def test_managed_preprocessing_asset_hashes_once_per_process_across_presets_and_roles(tmp_path, monkeypatch, first_role, device):
+    from local_ai_hub import llama_cpp_runtime as module
+    model_dir = tmp_path / "models"
+    model_dir.mkdir()
+    model = model_dir / "candidate-q4.gguf"
+    model.write_bytes(b"first synthetic model bytes")
+    original_digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    raw_sha = LlamaCppManagedRuntime._sha256
+    hashed = []
+    def counted(path):
+        hashed.append(path.resolve())
+        return raw_sha(path)
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_sha256", staticmethod(counted))
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
+    monkeypatch.setattr(module, "_windows_avx512f_available", lambda: True)
+
+    def runtime(role, digest=original_digest):
+        flag = "_preprocessing_" + role
+        return LlamaCppManagedRuntime({
+            "server": {"state_dir": str(tmp_path / "state")},
+            "_hardware": {"gpus": [{"vendor": "nvidia", "name": "Synthetic NVIDIA"}]},
+            flag: {"model_dir": str(model_dir), "name": "Synthetic NVIDIA"},
+            "llama_cpp": {"backend": "cuda" if role == "cuda" else "auto", "mode": "on",
+                "managed_model_logicals": ["candidate"], "models": {"candidate": {
+                    "url": "http://127.0.0.1:12441", "served_model": "hub-prep-test",
+                    "model_filename": model.name, "model_sha256": digest, "context_length": 8192}}},
+        })
+
+    first = runtime(first_role)
+    first.runtime_dir.mkdir(parents=True)
+    binary = first.runtime_dir / "llama-server.exe"
+    binary.write_bytes(b"synthetic server")
+    if first_role == "cuda":
+        (first.runtime_dir / "cudart64_13.dll").write_bytes(b"synthetic CUDA")
+    marker = ":".join(asset[1] for asset in module.CUDA_WINDOWS_X64) if first_role == "cuda" else first.runtime_asset()[1]
+    (first.runtime_dir / ".runtime-sha256").write_text(marker, encoding="utf-8")
+    assert first.provision(allow_download=False) == binary  # first preset in actual provision
+    first._write_preset(device=device, supported_options=frozenset({"--cache-ram"}), require_capabilities=True)
+    assert first.provision(allow_download=False) == binary  # normal server reactivation
+    assert hashed == [model.resolve()]
+    other = runtime("cpu" if first_role == "cuda" else "cuda")
+    other._write_preset(device="none" if first_role == "cuda" else "CUDA0")
+    assert hashed == [model.resolve()]  # same asset across separate runtime instances/roles
+    assert "model = " + model.resolve().as_posix() in (other.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+
+    model.write_bytes(b"other synthetic model bytes")
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="wrong SHA-256"):
+            first._write_preset(device=device)
+    assert len(hashed) == 3  # changed bytes cannot reuse success, and failed verification is never cached
+    replacement_digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    replacement = runtime(first_role, replacement_digest)
+    replacement._write_preset(device=device)
+    replacement._write_preset(device=device)
+    assert len(hashed) == 4  # new configured digest verifies once, then reuses
+    assert replacement._sha256(model) == replacement_digest  # explicit/raw verification is still independent
+    assert len(hashed) == 5
+    model.unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        replacement._write_preset(device=device)
+    assert len(hashed) == 5
+
+
+def test_global_pinned_model_provision_and_preset_share_verification(tmp_path, monkeypatch):
+    from local_ai_hub import llama_cpp_runtime as module
+    content = b"synthetic pinned global model"
+    digest = hashlib.sha256(content).hexdigest()
+    runtime = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "llama_cpp": {
+        "backend": "auto", "managed_model_filename": "global.gguf", "managed_model_sha256": digest,
+        "managed_model_logicals": ["global"], "models": {"global": {"url": "http://127.0.0.1:12438",
+            "served_model": "hub-global", "model_filename": "global.gguf", "model_sha256": digest}}}})
+    runtime.model_dir.mkdir(parents=True)
+    runtime.model_path.write_bytes(content)
+    runtime.runtime_dir.mkdir(parents=True)
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
+    monkeypatch.setattr(module, "_windows_avx512f_available", lambda: True)
+    (runtime.runtime_dir / "llama-server.exe").write_bytes(b"synthetic server")
+    (runtime.runtime_dir / ".runtime-sha256").write_text(runtime.runtime_asset()[1], encoding="utf-8")
+    calls = []
+    original = runtime._sha256
+    monkeypatch.setattr(runtime, "_sha256", lambda path: calls.append(path) or original(path))
+    runtime.provision(allow_download=False)
+    runtime._write_preset(device="none")
+    runtime.provision(allow_download=False)
+    assert calls == [runtime.model_path.resolve()]
+
+
 class LlamaCppRuntimeTests(unittest.TestCase):
     def test_exact_managed_cuda_runner_reports_no_in_place_resize(self):
         router = object.__new__(LlamaCppRouter)

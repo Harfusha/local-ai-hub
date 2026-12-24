@@ -541,10 +541,10 @@ class LlamaCppManagedRuntime:
             if self.model_path.is_symlink() or self.model_path.resolve().parent != self.model_dir.resolve():
                 raise RuntimeError("The configured managed model cannot be a link outside its model directory")
             if self.managed_model_sha256 is not None:
-                if not self.model_path.is_file() or self._sha256(self.model_path) != self.managed_model_sha256:
+                if not self.model_path.is_file() or not self._verify_model_asset_once(self.model_path, self.managed_model_sha256):
                     raise RuntimeError("The configured managed model is missing or has the wrong SHA-256 digest")
             elif self.model_path.name == DEFAULT_MANAGED_MODEL_FILENAME:
-                if not self.model_path.is_file() or self._sha256(self.model_path) != MODEL_SHA256:
+                if not self.model_path.is_file() or not self._verify_model_asset_once(self.model_path, MODEL_SHA256):
                     if not allow_download:
                         raise RuntimeError("Default managed model is not provisioned")
                     self._download(MODEL_URL, self.model_path, MODEL_SHA256, MAX_MODEL_BYTES, timeout=60)
@@ -612,6 +612,31 @@ class LlamaCppManagedRuntime:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
+
+    def _verify_model_asset_once(self, path: Path, expected: str) -> bool:
+        """Verify installed GGUF bytes once per process and exact artifact identity."""
+        from .model_file_identity import MODEL_VERIFICATION_CACHE
+
+        try:
+            resolved = path.resolve(strict=True)
+            model_dir = self.model_dir.resolve(strict=True)
+
+            def observe() -> tuple[int, ...]:
+                if (path.is_symlink() or path.resolve(strict=True) != resolved
+                        or resolved.parent != model_dir or not path.is_file()):
+                    raise ValueError("unsafe managed model asset")
+                return tuple(self._lazy_asset_stat(path))
+
+            def verify() -> bool:
+                if self._sha256(resolved) != expected:
+                    raise ValueError("managed model SHA-256 mismatch")
+                return True
+
+            return MODEL_VERIFICATION_CACHE.verify(
+                ("managed-gguf", str(resolved), expected), observe=observe, verify=verify,
+            ) is True
+        except (OSError, ValueError, RuntimeError):
+            return False
 
     @staticmethod
     def _lazy_asset_stat(path: Path) -> list[int]:
@@ -715,7 +740,6 @@ class LlamaCppManagedRuntime:
                 raise ValueError("A custom managed model may serve only one logical model")
 
         model_dir = self.model_dir.resolve()
-        managed_path = self.model_path.resolve()
         lazy_assets: dict[str, dict[str, Any]] = {}
         vision_assets: dict[str, dict[str, Any]] = {}
         self._vision_preset_proof = None
@@ -739,10 +763,9 @@ class LlamaCppManagedRuntime:
             if not path.is_file():
                 raise RuntimeError(f"The configured llama.cpp asset is missing: {filename}")
             resolved = path.resolve()
-            already_verified = expected is not None and resolved == managed_path and expected in {self.managed_model_sha256, MODEL_SHA256}
             lazy = lazy_policy and filename_key == "model_filename"
             before = self._lazy_asset_stat(resolved) if lazy or (vision and expected is not None) else None
-            if expected is not None and (not already_verified or before is not None) and self._sha256(resolved) != expected:
+            if expected is not None and not self._verify_model_asset_once(path, expected):
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
             if before is not None:
                 if expected is None or before != self._lazy_asset_stat(resolved):
