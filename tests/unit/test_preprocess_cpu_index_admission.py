@@ -97,3 +97,16 @@ def test_blocked_gpu_phases_do_not_occupy_cpu_index_slots():
         ])
         pre._rebalance_processing_slots(con)
         assert dict(con.execute("SELECT root,status FROM projects")) == {"model": "waiting", "index": "queued"}
+
+
+def test_mode_gate_closes_between_initial_check_and_project_lock_before_cpu_lease():
+    pre = make_preprocessor("code_index")
+    observations = []
+    def mode_gate():
+        observations.append(pre.has_active_project_step())
+        return len(observations) == 1
+    pre._background_work_allowed = mode_gate
+    pre._step = lambda row: (_ for _ in ()).throw(AssertionError("late step must not run"))
+    assert pre._run_project_step({"root": "repo", "phase": "code_index"}, cpu_index_only=True) is None
+    assert observations == [False, True]
+    assert not pre.scheduler.owners and not pre.has_active_project_step()

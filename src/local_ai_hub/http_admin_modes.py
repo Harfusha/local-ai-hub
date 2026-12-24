@@ -25,7 +25,6 @@ class HTTPAdminModesMixin:
         release_token = None
         preprocessing_fence = False
         preprocessing_start = None
-        preprocessing_was_ready = False
         current_mode = None
         api = services_module._operational_mode_api()
         load_fn = getattr(api, "load_operational_mode", services_module.load_operational_mode)
@@ -44,9 +43,6 @@ class HTTPAdminModesMixin:
                 except TypeError:
                     current_mode = load_fn(state_dir)
                 requested_mode = str(mode).strip().lower().replace("-", "_")
-                if requested_mode == "preprocessing" and current_mode.mode == "preprocessing":
-                    from .operational_mode import preprocessing_mode_ready
-                    preprocessing_was_ready = preprocessing_mode_ready(state_dir, current_mode)
                 release_active = getattr(async_jobs, "resource_release_active", None)
                 release_in_progress = bool(release_active()) if callable(release_active) else False
                 if requested_mode == "preprocessing":
@@ -97,50 +93,40 @@ class HTTPAdminModesMixin:
                 if snapshot.mode == "gaming":
                     services_module._ACTIVE_TRANSCRIPTIONS.enter_gaming()
                     services_module._ACTIVE_CONVERSATIONS.enter_gaming()
-                    if hasattr(services_module.APP, "preprocessor") and services_module.APP.preprocessor is not None:
-                        try:
-                            services_module.APP.preprocessor.pause()
-                        except Exception:
-                            pass
                 elif snapshot.mode == "active" and mode_changed_value:
                     services_module._ACTIVE_TRANSCRIPTIONS.enter_active()
                     services_module._ACTIVE_CONVERSATIONS.enter_active()
-                    if hasattr(services_module.APP, "preprocessor") and services_module.APP.preprocessor is not None:
-                        try:
-                            services_module.APP.preprocessor.resume()
-                        except Exception:
-                            pass
                 if callable(mode_changed):
                     try:
                         cancellation_result = mode_changed(snapshot)
                     except Exception as exc:
                         cancellation_error = type(exc).__name__
+                preprocessor = getattr(services_module.APP, "preprocessor", None)
                 if snapshot.mode == "preprocessing":
-                    preprocessor = getattr(services_module.APP, "preprocessor", None)
                     if not isinstance(cancellation_result, dict) or cancellation_result.get("success") is not True:
                         preprocessing_start = {"success": False, "error": "job cancellation incomplete"}
-                        if preprocessor is not None:
-                            try:
-                                preprocessor.pause()
-                            except Exception:
-                                pass
                     elif preprocessor is None:
                         preprocessing_start = {"success": False, "error": "preprocessor unavailable"}
+                    elif not preprocessor.enabled:
+                        preprocessing_start = {"success": False, "error": "preprocessing is disabled"}
                     else:
                         try:
-                            preprocessing_start = (preprocessor.start_exclusive() if mode_changed_value or not preprocessing_was_ready
-                                                   else preprocessor.resume())
-                            if isinstance(preprocessing_start, dict) and preprocessing_start.get("success") is True:
-                                from .operational_mode import publish_preprocessing_ready
-                                publish_preprocessing_ready(state_dir, snapshot)
-                                wake = getattr(preprocessor, "_wake_all", None)
-                                if callable(wake):
-                                    try:
-                                        wake()
-                                    except Exception:
-                                        pass
+                            from .operational_mode import publish_preprocessing_ready
+                            paused = preprocessor.is_paused()
+                            publish_preprocessing_ready(state_dir, snapshot)
+                            preprocessing_start = {"success": True, "paused": paused}
                         except Exception as exc:
                             preprocessing_start = {"success": False, "error": type(exc).__name__}
+                # Operational mode is a separate durable admission gate. Merely
+                # changing it must not overwrite manual/battery markers, project
+                # pause flags, exhausted attempts, backoff or completed inventories.
+                if mode_changed_value or snapshot.mode == "preprocessing":
+                    wake = getattr(preprocessor, "_wake_all", None)
+                    if callable(wake):
+                        try:
+                            wake()
+                        except Exception:
+                            pass
                 if snapshot.mode == "gaming" and async_jobs is not None:
                     begin_release = getattr(async_jobs, "begin_resource_release", None)
                     if callable(begin_release):
@@ -175,14 +161,10 @@ class HTTPAdminModesMixin:
         preprocessor = getattr(services_module.APP, "preprocessor", None)
         if preprocessor is not None:
             try:
-                prep_status = preprocessor.status()
-                is_paused = bool(prep_status.get("paused")) or bool(getattr(preprocessor, "_paused", None) and preprocessor._paused.is_set())
-                preprocessing_active = (not is_paused) and (
-                    not isinstance(prep_status, dict) or prep_status.get("success") is not True or any(
-                        isinstance(project, dict) and project.get("status") == "running"
-                        for project in prep_status.get("projects", [])
-                    )
-                )
+                # Durable project phase/status may remain running between steps.
+                # Only a current in-process owner inventory can prove drain.
+                active_step = getattr(preprocessor, "has_active_project_step", None)
+                preprocessing_active = not callable(active_step) or active_step() is not False
             except Exception:
                 preprocessing_active = True
         if snapshot.mode == "gaming":

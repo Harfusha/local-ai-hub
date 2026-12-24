@@ -163,14 +163,14 @@ def test_admin_mode_control_remains_available_in_maintenance(monkeypatch, tmp_pa
         monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "active"}
     )
     calls = []
-    app.preprocessor = SimpleNamespace(resume=lambda: calls.append("resume"))
+    app.preprocessor = SimpleNamespace(_wake_all=lambda: calls.append("wake"))
 
     http_server.Handler.do_POST(handler)
 
     assert responses[-1][0] == 200
     assert responses[-1][1]["mode_changed"] is True
     assert operational_mode.load_operational_mode(tmp_path).mode == "active"
-    assert calls == ["resume"]
+    assert calls == ["wake"]
 
 
 def test_idempotent_active_mode_update_preserves_manual_preprocessing_pause(monkeypatch, tmp_path):
@@ -178,7 +178,7 @@ def test_idempotent_active_mode_update_preserves_manual_preprocessing_pause(monk
     handler, app, responses = _handler(
         monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "active"}
     )
-    app.preprocessor = SimpleNamespace(resume=lambda: calls.append("resume"))
+    app.preprocessor = SimpleNamespace(_wake_all=lambda: calls.append("wake"))
 
     http_server.Handler.do_POST(handler)
 
@@ -187,15 +187,15 @@ def test_idempotent_active_mode_update_preserves_manual_preprocessing_pause(monk
     assert calls == []
 
 
-def test_preprocessing_mode_resumes_preprocessor_and_keeps_admission_closed(monkeypatch, tmp_path):
+def test_preprocessing_mode_wakes_preprocessor_and_keeps_foreground_admission_closed(monkeypatch, tmp_path):
     operational_mode.set_operational_mode(tmp_path, "gaming")
     handler, app, responses = _handler(monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "preprocessing"})
     calls = []
-    app.preprocessor = SimpleNamespace(start_exclusive=lambda: calls.append("resume") or {"success": True}, status=lambda: {"success": True, "paused": False, "projects": []})
+    app.preprocessor = SimpleNamespace(enabled=True, is_paused=lambda: False, _wake_all=lambda: calls.append("wake"), status=lambda: {"success": True, "paused": False, "projects": []})
     http_server.Handler.do_POST(handler)
     assert responses[-1][0] == 200
     assert responses[-1][1]["mode"] == "preprocessing"
-    assert calls == ["resume"]
+    assert calls == ["wake"]
     assert operational_mode.preprocessing_mode_ready(tmp_path, operational_mode.load_operational_mode(tmp_path))
     token, event = http_server._ACTIVE_TRANSCRIPTIONS.begin()
     try:
@@ -225,7 +225,7 @@ def test_preprocessing_mode_reports_failed_async_cancellation(monkeypatch, tmp_p
             return {"success": False, "error": "cancellation failed"}
     handler, app, responses = _handler(monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "preprocessing"}, manager=FailedManager(tmp_path))
     starts = []
-    app.preprocessor = SimpleNamespace(start_exclusive=lambda: starts.append(True) or {"success": True}, pause=lambda: None, status=lambda: {"success": True, "paused": False, "projects": []})
+    app.preprocessor = SimpleNamespace(enabled=True, is_paused=lambda: False, start_exclusive=lambda: starts.append(True) or {"success": True}, pause=lambda: starts.append(True), status=lambda: {"success": True, "paused": False, "projects": []})
     http_server.Handler.do_POST(handler)
     assert responses[-1][1]["job_cancellation"]["success"] is False
     assert not starts
@@ -244,24 +244,25 @@ def test_mode_status_exposes_preprocessing_readiness(monkeypatch, tmp_path):
     assert responses[-1][1]["preprocessing_ready"] is True
 
 
-def test_retry_unready_preprocessing_requeues_projects(monkeypatch, tmp_path):
+def test_retry_unready_preprocessing_opens_admission_without_requeuing_projects(monkeypatch, tmp_path):
     operational_mode.set_operational_mode(tmp_path, "preprocessing")
     handler, app, responses = _handler(monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "preprocessing"})
     calls = []
     app.preprocessor = SimpleNamespace(
-        start_exclusive=lambda: calls.append("requeue") or {"success": True},
-        resume=lambda: calls.append("resume") or {"success": True},
+        enabled=True, is_paused=lambda: False, _wake_all=lambda: calls.append("wake"),
+        start_exclusive=lambda: pytest.fail("must not resume all"),
+        resume=lambda: pytest.fail("must not resume all"),
         status=lambda: {"success": True, "paused": False, "projects": []},
     )
     http_server.Handler.do_POST(handler)
     assert responses[-1][1]["preprocessing_start"]["success"] is True
-    assert calls == ["requeue"]
+    assert calls == ["wake"]
     assert operational_mode.preprocessing_mode_ready(tmp_path, operational_mode.load_operational_mode(tmp_path))
 
 
 def test_preprocessing_ready_write_failure_stays_fail_closed(monkeypatch, tmp_path):
     handler, app, responses = _handler(monkeypatch, tmp_path, method="POST", path="/api/admin/mode", payload={"mode": "preprocessing"})
-    app.preprocessor = SimpleNamespace(start_exclusive=lambda: {"success": True}, status=lambda: {"success": True, "paused": False, "projects": []})
+    app.preprocessor = SimpleNamespace(enabled=True, is_paused=lambda: False, status=lambda: {"success": True, "paused": False, "projects": []})
     monkeypatch.setattr(operational_mode, "publish_preprocessing_ready", lambda *_args: (_ for _ in ()).throw(OSError("disk")))
     http_server.Handler.do_POST(handler)
     assert responses[-1][1]["preprocessing_start"]["success"] is False
@@ -681,33 +682,54 @@ def test_post_active_defers_while_accelerator_release_owns_resources(
     manager.end_resource_release(release_token)
 
 
-def test_post_gaming_defers_in_process_release_for_running_preprocess(monkeypatch, tmp_path):
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("step_state", ["held", "idle", "contention", "unknown"])
+def test_post_gaming_releases_only_after_actual_preprocess_step_drain(monkeypatch, tmp_path, paused, step_state):
+    from local_ai_hub.preprocess_storage import PreprocessStorageMixin
+
     class ResidentModel:
         calls = 0
+        loaded = True
 
         def status(self):
-            return {"loaded": True, "active_backend": "torch", "active_device": "cuda:0"}
+            return {"loaded": self.loaded, "active_backend": "torch", "active_device": "cuda:0"}
 
         def release(self, timeout_seconds=3.0):
             self.calls += 1
+            self.loaded = False
             return True
+
+    class FakePreprocessor(PreprocessStorageMixin):
+        def status(self):
+            return {"success": True, "paused": paused, "projects": [{"status": "running"}]}
 
     handler, app, responses = _handler(
         monkeypatch, tmp_path, method="POST", path="/api/admin/mode",
         payload={"mode": "gaming"}, manager=_ModeManager(),
     )
     app.embeddings = ResidentModel()
-    app.preprocessor = SimpleNamespace(
-        status=lambda: {"success": True, "projects": [{"status": "running"}]}
-    )
-
-    http_server.Handler.do_POST(handler)
+    app.preprocessor = FakePreprocessor()
+    app.preprocessor._step_locks_guard = threading.Lock()
+    lock = threading.Lock()
+    app.preprocessor._step_locks = {"synthetic-root": lock}
+    if step_state == "held": lock.acquire()
+    if step_state == "contention": app.preprocessor._step_locks_guard.acquire()
+    if step_state == "unknown": app.preprocessor.has_active_project_step = None
+    try:
+        http_server.Handler.do_POST(handler)
+    finally:
+        if step_state == "held": lock.release()
+        if step_state == "contention": app.preprocessor._step_locks_guard.release()
 
     status, response = responses[-1]
     assert status == 200
-    assert response["transition"]["preprocessing_active"] is True
-    assert response["resources"]["in_process_cuda_release"]["state"] == "deferred"
-    assert app.embeddings.calls == 0
+    assert response["transition"]["preprocessing_active"] is (step_state != "idle")
+    if step_state != "idle":
+        assert response["resources"]["in_process_cuda_release"]["state"] == "deferred"
+        assert app.embeddings.calls == 0
+    else:
+        assert app.embeddings.calls == 1
+        assert response["resources"]["in_process_cuda_release"]["state"] == "complete"
 
 
 def test_post_gaming_reports_mocked_cuda_cleanup(monkeypatch, tmp_path):
@@ -895,3 +917,71 @@ def test_unverified_whisper_cleanup_keeps_registry_active(monkeypatch):
     )
 
     assert registry.cancel_and_wait(0.0)["state"] == "timed_out"
+
+
+@pytest.mark.parametrize("initial,target,failed_cancel", [("maintenance", "active", False), ("gaming", "active", False), ("active", "gaming", False), ("active", "maintenance", False), ("gaming", "preprocessing", False), ("preprocessing", "preprocessing", False), ("preprocessing", "preprocessing", True)])
+@pytest.mark.parametrize("manual_pause", [True, False])
+def test_mode_reactivation_preserves_individual_pauses_markers_and_retry_windows(monkeypatch, tmp_path, initial, target, failed_cancel, manual_pause):
+    import sqlite3
+    from contextlib import closing
+    from local_ai_hub.preprocess_registry import PreprocessRegistryMixin
+
+    class Registry(PreprocessRegistryMixin):
+        enabled = True
+        def __init__(self):
+            self.path = tmp_path / 'synthetic-mode-queue.sqlite'
+            self.pause_marker = tmp_path / 'synthetic-manual-pause'
+            self.battery_pause_marker = tmp_path / 'synthetic-battery-pause'
+            self._paused = threading.Event()
+            if manual_pause:
+                self._paused.set()
+                self.pause_marker.touch()
+                self.battery_pause_marker.touch()
+            self.writes = self.wakes = 0
+        def is_paused(self):
+            return self._paused.is_set()
+        def _write_retry(self, fn, **_kwargs):
+            self.writes += 1
+            with closing(sqlite3.connect(self.path)) as con, con:
+                fn(con)
+        def _rebalance_processing_slots(self, *_a, **_kw):
+            pass
+        def _wake_all(self):
+            self.wakes += 1
+        def status(self):
+            return {'success': True, 'paused': self._paused.is_set(), 'projects': []}
+
+    registry = Registry()
+    with closing(sqlite3.connect(registry.path)) as con, con:
+        con.execute('CREATE TABLE projects (root TEXT, paused INTEGER, status TEXT, phase TEXT, retry_after REAL, next_check_at REAL, updated_at REAL)')
+        con.executemany('INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?, ?)', [('individually-paused', 1, 'paused', 'rag', 99, 123, 44), ('waiting-retry', 0, 'waiting', 'rag', 99, 123, 44)])
+        con.execute('CREATE TABLE file_card_enrichment (status TEXT, attempts INTEGER, retry_after REAL, updated_at REAL, lease_until REAL)')
+        con.executemany('INSERT INTO file_card_enrichment VALUES (?, ?, ?, ?, ?)', [('terminal_failure', 4, 99, 44, 0), ('failed', 3, 99, 44, 0), ('outcome_unknown', 2, 99, 44, 0)])
+    def snapshot():
+        with closing(sqlite3.connect(registry.path)) as con:
+            return (con.execute('SELECT * FROM projects ORDER BY root').fetchall(), con.execute('SELECT * FROM file_card_enrichment ORDER BY status').fetchall())
+    before = snapshot()
+    class FailedManager(_ModeManager):
+        def on_operational_mode_changed(self, snapshot):
+            return {"success": False, "error": "cancellation failed"}
+    operational_mode.set_operational_mode(tmp_path, initial)
+    handler, app, responses = _handler(monkeypatch, tmp_path, method='POST', path='/api/admin/mode', payload={'mode': target}, manager=FailedManager(tmp_path) if failed_cancel else None)
+    app.preprocessor = registry
+    http_server.Handler.do_POST(handler)
+    assert responses[-1][0] == 200 and responses[-1][1]['mode'] == target
+    assert snapshot() == before, 'mode change is admission only, not Resume All or exhausted-failure replay'
+    assert registry._paused.is_set() == registry.pause_marker.exists() == registry.battery_pause_marker.exists() == manual_pause
+    if target == 'preprocessing':
+        assert responses[-1][1]['preprocessing_start']['success'] is not failed_cancel
+        assert operational_mode.preprocessing_mode_ready(tmp_path, operational_mode.load_operational_mode(tmp_path)) is not failed_cancel
+        if not failed_cancel:
+            assert responses[-1][1]['preprocessing_start']['paused'] is manual_pause
+    assert registry.writes == 0 and registry.wakes == 1
+    # Explicit Resume All is still the separate mutating user action.
+    if initial == 'maintenance' and target == 'active' and manual_pause:
+        registry.resume()
+        projects, cards = snapshot()
+        assert all(row[1] == 0 and row[4] == 0 for row in projects)
+        assert [row[1] for row in cards if row[0] == 'failed'] == [0, 0]
+        assert [row[1] for row in cards if row[0] == 'outcome_unknown'] == [2]
+        assert not registry._paused.is_set() and not registry.pause_marker.exists() and not registry.battery_pause_marker.exists()

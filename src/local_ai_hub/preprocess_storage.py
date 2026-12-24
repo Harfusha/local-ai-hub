@@ -146,6 +146,15 @@ class PreprocessStorageMixin:
             base_delay_seconds=0.015,
         )
 
+    def has_active_project_step(self) -> bool:
+        """True for an owned project step or an uncertain in-process lock inventory."""
+        if not self._step_locks_guard.acquire(blocking=False):
+            return True
+        try:
+            return any(lock.locked() for lock in self._step_locks.values())
+        finally:
+            self._step_locks_guard.release()
+
     def _project_step_lock(self, root: str) -> threading.Lock:
         from . import preprocess as services_module
         with self._step_locks_guard:
@@ -179,6 +188,11 @@ class PreprocessStorageMixin:
         cpu_lease = None
         cpu_owner = None
         try:
+            # Mode admission may close between the first check and acquisition.
+            # Publish the lock before this recheck, and never take CPU/GPU work
+            # after an administrative mode transition has closed admission.
+            if self._paused.is_set() or not self._background_work_allowed():
+                return None
             current = self._project_row(root)
             if current is None:
                 return None
