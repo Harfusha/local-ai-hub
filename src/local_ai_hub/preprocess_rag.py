@@ -10,6 +10,14 @@ class PreprocessRAGMixin:
         from .preprocess_rag_routes import request_structural_rag_stage
         return request_structural_rag_stage(self,root,backend=backend,device=device)
 
+    def commit_structural_rag_activation(self, root: str, *, request_id: str) -> dict[str, Any]:
+        from .preprocess_rag_routes import commit_structural_rag_activation
+        return commit_structural_rag_activation(self,root,request_id=request_id)
+
+    def rollback_structural_rag_activation(self, root: str, *, request_id: str) -> dict[str, Any]:
+        from .preprocess_rag_routes import rollback_structural_rag_activation
+        return rollback_structural_rag_activation(self,root,request_id=request_id)
+
     def _step_structural_rag_stage(self, root: str, workspace: str, *, limit: int) -> bool | None:
         from .preprocess_rag_routes import step_structural_rag_stage
         return step_structural_rag_stage(self,root,workspace,limit=limit)

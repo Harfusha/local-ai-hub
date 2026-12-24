@@ -156,3 +156,129 @@ def test_stage_source_changes_before_publish_never_acknowledges_expected_hash(pr
         assert con.execute('SELECT phase FROM projects WHERE root=?',(str(a),)).fetchone()[0]=='inventory'
         assert con.execute('SELECT rag_hash FROM file_refs WHERE root=?',(str(a),)).fetchone()[0]==hashlib.sha256(b'old').hexdigest()
     assert snapshot(legacy.db_path.parent)==legacy_hashes
+
+
+def seed_complete_legacy(legacy, root, ws, files):
+    """Synthetic old committed BGE publication, no native model invocation."""
+    from local_ai_hub.cache import stable_hash
+    from local_ai_hub.rag_chunking import _serialize_embedding
+    language,route=legacy._embedding_document_route('und')
+    assert route is not None,legacy.config['models']
+    route_id=legacy._document_route_id(route)
+    with closing(legacy._connect()) as con,con:
+        con.execute('INSERT INTO rag_meta(key,value) VALUES(?,?)',
+                    (legacy._workspace_root_identity_key(ws),legacy._project_root_identity(str(root))))
+        legacy._store_workspace_embedding_space(con,ws,'b'*64)
+        for path,raw in files.items():
+            sha1=hashlib.sha1(raw,usedforsecurity=False).hexdigest()
+            fh=stable_hash({'content_hash':sha1,'language':language,'route_id':route_id})
+            count=int(bool(raw.strip()))
+            con.execute('INSERT INTO files VALUES(?,?,?,?,?,?,?,?,?)',(ws,path,0,len(raw),fh,sha1,language,route_id,count))
+            con.execute('INSERT INTO project_file_owners VALUES(?,?,?)',(ws,str(root),path))
+            if count:
+                con.execute('INSERT INTO chunks VALUES(?,?,?,?,?,?,?)',(ws,path,0,sha1,raw.decode(),_serialize_embedding([1.0]+[0.0]*383),'b'*64))
+                legacy._insert_chunk_fts_rows(con,[(ws,path,0,raw.decode())])
+        legacy._bump_workspace_index_generation(con,ws)
+    assert legacy.indexed_paths(workspace=ws,paths=list(files))=={path for path,raw in files.items() if raw.strip()}
+
+
+def setup_activation(prepared,tmp_path):
+    a,b,store,svc,owner,legacy,_=prepared
+    pre=make_registry(tmp_path/'registry.sqlite',svc,legacy)
+    files={'a.py':b'def a(): pass','empty.txt':b''}
+    ws=register(pre,a,files)
+    files_b={'b.py':b'def b(): pass'}
+    ws_b=register(pre,b,files_b)
+    seed_complete_legacy(legacy,a,ws,files)
+    seed_complete_legacy(legacy,b,ws_b,files_b)
+    assert update(store,b,'b.py')['success']
+    request=stage_request(pre,a)
+    assert finish(pre,a,ws)['status']=='ready'
+    return a,b,store,svc,owner,legacy,pre,ws,request['request_id']
+
+
+def test_activation_atomic_pointer_and_rollback_after_restart(prepared,tmp_path,monkeypatch):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    old=snapshot(legacy.db_path.parent);other=rows(store,b,'chunks')
+    calls=len(owner.calls)
+    import local_ai_hub.rag_structural_index as source_index
+    original=source_index._read_source;reads=[]
+    def counted(root,path):reads.append(path);return original(root,path)
+    monkeypatch.setattr(source_index,'_read_source',counted)
+    success=pre.commit_structural_rag_activation(str(a),request_id=request)
+    assert success['success'] and success['active_profile']=='structural_e5' and success['route_epoch']==1,success
+    state=status(pre,a)
+    assert state['legacy_generation']==1 and state['legacy_publication'] and state['legacy_space']=='b'*64
+    assert len(reads)==2 and len(owner.calls)==calls
+    assert snapshot(legacy.db_path.parent)==old and rows(store,b,'chunks')==other and status(pre,b) is None
+    reopened=make_registry(tmp_path/'registry.sqlite',svc,legacy)
+    assert status(reopened,a)['active_profile']=='structural_e5'
+    rollback=reopened.rollback_structural_rag_activation(str(a),request_id=request)
+    assert rollback['success'] and rollback['active_profile']=='legacy' and rollback['route_epoch']==2,rollback
+    assert status(reopened,a)['error_code']=='structural_route_rolled_back' and stage(reopened,a,ws) is None
+    assert len(reads)==4 and len(owner.calls)==calls and snapshot(legacy.db_path.parent)==old and rows(store,b,'chunks')==other
+
+
+def test_activation_changed_current_source_refuses_without_pointer_write(prepared,tmp_path):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    old=snapshot(legacy.db_path.parent)
+    (a/'a.py').write_bytes(b'changed without watcher')
+    failed=pre.commit_structural_rag_activation(str(a),request_id=request)
+    assert not failed['success'] and status(pre,a)['active_profile']=='legacy' and status(pre,a)['route_epoch']==0,failed
+    assert snapshot(legacy.db_path.parent)==old
+
+
+def test_activation_corrupt_target_refuses_and_source_changed_rollback_fails(prepared,tmp_path):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    with closing(store._connect()) as con,con:
+        old=con.execute('SELECT raw_sha256 FROM rag_structural_spans WHERE workspace=?',(ws,)).fetchone()[0]
+        con.execute('UPDATE rag_structural_spans SET raw_sha256=? WHERE workspace=?',('f'*64,ws))
+    assert not pre.commit_structural_rag_activation(str(a),request_id=request)['success'] and status(pre,a)['active_profile']=='legacy'
+    with closing(store._connect()) as con,con:
+        con.execute('UPDATE rag_structural_spans SET raw_sha256=? WHERE workspace=?',(old,ws))
+    success=pre.commit_structural_rag_activation(str(a),request_id=request)
+    assert success['success'],success
+    (a/'a.py').write_bytes(b'changed after activation')
+    with closing(pre._connect()) as con,con:
+        con.execute('UPDATE file_refs SET content_hash=?,rag_hash=? WHERE root=? AND path=?',('a'*64,'a'*64,str(a),'a.py'))
+    rollback=pre.rollback_structural_rag_activation(str(a),request_id=request)
+    assert not rollback['success'] and rollback['error_code']=='structural_rollback_rebuild_required'
+    assert status(pre,a)['active_profile']=='structural_e5' and status(pre,a)['route_epoch']==1
+
+
+def test_activation_lost_ack_uses_single_durable_readback(prepared,tmp_path,monkeypatch):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    write=pre._write_retry;calls=[]
+    def lost_ack(operation,**kw):
+        calls.append(operation)
+        result=write(operation,**kw)
+        raise RuntimeError('synthetic acknowledgement lost after commit')
+    monkeypatch.setattr(pre,'_write_retry',lost_ack)
+    result=pre.commit_structural_rag_activation(str(a),request_id=request)
+    assert result['success'] and result['recovered_readback'] and len(calls)==1,result
+    assert status(pre,a)['active_profile']=='structural_e5' and status(pre,a)['route_epoch']==1
+
+
+def test_activation_compare_and_swap_rejects_inventory_race(prepared,tmp_path,monkeypatch):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    old=snapshot(legacy.db_path.parent);write=pre._write_retry
+    def race(operation,**kw):
+        with closing(pre._connect()) as con,con:
+            con.execute('UPDATE file_refs SET mtime_ns=mtime_ns+1 WHERE root=? AND path=?',(str(a),'a.py'))
+        return write(operation,**kw)
+    monkeypatch.setattr(pre,'_write_retry',race)
+    result=pre.commit_structural_rag_activation(str(a),request_id=request)
+    assert not result['success'] and result['error_code']=='structural_source_or_publication_changed',result
+    assert status(pre,a)['active_profile']=='legacy' and status(pre,a)['route_epoch']==0
+    assert snapshot(legacy.db_path.parent)==old
+
+
+def test_activation_refuses_legacy_derived_documents(prepared,tmp_path):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    with closing(legacy._connect()) as con,con:
+        con.execute('INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) VALUES(?,?,?,?,?)',
+                    (ws,'derived://synthetic','und','legacy','synthetic'))
+    old=snapshot(legacy.db_path.parent)
+    result=pre.commit_structural_rag_activation(str(a),request_id=request)
+    assert not result['success'] and result['error_code']=='structural_derived_documents_unsupported',result
+    assert status(pre,a)['active_profile']=='legacy' and snapshot(legacy.db_path.parent)==old

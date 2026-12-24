@@ -562,8 +562,17 @@ class PreprocessStorageMixin:
             source_revision INTEGER NOT NULL DEFAULT -1,
             cursor TEXT NOT NULL DEFAULT '',
             target_generation INTEGER NOT NULL DEFAULT 0,
-            target_publication TEXT, target_space TEXT, target_files INTEGER NOT NULL DEFAULT 0, error_code TEXT
+            target_publication TEXT, target_space TEXT, target_files INTEGER NOT NULL DEFAULT 0, error_code TEXT,
+            legacy_generation INTEGER, legacy_publication TEXT, legacy_space TEXT,
+            route_epoch INTEGER NOT NULL DEFAULT 0
         )""")
+        # Prior staged-only rows remain readable; additive columns introduced
+        # only at explicit request/activation, never legacy startup.
+        columns={row[1] for row in con.execute("PRAGMA table_info(structural_rag_routes)")}
+        for name,definition in (("legacy_generation","INTEGER"),("legacy_publication","TEXT"),("legacy_space","TEXT"),
+                                ("route_epoch","INTEGER NOT NULL DEFAULT 0")):
+            if name not in columns:
+                con.execute(f"ALTER TABLE structural_rag_routes ADD COLUMN {name} {definition}")
 
     @staticmethod
     def _structural_rag_route(con: sqlite3.Connection, root: str) -> dict[str, Any] | None:

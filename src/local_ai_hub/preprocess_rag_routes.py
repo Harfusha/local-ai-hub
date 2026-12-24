@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import re
+import sqlite3
 import time
 from typing import Any
 from uuid import uuid4
@@ -85,7 +86,7 @@ def request_structural_rag_stage(preprocessor: Any, root: str, *, backend: str, 
                 VALUES(?,?,?,?,?,?,'pending') ON CONFLICT(root) DO UPDATE SET workspace=excluded.workspace,
                 request_id=excluded.request_id,backend=excluded.backend,device=excluded.device,target_identity=excluded.target_identity,
                 status='pending',source_revision=-1,cursor='',target_generation=0,target_publication=NULL,target_space=NULL,
-                target_files=0,error_code=NULL""",(root,workspace,request_id,selected["backend"],selected["device"],identity))
+                target_files=0,error_code=NULL,legacy_generation=NULL,legacy_publication=NULL,legacy_space=NULL""",(root,workspace,request_id,selected["backend"],selected["device"],identity))
             con.execute("UPDATE projects SET phase='rag',status='queued',next_check_at=0,updated_at=? "
                         "WHERE root=? AND phase IN ('files','file_card_enrichment','modules','project','hot_queries','diagnostics','complete') "
                         "AND status IN ('queued','running','complete')",(time.time(),root))
@@ -226,3 +227,214 @@ def step_structural_rag_stage(preprocessor: Any, root: str, workspace: str, *, l
             raise
         _failed(preprocessor,request,"structural_target_unavailable")
         return None
+
+
+def _activation_failure(code: str, *, retryable: bool = False) -> dict[str,Any]:
+    return {"success":False,"error_code":code,"operation_not_started":True,"retryable":retryable}
+
+
+def _activation_inventory(preprocessor: Any, root: str, request_id: str, active: str) -> tuple[dict[str,Any],int,dict[str,str]]:
+    with preprocessor._db_lock,closing(preprocessor._connect()) as con:
+        con.execute("BEGIN")
+        request=preprocessor._structural_rag_route(con,root)
+        workspace=preprocessor.rag.workspace_id(root)
+        if (request is None or request["request_id"]!=request_id or request["workspace"]!=workspace
+                or request["active_profile"]!=active or request["status"]!="ready"
+                or not _inventory_current(con,root,workspace)):
+            raise ValueError("route request or registry not ready")
+        revision=_revision(con,root)
+        if revision!=request["source_revision"]:
+            raise ValueError("source generation changed")
+        rows=con.execute("SELECT path,content_hash FROM file_refs WHERE root=? ORDER BY path",(root,)).fetchall()
+    if preprocessor._dirty_paths_pending(root):
+        raise ValueError("watcher reports dirty sources")
+    expected={str(row[0]):str(row[1]) for row in rows if _eligible(preprocessor,root,str(row[0]))}
+    if len(expected)!=request["target_files"] or any(re.fullmatch(r"[a-f0-9]{64}",sha) is None for sha in expected.values()):
+        raise ValueError("target inventory changed")
+    return request,revision,expected
+
+
+def _verify_activation_sources(preprocessor: Any, root: str, workspace: str, expected: dict[str,str],
+                               legacy: Any, target: Any = None) -> dict[str,tuple[int,...]]:
+    """One actual source read per eligible path, plus persisted target/BGE evidence."""
+    import hashlib
+    from pathlib import Path
+    from .rag_structural_index import _read_source
+    from .rag_structural_retrieval import _relative
+    legacy.require_workspace_root(workspace=workspace,root=root)
+    with closing(legacy._connect()) as con:
+        if legacy._workspace_read_uncertain_paths(con,workspace):
+            raise ValueError("legacy source evidence uncertain")
+    source_root=Path(root)
+    witness={}
+    paths=list(expected)
+    for offset in range(0,len(paths),128):
+        batch=paths[offset:offset+128]
+        if preprocessor._dirty_paths_pending(root) or preprocessor._yield():
+            raise ValueError("source verification interrupted")
+        if target is not None and target.structural_source_receipts(root,workspace=workspace,paths=batch)!={path:expected[path] for path in batch}:
+            raise ValueError("target source receipts changed")
+        indexed=legacy.indexed_paths(workspace=workspace,paths=batch)
+        lexical=legacy.indexed_lexical_paths(workspace=workspace,paths=batch)
+        with closing(legacy._connect()) as con:
+            marks=",".join("?" for _ in batch)
+            rows=con.execute(f"""SELECT f.path,f.source_hash,f.size,f.chunk_count,o.root FROM files f
+                JOIN project_file_owners o ON o.workspace=f.workspace AND o.path=f.path
+                WHERE f.workspace=? AND f.path IN ({marks}) ORDER BY f.path""",(workspace,*batch)).fetchall()
+        bypath={str(row[0]):row for row in rows}
+        if len(rows)!=len(batch) or set(bypath)!=set(batch):
+            raise ValueError("retained legacy file ownership incomplete")
+        for path in batch:
+            if not _relative(path):
+                raise ValueError("noncanonical source path")
+            raw,identity=_read_source(source_root,source_root.joinpath(*path.split("/")))
+            row=bypath[path]
+            if (hashlib.sha256(raw).hexdigest()!=expected[path]
+                    or hashlib.sha1(raw,usedforsecurity=False).hexdigest()!=row[1]
+                    or len(raw)!=row[2] or row[4]!=root
+                    or (path not in indexed and not (path in lexical and not raw.strip() and row[3]==0))):
+                raise ValueError("source or retained legacy index changed")
+            witness[path]=identity
+    return witness
+
+
+def _witness_current(root: str, witnesses: dict[str,tuple[int,...]]) -> bool:
+    """Cheap stat fence after byte verification; no repeat content hash/read."""
+    from pathlib import Path
+    import stat
+    from .rag_structural_store import _unlinked
+    try:
+        source_root=Path(root)
+        root_info=source_root.lstat()
+        if not _unlinked(root_info) or not stat.S_ISDIR(root_info.st_mode) or source_root.resolve(strict=True)!=source_root:
+            return False
+        for path,prior in witnesses.items():
+            file=source_root.joinpath(*path.split("/"))
+            info=file.lstat()
+            if (not _unlinked(info) or not stat.S_ISREG(info.st_mode) or file.resolve(strict=True)!=file
+                    or (info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,root_info.st_dev,root_info.st_ino)!=prior):
+                return False
+        return True
+    except (OSError,ValueError,RuntimeError):
+        return False
+
+
+def _write_pointer(preprocessor: Any, request: dict[str,Any], desired: str, write: Any) -> dict[str,Any]:
+    try:
+        return preprocessor._write_retry(write,actor_priority=0)
+    except Exception:
+        # If acknowledgement was lost, verify the durable transition once.
+        # Do not automatically replay an ambiguous pointer write.
+        try:
+            with preprocessor._db_lock,closing(preprocessor._connect()) as con:
+                current=preprocessor._structural_rag_route(con,request["root"])
+            if (current and current["request_id"]==request["request_id"] and current["workspace"]==request["workspace"]
+                    and current["active_profile"]==desired and current["route_epoch"]==request.get("route_epoch",0)+1):
+                return {"success":True,"workspace":current["workspace"],"active_profile":desired,
+                        "route_epoch":current["route_epoch"],"recovered_readback":True}
+        except Exception:
+            pass
+        return {"success":False,"error_code":"structural_activation_outcome_unknown",
+                "outcome_unknown":True,"retryable":False}
+
+
+def commit_structural_rag_activation(preprocessor: Any, root: str, *, request_id: str) -> dict[str,Any]:
+    """Internal compare-and-switch; product routing must consume this before use."""
+    if (not isinstance(root,str) or not isinstance(request_id,str) or re.fullmatch(r"[a-f0-9]{32}",request_id) is None
+            or preprocessor._root(root)!=root or not preprocessor.enabled):
+        return _activation_failure("structural_project_unavailable")
+    lock=preprocessor._project_step_lock(root)
+    if not lock.acquire(blocking=False):
+        return _activation_failure("project_step_active",retryable=True)
+    try:
+        request,revision,expected=_activation_inventory(preprocessor,root,request_id,"legacy")
+        workspace=request["workspace"]
+        legacy=preprocessor.rag
+        target=_target_store(preprocessor,request)
+        with legacy._get_workspace_lock(workspace),target._get_workspace_lock(workspace):
+            with closing(legacy._connect()) as con:
+                if con.execute("SELECT 1 FROM rag_documents WHERE workspace=? LIMIT 1",(workspace,)).fetchone():
+                    return _activation_failure("structural_derived_documents_unsupported")
+            prior=_target_publication(legacy,workspace)
+            staged=_target_publication(target,workspace)
+            if (not prior[0] or not prior[1] or not prior[2]
+                    or not staged[0] or not staged[1] or not staged[2]
+                    or staged!=(request["target_generation"],request["target_publication"],request["target_space"])):
+                return _activation_failure("structural_publication_not_verified")
+            witness=_verify_activation_sources(preprocessor,root,workspace,expected,legacy,target)
+            with closing(target._connect()) as con:
+                files=con.execute("SELECT COUNT(*),COALESCE(SUM(chunk_count),0) FROM files WHERE workspace=?",(workspace,)).fetchone()
+                counts=[con.execute(f"SELECT COUNT(*) FROM {table} WHERE workspace=?",(workspace,)).fetchone()[0]
+                        for table in ("chunks","rag_structural_spans","project_file_owners","chunk_fts")]
+                if files[0]!=len(expected) or counts!=[files[1],files[1],files[0],files[1]] or not files[1]:
+                    return _activation_failure("structural_target_coverage_invalid")
+            if (_target_publication(legacy,workspace)!=prior or _target_publication(target,workspace)!=staged
+                    or preprocessor._dirty_paths_pending(root) or not _witness_current(root,witness)):
+                return _activation_failure("structural_source_or_publication_changed",retryable=True)
+            def switch(con: Any) -> dict[str,Any]:
+                # Add columns only under an explicit verified activation; the
+                # staged-only schema can exist from earlier source revisions.
+                preprocessor._ensure_structural_rag_routes(con)
+                if (_revision(con,root)!=revision or not _inventory_current(con,root,workspace)
+                        or preprocessor._dirty_paths_pending(root)):
+                    return _activation_failure("structural_source_or_publication_changed",retryable=True)
+                changed=con.execute("""UPDATE structural_rag_routes SET active_profile='structural_e5',
+                    legacy_generation=?,legacy_publication=?,legacy_space=?,route_epoch=route_epoch+1
+                    WHERE root=? AND request_id=? AND workspace=? AND status='ready' AND active_profile='legacy'
+                      AND source_revision=? AND target_generation=? AND target_publication=? AND target_space=?
+                      AND target_identity=? AND route_epoch=?""",
+                    (*prior,root,request_id,workspace,revision,*staged,request["target_identity"],request.get("route_epoch",0)))
+                if changed.rowcount!=1:
+                    return _activation_failure("structural_activation_conflict",retryable=True)
+                return {"success":True,"workspace":workspace,"active_profile":"structural_e5",
+                        "route_epoch":request.get("route_epoch",0)+1,"target_generation":staged[0]}
+            result=_write_pointer(preprocessor,request,"structural_e5",switch)
+    except (ValueError,RuntimeError,KeyError,OSError,sqlite3.Error):
+        return _activation_failure("structural_activation_evidence_unavailable")
+    finally:
+        lock.release()
+    if result.get("success"):
+        preprocessor._invalidate_status_cache()
+    return result
+
+
+def rollback_structural_rag_activation(preprocessor: Any, root: str, *, request_id: str) -> dict[str,Any]:
+    """No automatic rebuild: a changed or unverified incumbent cannot be restored."""
+    if (not isinstance(root,str) or not isinstance(request_id,str) or re.fullmatch(r"[a-f0-9]{32}",request_id) is None
+            or preprocessor._root(root)!=root or not preprocessor.enabled):
+        return _activation_failure("structural_project_unavailable")
+    lock=preprocessor._project_step_lock(root)
+    if not lock.acquire(blocking=False):
+        return _activation_failure("project_step_active",retryable=True)
+    try:
+        request,revision,expected=_activation_inventory(preprocessor,root,request_id,"structural_e5")
+        workspace=request["workspace"]
+        legacy=preprocessor.rag
+        with legacy._get_workspace_lock(workspace):
+            prior=_target_publication(legacy,workspace)
+            if prior!=(request.get("legacy_generation"),request.get("legacy_publication"),request.get("legacy_space")) or not prior[2]:
+                return _activation_failure("structural_rollback_rebuild_required")
+            witness=_verify_activation_sources(preprocessor,root,workspace,expected,legacy)
+            if (_target_publication(legacy,workspace)!=prior or preprocessor._dirty_paths_pending(root)
+                    or not _witness_current(root,witness)):
+                return _activation_failure("structural_rollback_rebuild_required")
+            def restore(con: Any) -> dict[str,Any]:
+                if (_revision(con,root)!=revision or not _inventory_current(con,root,workspace)
+                        or preprocessor._dirty_paths_pending(root)):
+                    return _activation_failure("structural_rollback_rebuild_required")
+                changed=con.execute("""UPDATE structural_rag_routes SET active_profile='legacy',status='error',
+                    error_code='structural_route_rolled_back',route_epoch=route_epoch+1
+                    WHERE root=? AND workspace=? AND request_id=? AND active_profile='structural_e5'
+                    AND route_epoch=? AND source_revision=? AND legacy_generation=? AND legacy_publication=? AND legacy_space=?""",
+                    (root,workspace,request_id,request["route_epoch"],revision,*prior))
+                if changed.rowcount!=1:
+                    return _activation_failure("structural_activation_conflict",retryable=True)
+                return {"success":True,"workspace":workspace,"active_profile":"legacy","route_epoch":request["route_epoch"]+1}
+            result=_write_pointer(preprocessor,request,"legacy",restore)
+    except (ValueError,RuntimeError,KeyError,OSError,sqlite3.Error):
+        return _activation_failure("structural_rollback_rebuild_required")
+    finally:
+        lock.release()
+    if result.get("success"):
+        preprocessor._invalidate_status_cache()
+    return result
