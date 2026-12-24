@@ -1592,25 +1592,30 @@ class Reranker:
         ):
             try:
                 ranked = output.get("results")
-                if isinstance(ranked, list) and len(ranked) >= 2 and len(clean_docs) >= 2 and clean_query:
-                    top_item = ranked[0]
-                    bot_item = ranked[-1]
-                    top_idx = int(top_item.get("index", 0))
-                    bot_idx = int(bot_item.get("index", len(clean_docs) - 1))
-                    if 0 <= top_idx < len(clean_docs) and 0 <= bot_idx < len(clean_docs) and top_idx != bot_idx:
-                        pos_text = clean_docs[top_idx]
-                        neg_text = clean_docs[bot_idx]
-                        if pos_text and neg_text and pos_text != neg_text:
-                            self.training_collector.record_retrieval_triplet(
-                                query=clean_query,
-                                positive=pos_text,
-                                negative=neg_text,
-                                metadata={
-                                    "model": str(self.model_name),
-                                    "pos_score": float(top_item.get("score", 1.0)),
-                                    "neg_score": float(bot_item.get("score", 0.0)),
-                                },
-                            )
+                # A truncated top-k response can contain only relevant items.
+                # Record full-ranking teacher observations, never independent labels.
+                if (isinstance(ranked, list) and len(ranked) == len(clean_docs) >= 2 and clean_query
+                        and len(set(clean_docs)) == len(clean_docs)
+                        and all(doc.strip() for doc in clean_docs)
+                        and all(isinstance(item, dict) and type(item.get("index")) is int for item in ranked)
+                        and {item["index"] for item in ranked} == set(range(len(clean_docs)))):
+                    top_item, bot_item = ranked[0], ranked[-1]
+                    pos_score, neg_score = float(top_item["score"]), float(bot_item["score"])
+                    if math.isfinite(pos_score) and math.isfinite(neg_score):
+                        self.training_collector.record_retrieval_triplet(
+                            query=clean_query,
+                            positive=clean_docs[top_item["index"]],
+                            negative=clean_docs[bot_item["index"]],
+                            metadata={
+                                "model": str(self.model_name),
+                                "pos_score": pos_score,
+                                "neg_score": neg_score,
+                                "label_source": "teacher_ranked",
+                                "independent_ground_truth": False,
+                                "candidate_count": len(clean_docs),
+                                "full_ranking": True,
+                            },
+                        )
             except Exception:
                 pass
 
