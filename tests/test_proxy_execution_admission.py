@@ -266,6 +266,35 @@ def test_native_basalt_proxy_preserves_loaded_context_and_explicit_effort(tmp_pa
     assert native["reasoning_effort"] == expected_effort
 
 
+@pytest.mark.parametrize("context", [131072, 262144])
+@pytest.mark.parametrize("source,tier", [("proxy:agent", "generic"), ("proxy:opencode", "opencode")])
+def test_proxy_scheduler_admits_effective_long_resident_context(tmp_path, context, source, tier):
+    from types import SimpleNamespace
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    name = "basalt:qwen4-35b-a3b"
+    service.config["models"]["general"] = name
+    service.config["basalt"] = {"enabled": True, "model": name, "pack": "fixture.basalt",
+                                "alias": "Qwen4", "executable": "basalt.exe",
+                                "python": "python.exe", "context_tokens": context}
+    service.config["model_execution"][tier] = {"context_tokens":32768,
+        "large_context_tokens":65536,"max_context_tokens":context}
+    service.model_policy = ModelExecutionPolicy(service.config)
+    service._available_vram_mb = lambda: 2500
+    runtime.basalt = SimpleNamespace(supports=lambda target: target == name, inventory=lambda: {
+        "complete": True, "models":[{"name":name,"model":name,"backend":"basalt-cuda",
+                                      "status":"loaded","context_length":context}]})
+    request = {"model":name,"messages":[{"role":"user","content":"Synthetic context test."}],
+               "options":{"num_ctx":context,"num_predict":128}}
+    result = service.proxy_request("/api/chat", request, source=source)
+    assert result.get("response") == "ERROR", result
+    assert result["_local_ai_execution"]["num_ctx"] == context
+    assert runtime.calls[0]["payload"]["options"]["num_ctx"] == context
+    assert scheduler.calls[0]["request_context_tokens"] == context
+    assert scheduler.calls[0]["cpu_context_tokens"] == context
+    assert scheduler.calls[0]["task_strategy"] == tier
+
+
 def test_resident_general_chat_warm_to_evicted_never_uses_ordinary_scheduler(tmp_path, monkeypatch):
     from unittest.mock import Mock
     service, runtime, scheduler, _ = proxy_service(tmp_path)

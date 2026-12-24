@@ -639,6 +639,10 @@ class ServiceCommandMixin:
 
         def compute() -> dict[str, Any]:
             submit_kwargs: dict[str, Any] = {"priority": int(payload.get("priority", 5))}
+            if proxy_profile is not None and not resident_request:
+                submit_kwargs.update(cpu_context_tokens=proxy_profile.num_ctx,
+                                     request_context_tokens=proxy_profile.num_ctx,
+                                     task_strategy=proxy_profile.tier)
             if has_diagnostic_cap:
                 submit_kwargs["wait_timeout"] = request_timeout
             if cancel_event is not None:
