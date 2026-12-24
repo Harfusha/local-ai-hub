@@ -790,6 +790,19 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
                         if not gpu.get("integrated")), default=0)
     unified_mb = max((_safe_vram(gpu.get("unified_memory_mb", 0)) for gpu in gpus
                       if gpu.get("vendor") == "apple"), default=0)
+    # The pinned preprocessing GGUF uses the isolated native CUDA launcher,
+    # not a generic GPU provider. Its supported topology is Windows AMD64 and
+    # exactly one named NVIDIA adapter; iGPU remains an explicit opt-in.
+    nvidia = [gpu for gpu in gpus if gpu.get("vendor") == "nvidia"]
+    cuda_preprocessing = (
+        detected.get("platform") == "win32"
+        and str(detected.get("arch", "")).casefold() == "amd64"
+        and ram_gb >= 12 and len(nvidia) == 1
+        and not nvidia[0].get("integrated")
+        and isinstance(nvidia[0].get("name"), str) and bool(nvidia[0]["name"].strip())
+        and type(nvidia[0].get("vram_mb")) is int
+        and nvidia[0]["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB
+    )
     observed = ram_gb > 0
     models = result["models"]
     if observed:
@@ -802,13 +815,10 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
             if 4 * 1024 <= dedicated_mb < 6 * 1024 and ram_gb >= 8:
                 model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
             models = _text_roles(model)
-            discrete = [gpu for gpu in gpus if not gpu.get("integrated")]
             # Select the measured GPU candidate only when this one adapter can
             # fit the complete model/context even before current usage. Actual
             # free VRAM and host memory are still checked at admission.
-            if (ram_gb >= 12 and len(discrete) == 1 and discrete[0].get("vendor") == "nvidia"
-                    and type(discrete[0].get("vram_mb")) is int
-                    and discrete[0]["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB):
+            if cuda_preprocessing:
                 result["preprocessing"]["model"] = _QWEN_4
                 result["background_gpu"]["enabled"] = True
         elif profile_name == "balanced":
@@ -834,15 +844,9 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     # the independently available CPU preprocessing lane when the measured
     # Qwen artifact cannot fit even its small context. User/runtime overrides
     # are merged after this default (including an explicitly qualified iGPU).
-    if observed and profile_name in {"balanced", "medium", "high", "max"}:
-        capable = ram_gb >= 12 and any(
-            not gpu.get("integrated") and type(gpu.get("vram_mb")) is int
-            and gpu["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB
-            for gpu in gpus
-        )
-        if not capable:
-            result["preprocessing"]["model"] = _GEMMA_E2B_PREPROCESS
-            result["background_gpu"].update(enabled=False, cpu_fallback_enabled=True)
+    if observed and profile_name in {"balanced", "medium", "high", "max"} and not cuda_preprocessing:
+        result["preprocessing"]["model"] = _GEMMA_E2B_PREPROCESS
+        result["background_gpu"].update(enabled=False, cpu_fallback_enabled=True)
     result["models"] = models
     result["features"]["vision"] = bool(models["vision"])
     # Do not keep named legacy subagent models in the provisioning list.

@@ -283,6 +283,7 @@ def test_fresh_profile_does_not_advertise_unmapped_native_roles(profile, vram, t
     path = tmp_path / "config.toml"
     path.write_text("[local_ai_hub]\nconfig_schema_version=1\n", encoding="utf-8")
     gpus = [] if profile == "cpu" else [{"vendor":"intel" if profile == "integrated" else "nvidia",
+                                           "name":"GPU fixture",
                                            "integrated":profile == "integrated", "vram_mb":vram}]
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _: {
         "profile":profile,"platform":"win32","arch":"AMD64","ram":{"total_gb":32},"gpus":gpus})

@@ -286,7 +286,7 @@ def _config(tmp_path: Path, extra: str = "", server_bind: str | None = None):
 def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp_path, monkeypatch, profile, vram, mini, smart, context):
     import local_ai_hub.hardware as hw
     detected = {"platform": "win32", "arch": "AMD64", "profile": profile,
-                "gpus": [{"vendor": "nvidia", "vram_mb": vram}], "ram": {"total_gb": 32}}
+                "gpus": [{"vendor": "nvidia", "name": "RTX fixture", "vram_mb": vram}], "ram": {"total_gb": 32}}
     monkeypatch.setattr(hw, "detect_hardware", lambda *a, **k: dict(detected))
     path = tmp_path / "config.toml"
     base = '[local_ai_hub]\nconfig_schema_version = 1\n[ollama]\nenabled = true\n[hardware]\nprofile = "auto"\nauto_tune = true\n'
@@ -338,7 +338,9 @@ def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     ("balanced", 9216, 32, "qwen3.5:9b-q4_K_M"),
 ])
 def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, ram, model):
-    detected = {"gpus": [{"vendor": "nvidia", "vram_mb": vram}] if vram else [], "ram": {"total_gb": ram}}
+    detected = {"platform": "win32", "arch": "AMD64",
+                "gpus": [{"vendor": "nvidia", "name": "RTX fixture", "vram_mb": vram}] if vram else [],
+                "ram": {"total_gb": ram}}
     effective = profile_overrides(profile, detected)
     assert effective["models"]["general"] == effective["models"]["fast_code"] == model
     assert effective["models"]["reasoning"] == effective["models"]["opencode"] == effective["models"]["vision"] == ""
@@ -365,7 +367,9 @@ def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, r
     ([{"vendor": "nvidia", "vram_mb": 5760}], 0, False),
 ])
 def test_low_preprocessing_uses_only_capacity_qualified_discrete_gpu(gpus, ram, gpu_enabled):
-    cfg = profile_overrides("low", {"gpus": gpus, "ram": {"total_gb": ram}})
+    inventory = [{"name": f"fixture {i}", **gpu} for i, gpu in enumerate(gpus)]
+    cfg = profile_overrides("low", {"platform": "win32", "arch": "AMD64",
+                                    "gpus": inventory, "ram": {"total_gb": ram}})
     assert cfg["preprocessing"]["model"] == (
         "qwen3.5:4b-q4_K_M" if gpu_enabled else "gemma4:e2b-it-qat-q4_0")
     assert cfg["background_gpu"]["enabled"] is gpu_enabled
@@ -690,7 +694,9 @@ def test_warm_basalt_defaults_are_disabled_across_profiles():
 def test_preprocessing_defaults_only_use_qwen_gpu_with_discrete_capacity(
     profile, gpus, ram, gpu_enabled,
 ):
-    cfg = profile_overrides(profile, {"gpus": gpus, "ram": {"total_gb": ram}})
+    inventory = [{"name": f"fixture {i}", **gpu} for i, gpu in enumerate(gpus)]
+    cfg = profile_overrides(profile, {"platform": "win32", "arch": "AMD64",
+                                      "gpus": inventory, "ram": {"total_gb": ram}})
     expected = "qwen3.5:4b-q4_K_M" if gpu_enabled else "gemma4:e2b-it-qat-q4_0"
     assert cfg["preprocessing"]["model"] == expected
     assert cfg["background_gpu"].get("enabled", True) is gpu_enabled
@@ -701,9 +707,15 @@ def test_preprocessing_defaults_only_use_qwen_gpu_with_discrete_capacity(
 
 @pytest.mark.parametrize("profile", ["integrated", "high"])
 def test_explicit_preprocessing_override_remains_authoritative(tmp_path, monkeypatch, profile):
+    from types import SimpleNamespace
+    from local_ai_hub import background_gpu
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, MANAGED_MODEL_ASSETS
+
     detected = {"profile": profile, "platform": "win32", "arch": "AMD64",
                 "gpus": [{"vendor": "intel", "name": "Intel Arc Graphics", "integrated": True}],
                 "ram": {"total_gb": 32}, "npus": [{"vendor": "intel"}]}
+    if profile == "high":
+        detected["gpus"].append({"vendor": "amd", "name": "Radeon fixture", "vram_mb": 16384})
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _: detected)
     path = tmp_path / "config.toml"
     path.write_text(
@@ -720,3 +732,38 @@ def test_explicit_preprocessing_override_remains_authoritative(tmp_path, monkeyp
     assert cfg["laya"]["enabled"] and cfg["features"]["preprocessing"]
     assert cfg["features"]["rag"] and cfg["features"]["reranker"]
     assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
+    # Actual native route selection; local pinned artifact presence is the only
+    # mocked prerequisite. Explicit SYCL remains available but not auto-picked.
+    model = cfg["preprocessing"]["model"]
+    monkeypatch.setattr(background_gpu, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
+    monkeypatch.setattr(background_gpu, "_local_preprocessing_artifacts",
+                        lambda *_: (tmp_path, {model: MANAGED_MODEL_ASSETS[model][2:]}))
+    route = background_gpu._native_gpu_preprocessing_config(cfg, model)
+    assert route["_preprocessing_igpu"]["name"] == "Intel Arc Graphics"
+    assert route["llama_cpp"]["fallback_to_ollama"] is False
+
+
+@pytest.mark.parametrize("profile", ["low", "balanced", "medium", "high", "max"])
+@pytest.mark.parametrize("platform,arch,gpus,eligible", [
+    ("win32", "AMD64", [{"vendor": "nvidia", "name": "RTX fixture", "vram_mb": 5760}], True),
+    ("linux", "x86_64", [{"vendor": "nvidia", "name": "RTX fixture", "vram_mb": 16384}], False),
+    ("win32", "arm64", [{"vendor": "nvidia", "name": "RTX fixture", "vram_mb": 16384}], False),
+    ("win32", "AMD64", [{"vendor": "amd", "name": "Radeon fixture", "vram_mb": 16384}], False),
+    ("win32", "AMD64", [{"vendor": "nvidia", "name": "", "vram_mb": 16384}], False),
+    ("win32", "AMD64", [{"vendor": "nvidia", "name": "RTX first", "vram_mb": 16384},
+                         {"vendor": "nvidia", "name": "RTX second", "vram_mb": 12288}], False),
+    ("win32", "AMD64", [{"vendor": "amd", "name": "Radeon fixture", "vram_mb": 16384},
+                         {"vendor": "intel", "name": "Arc fixture", "integrated": True}], False),
+    ("win32", "AMD64", [{"vendor": "nvidia", "name": "RTX first", "vram_mb": 16384},
+                         {"vendor": "nvidia", "name": "RTX second", "vram_mb": 12288},
+                         {"vendor": "intel", "name": "Arc fixture", "integrated": True}], False),
+])
+def test_default_preprocessing_requires_supported_native_cuda_topology(profile, platform, arch, gpus, eligible):
+    cfg = profile_overrides(profile, {"platform": platform, "arch": arch, "gpus": gpus,
+                                      "ram": {"total_gb": 32}})
+    assert cfg["preprocessing"]["model"] == (
+        "qwen3.5:4b-q4_K_M" if eligible else "gemma4:e2b-it-qat-q4_0")
+    assert cfg["background_gpu"].get("enabled", True) is eligible
+    assert cfg["background_gpu"].get("cpu_fallback_enabled", True) is True
+    assert cfg["features"]["reranker"] is True
