@@ -32,3 +32,9 @@ Updated 2026-12-24. This is the current human-readable handoff, not a second tas
 - Update existing installations from committed main source in place, with actual readback. Publish only reviewed source and progress, not private training corpus or experimental model files. Work only on the main checkout/branch, no new worktrees/stashes/PRs. Periodically review actual progress and resume blocked tasks when conditions clear.
 
 Related authoritative design pages: [hardware defaults](HARDWARE_MODEL_DEFAULTS.md), [training](MODEL_TRAINING.md), [desktop parity](DESKTOP_PARITY.md), [installation](INSTALLATION.md).
+
+### 03:00 CET follow-up
+
+- Live model-specific Caveman disabled for Basalt Qwen4; Qwen27 remains disabled and MiniCPM normal remains enabled. Supported restart and minimal exact native response passed.
+- Managed direct-xhigh partial: 9/10, 246.523 native tok/s, 4,364 generated tokens. Stopped because live generic policy incorrectly reduced requested 32k context to 8k and reported think=false/high despite explicit xhigh. Do not compare this result with the full native 27 or assert effective reasoning effort without outgoing payload evidence. Own benchmark released, live service remains available. Qwen4 tier reasoning source fc1d8a20 published; explicit warm-context/effort correction underway.
+- Scan2CAD 464a3a3d adds actual configured general alias discovery and exact complete native warm inventory, cold fallback; mocked 29/29 and read-only actual metadata proof, no CAD quality/runtime claim. DrD source plan 1d849845 records active-slot/cache/logger boundary, dedicated public narrator only after privacy/latency proof; private actors remain on existing safe route.
