@@ -46,6 +46,10 @@ def registered_basalt_install_candidate(hardware: Mapping[str, Any], *, requeste
     prepare_basalt_identity_receipt and real scheduler admission before using it.
     """
     from copy import deepcopy
+    # The measured STQ3 reference is a High-class route. Hardware discovery
+    # stays independent; a lower explicit capability ceiling cannot offer this pack.
+    if str(requested_profile).lower() not in {"auto", "high", "max"}:
+        return {}
     if not isinstance(hardware, Mapping):
         return {}
     capability = basalt_hardware_candidate(hardware, requested_profile=requested_profile)

@@ -105,3 +105,19 @@ def test_registered_candidate_exact_pinned_artifact_only():
     assert plan["reference_settings"]["ram_cap_bytes"]==10_000_000_000
     for host in (inventory(vram=8192),inventory(vram=12288),inventory(vram=24576),inventory(ram=24),inventory(os="linux"),inventory(cap=8.9)):
         assert registered_basalt_install_candidate(host)=={}
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium"])
+def test_reference_provisioning_respects_explicit_profile_ceiling(profile):
+    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate
+    assert registered_basalt_install_candidate(inventory(), requested_profile=profile) == {}
+    if profile in {"low", "balanced", "medium"}:
+        # Discovery remains observed hardware metadata, not provisioning permission.
+        assert basalt_hardware_candidate(inventory(), requested_profile=profile)["candidate"]["vram_tier_gib"] == 16
+
+
+@pytest.mark.parametrize("profile", ["auto", "high", "max"])
+def test_reference_provisioning_remains_optional_on_compatible_high_profiles(profile):
+    from local_ai_hub.basalt_distribution import registered_basalt_install_candidate
+    plan = registered_basalt_install_candidate(inventory(), requested_profile=profile)
+    assert plan["status"] == "registered_candidate"
+    assert not plan["auto_activate"] and not plan["physically_qualified"]
