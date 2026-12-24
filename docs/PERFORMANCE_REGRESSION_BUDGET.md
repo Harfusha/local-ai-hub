@@ -66,6 +66,15 @@ It is not a current acceptance result.
   switches, changed bytes (including restored mtime), concurrency and restart.
 - Existing Basalt hot-path proof is already stat-only; do not rehash entire
   packs merely because models move between RAM/VRAM or roles become active.
+  `2c7fc107` removes the duplicate renderer-tree observation in execution
+  identity. On AdamPC's retained verified experimental MiniCPM native tree
+  (346 renderer files, five samples each), the median for two consecutive
+  stat-only observations was 98.784 ms versus 52.049 ms for one. The existing
+  receipt remained valid; no model/engine byte hashing, loading or inference
+  occurred, and this route was not configured in the current live Hub. The
+  actual post-inventory metadata/membership proof remains authoritative because
+  a configured identity or directory timestamp alone cannot detect an in-place
+  source-file change. No new watcher, cache, or residency-based rehash is needed.
 
 Measured AdamPC verification-only comparison (2026-12-24, exact configured
 Qwen3.5:4B Q4_K_M, 3,032,091,584 bytes, identical pinned digest): old full SHA
