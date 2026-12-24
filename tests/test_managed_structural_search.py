@@ -65,6 +65,23 @@ def test_exact_keyset_hit_after_4096_and_occurrence_dedup(prepared,monkeypatch):
     assert [r['chunk_no'] for r in result['results']]==[4095,4096]
     assert result['results'][0]['content_hash']==result['results'][1]['content_hash']
     assert result['results'][1]['start_byte']==8192
+    import local_ai_hub.rag_structural_retrieval as raw_retrieval
+    reads=[]
+    read_original=raw_retrieval._read_source
+    def counted_read(root,path):
+        reads.append(path)
+        return read_original(root,path)
+    monkeypatch.setattr(raw_retrieval,'_read_source',counted_read)
+    large=store.search('different query',workspace=ws,top_k=200,use_reranker=True,semantic_only=True)
+    assert large['success'] and large['degraded'] and large['fallback']=='reranker_window_budget',large
+    assert not large['reranked'] and large['vector_scan_complete'] and large['vector_rows_scored']==4097
+    assert len(large['results'])==200 and [row['chunk_no'] for row in large['results'][:2]]==[4095,4096]
+    assert len(reads)==1
+    exact=store.search('different query',workspace=ws,top_k=200,use_reranker=False,semantic_only=True)
+    assert exact['success'] and not exact['degraded'] and [row['chunk_no'] for row in exact['results']]==[row['chunk_no'] for row in large['results']]
+    assert len(reads)==2
+    too_large=store.search('different query',workspace=ws,top_k=201,use_reranker=False,semantic_only=True)
+    assert not too_large['success'] and too_large['operation_not_started']
     assert snapshot(legacy.db_path.parent)==legacy_hashes
     import threading
     event=threading.Event()

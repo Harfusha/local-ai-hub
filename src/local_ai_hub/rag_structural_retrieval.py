@@ -377,28 +377,31 @@ def verify_managed_results(store: Any, workspace: str, result: dict[str, Any], g
     if publication is None or _search_limit_reached(deadline,cancel_event):
         raise RuntimeError("managed publication unavailable")
     selected=managed_candidates(store,workspace,items)
-    verified = {}
-    output = []
-    for item,(candidate,root) in zip(items,selected):
+    # Retain exact rank positions, but read each unique original once and
+    # discard its bytes before reading the next file (bounded 200-result page).
+    grouped = {}
+    for index,(candidate,root) in enumerate(selected):
+        grouped.setdefault((root,candidate.path),[]).append((index,candidate))
+    output = [None] * len(items)
+    for (root,path),group in grouped.items():
         if _search_limit_reached(deadline,cancel_event):
             raise RuntimeError("managed evidence deadline")
-        key=(root,candidate.path)
-        if key not in verified:
-            raw,_ = _read_source(root,root.joinpath(*candidate.path.split("/")))
-            verified[key]=(raw,raw.decode("utf-8"),_sha(raw))
-        raw,text,sha=verified[key]
-        if (sha!=candidate.source_sha or raw[candidate.start_byte:candidate.end_byte]!=candidate.raw.encode("utf-8")
-                or text[candidate.start_char:candidate.end_char]!=candidate.raw
-                or len(text[:candidate.start_char].encode("utf-8"))!=candidate.start_byte):
-            raise RuntimeError("managed selected original source changed")
-        projected={**item,"source_sha256":candidate.source_sha,"raw_sha256":candidate.raw_sha,
-                   "start_char":candidate.start_char,"end_char":candidate.end_char,
-                   "start_byte":candidate.start_byte,"end_byte":candidate.end_byte,
-                   "source_current_verified":True}
-        if "rerank_window" in item:
-            window,context_only=_raw_window(candidate,item["rerank_window"])
-            projected.update({"rerank_window":window,"rerank_context_only":context_only})
-        output.append(projected)
+        raw,_ = _read_source(root,root.joinpath(*path.split("/")))
+        text,sha = raw.decode("utf-8"),_sha(raw)
+        for index,candidate in group:
+            item=items[index]
+            if (sha!=candidate.source_sha or raw[candidate.start_byte:candidate.end_byte]!=candidate.raw.encode("utf-8")
+                    or text[candidate.start_char:candidate.end_char]!=candidate.raw
+                    or len(text[:candidate.start_char].encode("utf-8"))!=candidate.start_byte):
+                raise RuntimeError("managed selected original source changed")
+            projected={**item,"source_sha256":candidate.source_sha,"raw_sha256":candidate.raw_sha,
+                       "start_char":candidate.start_char,"end_char":candidate.end_char,
+                       "start_byte":candidate.start_byte,"end_byte":candidate.end_byte,
+                       "source_current_verified":True}
+            if "rerank_window" in item:
+                window,context_only=_raw_window(candidate,item["rerank_window"])
+                projected.update({"rerank_window":window,"rerank_context_only":context_only})
+            output[index]=projected
     with closing(store._connect()) as con:
         con.execute("BEGIN")
         if (store._workspace_index_generation(con,workspace)!=generation

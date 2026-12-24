@@ -568,7 +568,11 @@ class RAGRetrievalMixin:
             fallbacks.append(str(query_result.get("fallback") or "embedding_backend"))
 
         rag_cfg = self.config.get("rag", {})
-        candidate_limit = 16 if managed else min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
+        # The existing cross-encoder can cover at most 64 windows (up to
+        # four per candidate). Larger requested pages receive the exact
+        # retrieval rank, not a silently truncated or mixed rerank page.
+        managed_rerank_budget_skipped = managed and use_reranker and top_k > 16
+        candidate_limit = max(16,top_k) if managed else min(_MAX_RERANK_CANDIDATES, max(16, int(rag_cfg.get("rerank_candidates", 16))))
         query_dim = len(query_vec) if isinstance(query_vec, (list, tuple)) else int(getattr(query_vec, "size", 0))
         configured_batch = int(rag_cfg.get("search_batch_size", 512))
         batch_size = min(8192, max(32, configured_batch))
@@ -950,7 +954,7 @@ class RAGRetrievalMixin:
                     for c in target_candidates:
                         c["text"] = chunk_text
 
-        if managed and use_reranker:
+        if managed and use_reranker and not managed_rerank_budget_skipped:
             from .rag_structural_retrieval import managed_candidates, managed_reranker_route
             rr_route = managed_reranker_route(self.reranker)
             if rr_route is not None:
@@ -963,7 +967,10 @@ class RAGRetrievalMixin:
         reranker_failed = False
         reranker_status = "NOT_REQUESTED" if not use_reranker else "NO_CANDIDATES"
         heuristic_fallback = False
-        if use_reranker and candidates:
+        if managed_rerank_budget_skipped:
+            reranker_status = "STRUCTURAL_WINDOW_BUDGET"
+            fallbacks.append("reranker_window_budget")
+        elif use_reranker and candidates:
             if _search_limit_reached(deadline, cancel_event):
                 return deadline_result("candidate_selection")
             elif self.config.get("features", {}).get("reranker", True) and hasattr(self, "reranker") and self.reranker:

@@ -289,10 +289,11 @@ class RAGSearchMixin:
             if _search_limit_reached(deadline, cancel_event):
                 return route_wait_failure()
             from .rag_structural_retrieval import managed_query
+            from .search_pagination import MAX_PAGE_SIZE
             try:
                 query = managed_query(self, query, lexical_only=lexical_only)
-                if type(top_k) is not int or not 1 <= top_k <= 16:
-                    raise ValueError("top_k must be 1-16 for managed structural retrieval")
+                if type(top_k) is not int or not 1 <= top_k <= MAX_PAGE_SIZE:
+                    raise ValueError("top_k exceeds managed structural page bounds")
             except (RuntimeError, ValueError, OSError):
                 return {"success": False, "workspace": workspace, "results": [],
                         "error_code": "structural_query_invalid", "operation_not_started": True}
