@@ -299,6 +299,9 @@ class IdleGPUWorker:
         }
 
         bg_config = copy.deepcopy(config)
+        # The foreground scheduler owns Basalt. A copied registration would
+        # construct a second independent provider, not reuse its resident model.
+        bg_config.pop("basalt", None)
         bg_config.setdefault("server", {})["ollama_url"] = self.endpoint
         # Never auto-restart a preempted background server from inside a request.
         # Session startup is owned by this class only.
@@ -340,6 +343,7 @@ class IdleGPUWorker:
         self.policy = ModelExecutionPolicy(bg_config)
         self._bg_config = bg_config
         cpu_config = copy.deepcopy(config)
+        cpu_config.pop("basalt", None)  # No discrete GPU provider in a CPU-only lane.
         cpu_config.setdefault("server", {})["ollama_url"] = self.cpu_endpoint
         cpu_config["server"]["auto_start_ollama"] = False
         cpu_config.setdefault("llama_cpp", {}).update(mode="off", managed_with_ollama=False)

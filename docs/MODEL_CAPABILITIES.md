@@ -154,12 +154,27 @@ The preprocessing route keys are `cpu=gemma4:e2b-it-qat-q4_0`,
 `balanced=qwen3.5:4b-q4_K_M`, `medium=qwen3.5:4b-q4_K_M`,
 `high=qwen3.5:4b-q4_K_M`, and `max=qwen3.5:4b-q4_K_M`.
 
-All profiles use the same direct source-grounded semantic preprocessing model.
+All profiles use the same direct source-grounded semantic preprocessing workflow.
 The compact extraction path preserves parsed facts and resolves evidence line
 ranges into exact source quotations. A compatible iGPU, dedicated GPU or CPU
 route is selected based on measured hardware capacity; no Vulkan by default.
 The optional cascade is disabled by default after matched comparisons showed
 additional latency without a material semantic improvement.
+
+On AdamPC, the frozen compact-card comparison (12 cases, 35 required claims)
+found managed resident Basalt STQ3 at 34/35 grounded, 10/12 safe, 21.81 s summed
+request time / 30.04 s total; direct Qwen3.5 4B was 32/35 grounded, 9/12 safe,
+16.75 s including cold load. These are different runtime/load conditions, not
+proof that a cold Basalt switch is beneficial. Keep the dedicated GPU candidate
+and E2B CPU/iGPU route; isolated preprocessing runtimes never instantiate a
+second copy of the foreground Basalt registry. A future optional warm-only path
+needs atomic scheduler admission for the exact already-loaded logical model,
+verified native owner/context, then a dispatch-side recheck that forbids load or
+switch. Yield to foreground intent, preserve background pause/hold and card
+budgets, and allow dedicated fallback only if the previous call demonstrably did
+not start. Current exclusive background GPU acquisition unloads foreground
+residency, so an inventory precheck alone cannot safely reuse Basalt. No warm
+reuse/default change is enabled by this source checkpoint.
 
 File-card generation uses prompt contract `file-card-v13` with output schema
 `preprocess.file-card.v9`. The host assigns provenance and removes model confidence.

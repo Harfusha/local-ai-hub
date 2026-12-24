@@ -201,3 +201,23 @@ def test_native_preprocessing_alias_is_preset_safe_and_distinct():
     b = _native_preprocessing_alias("qwen3.5:2b-q4_K_M")
     assert re.fullmatch(r"hub-prep-[0-9a-f]{16}", a)
     assert a != b
+
+
+def test_isolated_preprocessing_workers_do_not_duplicate_foreground_basalt_registry(monkeypatch):
+    from local_ai_hub import background_gpu as module
+    foreground = {"enabled": True, "model":"basalt:qualified", "models":{"basalt:qualified":{"pack":"fixture.basalt"}}}
+    cfg={"basalt":foreground,"models":{"general":"basalt:qualified","background_code":"local-prep"},
+         "preprocessing":{"model":"local-prep"},"ollama":{"enabled":True},
+         "background_gpu":{"enabled":True,"cpu_fallback_enabled":True}}
+    captured=[]
+    monkeypatch.setattr(module,"OllamaRuntime",lambda config,managed_name: captured.append((managed_name,config)) or object())
+    monkeypatch.setattr(module,"_native_gpu_preprocessing_config",lambda *_:None)
+    worker=module.IdleGPUWorker(cfg,object())
+    try:
+        assert worker.model == "local-prep"
+        assert [name for name,_ in captured] == ["ollama-background","ollama-background-cpu"]
+        assert all(not config.get("basalt",{}).get("enabled",False) for _,config in captured)
+        assert all(config["preprocessing"]["model"] == "local-prep" for _,config in captured)
+        assert cfg["basalt"] == foreground and cfg["basalt"]["enabled"] is True
+    finally:
+        worker._executor.shutdown(wait=True)
