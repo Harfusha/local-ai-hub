@@ -92,3 +92,29 @@ def test_native_cpu_model_load_follows_ram_lease_and_exact_device_identity(monke
     assert calls == ["lease", "verify", "load"]
     assert worker._stop_and_release_cpu()
 
+
+
+def test_integrated_direct_managed_candidate_does_not_require_unused_drafts(tmp_path, monkeypatch):
+    from local_ai_hub.background_gpu import _isolated_igpu_config
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
+    import os
+    import pytest
+    if os.name != "nt":
+        pytest.skip("isolated SYCL runtime is Windows only")
+    model = "qwen3.5:4b-test-fixture"
+    data = b"fixture"
+    directory = tmp_path / "models" / "llama.cpp"
+    directory.mkdir(parents=True)
+    (directory / "candidate.gguf").write_bytes(data)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "fixture", "candidate.gguf", len(data), hashlib.sha256(data).hexdigest()))
+    cfg = {"server": {"state_dir": str(tmp_path)}, "_hardware": {"gpus": [
+        {"vendor": "intel", "integrated": True, "name": "Intel Iris Xe"}]},
+        "preprocessing": {"model": model, "cascade_enabled": False, "draft_model": "not-installed",
+                          "refiner_model": MODEL}}
+    route = _isolated_igpu_config(cfg, model)
+    assert route["llama_cpp"]["managed_model_logicals"] == [model]
+    assert route["llama_cpp"]["models"][model]["model_filename"] == "candidate.gguf"
+    assert route["llama_cpp"]["fallback_to_ollama"] is False
+    assert route["_preprocessing_igpu"]["model_dir"] == str(directory)
+    cfg["preprocessing"]["cascade_enabled"] = True
+    assert _isolated_igpu_config(cfg, model) is None

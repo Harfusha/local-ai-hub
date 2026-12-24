@@ -61,7 +61,7 @@ def _host_memory_admission() -> str | None:
 
 
 def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
-    """Use only the trained artifacts and an unambiguous Intel integrated adapter."""
+    """Use only registered local artifacts and an unambiguous Intel integrated adapter."""
     if os.name != "nt":
         return None
     gpus = config.get("_hardware", {}).get("gpus", [])
@@ -69,22 +69,10 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     candidates = [row for row in intel if row.get("integrated") is True and row.get("name")]
     if len(candidates) != 1 or sum(row.get("name") == candidates[0]["name"] for row in intel) != 1:
         return None
-    from .model_distribution import DISTRIBUTION_REGISTRY
-    prep = config.get("preprocessing", {})
-    selected = list(dict.fromkeys(x for x in (model, prep.get("draft_model"), prep.get("refiner_model")) if x))
-    if any(name not in DISTRIBUTION_REGISTRY for name in selected):
+    artifacts = _local_preprocessing_artifacts(config, model)
+    if artifacts is None:
         return None
-    roots = [Path(config["server"]["state_dir"]) / "models", Path("C:/AI/models/local-ai-hub/trained/preprocessing")]
-    entries = [DISTRIBUTION_REGISTRY[name] for name in selected]
-    def available(root: Path) -> bool:
-        try:
-            return all((root / entry["filename"]).is_file() and
-                       (root / entry["filename"]).stat().st_size == entry["size_bytes"] for entry in entries)
-        except OSError:
-            return False
-    root = next((path for path in roots if available(path)), None)
-    if root is None:
-        return None
+    root, entries = artifacts
     port = 12439
     routes = config.get("llama_cpp", {}).get("models", {})
     urls = [row.get("url", "") for row in routes.values() if isinstance(row, dict)]
@@ -98,17 +86,17 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     context = int(config.get("model_execution", {}).get("background", {}).get("context_tokens", 8192))
     return {"_preprocessing_igpu": {"name": candidates[0]["name"], "model_dir": str(root)},
             "llama_cpp": {"mode": "on", "backend": "auto", "fallback_to_ollama": False,
-                          "managed_model_logicals": selected, "parallel": 1,
+                          "managed_model_logicals": list(entries), "parallel": 1,
                           "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
                           "models": {name: {"url": endpoint, "served_model": name,
-                                             "model_filename": entry["filename"],
-                                             "model_sha256": entry["expected_sha256"],
+                                             "model_filename": entry[0],
+                                             "model_sha256": entry[2],
                                              "context_length": context}
-                                     for name, entry in zip(selected, entries)}}}
+                                     for name, entry in entries.items()}}}
 
 
-def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threads: int) -> dict[str, Any] | None:
-    """Select a separate local-artifact CPU lane; never borrow the foreground router."""
+def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[Path, dict[str, tuple]] | None:
+    """Resolve the active role graph using only registered, available local weights."""
     from .model_distribution import DISTRIBUTION_REGISTRY
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
     prep = config.get("preprocessing", {})
@@ -124,12 +112,16 @@ def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threa
             entries[name] = (registered["filename"], registered["size_bytes"], registered["expected_sha256"])
         elif asset:
             entries[name] = asset[2:]
-        elif name == model:
+        else:
             return None
     state_models = Path(config["server"]["state_dir"]) / "models"
     roots = [state_models / "llama.cpp", state_models]
+    explicit = prep.get("models_dir")
+    if isinstance(explicit, str) and explicit.strip():
+        roots.insert(0, Path(explicit).expanduser())
     if os.name == "nt":
-        roots += [Path("C:/AI/models/local-ai-hub/trained/preprocessing"), Path("C:/AI/models/research")]
+        roots += [Path("C:/AI/models/local-ai-hub/preprocessing"),
+                  Path("C:/AI/models/local-ai-hub/trained/preprocessing"), Path("C:/AI/models/research")]
     def available(root, entry):
         filename, size, _digest = entry
         try:
@@ -137,10 +129,16 @@ def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threa
             return path.is_file() and not path.is_symlink() and path.stat().st_size == size
         except OSError:
             return False
-    root = next((root for root in roots if available(root, entries[model])), None)
-    if root is None:
+    root = next((root for root in roots if all(available(root, entry) for entry in entries.values())), None)
+    return (root, entries) if root is not None else None
+
+
+def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threads: int) -> dict[str, Any] | None:
+    """Select a separate local-artifact CPU lane; never borrow the foreground router."""
+    artifacts = _local_preprocessing_artifacts(config, model)
+    if artifacts is None:
         return None
-    entries = {name: entry for name, entry in entries.items() if available(root, entry)}
+    root, entries = artifacts
     port = 12440
     urls = [row.get("url", "") for row in config.get("llama_cpp", {}).get("models", {}).values() if isinstance(row, dict)]
     urls.extend([config.get("server", {}).get("ollama_url", ""), config.get("background_gpu", {}).get("cpu_ollama_url", "")])
