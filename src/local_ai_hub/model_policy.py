@@ -379,7 +379,11 @@ class ModelExecutionPolicy:
             # A larger already-resident cache is measured capacity, not a model-name guess.
             # Cold loads remain bounded until the specific runner/context is proven.
             resident_limit = resident_context_tokens if type(resident_context_tokens) is int else 0
-            max_ctx = min(max_ctx, max(65536, resident_limit))
+            fixed_limit = (fixed_resident_context_tokens
+                           if type(fixed_resident_context_tokens) is int
+                           and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
+                           else 0)
+            max_ctx = min(max_ctx, max(65536, resident_limit, fixed_limit))
             default_ctx = min(default_ctx, max_ctx)
             large_ctx = min(large_ctx, max_ctx)
         parallel = _safe_int(cfg.get("parallel", 1), 1, minimum=1)

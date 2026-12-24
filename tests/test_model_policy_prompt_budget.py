@@ -142,6 +142,35 @@ def test_long_context_uses_measured_resident_capacity_and_respects_model_limit()
     assert old_model.num_ctx == old_model.max_ctx == 32768
 
 
+@pytest.mark.parametrize("context", [131072, 262144])
+def test_fixed_native_resident_context_obeys_exact_route_and_tier_caps(context):
+    name = "basalt:qwen4-35b-a3b"
+    cfg = {"basalt": {"enabled": True, "model": name, "pack": "fixture.basalt",
+                      "alias": "Qwen4", "executable": "basalt.exe", "python": "python.exe",
+                      "context_tokens": context},
+           "model_execution": {"generic": {"context_tokens": 32768, "large_context_tokens": 65536,
+                                            "max_context_tokens": context}}}
+    policy = ModelExecutionPolicy(cfg)
+    request = {"model": name, "prompt": "Synthetic test", "options": {"num_ctx": context}}
+    payload, profile = policy.apply_payload(name, request, role="proxy", output_tokens=512,
+        host_memory_free_mb=8192, vram_free_mb=2500, fixed_resident_context_tokens=context)
+    assert payload["options"]["num_ctx"] == profile.num_ctx == profile.max_ctx == context
+    # An unobserved configured context doesn't authorize expanding the cold route.
+    _, cold = policy.apply_payload(name, request, role="proxy", output_tokens=512,
+        host_memory_free_mb=8192, vram_free_mb=13000)
+    assert cold.max_ctx == cold.num_ctx == 65536
+    # Neither a fresh exact resident nor caller request may exceed the operator tier.
+    cfg["model_execution"]["generic"]["max_context_tokens"] = 65536
+    _, tier_limited = policy.apply_payload(name, request, role="proxy", output_tokens=512,
+        host_memory_free_mb=8192, vram_free_mb=2500, fixed_resident_context_tokens=context)
+    assert tier_limited.num_ctx == tier_limited.max_ctx == 65536
+    cfg["model_execution"]["generic"]["max_context_tokens"] = context
+    cfg["basalt"]["context_tokens"] = 32768
+    _, route_limited = policy.apply_payload(name, request, role="proxy", output_tokens=512,
+        host_memory_free_mb=8192, vram_free_mb=2500, fixed_resident_context_tokens=context)
+    assert route_limited.num_ctx == route_limited.max_ctx == 32768
+
+
 def test_caveman_model_overrides_apply_to_final_backend_payload():
     policy = ModelExecutionPolicy({"token_saving": {"concise_local_output": True, "compress_local_input": True, "caveman_by_model": {"qwen*": False, "minicpm*": True}}})
     for model, enabled in (("qwen3.8:27b", False), ("MiniCPM5:15b", True)):
