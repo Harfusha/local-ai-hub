@@ -2841,7 +2841,7 @@ mod task_link_tests {
 #[cfg(test)]
 mod endpoint_filter_label_tests {
     use super::{
-        apply_endpoint_summary_action, egui, endpoint_count, endpoint_scope_label, endpoint_sort_label, json,
+        apply_endpoint_summary_action, egui, endpoint_count, endpoint_scope_label, endpoint_sort_label, endpoint_traffic_success_text, json,
         render_endpoint_summary, request_action_label, work_order_status_label, Desktop,
         EndpointSummaryAction,
     };
