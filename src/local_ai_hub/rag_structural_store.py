@@ -1,0 +1,173 @@
+"""Explicit, storage-only structural E5 shadow index. Never activates itself."""
+from __future__ import annotations
+
+from contextlib import closing
+import json
+from pathlib import Path
+import re
+import sqlite3
+import stat
+from typing import Any
+
+from .cache import stable_hash
+from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
+from .rag_storage import RAGStorageMixin, rag_index_fingerprint
+from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
+from .sqlite_support import connect_sqlite
+
+
+_IDENTITY_KEY = "structural_shadow_identity"
+_SPAN_TABLE = "rag_structural_spans"
+_SPAN_COLUMNS = (
+    "workspace", "path", "chunk_no", "protocol", "source_sha256",
+    "start_char", "end_char", "start_byte", "end_byte", "raw_sha256",
+    "context", "context_sha256", "retrieval_sha256",
+)
+_REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def _shadow_identity(config: dict[str, Any]) -> dict[str, Any]:
+    models = config.get("models", {})
+    cpu = config.get("cpu_retrieval", {})
+    if not isinstance(models, dict) or not isinstance(cpu, dict):
+        raise ValueError("E5 structural shadow requires explicit model settings")
+    model, revision, digest = (models.get(name) for name in ("embedding", "embedding_revision", "embedding_digest"))
+    backend, device = (models.get(name) for name in ("embedding_backend", "embedding_device"))
+    dimension = models.get("embedding_dimension", cpu.get("embedding_dimension", 384))
+    normalized = models.get("embedding_normalized", True)
+    configured_max = cpu.get("embedding_max_seq_length", 512)
+    expected_digest = _E5_SOURCE_FILES["model.safetensors"][1]
+    if (model != _E5_MODEL or revision != _E5_REVISION or not isinstance(digest, str)
+            or digest.removeprefix("sha256:").lower() != expected_digest
+            or not isinstance(backend, str) or not isinstance(device, str)
+            or type(dimension) is not int or dimension != 384 or normalized is not True
+            or type(configured_max) is not int or configured_max <= 0):
+        raise ValueError("E5 structural shadow requires the exact pinned, normalized 384-dimensional E5 route")
+    backend, device = backend.casefold(), device.casefold()
+    known = ((backend == "sentence-transformers" and re.fullmatch(r"cpu|cuda(?::[0-9]+)?", device))
+             or (backend == "openvino" and re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]+)?", device)))
+    if not known:
+        raise ValueError("E5 structural shadow requires a concrete backend and device")
+    return {"protocol": STRUCTURAL_CONTEXT_PROTOCOL, "model": _E5_MODEL,
+            "revision": _E5_REVISION, "digest": expected_digest, "backend": backend,
+            "device": device, "dimension": 384, "normalized": True,
+            "max_seq_length": min(configured_max, 512)}
+
+
+def _unlinked(info: Any) -> bool:
+    return not stat.S_ISLNK(info.st_mode) and not getattr(info, "st_file_attributes", 0) & _REPARSE
+
+
+def _check_shadow_directory(base: Path, directory: Path) -> None:
+    for component in (base / "rag-shadow", base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL, directory):
+        try:
+            info = component.lstat()
+        except FileNotFoundError:
+            continue
+        if not _unlinked(info) or not stat.S_ISDIR(info.st_mode):
+            raise RuntimeError("unsafe shadow directory component")
+    if directory.resolve() != directory:
+        raise RuntimeError("shadow directory escapes its namespace")
+    # SQLite files must never alias the incumbent index or cache through links.
+    for filename in ("rag.sqlite3", "cache.sqlite"):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            path = directory / (filename + suffix)
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if not _unlinked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise RuntimeError("linked shadow artifact or nonregular SQLite file")
+
+
+def _validate_shadow_identity(con: sqlite3.Connection, identity_json: str, fingerprint: str) -> None:
+    row = con.execute("SELECT value FROM rag_meta WHERE key=?", (_IDENTITY_KEY,)).fetchone()
+    if row is None or row[0] != identity_json:
+        raise RuntimeError("structural shadow identity does not match; original preserved")
+    fingerprint_row = con.execute("SELECT value FROM rag_meta WHERE key='index_fingerprint'").fetchone()
+    if fingerprint_row is None or fingerprint_row[0] != fingerprint:
+        raise RuntimeError("structural shadow identity fingerprint differs; original preserved")
+    columns = list(con.execute(f"PRAGMA table_info({_SPAN_TABLE})"))
+    primary_key = tuple(str(row[1]) for row in sorted((row for row in columns if row[5]), key=lambda row: row[5]))
+    foreign = {(row[2], row[3], row[4], row[6]) for row in con.execute(f"PRAGMA foreign_key_list({_SPAN_TABLE})")}
+    expected_foreign = {("chunks", name, name, "CASCADE") for name in ("workspace", "path", "chunk_no")}
+    if (tuple(str(row[1]) for row in columns) != _SPAN_COLUMNS
+            or primary_key != ("workspace", "path", "chunk_no") or foreign != expected_foreign):
+        raise RuntimeError("structural shadow metadata schema differs; original preserved")
+
+
+class StructuralE5ShadowStore(RAGStorageMixin):
+    """Storage only. No indexing, search, scheduler, or activation interface."""
+
+    indexing_ready = False
+
+    @staticmethod
+    def shadow_directory(config: dict[str, Any]) -> Path:
+        identity = _shadow_identity(config)
+        base = Path(config["server"]["state_dir"]).resolve()
+        return base / "rag-shadow" / STRUCTURAL_CONTEXT_PROTOCOL / stable_hash(identity)
+
+    def __init__(self, config: dict[str, Any]):
+        identity = _shadow_identity(config)
+        self._storage_variant_identity = identity
+        self.identity_json = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+        base = Path(config["server"]["state_dir"]).resolve()
+        directory = self.shadow_directory(config)
+        _check_shadow_directory(base, directory)
+        db_path = directory / "rag.sqlite3"
+        cache_path = directory / "cache.sqlite"
+        # Normalize only the explicitly selected shadow route. Case aliases and
+        # an oversized configured cap must not create ambiguous cache identity.
+        isolated = {**config, "server": {**config["server"], "state_dir": str(directory)},
+            "models": {**config["models"], "embedding_backend": identity["backend"],
+                "embedding_device": identity["device"], "embedding_digest": identity["digest"],
+                "embedding_dimension": identity["dimension"], "embedding_normalized": True},
+            "cpu_retrieval": {**config.get("cpu_retrieval", {}), "embedding_max_seq_length": identity["max_seq_length"]}}
+        fingerprint = stable_hash({"base": rag_index_fingerprint(isolated), "storage_variant": identity})
+        if db_path.is_file() and db_path.stat().st_size:
+            # Refuse foreign/incomplete existing storage before opening writable.
+            try:
+                with closing(connect_sqlite(db_path, read_only=True, wal=False)) as con:
+                    _validate_shadow_identity(con, self.identity_json, fingerprint)
+            except sqlite3.Error as exc:
+                raise RuntimeError("structural shadow identity unavailable; original preserved") from exc
+        elif cache_path.is_file() and cache_path.stat().st_size:
+            raise RuntimeError("structural shadow identity unavailable for existing cache; original preserved")
+        super().__init__(isolated)
+
+    def _initialize_storage_variant_schema(self, con: sqlite3.Connection) -> None:
+        # Called inside the base schema's serialized BEGIN IMMEDIATE transaction.
+        existing = con.execute("SELECT value FROM rag_meta WHERE key=?", (_IDENTITY_KEY,)).fetchone()
+        if existing is not None:
+            _validate_shadow_identity(con, self.identity_json, self.index_fingerprint)
+            return
+        # An empty database is the only acceptable initial state. Never claim
+        # legacy chunk/evidence rows as structural source spans.
+        if any(con.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is not None
+               for table in ("chunks", "files", "rag_documents", "content_rag_chunks", "project_file_owners")):
+            raise RuntimeError("structural shadow identity missing on nonempty index; original preserved")
+        con.execute(
+            """CREATE TABLE rag_structural_spans (
+                   workspace TEXT NOT NULL, path TEXT NOT NULL,
+                   chunk_no INTEGER NOT NULL CHECK(typeof(chunk_no)='integer' AND chunk_no>=0),
+                   protocol TEXT NOT NULL CHECK(protocol='source-exact-e5-structural-v1'),
+                   source_sha256 TEXT NOT NULL CHECK(length(source_sha256)=64),
+                   start_char INTEGER NOT NULL CHECK(typeof(start_char)='integer' AND start_char>=0),
+                   end_char INTEGER NOT NULL CHECK(typeof(end_char)='integer' AND end_char>start_char),
+                   start_byte INTEGER NOT NULL CHECK(typeof(start_byte)='integer' AND start_byte>=0),
+                   end_byte INTEGER NOT NULL CHECK(typeof(end_byte)='integer' AND end_byte>start_byte),
+                   raw_sha256 TEXT NOT NULL CHECK(length(raw_sha256)=64),
+                   context TEXT NOT NULL,
+                   context_sha256 TEXT NOT NULL CHECK(length(context_sha256)=64),
+                   retrieval_sha256 TEXT NOT NULL CHECK(length(retrieval_sha256)=64),
+                   PRIMARY KEY(workspace,path,chunk_no),
+                   FOREIGN KEY(workspace,path,chunk_no) REFERENCES chunks(workspace,path,chunk_no) ON DELETE CASCADE
+               )"""
+        )
+        con.execute("INSERT INTO rag_meta(key,value) VALUES(?,?)", (_IDENTITY_KEY, self.identity_json))
+        _validate_shadow_identity(con, self.identity_json, self.index_fingerprint)
+
+
+def create_e5_structural_shadow_store(config: dict[str, Any]) -> StructuralE5ShadowStore:
+    """Create only explicitly requested, separately identified shadow storage."""
+    return StructuralE5ShadowStore(config)

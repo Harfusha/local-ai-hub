@@ -69,6 +69,9 @@ class RAGStorageMixin:
             1, int(preprocessing_cfg.get("sqlite_write_retries", 6))
         )
         self.index_fingerprint = rag_index_fingerprint(config)
+        variant_identity = getattr(self, "_storage_variant_identity", None)
+        if variant_identity is not None:
+            self.index_fingerprint = stable_hash({"base": self.index_fingerprint, "storage_variant": variant_identity})
         self.index_reset = False
         self.index_fingerprint_mismatch = self._validate_existing_database(self.db_path, self.index_fingerprint)
         if self.index_fingerprint_mismatch:
@@ -366,6 +369,9 @@ class RAGStorageMixin:
                 "CREATE INDEX IF NOT EXISTS idx_files_document_route "
                 "ON files(workspace,language,route_id)"
             )
+            initialize_variant = getattr(self, "_initialize_storage_variant_schema", None)
+            if callable(initialize_variant):
+                initialize_variant(con)
             con.commit()
 
     def _insert_chunk_fts_rows(self, con: Any, rows: list[tuple[str, str, int, str]]) -> None:
