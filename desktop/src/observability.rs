@@ -842,8 +842,18 @@ fn resident_model_label(
     locale: crate::settings::Locale,
     last_reported: bool,
 ) -> String {
+    let dependency = &snapshot["dependency_status"]["runtime.loaded_model_details"];
+    if dependency["degraded"] == true
+        || (snapshot["success"] == false && dependency["degraded"] != false)
+    {
+        return translations::text(locale, "Unknown").into();
+    }
+    let last_reported = last_reported || dependency["stale"] == true;
     let state = crate::summary::resident_inventory(snapshot);
     let state_label = translations::text(locale, state);
+    if state == "None loaded" && last_reported {
+        return format!("{} {state_label}", translations::text(locale, "Last reported:"));
+    }
     if state != "Loaded" && state != "Partial" {
         return state_label.into();
     }
@@ -864,7 +874,12 @@ fn resident_model_label(
     let value = if names.is_empty() {
         state_label.into()
     } else {
-        names.into_iter().collect::<Vec<_>>().join(", ")
+        let names = names.into_iter().collect::<Vec<_>>().join(", ");
+        if state == "Partial" {
+            format!("{state_label}: {names}")
+        } else {
+            names
+        }
     };
     if last_reported && state != "Unknown" && state != "Stale" {
         format!("{} {value}", translations::text(locale, "Last reported:"))
@@ -2118,6 +2133,42 @@ impl Desktop {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn diagnostic_residency_labels_preserve_partial_and_failure_authority() {
+        use crate::settings::Locale::{Czech, English};
+        let complete = json!({"success":true,"loaded_models_available":true,
+            "loaded_model_details":[{"name":"basalt:35b"}],"loaded_models":["basalt:35b"]});
+        let mut partial = complete.clone();
+        partial["loaded_models_available"] = json!(false);
+        partial["loaded_model_inventory_partial"] = json!(true);
+        for (locale, partial_label, last_reported, empty, unknown) in [
+            (English, "Partial: basalt:35b", "Last reported:", "None loaded", "Unknown"),
+            (Czech, "Částečně: basalt:35b", "Poslední hlášení:", "Nic není načteno", "Neznámé"),
+        ] {
+            assert_eq!(resident_model_label(&complete, locale, false), "basalt:35b");
+            assert_eq!(resident_model_label(&partial, locale, false), partial_label);
+            assert_eq!(resident_model_label(&partial, locale, true), format!("{last_reported} {partial_label}"));
+            let good_empty = json!({"success":true,"loaded_models_available":true,"loaded_model_details":[]});
+            assert_eq!(resident_model_label(&good_empty, locale, false), empty);
+            assert_eq!(resident_model_label(&good_empty, locale, true), format!("{last_reported} {empty}"));
+            assert_eq!(resident_model_label(&json!({"success":false,"loaded_model_details":[]}), locale, false), unknown);
+            let mut stale_partial = partial.clone();
+            stale_partial["dependency_status"]["runtime.loaded_model_details"]["stale"] = json!(true);
+            assert_eq!(resident_model_label(&stale_partial, locale, false), format!("{last_reported} {partial_label}"));
+            let mut failed = partial.clone();
+            failed["dependency_status"]["runtime.loaded_model_details"]["degraded"] = json!(true);
+            assert_eq!(resident_model_label(&failed, locale, false), unknown);
+            let mut unrelated_failure = complete.clone();
+            unrelated_failure["success"] = json!(false);
+            unrelated_failure["dependency_status"]["runtime.loaded_model_details"]["degraded"] = json!(false);
+            assert_eq!(resident_model_label(&unrelated_failure, locale, false), "basalt:35b");
+            let mut empty_partial = partial.clone();
+            empty_partial["loaded_model_details"] = json!([]);
+            empty_partial["loaded_models"] = json!([]);
+            assert_eq!(resident_model_label(&empty_partial, locale, false), translations::text(locale, "Partial"));
+        }
+    }
 
     #[test]
     fn every_destination_resolves_to_the_native_navigation_catalogue() {
