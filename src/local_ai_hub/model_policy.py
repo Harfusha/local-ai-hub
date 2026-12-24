@@ -110,6 +110,24 @@ def explicit_basalt_context_limit(runtime: Any, model: str, requested: Any) -> i
         return None
 
 
+
+def explicit_mini_context_limit(runtime: Any, model: str, requested: Any) -> int | None:
+    """Explicit pinned plain-text context; never native output-fit entitlement."""
+    from .basalt_profiles import MINICPM_PROFILE, experimental_mini
+    if not experimental_mini(model) or type(requested) is not int or requested < 65536:
+        return None
+    provider = getattr(getattr(runtime, "fast", runtime), "basalt", None)
+    try:
+        route = provider.route_for_model(model)
+        c = route.native
+        if (route.logical_model == model and c.native_profile == MINICPM_PROFILE
+                and type(c.context) is int and c.context in (65536, 131072) and c.kv == "fp16" and not c.vision
+                and provider.native_admission_valid(model)):
+            return c.context
+    except (AttributeError, RuntimeError, TypeError, OSError):
+        pass
+    return None
+
 def task_strategy_for_role(role: str, *, background: bool = False) -> str:
     """Map request intent to execution strategy without inspecting model identity."""
     role_key = _clean_str(role).strip().lower()
@@ -367,6 +385,7 @@ class ModelExecutionPolicy:
         fixed_resident_context_tokens: int | None = None,
         requested_reasoning_effort: str | None = None,
         explicit_native_context_limit: int | None = None,
+        explicit_plain_native_context_limit: int | None = None,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
         tier = self.resolve_task_strategy(model, role=role_l, task_strategy=task_strategy, background=background)
@@ -391,9 +410,24 @@ class ModelExecutionPolicy:
             large_ctx = min(large_ctx, model_ctx_limit)
             max_ctx = min(max_ctx, model_ctx_limit)
             background_ctx = min(background_ctx, model_ctx_limit)
-        explicit_native = (not background and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
-                           and type(explicit_native_context_limit) is int
-                           and explicit_native_context_limit in (131072, 262144))
+        from .basalt_profiles import experimental_mini
+        mini = experimental_mini(model) and runtime_ctx_limit in (32768, 65536, 131072)
+        gpu_foreground = not background and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
+        native_output_fit = (gpu_foreground and not mini and type(explicit_native_context_limit) is int
+                             and explicit_native_context_limit in (131072, 262144))
+        plain_context = (gpu_foreground and mini and role_l == "proxy" and tier in {"fast", "generic"}
+                         and type(requested_ctx) is int and requested_ctx >= 65536
+                         and explicit_plain_native_context_limit in (65536, 131072)
+                         and explicit_plain_native_context_limit == runtime_ctx_limit)
+        explicit_native = native_output_fit or plain_context
+        # An explicitly requested, separately authenticated fixed Mini route is
+        # measured capacity, not the generic 16/32k tier heuristic.
+        explicit_tiers = self.config.get("_explicit_model_execution_limits")
+        explicit_keys = explicit_tiers.get(tier) if isinstance(explicit_tiers, Mapping) else None
+        inherited_context = isinstance(explicit_keys, (list, tuple)) and "max_context_tokens" not in explicit_keys
+        inherited_prompt = isinstance(explicit_keys, (list, tuple)) and "max_prompt_tokens" not in explicit_keys
+        if plain_context and inherited_context:
+            max_ctx = explicit_plain_native_context_limit
         if max_ctx > 65536:
             # A larger already-resident cache is measured capacity, not a model-name guess.
             # Cold loads remain bounded until the specific runner/context is proven.
@@ -402,7 +436,7 @@ class ModelExecutionPolicy:
                            if type(fixed_resident_context_tokens) is int
                            and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
                            else 0)
-            explicit_limit = explicit_native_context_limit if explicit_native else 0
+            explicit_limit = (explicit_native_context_limit if native_output_fit else explicit_plain_native_context_limit if plain_context else 0)
             max_ctx = min(max_ctx, max(65536, resident_limit, fixed_limit, explicit_limit))
             default_ctx = min(default_ctx, max_ctx)
             large_ctx = min(large_ctx, max_ctx)
@@ -483,7 +517,7 @@ class ModelExecutionPolicy:
             adjustment_reasons.append("context_budget_factor")
         # The exact fixed native route tokenizes and fits an output ceiling to its
         # actual remaining context. A requested ceiling is not promised output.
-        native_fits_output = explicit_native and target == explicit_native_context_limit
+        native_fits_output = native_output_fit and target == explicit_native_context_limit
         available_prompt = target - (256 if native_fits_output else max(256, safe_out)) - reserve
         if available_prompt < 1:
             raise ValueError("context cannot fit requested output, reserve and prompt")
@@ -514,8 +548,6 @@ class ModelExecutionPolicy:
         ):
             think = False
         think = bool(think and self._supports_thinking(model))
-        from .basalt_profiles import experimental_mini
-        mini = experimental_mini(model) and self._configured_runtime_context_limit(model) == 32768
         if mini:
             think = force_think is not False and requested_reasoning_effort != "none"
 
@@ -524,7 +556,7 @@ class ModelExecutionPolicy:
             max(1, target - reserve),
             minimum=1,
         )
-        prompt_budget = min(configured_prompt_cap, available_prompt)
+        prompt_budget = available_prompt if plain_context and inherited_prompt else min(configured_prompt_cap, available_prompt)
         return ExecutionProfile(
             tier, target, max_ctx, parallel, think, prompt_budget,
             pre_resource_target, tuple(dict.fromkeys(adjustment_reasons)), safe_vram, safe_context_factor,
@@ -566,6 +598,7 @@ class ModelExecutionPolicy:
         resident_context_tokens: int | None = None,
         fixed_resident_context_tokens: int | None = None,
         explicit_native_context_limit: int | None = None,
+        explicit_plain_native_context_limit: int | None = None,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
@@ -601,6 +634,7 @@ class ModelExecutionPolicy:
             fixed_resident_context_tokens=fixed_resident_context_tokens if is_basalt or isolated_native_card else None,
             requested_reasoning_effort=explicit_effort,
             explicit_native_context_limit=explicit_native_context_limit if is_basalt else None,
+            explicit_plain_native_context_limit=explicit_plain_native_context_limit if mini else None,
         )
         llama_options = self.config.get("llama_cpp", {})
         llama_models = llama_options.get("models", {}) if isinstance(llama_options, Mapping) else {}

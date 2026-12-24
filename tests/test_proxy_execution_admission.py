@@ -481,3 +481,42 @@ def test_measured_long_proxy_keeps_explicit_lower_context_output_and_operator_bu
         'options':{'num_ctx':262144},'execution_budget':{'max_model_calls':1}},source='proxy:agent')
     assert result['error_code']=='execution_budget_exceeded',result
     assert len(runtime.calls)==1
+
+
+def test_mini_explicit_plain_long_proxy_does_not_get_native_output_fit(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.basalt_profiles import MINICPM_MODEL, MINICPM_PROFILE
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    service,runtime,scheduler,_=proxy_service(tmp_path)
+    name=MINICPM_MODEL; context=131072
+    service.config['models']['fast_code']=name
+    service.config['_explicit_model_execution_limits']={'generic': []}
+    service.config['_explicit_execution_budget_limits']=[]
+    service.config['execution_budget']={'limits':{'max_input_tokens_per_call':65536,'max_input_tokens':262144,'max_output_tokens':32768}}
+    service.config['basalt']={'enabled':True,'python':'python.exe','models':{name:{'native_profile':MINICPM_PROFILE,
+        'pack':'mini.basalt','alias':'mini','executable':'mini.exe','cuda_dll_dir':'cuda','identity_proof':'proof.json','context_tokens':context}}}
+    service.config['model_execution']['generic']={'context_tokens':16384,'large_context_tokens':16384,'max_context_tokens':16384,'max_prompt_tokens':12000}
+    service.model_policy=ModelExecutionPolicy(service.config)
+    route=SimpleNamespace(logical_model=name,native=SimpleNamespace(native_profile=MINICPM_PROFILE,context=context,kv='fp16',vision=False))
+    runtime.basalt=SimpleNamespace(supports=lambda target:target==name,inventory=lambda:{'complete':True,'models':[]},
+        route_for_model=lambda target:route if target==name else None,native_admission_valid=lambda target:target==name)
+    content='Synthetic marker and complete fixture. '+('ordinary record text with decimal 1234; '*9000)
+    request={'model':name,'messages':[{'role':'user','content':content}],'options':{'num_ctx':context,'num_predict':128},
+             'execution_budget':{'max_model_calls':1,'max_retries':0}}
+    result=service.proxy_request('/api/chat',request,source='proxy:agent')
+    assert result.get('response')=='ERROR',result
+    sent=runtime.calls[0]['payload']
+    assert sent['messages'][-1]['content']==content and sent['options']['num_ctx']==context and sent['options']['num_predict']==128
+    assert scheduler.calls[0]['request_context_tokens']==context
+    assert result['execution_budget']['limits']['max_input_tokens_per_call']==context
+    assert result['execution_budget']['limits']['max_output_tokens']==128
+    oversized=service.proxy_request('/api/chat',{**request,'options':{'num_ctx':262144,'num_predict':128}},source='proxy:agent')
+    assert oversized['error_code']=='context_budget_exceeded' and oversized['request_not_sent']
+    assert len(runtime.calls)==len(scheduler.calls)==1
+    too_many=service.proxy_request('/api/chat',{**request,'messages':[{'role':'user','content':content*2}]},source='proxy:agent')
+    assert too_many['error_code'] in {'context_budget_exceeded','execution_budget_exceeded'}
+    assert len(runtime.calls)==len(scheduler.calls)==1
+    service.config['_explicit_model_execution_limits']={'generic':['max_context_tokens','max_prompt_tokens']}
+    limited=service.proxy_request('/api/chat',request,source='proxy:agent')
+    assert limited['error_code']=='context_budget_exceeded' and limited['request_not_sent']
+    assert len(runtime.calls)==len(scheduler.calls)==1

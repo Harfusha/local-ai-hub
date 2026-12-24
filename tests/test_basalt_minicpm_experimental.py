@@ -117,7 +117,7 @@ def test_explicit_mini_route_does_not_inherit_stable_settings_or_promote_special
     roles = {role: MINICPM_MODEL for role in ('fast_code','general','heavy_code','vision','opencode','reasoning','background_code')}
     assert qualified_basalt_role_models(settings, requested_roles=roles, physically_qualified_ids=[]) == {}
     assert qualified_basalt_role_models(settings, requested_roles=roles, physically_qualified_ids=[MINICPM_MODEL]) == {'fast_code':MINICPM_MODEL}
-    for key, value in [('context_tokens',65536),('kv','int8'),('allow_tools',True),('allow_images',True),
+    for key, value in [('context_tokens',262144),('kv','int8'),('allow_tools',True),('allow_images',True),
                        ('native_profile','stable'),('placement_mode','ram-only'),('resident_budget_gib',3),('suffix_draft',8)]:
         entry = settings['basalt']['models'][MINICPM_MODEL]
         old = entry.get(key)
@@ -267,3 +267,72 @@ def test_exact_experimental_id_never_falls_through_to_other_providers():
     assert runtime._request_stream_impl('/api/generate',payload,None)['request_not_sent']
     runtime.basalt=SimpleNamespace(supports=lambda model:True)
     assert runtime._request_stream_impl('/api/generate',payload,None,force_ollama=True)['request_not_sent']
+
+@pytest.mark.parametrize('context', [65536, 131072])
+def test_explicit_mini_long_context_is_plain_text_not_native_output_fit(pinned_mini, monkeypatch, context):
+    from local_ai_hub.model_policy import explicit_basalt_context_limit, explicit_mini_context_limit
+    from local_ai_hub.execution_admission import _native_proxy_budget_config
+    cfg, _, receipt = pinned_mini
+    settings = config(cfg, receipt)
+    settings['basalt']['models'][MINICPM_MODEL]['context_tokens'] = context
+    monkeypatch.setattr('local_ai_hub.basalt_provider.detect_hardware', lambda *a, **k: {'basalt': {'compatible': True, 'candidate': True}})
+    router = BasaltProviderRouter.from_config(settings)
+    runtime = SimpleNamespace(basalt=router)
+    route = router.route_for_model(MINICPM_MODEL)
+    assert route.native.context == context and route.native.kv == 'fp16'
+    assert explicit_basalt_context_limit(runtime, MINICPM_MODEL, context) is None
+    assert explicit_mini_context_limit(runtime, MINICPM_MODEL, context) == context
+    assert explicit_mini_context_limit(runtime, MINICPM_MODEL, None) is None
+    rt = BasaltRuntime(route.native)
+    rt._validate_config()
+    assert rt._entry()['vram-reserve-mib'] == 3072 and 'fit-max-tokens' not in rt._entry()
+    plan={'model':'native','arch':'minicpm5','spec':8,'cards':[{'visible':0,'smi':0}],
+          'memory':{'verdict':'ram','context':context,'kv':'fp16','cards':[{'device':0,'used':11*GIB,'free':14*GIB}],
+                    'host':{'expert_bytes':3*GIB,'pinned':500*MIB,'pageable':50*MIB,'ple':0,'available':20*GIB}}}
+    validate_plan(plan, route.native, 20*GIB)
+    plan['memory']['cards'][0]['free'] -= 1
+    with pytest.raises(RuntimeError, match='VRAM budget'):
+        validate_plan(plan, route.native, 20*GIB)
+    settings['_explicit_model_execution_limits']={'generic': []}
+    policy=ModelExecutionPolicy(settings)
+    payload, profile=policy.apply_payload(MINICPM_MODEL, {'prompt':'fixture','options':{'num_ctx':context,'num_predict':2048}},
+        role='proxy', input_tokens=context-8192, output_tokens=2048, vram_free_mb=16000, host_memory_free_mb=20000,
+        explicit_plain_native_context_limit=context)
+    assert profile.num_ctx == context and profile.prompt_budget_tokens >= context-8192
+    assert payload['think'] is True and profile.reasoning_effort == 'auto'
+    assert 'reasoning_effort' not in payload and payload['options']['num_predict'] == 2048
+    assert policy.profile(MINICPM_MODEL, role='proxy', requested_ctx=context*2,
+                          explicit_plain_native_context_limit=context).num_ctx == context
+    with pytest.raises(ValueError, match='context cannot fit'):
+        policy.profile(MINICPM_MODEL, role='proxy', requested_ctx=context, output_tokens=context,
+                       explicit_plain_native_context_limit=context)
+    settings['model_execution']={'generic': {'context_tokens':16384,'large_context_tokens':16384,'max_context_tokens':32768,'max_prompt_tokens':12000}}
+    settings['_explicit_model_execution_limits']={'generic': ['max_context_tokens','max_prompt_tokens']}
+    limited=ModelExecutionPolicy(settings).profile(MINICPM_MODEL,role='proxy',requested_ctx=context,
+        explicit_plain_native_context_limit=context)
+    assert limited.num_ctx==32768 and limited.prompt_budget_tokens<=12000
+    del settings['_explicit_model_execution_limits']
+    unknown=ModelExecutionPolicy(settings).profile(MINICPM_MODEL,role='proxy',requested_ctx=context,
+        explicit_plain_native_context_limit=context)
+    assert unknown.num_ctx==32768 and unknown.prompt_budget_tokens<=12000
+    settings['execution_budget']={'limits':{'max_input_tokens_per_call':32768,'max_input_tokens':32768,'max_output_tokens':4096}}
+    settings['_explicit_execution_budget_limits']=['max_input_tokens']
+    adjusted=_native_proxy_budget_config(settings, runtime, {'model':MINICPM_MODEL,'options':{'num_ctx':context}})
+    assert adjusted['execution_budget']['limits']=={'max_input_tokens_per_call':context,'max_input_tokens':32768,'max_output_tokens':4096}
+    entry=settings['basalt']['models'][MINICPM_MODEL]
+    for key,value in [('context_tokens',262144),('kv','int8'),('allow_tools',True),('allow_images',True)]:
+        old=entry.get(key);entry[key]=value
+        assert MINICPM_MODEL not in configured_basalt_routes(settings)
+        if old is None:del entry[key]
+        else:entry[key]=old
+
+
+def test_model_execution_provenance_records_only_operator_caps(tmp_path):
+    from local_ai_hub.config import load_config, runtime_override_path
+    path=tmp_path/'config.toml'
+    path.write_text('[local_ai_hub]\nconfig_schema_version=1\n[model_execution.generic]\nmax_context_tokens=32768\n', encoding='utf-8')
+    runtime_override_path(path).write_text('[local_ai_hub]\nconfig_schema_version=1\n[model_execution.fast]\nmax_prompt_tokens=12000\n', encoding='utf-8')
+    loaded=load_config(path,probe_hardware=False,include_capability_evidence=False)
+    limits=loaded['_explicit_model_execution_limits']
+    assert limits['generic']==['max_context_tokens'] and limits['fast']==['max_prompt_tokens']
+    assert limits['smart']==[]

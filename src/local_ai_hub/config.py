@@ -943,6 +943,16 @@ def load_config(
         if isinstance(layer.get("execution_budget", {}), dict)
         if isinstance(layer.get("execution_budget", {}).get("limits", {}), dict)
         for key in layer.get("execution_budget", {}).get("limits", {})})
+    # Mini's explicit measured route may widen an inherited tier heuristic, not
+    # an independent operator-selected context or prompt ceiling.
+    data["_explicit_model_execution_limits"] = {
+        tier: sorted({key for layer in (user, runtime)
+                      if isinstance(layer.get("model_execution", {}), dict)
+                      if isinstance(layer.get("model_execution", {}).get(tier, {}), dict)
+                      for key in layer.get("model_execution", {}).get(tier, {})
+                      if key in {"max_context_tokens", "max_prompt_tokens"}})
+        for tier in data.get("model_execution", {})
+    }
     data["_hardware"] = detected
     # Share the execution projection with capability discovery.
     from .model_capability_matrix import capability_evidence_path, load_capability_projections

@@ -30,7 +30,7 @@ from .repository_scope import (
     reject_retired_tenancy_fields,
 )
 from .service_cancellation import resolve_request_cancel_event
-from .model_policy import (explicit_basalt_context_limit, observed_basalt_context,
+from .model_policy import (explicit_basalt_context_limit, explicit_mini_context_limit, observed_basalt_context,
                            observed_resident_context, resource_device_for_model)
 from .service_helpers import (
     _active_sqlite_databases,
@@ -531,6 +531,7 @@ class ServiceCommandMixin:
         clean.pop("priority", None)
         proxy_profile = None
         explicit_limit = None
+        explicit_plain_limit = None
         semantic_query = ""
         if endpoint in {"/api/generate", "/api/chat"}:
             promptish = clean.get("prompt", clean.get("messages", []))
@@ -601,6 +602,8 @@ class ServiceCommandMixin:
             requested_context = opts.get("num_ctx")
             explicit_limit = (explicit_basalt_context_limit(self.runtime, model, requested_context)
                               if not resident_request else None)
+            explicit_plain_limit = (explicit_mini_context_limit(self.runtime, model, requested_context)
+                                    if not resident_request and proxy_role == "proxy" else None)
             clean, proxy_profile = self.model_policy.apply_payload(
                 model, clean, role=proxy_role, input_tokens=input_tokens, output_tokens=output_tokens,
                 preserve_explicit_think=True,
@@ -610,8 +613,9 @@ class ServiceCommandMixin:
                 resident_context_tokens=resident_ctx,
                 fixed_resident_context_tokens=fixed_basalt_ctx,
                 explicit_native_context_limit=explicit_limit,
+                explicit_plain_native_context_limit=explicit_plain_limit,
             )
-            if explicit_limit is not None and requested_context is not None and proxy_profile.num_ctx != requested_context:
+            if (explicit_limit is not None or explicit_plain_limit is not None) and requested_context is not None and proxy_profile.num_ctx != requested_context:
                 return {"success": False, "error_code": "context_budget_exceeded",
                         "error": "The explicit native context exceeds the configured route or active context policy.",
                         "request_not_sent": True, "operation_not_started": True,
@@ -732,7 +736,7 @@ class ServiceCommandMixin:
                         context = int(options.get("num_ctx", 0))
                         options["num_predict"] = min(
                             int(budget.limits["max_output_tokens"]),
-                            context if native_fits_output else max(1, context - input_count),
+                            context if native_fits_output else max(1, (proxy_profile.prompt_budget_tokens if explicit_plain_limit is not None else context) - input_count),
                         )
                         dispatch_payload["options"] = options
                     try:

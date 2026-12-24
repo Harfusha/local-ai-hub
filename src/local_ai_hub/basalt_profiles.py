@@ -13,6 +13,11 @@ MINICPM_TEMPLATE_SHA = "f921403fdf57b3c8ee5bfef4c8ede0260a80c89e1e4f51b2bf13f5fb
 MINICPM_RENDERER_SHA = "c0e98c3487ee46b6e34082592e7e5f2591372eab5d9d3723afdc7b97413f0410"
 MINICPM_RENDERER_COUNT = 346
 MINICPM_QUANTIZATION = "Basalt MiniCPM5:NVFP4-DSpark"
+MINICPM_CONTEXTS = (32768, 65536, 131072)
+
+
+def mini_native_reserve_mib(context: int) -> int:
+    return 2560 if context == 32768 else 3072
 
 
 def experimental_mini(model: str) -> bool:
@@ -25,9 +30,9 @@ def valid_prefill_chunk(value, context) -> bool:
 
 
 def mini_route_valid(route) -> bool:
-    """Explicit opt-in exact proven 32k profile; 64k is not qualified yet."""
+    """Explicit opt-in exact direct-native FP16 context profiles."""
     return (route.get("model") == MINICPM_MODEL and route.get("native_profile") == MINICPM_PROFILE
-            and route.get("context_tokens", 32768) == 32768 and route.get("kv", "fp16") == "fp16"
+            and type(route.get("context_tokens", 32768)) is int and route.get("context_tokens", 32768) in MINICPM_CONTEXTS and route.get("kv", "fp16") == "fp16"
             and route.get("spec", 8) == 8 and route.get("placement_mode", "automatic") == "automatic"
             and route.get("suffix_draft", 0) == 0 and route.get("prefill_chunk_tokens") is None
             and route.get("allow_tools", False) is False and route.get("allow_images", False) is False

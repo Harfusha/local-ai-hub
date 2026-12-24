@@ -25,7 +25,7 @@ from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
 from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceSample, ResourceTelemetryError, sample_resources
 from .basalt_transport import native_chat_request_id
-from .basalt_profiles import MINICPM_PROFILE, mini_native_ready, valid_prefill_chunk
+from .basalt_profiles import MINICPM_CONTEXTS, mini_native_reserve_mib, MINICPM_PROFILE, mini_native_ready, valid_prefill_chunk
 
 MIB = 1024**2
 GIB = 1024**3
@@ -100,7 +100,8 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             if not isinstance(supported, list) or cfg.kv not in supported:
                 raise RuntimeError('Basalt native KV mode unsupported')
         used = _nonnegative(card, 'used'); free = _nonnegative(card, 'free')
-        if used > cfg.vram_cap_bytes or free - used < cfg.vram_reserve_mib * MIB:
+        reserve = (mini_native_reserve_mib(cfg.context) if cfg.native_profile == MINICPM_PROFILE and cfg.context > 32768 else cfg.vram_reserve_mib)
+        if used > cfg.vram_cap_bytes or free - used < reserve * MIB:
             raise RuntimeError('Basalt VRAM budget/reserve exceeded')
         # expert_bytes is full complement, not actual resident RAM; cap only that term.
         ram = _nonnegative(host, 'expert_bytes')
@@ -333,7 +334,7 @@ class BasaltRuntime:
         if not valid_prefill_chunk(c.prefill_chunk_tokens, c.context):
             raise ValueError('Invalid Basalt prefill chunk')
         if c.native_profile == MINICPM_PROFILE:
-            if (c.prefill_chunk_tokens is not None or c.context != 32768 or c.kv != 'fp16' or c.spec != 8 or c.vision
+            if (c.prefill_chunk_tokens is not None or type(c.context) is not int or c.context not in MINICPM_CONTEXTS or c.kv != 'fp16' or c.spec != 8 or c.vision
                     or c.resident_budget_gib is not None or c.gpu_index != 0
                     or c.ram_cap_bytes > 10_000_000_000 or c.vram_cap_bytes > 12 * GIB
                     or c.ram_reserve_mib < 6144 or c.vram_reserve_mib != 2048
@@ -370,7 +371,7 @@ class BasaltRuntime:
         if c.native_profile == MINICPM_PROFILE:
             return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv,
                     'max-context': c.context, 'ram-reserve-mib': c.ram_reserve_mib,
-                    'vram-reserve-mib': 2560, 'prompt-cache': 0, 'spec': c.spec,
+                    'vram-reserve-mib': mini_native_reserve_mib(c.context), 'prompt-cache': 0, 'spec': c.spec,
                     'stall-seconds': 120, 'suffix-draft': 0}
         # PLE is an architecture-specific n-gram/Engram setting. The initial
         # native plan uses its model's default (Qwen4 direct); only replay a

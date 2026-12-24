@@ -314,13 +314,14 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
 
 def _native_proxy_budget_config(config: Mapping[str, Any], runtime: Any, payload: Mapping[str, Any]) -> Mapping[str, Any]:
     """Widen inherited defaults only for the exact measured native route."""
-    from .model_policy import explicit_basalt_context_limit
+    from .model_policy import explicit_basalt_context_limit, explicit_mini_context_limit
     model = payload.get("model")
     if not isinstance(model, str):
         return config
     options = payload.get("options", {})
     requested = options.get("num_ctx") if isinstance(options, Mapping) else None
-    limit = explicit_basalt_context_limit(runtime, model, requested)
+    output_fit_limit = explicit_basalt_context_limit(runtime, model, requested)
+    limit = output_fit_limit or explicit_mini_context_limit(runtime, model, requested)
     if limit is None:
         return config
     section = config.get("execution_budget", {})
@@ -329,7 +330,10 @@ def _native_proxy_budget_config(config: Mapping[str, Any], runtime: Any, payload
     limits = dict(section.get("limits", {}))
     explicit = config.get("_explicit_execution_budget_limits")
     explicit = set(explicit) if isinstance(explicit, (list, tuple)) else set(limits)
-    for key in ("max_input_tokens_per_call", "max_input_tokens", "max_output_tokens"):
+    keys = ("max_input_tokens_per_call", "max_input_tokens")
+    if output_fit_limit is not None:
+        keys += ("max_output_tokens",)
+    for key in keys:
         if key not in explicit:
             limits[key] = max(limit, limits.get(key, 0))
     return {**config, "execution_budget": {**section, "limits": limits}}
