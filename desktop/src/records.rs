@@ -1221,8 +1221,12 @@ pub fn endpoint_value(key: &str, value: &Value) -> String {
     }
 }
 
+fn endpoint_has_observed_calls(calls: Option<u64>) -> bool {
+    calls.is_some_and(|count| count > 0)
+}
+
 pub fn endpoint_latency_value(key: &str, item: &Value) -> Option<String> {
-    if item["calls"].as_u64() == Some(0) {
+    if !endpoint_has_observed_calls(item["calls"].as_u64()) {
         return None;
     }
     let ms = field(item, key).as_f64().filter(|ms| ms.is_finite() && *ms >= 0.0)?;
@@ -1243,7 +1247,7 @@ pub fn endpoint_row_value(key: &str, item: &Value) -> String {
 
 pub fn endpoint_matches(item: &Value, scope: &str) -> bool {
     match scope {
-        "active" => item["calls"].as_u64().is_some_and(|n| n > 0),
+        "active" => endpoint_has_observed_calls(item["calls"].as_u64()),
         "unused" => item["calls"].as_u64() == Some(0),
         "slow" | "failing" => item["issues"].as_array().is_some_and(|issues| {
             issues
@@ -1269,7 +1273,10 @@ fn endpoint_benchmark_rows<'a>(response: &'a Value, kind: &str, scope: &str, fil
         return Vec::new();
     };
     let needle = filter.to_lowercase();
-    rows.retain(|item| endpoint_matches(item, scope) && endpoint_type_matches(item, kind)
+    // Catalog rows without a call carry zero percentile placeholders. They
+    // belong in the unused inventory, not either measured ranking.
+    rows.retain(|item| endpoint_matches(item, "active") && endpoint_matches(item, scope)
+        && endpoint_type_matches(item, kind)
         && (needle.is_empty() || item.to_string().to_lowercase().contains(&needle)));
     rows
 }
@@ -1288,7 +1295,6 @@ pub fn endpoint_latency_rows<'a>(response: &'a Value, kind: &str, scope: &str, f
 
 pub fn endpoint_traffic_rows<'a>(response: &'a Value, kind: &str, scope: &str, filter: &str) -> Vec<&'a Value> {
     let mut rows = endpoint_benchmark_rows(response, kind, scope, filter);
-    rows.retain(|item| item["calls"].as_u64().is_some());
     sort_records(&mut rows, "calls", true);
     rows.truncate(5);
     rows
@@ -2224,7 +2230,7 @@ mod endpoint_filter_tests {
         };
         assert_eq!(
             names(endpoint_latency_rows(&response, "all", "all", "")),
-            ["unused", "http-slowest", "mcp-2", "http-3", "mcp-4"]
+            ["http-slowest", "mcp-2", "http-3", "mcp-4", "http-5"]
         );
         assert_eq!(
             names(endpoint_latency_rows(&response, "all", "active", "")),
@@ -2234,6 +2240,29 @@ mod endpoint_filter_tests {
             names(endpoint_traffic_rows(&response, "endpoint", "active", "")),
             ["http-7", "http-5", "http-3", "http-slowest"]
         );
+    }
+
+    #[test]
+    fn endpoint_rankings_never_fill_missing_slots_with_unused_or_unmeasured_routes() {
+        let response = json!({"items": [
+            {"name":"zero-latency","type":"endpoint","calls":1,"p95_ms":0.0,"issues":["failing"]},
+            {"name":"unused-placeholder","type":"endpoint","calls":0,"p95_ms":0.0},
+            {"name":"unknown-count","type":"mcp","p95_ms":99999.0,"issues":["slow"]},
+            {"name":"active-no-latency","type":"mcp","calls":3,"issues":[]}
+        ]});
+        let names = |rows: Vec<&Value>| rows.iter().map(|row| row["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        assert_eq!(names(endpoint_latency_rows(&response,"all","all","")), ["zero-latency"]);
+        assert_eq!(names(endpoint_traffic_rows(&response,"all","all","")), ["active-no-latency","zero-latency"]);
+        assert_eq!(names(endpoint_latency_rows(&response,"all","failing","")), ["zero-latency"]);
+        assert!(endpoint_latency_rows(&response,"all","slow","").is_empty());
+        assert!(endpoint_matches(&response["items"][1],"unused"));
+        assert!(!endpoint_matches(&response["items"][2],"unused"));
+        assert!(endpoint_latency_value("p95_ms",&response["items"][0]).is_some());
+        assert!(endpoint_latency_value("p95_ms",&response["items"][1]).is_none());
+        assert!(endpoint_latency_value("p95_ms",&response["items"][2]).is_none());
+        let only_unused = json!({"items":[{"name":"never-called","type":"endpoint","calls":0,"p95_ms":0.0}]});
+        assert!(endpoint_traffic_rows(&only_unused,"all","all","").is_empty());
+        assert!(endpoint_latency_rows(&only_unused,"all","all","").is_empty());
     }
 
     #[test]
