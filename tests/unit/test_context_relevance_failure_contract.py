@@ -507,6 +507,8 @@ def test_adaptive_relevance_does_not_invent_an_unconfigured_model():
 def _warm_relevance_service():
     service = LocalAIServices.__new__(LocalAIServices)
     service.consistency_guard = _Guard()
+    service.consistency_guard._current_claim_evidence = lambda evidence, _request: {row["evidence_id"]: row for row in evidence}
+    service.consistency_guard.postprocess_model_claims = lambda evidence, _claims, _request: {"authoritative_evidence_ids": [row["evidence_id"] for row in evidence], "claims": []}
     model = "basalt:fixture"
     service.config = {"models": {"context_relevance_model": model, "fast_code": "legacy"},
                       "basalt": {"enabled": True, "model": model, "pack": "fixture", "alias": "fixture",
@@ -691,3 +693,108 @@ def test_warm_relevance_contract_still_requires_authoritative_guard():
     assert result["success"] is True and result["selected_evidence_ids"] == ["evidence-1"]
     assert result["claims"] == seen == [{"text": "supported", "evidence_ids": ["evidence-1"]}]
     assert result["gaps"] == ["unknown"] and result["wording"] == "brief"
+
+
+def test_warm_relevance_projects_only_current_evidence_before_native_call(tmp_path):
+    import hashlib,json
+    from local_ai_hub.repo_tools import RepositoryTools
+    from local_ai_hub.agent_consistency import AgentConsistencyGuard, ConsistencyRequest
+    service, _ = _warm_relevance_service()
+    repo=RepositoryTools({});guard=AgentConsistencyGuard(repo)
+    guard.repository_tools=SimpleNamespace(git_snapshot=lambda _: SimpleNamespace(revision="rev",degraded=False), verify_evidence=repo.verify_evidence)
+    service.consistency_guard=guard
+    rows=[]
+    for eid,name,text,digest,stale in [("current","good.py","print('ok')\n",None,False),("stale","old.py","print('changed')\n","f"*64,False),("missing","absent.py","", "f"*64,True),("unverified","nohash.py","secret_canary\n","",False)]:
+        if not stale:(tmp_path/name).write_text(text,encoding='utf-8',newline='\n')
+        rows.append({"evidence_id":eid,"path":name,"text":text,"file_sha256":hashlib.sha256(text.encode()).hexdigest() if digest is None else digest,"start_line":1,"end_line":1,"repository_revision":"rev"})
+    request=ConsistencyRequest(root=str(tmp_path),task_id="task",session_id="session",phase="edit",preload_profile="default",focus=("secret_focus",),query="secret_query",token_budget=512)
+    seen=[]
+    def generate(_model,prompt,system,*_args,**_kwargs):
+        payload=json.loads(prompt);seen.extend(row['evidence_id'] for row in payload['evidence'])
+        assert all(word not in prompt+system for word in ('secret_canary','secret_focus','secret_query','old.py','absent.py','nohash.py'))
+        return {'success':True,'text':'{"selected_evidence_ids":["current"]}'}
+    service._generate=generate
+    result=service._adaptive_relevance(request,tuple(rows),"rev","mem")
+    assert result['success'] and result['selected_evidence_ids']==["current"] and seen==["current"]
+
+
+def test_warm_relevance_bounded_preverification_never_dispatches_after_expiry(monkeypatch):
+    import threading,time
+    from local_ai_hub import service_context
+    service, call = _warm_relevance_service()
+    monkeypatch.setattr(service_context,"_WARM_RELEVANCE_TIMEOUT_SECONDS",.06)
+    entered, finish, exited=threading.Event(),threading.Event(),threading.Event()
+    def verify(evidence,request):
+        entered.set();assert finish.wait(2);exited.set();return {"evidence-1":evidence[0]}
+    service.consistency_guard._current_claim_evidence=verify
+    sent=[]
+    service._generate=lambda *_a,**_kw: sent.append(True) or {"success":False}
+    try:
+        start=time.monotonic();result=call();assert result['degraded_reason']=="backend_timeout" and time.monotonic()-start<.5 and entered.is_set()
+        assert call()['degraded_reason']=="backend_busy"
+    finally:
+        finish.set();assert exited.wait(1)
+    assert not sent
+
+
+def test_warm_relevance_verifier_unavailable_never_dispatches():
+    service, call = _warm_relevance_service()
+    service.consistency_guard._current_claim_evidence=lambda *_a,**_kw: {}
+    sent=[]
+    service._generate=lambda *_a,**_kw: sent.append(True) or {"success":False}
+    result=call();assert result['degraded_reason']=="no_authoritative_evidence" and not sent
+
+
+def test_warm_relevance_final_recheck_rejects_file_changed_during_generation(tmp_path):
+    import hashlib
+    from local_ai_hub.repo_tools import RepositoryTools
+    from local_ai_hub.agent_consistency import AgentConsistencyGuard, ConsistencyRequest
+    service, _ = _warm_relevance_service();repo=RepositoryTools({});guard=AgentConsistencyGuard(repo)
+    guard.repository_tools=SimpleNamespace(git_snapshot=lambda _: SimpleNamespace(revision="rev",degraded=False), verify_evidence=repo.verify_evidence)
+    service.consistency_guard=guard
+    path=tmp_path/'code.py';data=b'x=1\n';path.write_bytes(data)
+    evidence=({"evidence_id":"e-1","path":"code.py","text":data.decode(),"file_sha256":hashlib.sha256(data).hexdigest(),"start_line":1,"end_line":1,"repository_revision":"rev"},)
+    request=ConsistencyRequest(root=str(tmp_path),task_id="task",session_id="session",phase="edit",preload_profile="default",query="inspect",token_budget=512)
+    sent=[]
+    def generate(*_args,**_kwargs):
+        sent.append(True);path.write_bytes(b'x=2\n')
+        return {'success':True,'text':'{"selected_evidence_ids":["e-1"],"claims":[{"text":"x=1","evidence_ids":["e-1"]}]}' }
+    service._generate=generate
+    result=service._adaptive_relevance(request,evidence,"rev","mem")
+    assert sent==[True] and not result['success'] and result['degraded_reason']=="no_authoritative_evidence"
+
+
+def test_warm_verification_aggregate_budget_is_all_or_nothing(tmp_path):
+    import hashlib
+    from local_ai_hub.repo_tools import RepositoryTools
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline
+    repo=RepositoryTools({});repo.max_file_bytes=6
+    records=[]
+    for name in ('a.py','b.py'):
+        data=b'1234';(tmp_path/name).write_bytes(data)
+        records.append({'path':name,'file_sha256':hashlib.sha256(data).hexdigest()})
+    bounded=repo.verify_evidence(str(tmp_path),records,deadline=MonotonicDeadline(3))
+    assert not bounded['success'] and bounded['checked']==[]
+    # Duplicate citations read the same physical path only once, including exact ceiling.
+    repo.max_file_bytes=4
+    bounded=repo.verify_evidence(str(tmp_path),[records[0], records[0]],deadline=MonotonicDeadline(3))
+    assert bounded['success'] and len(bounded['checked'])==2 and all(r['status']=='current' for r in bounded['checked'])
+    assert repo.verify_evidence(str(tmp_path),records,deadline=MonotonicDeadline(0))['checked']==[]
+    # Ordinary verifier does not inherit the optional role limit.
+    ordinary=repo.verify_evidence(str(tmp_path),records)
+    assert ordinary['success'] and len(ordinary['checked'])==2 and all(r['status']=='current' for r in ordinary['checked'])
+
+
+@pytest.mark.parametrize('bad_status', ['partial','degraded_snapshot','wrong_path'])
+def test_warm_authority_requires_complete_trusted_verifier(tmp_path,bad_status):
+    import hashlib
+    from local_ai_hub.repo_tools import RepositoryTools
+    from local_ai_hub.agent_consistency import AgentConsistencyGuard,ConsistencyRequest
+    service,_=_warm_relevance_service();repo=RepositoryTools({});guard=AgentConsistencyGuard(repo)
+    path=tmp_path/'code.py';data=b'x=1\n';path.write_bytes(data)
+    records=({"evidence_id":"e-1","path":"code.py","file_sha256":hashlib.sha256(data).hexdigest(),"start_line":1,"end_line":1,"repository_revision":"rev"},)
+    guard.repository_tools=SimpleNamespace(git_snapshot=lambda _: SimpleNamespace(revision="rev",degraded=bad_status=='degraded_snapshot'),verify_evidence=lambda *_a,**_kw: {"success":bad_status!='partial',"checked":[{"path":"wrong.py" if bad_status=='wrong_path' else 'code.py',"status":"current"}]})
+    service.consistency_guard=guard;sent=[];service._generate=lambda *_a,**_kw: sent.append(True) or {'success':False}
+    req=ConsistencyRequest(root=str(tmp_path),task_id="task",session_id="session",phase="edit",preload_profile="default",query="inspect",token_budget=512)
+    result=service._adaptive_relevance(req,records,"rev","mem")
+    assert not sent and result['degraded_reason']=="no_authoritative_evidence"

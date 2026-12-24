@@ -10,12 +10,14 @@ import time
 from typing import Any
 
 from .budget import chars_for_tokens, estimate_tokens
+from .monotonic_deadline import MonotonicDeadline
 from .process_utils import hidden_run_kwargs, popen_managed, run_hidden
 from .repo_tools_constants import (
     _IMPACT_RIPGREP_TIMEOUT_SECONDS,
     _IMPACT_SCAN_MAX_FILES,
     _IMPACT_SCAN_TIMEOUT_SECONDS,
     _SYMBOL_PATTERNS,
+    MAX_EXACT_GIT_PATH_BYTES,
 )
 
 
@@ -23,13 +25,23 @@ RepositoryTools = None
 
 
 class RepoToolsContextMixin:
-    def verify_evidence(self, root: str, evidence: list[dict[str, Any]]) -> dict[str, Any]:
+    def verify_evidence(self, root: str, evidence: list[dict[str, Any]], *,
+                        deadline: MonotonicDeadline | None = None) -> dict[str, Any]:
+        # Optional warm relevance uses the existing file-size ceiling as an
+        # aggregate unique-file scan budget. Never return partial authority.
+        remaining_bytes = min(self.max_file_bytes, MAX_EXACT_GIT_PATH_BYTES) if deadline is not None else None
+        def unavailable() -> dict[str, Any]:
+            return {"success": False, "checked": [], "reason": "verification_budget_exhausted"}
+        if deadline is not None and (deadline.is_expired or remaining_bytes <= 0):
+            return unavailable()
         base = self._root(root)
         checked: list[dict[str, Any]] = []
         stale = 0
         actual_by_path: dict[Path, str] = {}
         unreadable_paths: set[Path] = set()
         for item in evidence[:200]:
+            if deadline is not None and deadline.is_expired:
+                return unavailable()
             rel = str(item.get("path", ""))
             expected = str(item.get("file_sha256", ""))
             try:
@@ -45,8 +57,21 @@ class RepoToolsContextMixin:
             if actual is None and candidate not in unreadable_paths:
                 try:
                     digest = hashlib.sha256()
+                    if remaining_bytes is not None and candidate.stat().st_size > remaining_bytes:
+                        return unavailable()
                     with candidate.open("rb") as source:
-                        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        while True:
+                            if deadline is not None and deadline.is_expired:
+                                return unavailable()
+                            # Read one sentinel byte at exhaustion to distinguish
+                            # exact EOF from a file changed/grown during scanning.
+                            chunk = source.read(1024 * 1024 if remaining_bytes is None else min(1024 * 1024, remaining_bytes + 1))
+                            if not chunk:
+                                break
+                            if remaining_bytes is not None:
+                                remaining_bytes -= len(chunk)
+                                if remaining_bytes < 0:
+                                    return unavailable()
                             digest.update(chunk)
                     actual = actual_by_path[candidate] = digest.hexdigest()
                 except OSError:
@@ -59,6 +84,8 @@ class RepoToolsContextMixin:
             if status != "current":
                 stale += 1
             checked.append({"path": rel, "status": status, "expected_sha256": expected or None, "actual_sha256": actual})
+        if deadline is not None and deadline.is_expired:
+            return unavailable()
         return {"success": True, "root": str(base), "stale": stale > 0, "stale_count": stale, "checked": checked}
 
     def git_diff(self, root: str, base: str = "HEAD", staged: bool = False, max_tokens: int = 10000,

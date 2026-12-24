@@ -22,6 +22,7 @@ from typing import Any, Iterable, Mapping
 
 from .agent_tasks import GoalContract
 from .context_phases import ContextPhase
+from .monotonic_deadline import current_resident_relevance_deadline
 from .process_utils import canonical_root
 from .repo_tools import RepositoryTools
 
@@ -1302,28 +1303,42 @@ class AgentConsistencyGuard:
         """Return only deterministic evidence verified against this checkout."""
         # Without a request there is no trusted repository root or revision to
         # verify caller-supplied paths and hashes against.
-        if request is None:
+        deadline = current_resident_relevance_deadline()
+        if request is None or (deadline is not None and deadline.is_expired):
             return {}
         if revision is None:
             revision = ""
             try:
-                revision = _text(self.repository_tools.git_snapshot(request.root).revision, 200)
+                snapshot = self.repository_tools.git_snapshot(request.root)
+                if deadline is not None and getattr(snapshot, "degraded", False):
+                    return {}
+                revision = _text(snapshot.revision, 200)
             except Exception:
                 pass
+        if deadline is not None and (deadline.is_expired or not revision):
+            return {}
         records: list[Mapping[str, Any]] = []
         by_id: dict[str, Mapping[str, Any]] = {}
         for item in evidence:
             if not isinstance(item, Mapping) or _is_local_model_evidence(item):
                 continue
             evidence_id = self._evidence_id(item)
+            if deadline is not None and evidence_id in by_id:
+                return {}  # ambiguous ID cannot carry warm authority
             by_id[evidence_id] = item
             if item.get("path") and item.get("file_sha256"):
                 records.append(item)
         statuses: dict[str, str] = {}
         if records:
             try:
-                checked = self.repository_tools.verify_evidence(request.root, list(records))
+                checked = self.repository_tools.verify_evidence(request.root, list(records),
+                    **({"deadline": deadline} if deadline is not None else {}))
                 checked_rows = _bounded_sequence(checked.get("checked", ()), _MAX_ITEMS) if isinstance(checked, Mapping) else ()
+                if deadline is not None and (deadline.is_expired or not isinstance(checked, Mapping)
+                        or checked.get("success") is not True or len(checked_rows) != len(records)
+                        or any(not isinstance(row, Mapping) or row.get("path") != item.get("path")
+                               for item, row in zip(records, checked_rows))):
+                    return {}
                 for item, row in zip(records, checked_rows):
                     if isinstance(row, Mapping):
                         statuses[self._evidence_id(item)] = _text(row.get("status"), 40).casefold()
@@ -1351,7 +1366,7 @@ class AgentConsistencyGuard:
             status = statuses.get(evidence_id, "")
             if status == "current":
                 current[evidence_id] = item
-        return current
+        return {} if deadline is not None and deadline.is_expired else current
 
     def find_reuse_candidates(self, request: ConsistencyRequest, contract: GoalContract) -> tuple[ReuseCandidate, ...]:
         query = " ".join(x for x in (request.query, contract.goal, *contract.constraints, *request.focus) if x)

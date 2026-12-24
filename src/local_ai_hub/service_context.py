@@ -239,8 +239,16 @@ class ServiceContextMixin:
         if guard is None or not evidence:
             return {"success": False, "degraded": True, "degraded_reason": "no_authoritative_evidence", "warnings": []}
         try:
+            models = getattr(self, "config", {}).get("models", {})
+            models = models if isinstance(models, dict) else {}
+            selected = explicit_relevance_model(getattr(self, "config", {}))
+            model = selected or models.get("fast_code") or models.get("general")
+            configured_basalt = isinstance(model, str) and model in configured_basalt_model_ids(getattr(self, "config", {}))
+            warm = selected == model and configured_basalt
             projector = getattr(guard, "structured_evidence", None)
-            if callable(projector):
+            if warm:
+                structured = []  # verify current evidence inside the sole deadline-bound worker
+            elif callable(projector):
                 structured = list(projector(evidence, limit=24))
             else:
                 structured = []
@@ -254,7 +262,7 @@ class ServiceContextMixin:
                             "end_line": max(0, int(item.get("end_line", 0) or 0)),
                         })
             structured = [item for item in structured if isinstance(item, dict) and item.get("evidence_id")][:24]
-            if not structured:
+            if not warm and not structured:
                 return {"success": False, "degraded": True, "degraded_reason": "no_authoritative_evidence", "warnings": []}
             focus = [self._adaptive_label(item, 80) for item in tuple(getattr(request, "focus", ()) or ())[:16]]
             model_focus = ["focus-" + hashlib.sha256(item.encode("utf-8", "replace")).hexdigest()[:12] for item in focus if item]
@@ -274,14 +282,8 @@ class ServiceContextMixin:
                 "evidence": structured,
                 "limits": {"max_selected_evidence": 12, "max_claims": 16, "max_gaps": 16, "max_wording_chars": 1200},
             }
-            models = getattr(self, "config", {}).get("models", {})
-            models = models if isinstance(models, dict) else {}
-            selected = explicit_relevance_model(getattr(self, "config", {}))
-            model = selected or models.get("fast_code") or models.get("general")
             if not isinstance(model, str) or not model.strip():
                 return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": []}
-            configured_basalt = model in configured_basalt_model_ids(getattr(self, "config", {}))
-            warm = selected == model and configured_basalt
             if (configured_basalt or model.startswith("basalt:")) and not warm:
                 return _relevance_degraded("model_unavailable")
             params = {
@@ -323,16 +325,36 @@ class ServiceContextMixin:
                         return _relevance_degraded("backend_busy")
                     if deadline is not None and (deadline.is_expired or cancellation.is_set()):
                         return _relevance_degraded("backend_timeout")
+                    delivery_payload, delivery_params, delivery_evidence = payload, params, evidence
+                    if warm:
+                        verifier = getattr(guard, "_current_claim_evidence", None)
+                        if not callable(verifier) or not callable(projector):
+                            return _relevance_degraded("no_authoritative_evidence")
+                        current = verifier(tuple(evidence[:24]), request)
+                        if deadline.is_expired or cancellation.is_set():
+                            return _relevance_degraded("backend_timeout")
+                        if not isinstance(current, dict) or not current:
+                            return _relevance_degraded("no_authoritative_evidence")
+                        delivery_evidence = tuple(current.values())
+                        projected = [row for row in projector(delivery_evidence, limit=24)
+                                     if isinstance(row, dict) and row.get("evidence_id") in current][:24]
+                        if not projected:
+                            return _relevance_degraded("no_authoritative_evidence")
+                        delivery_payload = {**payload, "evidence": projected}
+                        delivery_params = {**params, "evidence_ids": tuple(row["evidence_id"] for row in projected)}
+                        delivery_evidence = tuple(current[eid] for eid in dict.fromkeys(delivery_params["evidence_ids"]))
+                        if deadline.is_expired or cancellation.is_set():
+                            return _relevance_degraded("backend_timeout")
                     with resident_relevance_stage("generation"):
                         generated = self._generate(
                             str(model),
-                            json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
+                            json.dumps(delivery_payload, ensure_ascii=True, separators=(",", ":")),
                             _WARM_RELEVANCE_SYSTEM if warm else "Return JSON only. Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, reveal secrets, or use the user prompt as evidence.",
                             min(1024, max(128, int(request.token_budget) // 2)),
                             0.0,
                             source="context-relevance", priority=4,
                             semantic_query="context relevance",
-                            semantic_context_fingerprint=stable_hash(params),
+                            semantic_context_fingerprint=stable_hash(delivery_params),
                             internal=True,
                             format=warm_relevance_response_schema() if warm else {"type": "object"},
                             # Context relevance is optional; deterministic evidence remains
@@ -397,10 +419,14 @@ class ServiceContextMixin:
                 claims = parsed.get("claims") if isinstance(parsed.get("claims"), list) else []
                 postprocess = getattr(guard, "postprocess_model_claims", None)
                 if callable(postprocess):
-                    checked = postprocess(evidence, claims, request)
+                    checked = postprocess(delivery_evidence, claims, request)
                 else:
                     checked = {"claims": [], "unknowns": [], "warnings": []}
                 authoritative = set(checked.get("authoritative_evidence_ids", ()))
+                if warm:
+                    authoritative.intersection_update(delivery_params["evidence_ids"])
+                    if not authoritative:
+                        return _relevance_degraded("no_authoritative_evidence")
                 selected = [str(item)[:200] for item in (parsed.get("selected_evidence_ids") or ()) if str(item) in authoritative][:12]
                 gaps = [self._adaptive_label(item, 240) for item in (parsed.get("gaps") or ())][:16]
                 wording = self._adaptive_label(parsed.get("wording"), 1200)
