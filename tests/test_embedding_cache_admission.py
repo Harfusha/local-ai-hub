@@ -91,3 +91,107 @@ def test_embedding_admission_reuses_precomputed_token_count(monkeypatch):
     monkeypatch.setattr(embeddings, "admit_auxiliary", admit)
     model._admit_embedding_batch(["text"], query=False, input_tokens=17)
     assert calls == [17]
+
+
+def test_exact_e5_contract_uses_query_passage_prefix_and_separates_old_space(monkeypatch):
+    from types import SimpleNamespace
+
+    name = "intfloat/multilingual-e5-small"
+    revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    for backend in ("sentence-transformers", "openvino"):
+        model = _embedding_model(_Cache(), provider=backend, model_name=name, dimension=384)
+        model.config["models"]["embedding_revision"] = revision
+        model._record_model_provenance(model._active_cache_identity, revision=revision)
+        model._model = SimpleNamespace(prompts={"query": "query: ", "passage": "passage: "},
+                                       default_prompt_name="query")
+        assert model._embedding_prompt(True) == "query: "
+        assert model._embedding_prompt(False) == "passage: "
+        space = model.embedding_space_id(dimension=384)
+        key = model._embedding_cache_key(model._active_cache_identity, True, "text", dimension=384)
+        with monkeypatch.context() as legacy:
+            legacy.setattr(model, "_embedding_input_protocol", lambda _identity: None)
+            assert model.embedding_space_id(dimension=384) != space
+            assert model._embedding_cache_key(model._active_cache_identity, True, "text", dimension=384) != key
+        # An unknown revision retains legacy metadata semantics; never silently
+        # treat any similarly named or unpinned model as this exact contract.
+        model.config["models"]["embedding_revision"] = "0" * 40
+        assert model._embedding_prompt(False) == "query: "
+
+
+def test_e5_static_npu_uses_only_one_prompt_and_raw_input():
+    from types import SimpleNamespace
+    import pytest
+    import torch
+
+    name = "intfloat/multilingual-e5-small"
+    revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    model = _embedding_model(_Cache(), provider="openvino", model_name=name, dimension=384)
+    model.config["models"]["embedding_revision"] = revision
+    model._record_model_provenance(model._active_cache_identity, revision=revision)
+    seen = []
+
+    class Static:
+        max_seq_length = 4
+        prompts = {"query": "query: "}
+        default_prompt_name = "query"
+
+        def __getitem__(self, _):
+            return SimpleNamespace(tokenizer=SimpleNamespace(pad_token_id=0))
+
+        def preprocess(self, texts, prompt):
+            seen.append((texts, prompt))
+            return {"input_ids": torch.tensor([[1, 2]]), "attention_mask": torch.tensor([[1, 1]])}
+
+        def __call__(self, features):
+            assert features["attention_mask"].tolist() == [[1, 1, 0, 0]]
+            return {"sentence_embedding": torch.tensor([[3., 4.]])}
+
+    model._model = Static()
+    for query in (True, False):
+        result = model._encode_static_npu_batch(model._model, ["text"], prompts=model._model.prompts,
+                                               query=query, prompt_override=model._embedding_prompt(query))
+        assert result.tolist()[0] == pytest.approx([0.6, 0.8])
+    assert seen == [(["text"], "query: "), (["text"], "passage: ")]
+
+
+def test_e5_torch_dispatch_passes_raw_text_and_explicit_prompt(monkeypatch):
+    import threading
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    import local_ai_hub.embeddings as embeddings
+
+    name = "intfloat/multilingual-e5-small"
+    revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    model = _embedding_model(_Cache(), provider="sentence-transformers", model_name=name, dimension=384)
+    model.config["models"]["embedding_revision"] = revision
+    model._record_model_provenance(model._active_cache_identity, revision=revision)
+    model._encoder_lock = threading.RLock()
+    model._execution_local = threading.local()
+    seen = []
+
+    def encode(texts, **kwargs):
+        seen.append((texts, kwargs["prompt"], kwargs["normalize_embeddings"]))
+        return [[1.0, 0.0]]
+
+    model._model = SimpleNamespace(prompts={"query": "query: "}, default_prompt_name="query", encode=encode)
+    model._cpu_gate = SimpleNamespace(slot=lambda *_a, **_kw: nullcontext())
+    monkeypatch.setattr(model, "_admit_embedding_batch", lambda *_a, **_kw: {})
+    monkeypatch.setattr(model, "_embedding_input_tokens", lambda *_a, **_kw: 8)
+    monkeypatch.setattr(embeddings, "auxiliary_call", lambda **_kw: nullcontext())
+    for query in (True, False):
+        vectors, _ = embeddings.EmbeddingModel._encode_st_batch(model, ["text"], query=query, priority=1)
+        assert vectors == [[1.0, 0.0]]
+    assert seen == [(["text"], "query: ", True), (["text"], "passage: ", True)]
+
+
+def test_exact_e5_contract_rejects_observed_wrong_revision():
+    import pytest
+
+    name = "intfloat/multilingual-e5-small"
+    model = _embedding_model(_Cache(), provider="openvino", model_name=name, dimension=384)
+    model.config["models"]["embedding_revision"] = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    model._record_model_provenance(model._active_cache_identity, revision="0" * 40)
+    with pytest.raises(RuntimeError, match="checkpoint revision mismatch"):
+        model._embedding_prompt(True)
+    with pytest.raises(RuntimeError, match="checkpoint revision mismatch"):
+        model.embedding_space_id(dimension=384)

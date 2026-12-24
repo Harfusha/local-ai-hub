@@ -897,6 +897,9 @@ class EmbeddingModel:
             "dimension": dimension if dimension is not None else self._dimension_for_identity(identity),
             "normalized": self._embedding_normalized(identity),
         }
+        protocol = self._embedding_input_protocol(identity)
+        if protocol is not None:
+            space["input_protocol"] = protocol
         if instance_epoch is not None:
             space["instance_epoch"] = instance_epoch
         return stable_hash({
@@ -933,6 +936,7 @@ class EmbeddingModel:
                 "identity": identity,
                 "dimension": self._configured_embedding_dimension(),
                 "normalized": self._embedding_normalized(identity),
+                **({"input_protocol": protocol} if (protocol := self._embedding_input_protocol(identity)) else {}),
                 "query": query,
                 "texts": [str(text).replace("\r\n", "\n") for text in texts],
             }
@@ -1633,7 +1637,31 @@ class EmbeddingModel:
                 local.ollama_gpu_fenced = True
         return None
 
+    def _embedding_input_protocol(self, identity: str) -> str | None:
+        """Version the documented retrieval prompts for the exact E5 checkpoint.
+
+        SentenceTransformers retains the checkpoint's masked mean/Normalize
+        modules on both Torch and OpenVINO. Only the role-specific input prompt
+        is supplied here; raw caller text and other model contracts are untouched.
+        """
+        name = "intfloat/multilingual-e5-small"
+        revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+        models = self.config.get("models", {})
+        if (getattr(self, "model_name", None) != name or models.get("embedding_revision") != revision
+                or not identity.endswith(":" + name)
+                or identity.partition(":")[0] not in {"sentence-transformers", "openvino", "configured"}):
+            return None
+        observed_revision = self._model_provenance(identity).get("revision")
+        if observed_revision and observed_revision != revision:
+            raise RuntimeError("E5 retrieval protocol checkpoint revision mismatch")
+        return "multilingual-e5-small-mean-normalized-query-passage-v1"
+
     def _embedding_prompt(self, query: bool) -> str:
+        identity = f"{getattr(self, 'active_backend', None) or self.backend}:{getattr(self, 'active_device', None) or self.device}:{getattr(self, '_loaded_model_name', '')}"
+        if self._embedding_input_protocol(identity):
+            # Explicit prompt overrides metadata/default_prompt_name, never append
+            # another prefix to the input before encode/preprocess.
+            return "query: " if query else "passage: "
         model = getattr(self, "_model", None)
         prompts = getattr(model, "prompts", {}) or {}
         default = getattr(model, "default_prompt_name", None)
