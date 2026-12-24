@@ -704,6 +704,28 @@ fn tray_does_not_label_integrated_memory_as_vram() {
 }
 
 #[test]
+fn tray_does_not_invent_zero_vram_from_windows_inventory() {
+    for gpu in [
+        serde_json::json!({"available":true,"live_metrics":true,"integrated":false,
+            "reported_adapter_memory_mb":0.0,"vram_used_mb":0.0,"vram_total_mb":4096.0,
+            "gpu_utilization_pct":12.0}),
+        serde_json::json!({"available":true,"live_metrics":false,"integrated":false,
+            "vram_used_mb":0.0,"vram_total_mb":4096.0}),
+        serde_json::json!({"available":true,"integrated":false,"shared_memory":true,
+            "vram_used_mb":0.0,"vram_total_mb":4096.0}),
+    ] {
+        let observed = snapshot(&serde_json::json!({"gpu":gpu}));
+        assert_eq!(observed.vram, Metric::Unavailable);
+        if gpu["gpu_utilization_pct"] == 12.0 {
+            assert_eq!(observed.gpu, Metric::Current("12.0% system-wide".into()));
+        }
+    }
+    let measured = snapshot(&serde_json::json!({"gpu":{"available":true,
+        "vram_used_mb":0.0,"vram_total_mb":4096.0}}));
+    assert_eq!(measured.vram, Metric::Current("0/4096 MiB system-wide".into()));
+}
+
+#[test]
 fn tray_uses_idle_polling_only_without_tasks_or_preprocessing_work() {
     let idle = snapshot(&serde_json::json!({
         "status": {

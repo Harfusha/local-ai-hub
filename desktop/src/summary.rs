@@ -740,6 +740,16 @@ fn gpu_inventory_line(gpu: &Value, locale: crate::settings::Locale) -> String {
     )
 }
 
+/// Windows WMI AdapterRAM reports a capacity, not dedicated usage.  The
+/// provider emits `reported_adapter_memory_mb` even when its value is zero.
+/// Match the backend balancer's inventory-only sentinel; unknown live_metrics
+/// is allowed for older/native CUDA samples that carry actual measurements.
+pub(super) fn dedicated_memory_sample_allowed(
+    integrated: bool, shared: bool, inventory_sentinel: bool, live_metrics: Option<bool>,
+) -> bool {
+    !integrated && !shared && !inventory_sentinel && live_metrics != Some(false)
+}
+
 fn accelerator_memory_line(snapshot: &Value, locale: crate::settings::Locale) -> String {
     let memory = &snapshot["vram_balancer"];
     if !memory.is_object() {
@@ -753,18 +763,25 @@ fn accelerator_memory_line(snapshot: &Value, locale: crate::settings::Locale) ->
         if gpu["available"].as_bool() == Some(false) {
             return translations::text(locale, "Accelerator memory telemetry: Unavailable").into();
         }
-        if gpu["live_metrics"].as_bool() != Some(true) {
-            return translations::text(
-                locale,
-                "GPU telemetry: inventory only; live memory use unavailable",
-            )
-            .into();
-        }
         if gpu["available"].as_bool() != Some(true) {
             return translations::text(locale, "Accelerator memory telemetry: Unavailable").into();
         }
-        let shared = gpu["integrated"].as_bool() == Some(true)
-            || gpu["shared_memory"].as_bool() == Some(true);
+        let integrated = gpu["integrated"].as_bool() == Some(true);
+        let shared_memory = gpu["shared_memory"].as_bool() == Some(true);
+        let shared = integrated || shared_memory;
+        let shared_measured = shared
+            && gpu["unified_memory_mb"].as_f64().is_some_and(|total| total.is_finite() && total > 0.0)
+            && ["unified_memory_used_mb", "shared_memory_used_mb", "unified_memory_used_pct", "shared_memory_used_pct"]
+                .iter().any(|key| gpu[*key].as_f64().is_some_and(|n| n.is_finite() && n >= 0.0));
+        let dedicated_measured = dedicated_memory_sample_allowed(
+            integrated, shared_memory, gpu.get("reported_adapter_memory_mb").is_some(), gpu["live_metrics"].as_bool(),
+        ) && (gpu["live_metrics"].as_bool() == Some(true) || gpu["vram_used_mb"].as_f64().is_some());
+        if !shared_measured && !dedicated_measured {
+            return translations::text(
+                locale,
+                "GPU telemetry: inventory only; live memory use unavailable",
+            ).into();
+        }
         let (label, used, total, utilization) = if shared {
             (
                 translations::text(locale, "Shared or unified memory"),
@@ -4438,6 +4455,26 @@ mod tests {
             "Dedicated VRAM: 2048 / 8192 MB used · utilization 25.0% · policy pressure 30.0% (measured)"
         );
     }
+    #[test]
+    fn raw_gpu_memory_distinguishes_adapter_inventory_from_measured_pools() {
+        let locale = crate::settings::Locale::English;
+        let wmi = json!({"gpu":{"available":true,"live_metrics":true,"integrated":false,
+            "reported_adapter_memory_mb":0.0,"vram_used_mb":0.0,"vram_total_mb":4096.0,
+            "gpu_utilization_pct":12.0}});
+        assert_eq!(accelerator_memory_line(&wmi, locale),
+            "GPU telemetry: inventory only; live memory use unavailable");
+        assert_eq!(gpu_utilization(&wmi["gpu"], locale), "12.0%");
+        let nv = json!({"gpu":{"available":true,"vram_used_mb":0.0,"vram_total_mb":4096.0,
+            "vram_used_pct":0.0}});
+        assert!(accelerator_memory_line(&nv, locale).starts_with("Dedicated VRAM: 0"));
+        let shared = json!({"gpu":{"available":true,"live_metrics":false,"shared_memory":true,
+            "reported_adapter_memory_mb":1024.0,"vram_total_mb":0.0,"vram_used_mb":0.0,
+            "unified_memory_mb":16384.0,"unified_memory_used_mb":2048.0,"unified_memory_used_pct":12.5}});
+        let line = accelerator_memory_line(&shared, locale);
+        assert!(line.starts_with("Shared or unified memory: 2048"));
+        assert!(line.contains("16384") && line.contains("12.5%"));
+    }
+
     #[test]
     fn inventory_does_not_invent_empty_or_loaded() {
         assert_eq!(resident_inventory(&json!({})), "Unknown");

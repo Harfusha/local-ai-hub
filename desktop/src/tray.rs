@@ -1094,7 +1094,12 @@ pub(super) fn snapshot_from_value(
     .filter(|value| (0.0..=100.0).contains(value))
     .map(|value| Metric::Current(format!("{value:.1}%{system_wide}")))
     .unwrap_or(Metric::Unavailable);
-    let vram = if gpu_available && gpu_telemetry["integrated"] != true {
+    let vram = if gpu_available && super::summary::dedicated_memory_sample_allowed(
+        gpu_telemetry["integrated"] == true,
+        gpu_telemetry["shared_memory"] == true,
+        gpu_telemetry.get("reported_adapter_memory_mb").is_some(),
+        gpu_telemetry["live_metrics"].as_bool(),
+    ) {
         match (
             gpu_telemetry["vram_used_mb"].as_f64(),
             gpu_telemetry["vram_total_mb"].as_f64(),
