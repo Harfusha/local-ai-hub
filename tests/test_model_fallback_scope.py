@@ -34,7 +34,7 @@ def _service(requested: str, fallback: str, *, fail_requested: bool = True):
 
 @pytest.mark.parametrize("candidate", [
     "qwen2.5-coder:0.5b", "qwen2.5-coder:1.5b", "qwen2.5-coder:3b",
-    "qwen2.5-coder-prep-v4:3b", "qwen3-vl:4b", "custom:14b",
+    "fixture-preprocess:custom", "qwen3-vl:4b", "custom:14b",
 ])
 @pytest.mark.parametrize("source", ["review", "delegate:reasoning", "complete_code"])
 def test_backend_failure_uses_configured_fallback_without_name_qualification(candidate, source):

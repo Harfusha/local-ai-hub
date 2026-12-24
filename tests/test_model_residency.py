@@ -102,7 +102,7 @@ def test_residency_preserves_an_explicit_model_override():
 
 @pytest.mark.parametrize("task_type", ["code", "review", "reasoning"])
 @pytest.mark.parametrize("resident_model", [
-    "qwen2.5-coder:0.5b", "qwen2.5-coder:3b", "qwen2.5-coder-prep-v4:3b",
+    "qwen2.5-coder:0.5b", "qwen2.5-coder:3b", "fixture-preprocess:custom",
     "unknown:14b", "qwen3-vl:4b",
 ])
 def test_residency_uses_configured_fast_role_without_name_qualification(task_type, resident_model):

@@ -61,6 +61,7 @@ def test_download_opt_in_rejects_non_boolean_config(tmp_path, literal):
 
 def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path):
     from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
     from local_ai_hub.trained_models import TRAINED_MODEL_FILES
 
     config = tmp_path / "config.toml"
@@ -80,8 +81,17 @@ def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path)
         assert re.fullmatch(r"[0-9a-f]{40}", laya["hf_revision"])
         assert all(re.fullmatch(r"[0-9a-f]{64}", digest)
                    for digest in laya["hf_sha256"].values())
-        assert all(not defaults["preprocessing"][key] or defaults["preprocessing"][key] in DISTRIBUTION_REGISTRY
-                   for key in ("model", "draft_model", "refiner_model"))
+        preprocessing = defaults["preprocessing"]
+        assert preprocessing["model"] == "qwen3.5:4b-q4_K_M"
+        assert preprocessing["model"] in MANAGED_MODEL_ASSETS
+        assert preprocessing["draft_model"] == preprocessing["refiner_model"] == ""
+        assert preprocessing["cascade_enabled"] is False
+    assert not DISTRIBUTION_REGISTRY
+    assert set(TRAINED_MODEL_FILES) == {
+        "Harfusha/local-ai-hub-laya-run-expanded",
+        "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
+        "Harfusha/local-ai-hub-bge-reranker-v2-m3-code",
+    }
 
 
 @pytest.mark.parametrize("allow_download", [False, True])
@@ -292,7 +302,7 @@ def test_distribution_local_size_mismatch_is_rejected_before_hashing(tmp_path, m
 def test_distribution_requires_readable_model_weights_even_for_a_listed_tag(monkeypatch, has_model_blob):
     from local_ai_hub import model_distribution
 
-    tag = "qwen2.5-coder-prep-v4:3b"
+    tag = "fixture-text:final"
 
     def open_url(request, *, timeout):
         if request.full_url.endswith("/api/tags"):
@@ -310,9 +320,9 @@ def test_distribution_requires_readable_model_weights_even_for_a_listed_tag(monk
 
 @pytest.mark.parametrize("hash_matches", [False, True])
 @pytest.mark.parametrize("model_name", [
-    "qwen2.5-coder-prep-v4:3b",
-    "qwen2.5-coder-prep-v3:1.5b",
-    "qwen2.5-coder-prep-v3:0.5b",
+    "fixture-text:final",
+    "fixture-preprocess:refiner",
+    "fixture-preprocess:draft",
 ])
 def test_distribution_download_verifies_gguf_before_registration_and_reuses_cache(
     tmp_path, monkeypatch, model_name, hash_matches,

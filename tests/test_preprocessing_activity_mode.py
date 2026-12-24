@@ -710,52 +710,52 @@ def test_background_worker_uses_configured_preprocessing_model(tmp_path, monkeyp
     config = {
         "server": {"state_dir": str(tmp_path)},
         "models": {"background_code": "other-model"},
-        "preprocessing": {"model": "qwen2.5-coder-prep-v4:3b", "refiner_model": "qwen2.5-coder-prep-v3:1.5b"},
+        "preprocessing": {"model": "qwen3.5:4b-q4_K_M", "refiner_model": "fixture-preprocess:refiner"},
         "ollama": {"enable_vulkan": True, "allow_integrated_gpu": True},
         "llama_cpp": {"mode": "on", "managed_with_ollama": True},
     }
     worker = background_gpu.IdleGPUWorker(config, foreground_scheduler=object())
     try:
-        assert worker.model == "qwen2.5-coder-prep-v4:3b"
+        assert worker.model == "qwen3.5:4b-q4_K_M"
         for lane in (worker.runtime, worker.cpu_runtime):
             assert lane.config["llama_cpp"]["mode"] == "off"
             assert lane.config["llama_cpp"]["managed_with_ollama"] is False
             assert lane.config["ollama"]["enable_vulkan"] is False
             assert lane.config["ollama"]["allow_integrated_gpu"] is False
-            assert lane.config["preprocessing"]["refiner_model"] == "qwen2.5-coder-prep-v3:1.5b"
+            assert lane.config["preprocessing"]["refiner_model"] == "fixture-preprocess:refiner"
         assert config["llama_cpp"]["mode"] == "on"
         assert config["ollama"]["enable_vulkan"] is True
     finally:
         worker._executor.shutdown(wait=True)
 
 
-def test_isolated_igpu_configuration_preserves_exact_trained_artifacts(tmp_path, monkeypatch):
+def test_isolated_igpu_configuration_preserves_explicit_managed_artifacts(tmp_path, monkeypatch):
     import os
     import hashlib
     import pytest
     from local_ai_hub.background_gpu import _isolated_igpu_config
-    from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
 
     if os.name != "nt":
         pytest.skip("managed Intel SYCL provisioner is Windows-specific")
-    primary = "qwen2.5-coder-prep-v4:3b"
-    refiner = "qwen2.5-coder-prep-v3:1.5b"
+    primary = "qwen3.5:4b-q4_K_M"
+    refiner = "fixture-preprocess:refiner"
     root = tmp_path / "models"
     root.mkdir()
-    for model in (primary, refiner):
-        entry = DISTRIBUTION_REGISTRY[model]
+    for index, model in enumerate((primary, refiner)):
+        filename = f"preprocess-fixture-{index}.gguf"
         data = model.encode()
-        (root / entry["filename"]).write_bytes(data)
-        monkeypatch.setitem(DISTRIBUTION_REGISTRY, model, {**entry, "size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest()})
+        (root / filename).write_bytes(data)
+        monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("fixture", "revision", filename, len(data), hashlib.sha256(data).hexdigest()))
     config = {"server": {"state_dir": str(tmp_path)},
               "_hardware": {"gpus": [{"vendor": "intel", "integrated": True, "name": "Intel Iris Xe"}]},
-              "preprocessing": {"model": primary, "refiner_model": refiner},
+              "preprocessing": {"model": primary, "refiner_model": refiner, "cascade_enabled": True},
               "llama_cpp": {"mode": "on", "models": {"other": {"url": "http://127.0.0.1:12438"}}}}
     route = _isolated_igpu_config(config, primary)
     assert route is not None
     assert route["llama_cpp"]["managed_model_logicals"] == [primary, refiner]
     assert route["llama_cpp"]["models"][primary]["url"] == "http://127.0.0.1:12439"
-    assert route["llama_cpp"]["models"][refiner]["model_filename"] == DISTRIBUTION_REGISTRY[refiner]["filename"]
+    assert route["llama_cpp"]["models"][refiner]["model_filename"] == MANAGED_MODEL_ASSETS[refiner][2]
     assert set(config["llama_cpp"]["models"]) == {"other"}
     config["_hardware"]["gpus"][0]["vendor"] = "amd"
     assert _isolated_igpu_config(config, primary) is None

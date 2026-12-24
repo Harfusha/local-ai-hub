@@ -63,7 +63,7 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
     raw = b"def can_book(limit, used):\n    return used < limit\n"
     (root / "slot.py").write_bytes(raw)
     set_operational_mode(state, "active")
-    model = "qwen2.5-coder-prep-v4:3b"
+    model = "qwen3.5:4b-q4_K_M"
     cfg = {"server": {"state_dir": str(state)}, "preprocessing": {
         "enabled": True, "model": model, "cascade_enabled": False, "compact_semantic": True,
         "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,

@@ -19,12 +19,6 @@ TRAINED_MODEL_FILES: dict[str, list[str]] = {
     "Harfusha/local-ai-hub-bge-reranker-v2-m3-code": [
         "*.json", "*.safetensors", "README.md", "LICENSE",
     ],
-    "Harfusha/local-ai-hub-preprocess-qwen25-coder-0-5b": [
-        "*.gguf", "README.md", "LICENSE",
-    ],
-    "Harfusha/local-ai-hub-preprocess-qwen25-coder-1-5b": [
-        "*.gguf", "README.md", "LICENSE",
-    ],
 }
 
 

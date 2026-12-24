@@ -3021,7 +3021,7 @@ def test_deterministic_card_is_saved_before_source_enrichment(tmp_path, evidence
     source = b"class Thing:\n    pass\n"
     (root / "thing.py").write_bytes(source)
     cfg = {"server": {"state_dir": str(tmp_path / "state")},
-           "preprocessing": {"model": "qwen2.5-coder-prep-v3:1.5b", "disable_llm_card_synthesis": False}}
+           "preprocessing": {"model": "qwen3.5:4b-q4_K_M", "disable_llm_card_synthesis": False}}
     calls = []
 
     class _Deterministic:
@@ -3040,7 +3040,7 @@ def test_deterministic_card_is_saved_before_source_enrichment(tmp_path, evidence
         quote = {"wrong_quote": "invented source", "wrong_case": "CLASS THING:"}.get(evidence_mode, "class Thing:")
         value = "Unrelated purpose" if evidence_mode == "wrong_value" else card["purpose"]
         card["evidence"] = [] if evidence_mode == "missing" else [{"field": "purpose", "value": value, "quote": quote}]
-        return [{"success": True, "model": "qwen2.5-coder-prep-v3:1.5b", "data": card}]
+        return [{"success": True, "model": "qwen3.5:4b-q4_K_M", "data": card}]
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
@@ -3059,7 +3059,7 @@ def test_deterministic_card_is_saved_before_source_enrichment(tmp_path, evidence
                 (str(root),),
             ).fetchone()
         if evidence_mode == "matching":
-            assert row[0] == "qwen2.5-coder-prep-v3:1.5b"
+            assert row[0] == "qwen3.5:4b-q4_K_M"
             card = json.loads(row[1])
             assert card["purpose"] == "Verified source summary"
             assert card["epistemic_class"] == "llm_draft"

@@ -432,8 +432,8 @@ def test_completed_preprocess_draft_truncation_uses_configured_primary_once():
     from contextlib import nullcontext
 
     services = _offline_services()
-    draft_model = "qwen2.5-coder-prep-v3:0.5b"
-    primary_model = "qwen2.5-coder-prep-v4:3b"
+    draft_model = "fixture-preprocess:draft"
+    primary_model = "qwen3.5:4b-q4_K_M"
     services.config["preprocessing"] = {
         "model": primary_model,
         "draft_model": draft_model,
@@ -475,8 +475,8 @@ def test_preprocess_truncation_without_confirmed_backend_completion_does_not_fal
     from contextlib import nullcontext
 
     services = _offline_services()
-    draft_model = "qwen2.5-coder-prep-v3:0.5b"
-    primary_model = "qwen2.5-coder-prep-v4:3b"
+    draft_model = "fixture-preprocess:draft"
+    primary_model = "qwen3.5:4b-q4_K_M"
     services.config["preprocessing"] = {
         "model": primary_model,
         "draft_model": draft_model,

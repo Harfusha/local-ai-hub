@@ -133,7 +133,9 @@ def test_every_shipped_foreground_and_preprocessing_route_has_declared_scope():
         for role in ("model", "draft_model", "refiner_model"):
             model = config.get("preprocessing", {}).get(role)
             if model:
-                assert capability_for(model).can == ("preprocess",)
+                capability = capability_for(model)
+                assert capability.model == model
+                assert "preprocess" in capability.can
 
 
 def test_execution_policy_reports_unknown_scope_instead_of_counterfeit_capability():
@@ -186,6 +188,15 @@ def test_heavy_model_names_preserve_security_and_write_boundaries():
     assert "security_decision" in vision.cannot
     assert "apply_changes" in vision.cannot
     assert "final_verification" in vision.cannot
+
+
+def test_retired_preprocessing_finetunes_no_longer_declare_capability():
+    retired = ("qwen2.5-coder-prep-v3:0.5b", "qwen2.5-coder-prep-v3:1.5b", "qwen2.5-coder-prep-v4:3b")
+    for tag in retired:
+        candidate = capability_for(tag, role="preprocessing")
+        assert candidate.model == tag
+        assert candidate.tier == "unknown" and not candidate.can
+    assert "preprocess" in capability_for("qwen3.5:4b-q4_K_M").can
 
 
 def test_capability_matrix_distinguishes_all_configured_model_sizes():

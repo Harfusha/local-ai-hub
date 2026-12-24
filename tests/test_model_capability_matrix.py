@@ -66,7 +66,7 @@ def test_preprocess_q4_receipt_does_not_require_quantization_in_model_tag():
     from local_ai_hub.preprocess_contract import FILE_CARD_OUTPUT_SCHEMA_ID, FILE_CARD_PROMPT_VERSION, FILE_CARD_SYSTEM
 
     qualification = {
-        **receipt(), "model": "qwen2.5-coder-prep-v4:3b", "task_kind": "preprocess",
+        **receipt(), "model": "fixture-preprocess:final", "task_kind": "preprocess",
         "purpose": "file_card", "domain": "code", "output_schema_id": FILE_CARD_OUTPUT_SCHEMA_ID,
         "prompt_contract_id": FILE_CARD_PROMPT_VERSION,
         "prompt_contract": hashlib.sha256(FILE_CARD_SYSTEM.encode("utf-8")).hexdigest(),

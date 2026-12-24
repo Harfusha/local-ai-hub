@@ -17,21 +17,16 @@ profile = "auto"
 auto_tune = true
 
 [preprocessing]
-# Trained Qwen 3B file-card model; downloaded and registered from the pinned public artifact on first use.
-model = "qwen2.5-coder-prep-v4:3b"
+# Follow the effective hardware profile for the file-card model and provider.
+# Override only for a compatible, available model, e.g.:
+# model = "qwen3.5:4b-q4_K_M"
 
 [models]
 # Missing Hugging Face model files stay local-only unless explicitly enabled.
 allow_hf_downloads = false
-# Use 3B for quick/simple requests, 7B for ordinary work, and Qwen3.5 9B for hardest reasoning. Qwen 1.5B is preprocessing-only.
-# Check installed aliases with Ollama /api/tags or llama.cpp /models.
-# fast_code = "qwen2.5-coder:3b"
-# heavy_code = "qwen2.5-coder:7b"
-# reasoning = "qwen3.5:9b"
-# background_code = "qwen2.5-coder:3b"
-# general = "qwen2.5-coder:7b"
-# Vision model follows hardware profile: qwen3.5:9b on balanced/high/max,
-# qwen3-vl:4b on cpu/integrated/low. Override only when needed.
+# Foreground and vision roles follow the effective hardware profile. See the
+# current model-capabilities documentation; do not copy old static role maps.
+# Check actual installed aliases with Ollama /api/tags or llama.cpp /models.
 
 # Auto-tuning chooses a native mixed CUDA route on compatible Medium/High/Max
 # NVIDIA Windows systems when Ollama is explicitly enabled. Set a backend or

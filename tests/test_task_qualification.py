@@ -265,7 +265,7 @@ def test_code_generation_suite_is_rejected_before_provider_dispatch(tmp_path):
 def test_preprocess_evaluation_uses_q4_metadata_and_production_schema_without_tag_suffix(tmp_path):
     from local_ai_hub.preprocess import FILE_CARD_GENERATION_SCHEMA
     engine = runner(tmp_path)
-    engine.runtime.model_name = "qwen2.5-coder-prep-v4:3b"
+    engine.runtime.model_name = "fixture-preprocess:final"
     engine.runtime.config["model_execution"]["fast"].update(context_tokens=8192, max_context_tokens=8192)
     engine.runtime.model_policy = ModelExecutionPolicy(engine.runtime.config)
     engine.runtime.response = {
@@ -279,7 +279,7 @@ def test_preprocess_evaluation_uses_q4_metadata_and_production_schema_without_ta
     assert len(payloads) == 2, [(row.get("success"), row["measurement"].get("error"),
                                 row["measurement"].get("error_code"), row["measurement"].get("status"))
                                for row in report["cases"]]
-    assert all(payload["model"] == "qwen2.5-coder-prep-v4:3b" for payload in payloads)
+    assert all(payload["model"] == "fixture-preprocess:final" for payload in payloads)
     assert all(payload["format"] == FILE_CARD_GENERATION_SCHEMA for payload in payloads)
     assert report["inventory"]["quantization"] == "Q4_K_M"
     assert report["inventory"]["prompt_contract"] == hashlib.sha256(

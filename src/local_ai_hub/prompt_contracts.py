@@ -49,7 +49,7 @@ _CAPABILITIES = {
     ),
     "qwen3.5:4b-q4_k_m": ModelCapability(
         "qwen3.5:4b-q4_k_m", "smart",
-        ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan", "compare"),
+        ("preprocess", "extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan", "compare"),
         ("root_cause", "cross_file_reasoning", "architecture", "security_decision", "high_risk_migration", "apply_changes", "final_verification"),
     ),
     "minicpm5:15b-a2.5b-q4-k-m": ModelCapability(
@@ -127,21 +127,6 @@ _CAPABILITY_ALIASES = {
     "mimo-v2.6:9b-q4_k_m": "mimo-v2.6:9b-q4_K_M",
 }
 _NORMALIZED_ALIASES = {alias.lower(): target for alias, target in _CAPABILITY_ALIASES.items()}
-
-# These are the separate trained artifacts in model_distribution's pinned
-# DISTRIBUTION_REGISTRY, not alternate names for the foreground base model.
-for _preprocessing_model in (
-    "qwen2.5-coder-prep-v4:3b",
-    "qwen2.5-coder-prep-v3:1.5b",
-    "qwen2.5-coder-prep-v3:0.5b",
-):
-    _CAPABILITIES[_preprocessing_model] = ModelCapability(
-        _preprocessing_model, "preprocessing", ("preprocess",),
-        (
-            "inference", "single_file_explain", "root_cause", "cross_file_reasoning",
-            "architecture", "security_decision", "apply_changes", "final_verification",
-        ),
-    )
 
 _OPERATION_GUIDANCE = {
     "delegate": "Answer the bounded task using the supplied evidence.",

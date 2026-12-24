@@ -22,7 +22,7 @@ def test_preprocessing_model_uses_configured_runtime_without_provisioning(monkey
         return {"success": True}
 
     runtime.request = request
-    model = "qwen2.5-coder-prep-v4:3b"
+    model = "qwen3.5:4b-q4_K_M"
     if method == "generate":
         result = runtime.generate(model, "fixture")
     else:

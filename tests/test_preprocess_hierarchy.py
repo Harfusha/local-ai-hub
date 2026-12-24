@@ -11,9 +11,9 @@ from local_ai_hub.preprocess_cards import _ground_hierarchical_hint
 from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.operational_mode import set_operational_mode
 
-DRAFT = "qwen2.5-coder-prep-v3:0.5b"
-REFINER = "qwen2.5-coder-prep-v3:1.5b"
-TARGET = "qwen2.5-coder-prep-v4:3b"
+DRAFT = "fixture-preprocess:draft"
+REFINER = "fixture-preprocess:refiner"
+TARGET = "qwen3.5:4b-q4_K_M"
 
 
 @pytest.mark.parametrize("outcome", ["target_ok", "target_bad", "draft_unknown"])
