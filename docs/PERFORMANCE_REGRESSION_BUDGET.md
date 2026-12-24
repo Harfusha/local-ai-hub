@@ -98,3 +98,19 @@ The earlier isolated 15-second generic harness deadline expired during startup;
 no live failure was established. Production already retains its shared managed
 worker until 600 seconds idle after inference, so repeated advisory calls need
 not pay this cold-start cost. No changed retention or device claim is warranted.
+
+## Managed E5 incremental PHP witness (2026-12-24)
+
+At source `791d46d6`, an isolated synthetic multi-method PHP fixture exercised
+actual managed structural SQLite publication and search with the deterministic
+fake encoder and synthetic tokenizer. Inserting a separate 84-byte method
+changed five spans to six: all five byte/context-identical inputs were reused
+from storage; only one new input reached one fake document-embedding batch.
+The Czech query returned the same exact raw citation at its moved UTF-8 byte
+range (86–169 to 170–253), verified against the updated source SHA and bytes.
+An independent clean store encoded all six inputs and produced identical chunk
+vectors, structural span records and citation (excluding workspace identity).
+The legacy store was unchanged. This establishes incremental identity and
+citation correctness, not physical E5 performance or semantic quality; no real
+embedding/card model calls, live E5 activation or reindexing occurred. Local
+receipt: `managed-e5-incremental-php-20261224-220623/result.json`.
