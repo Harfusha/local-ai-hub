@@ -97,6 +97,12 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         budget = current_execution_budget()
         packed = model_input_tokens({"prompt": prompt, "system": system, "format": kwargs["format"]})
         assert budget.snapshot()["limits"]["max_input_tokens_per_call"] >= packed
+        if warm == "ready":
+            # Native tokenization can report more than the packed text estimate.
+            # Confirmed usage must settle, not discard a valid grounded card.
+            ticket = budget.reserve(logical, packed, max_tokens)
+            ticket.complete(input_tokens=packed + 51, output_tokens=32, confirmed=True)
+            assert budget.snapshot()["usage"]["input_tokens"] == packed + 51
         warm_requests.append({"prompt": prompt, "system": system, "schema": kwargs["format"]})
         if warm == "race":
             return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
@@ -250,3 +256,36 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
             assert not calls and row[0] == ("deterministic-barrel" if mode == "barrel" else "deterministic") and claim is None
     finally:
         prep.close()
+
+
+def test_scheduled_preprocessing_input_settlement_uses_context_and_operator_ceiling():
+    from local_ai_hub.preprocess_cards import PreprocessCardsMixin
+    from local_ai_hub.request_budget import ExecutionBudget, BudgetExceededError
+    prep = PreprocessCardsMixin()
+    model = "qwen3.5:4b-q4_K_M"
+    prep.config = {"model_execution": {"background": {"context_tokens": 8192, "large_context_tokens": 8192,
+        "max_context_tokens": 8192, "background_context_tokens": 8192}}}
+    limits = prep._scheduled_input_limits(915, [model], 2, source="preprocess:file-card", max_tokens=256)
+    assert limits == {"max_input_tokens_per_call": 8192, "max_input_tokens": 16384}
+    # Old aggregate estimator ceiling rejected a valid measured completion.
+    old = ExecutionBudget.from_request(prep.config, {"execution_budget": {"max_model_calls": 1,
+        "max_input_tokens_per_call": 915, "max_input_tokens": 915, "max_output_tokens": 256}})
+    with pytest.raises(BudgetExceededError, match="input_tokens"):
+        old.reserve(model, 915, 256).complete(input_tokens=966, output_tokens=32, confirmed=True)
+    budget = ExecutionBudget.from_request(prep.config, {"execution_budget": {**limits,
+        "max_model_calls": 2, "max_output_tokens": 512}})
+    for _ in range(2):
+        budget.reserve(model, 915, 256).complete(input_tokens=966, output_tokens=32, confirmed=True)
+    assert budget.snapshot()["usage"]["input_tokens"] == 1932
+    assert budget.snapshot()["usage"]["output_tokens"] == 64
+    warm = prep._scheduled_input_limits(915, [model], 2, source="preprocess:file-card", max_tokens=256,
+                                       resident_context=32768)
+    assert warm == {"max_input_tokens_per_call": 32768, "max_input_tokens": 65536}
+    prep.config["execution_budget"] = {"limits": {"max_input_tokens_per_call": 915, "max_input_tokens": 915}}
+    capped = prep._scheduled_input_limits(915, [model], 2, source="preprocess:file-card", max_tokens=256,
+                                         resident_context=32768)
+    assert capped == {"max_input_tokens_per_call": 915, "max_input_tokens": 915}
+    strict = ExecutionBudget.from_request(prep.config, {"execution_budget": {**capped,
+        "max_model_calls": 1, "max_output_tokens": 256}})
+    with pytest.raises(BudgetExceededError, match="input_tokens"):
+        strict.reserve(model, 915, 256).complete(input_tokens=966, output_tokens=32, confirmed=True)

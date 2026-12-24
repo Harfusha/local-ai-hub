@@ -28,6 +28,8 @@ PROFILE_LIMITS = {
     "medium": (45, 2, 1536), "high": (60, 3, 2048),
     "max": (60, 3, 3072),
 }
+DEFAULT_INPUT_PER_CALL_LIMIT = 65536
+DEFAULT_INPUT_TOTAL_LIMIT = 262144
 LIMIT_FIELDS = frozenset({
     "timeout_seconds", "max_model_calls", "max_input_tokens_per_call",
     "max_input_tokens", "max_output_tokens", "max_retries",
@@ -193,8 +195,8 @@ class ExecutionBudget:
             raise ValueError("execution_budget configuration must be an object")
         hard = {
             "timeout_seconds": _number(server.get("request_timeout_seconds", 300), "server.request_timeout_seconds", integer=False, positive=True),
-            "max_model_calls": 32, "max_input_tokens_per_call": 65536,
-            "max_input_tokens": 262144, "max_output_tokens": 32768,
+            "max_model_calls": 32, "max_input_tokens_per_call": DEFAULT_INPUT_PER_CALL_LIMIT,
+            "max_input_tokens": DEFAULT_INPUT_TOTAL_LIMIT, "max_output_tokens": 32768,
             "max_retries": 4, "max_model_switches": 4,
             "max_auxiliary_calls": 64, "max_auxiliary_input_tokens": 262144,
         }

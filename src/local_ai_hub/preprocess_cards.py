@@ -1372,6 +1372,34 @@ def _refresh_project_business_logic_freshness(root: str, generated: Any, *, dead
 
 
 class PreprocessCardsMixin:
+    def _scheduled_input_limits(self, estimate: int, models: list[str], calls: int, *,
+                                source: str, max_tokens: int, resident_context: int | None = None) -> dict[str, int]:
+        """Settle measured backend input within the existing context/host ceilings.
+
+        A character-based estimate is a reservation, not the tokenizer's exact
+        usage. A server-owned card job must allow settlement within its admitted
+        model context. Caller-owned ledgers never use this helper.
+        """
+        from .model_policy import ModelExecutionPolicy
+        from .request_budget import DEFAULT_INPUT_PER_CALL_LIMIT, DEFAULT_INPUT_TOTAL_LIMIT
+        operator = self.config.get("execution_budget", {}).get("limits", {})
+        context_limit = max(estimate, resident_context or 0)
+        worker = getattr(self, "background_gpu", None)
+        policies = [ModelExecutionPolicy(self.config)]
+        for name in ("policy", "cpu_policy"):
+            policy = getattr(worker, name, None)
+            if isinstance(policy, ModelExecutionPolicy):
+                policies.append(policy)
+        for model in dict.fromkeys(model for model in models if model):
+            for policy in policies:
+                profile = policy.profile(model, role=source.removeprefix("preprocess:"),
+                                         task_strategy="background", background=True,
+                                         input_tokens=estimate, output_tokens=max_tokens)
+                context_limit = max(context_limit, profile.max_ctx)
+        per_call = min(context_limit, int(operator.get("max_input_tokens_per_call", DEFAULT_INPUT_PER_CALL_LIMIT)))
+        aggregate = min(per_call * calls, int(operator.get("max_input_tokens", DEFAULT_INPUT_TOTAL_LIMIT)))
+        return {"max_input_tokens_per_call": per_call, "max_input_tokens": aggregate}
+
     @staticmethod
     def _derived_epistemic_class(inputs: list[dict[str, Any]]) -> str:
         trusted = {"deterministic_fact", "source_verified_fact"}
@@ -1400,8 +1428,9 @@ class PreprocessCardsMixin:
             limits = {
                 "timeout_seconds": min(float(self.cfg.get("background_request_timeout_seconds", 300)),
                                        float(self.config.get("server", {}).get("request_timeout_seconds", 300))),
-                "max_model_calls": 1, "max_input_tokens_per_call": input_limit,
-                "max_input_tokens": input_limit, "max_output_tokens": int(max_tokens),
+                "max_model_calls": 1,
+                **self._scheduled_input_limits(input_limit, [model], 1, source=source, max_tokens=int(max_tokens)),
+                "max_output_tokens": int(max_tokens),
                 "max_retries": 0, "max_model_switches": 0,
             }
             operator_limits = self.config.get("execution_budget", {}).get("limits", {})
@@ -2056,7 +2085,8 @@ class PreprocessCardsMixin:
         # grace is satisfied. This avoids pointless unload/reload churn between users.
         use_background_gpu = False
         hint = getattr(self.scheduler, "resident_basalt_context_hint", None)
-        warm_available = bool(warm_model and callable(hint) and hint(warm_model))
+        warm_context = hint(warm_model) if warm_model and callable(hint) else None
+        warm_available = bool(warm_context)
         if warm_only and not warm_available:
             return progressed
         if self.background_gpu is not None and not warm_available:
@@ -2093,8 +2123,11 @@ class PreprocessCardsMixin:
                     limits = {
                         "timeout_seconds": min(float(self.cfg.get("background_request_timeout_seconds", 300)),
                                                float(self.config.get("server", {}).get("request_timeout_seconds", 300))),
-                        "max_model_calls": call_limit + draft_call, "max_input_tokens_per_call": packed_input,
-                        "max_input_tokens": packed_input * (call_limit + draft_call),
+                        "max_model_calls": call_limit + draft_call,
+                        **self._scheduled_input_limits(packed_input,
+                            [background_model, *candidates, draft_model, refiner_model, warm_model if warm_available else ""],
+                            call_limit + draft_call, source=str(task["source"]), max_tokens=int(task["max_tokens"]),
+                            resident_context=warm_context if type(warm_context) is int else None),
                         "max_output_tokens": int(task["max_tokens"]) * call_limit + (384 if draft_call else 0),
                         "max_retries": max(0, call_limit - 1),
                         "max_model_switches": max(0, call_limit - 1) + draft_call,
