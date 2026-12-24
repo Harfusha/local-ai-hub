@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 import threading
 import time
 from types import SimpleNamespace
@@ -291,3 +293,42 @@ def test_disabled_cuda_reranker_does_not_claim_gpu(tmp_path, monkeypatch):
 
     assert isinstance(result, dict)
     assert not (tmp_path / "external-gpu-reservation").exists()
+
+@pytest.mark.parametrize("case,expected_calls,expected_request", [
+    ("recent_after", [False], 400),
+    ("before", [False, True], 400),
+    ("still_before", [False, True], 500),
+    ("stale", [False, True], 400),
+    ("unknown", [False, True], None),
+    ("unknown_residency", [False, True], 500),
+])
+def test_shared_capacity_reuses_only_actual_recent_post_residency_sample(
+        monkeypatch,case,expected_calls,expected_request):
+    import time
+    from local_ai_hub import gpu_sharing
+
+    now=time.time();resident_since=now-.2
+    valid={"available":True,"live_metrics":True,"timestamp":now-.1,
+           "vram_total_mb":16384,"vram_available_mb":8192}
+    cached=dict(valid);fresh=dict(valid)
+    if case=="before":cached["timestamp"]=now-.3
+    if case=="still_before":
+        cached["timestamp"]=now-.3;fresh["timestamp"]=now-.3
+    if case=="stale":cached["timestamp"]=now-10
+    if case=="unknown":
+        cached={"available":False};fresh={"available":False}
+    if case=="unknown_residency":resident_since=None
+    calls=[]
+    def telemetry(*,refresh=False):
+        calls.append(refresh)
+        return fresh if refresh else cached
+    monkeypatch.setattr("local_ai_hub.gpu_monitor.get_gpu_telemetry",telemetry)
+    requests=[]
+    store=SimpleNamespace(acquire_capacity_lease=lambda **kw: requests.append(kw["requested_bytes"])
+                          or {"lease_id":"id","owner":"owner","generation":"gen"})
+    result=gpu_sharing.claim_shared_capacity(store,500,{},"reranker",resident_bytes=100,resident_since=resident_since)
+    assert calls==expected_calls
+    if expected_request is None:
+        assert result is False and requests==[]
+    else:
+        assert isinstance(result,tuple) and requests==[expected_request]

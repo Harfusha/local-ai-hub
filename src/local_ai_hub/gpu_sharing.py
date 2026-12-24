@@ -118,14 +118,27 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
     if store is None or requested is None:
         return False
     try:
-        resource = get_gpu_telemetry(refresh=True) if resident_bytes > 0 else get_gpu_telemetry()
-        timestamp = resource.get("timestamp")
-        if (type(resident_bytes) is int and resident_bytes > 0
-                and isinstance(resident_since, (int, float)) and math.isfinite(resident_since)
-                and isinstance(timestamp, (int, float)) and math.isfinite(timestamp)
-                and timestamp >= resident_since):
-            requested = max(0, requested - resident_bytes)
+        def covers_residency(resource: dict[str, Any]) -> bool:
+            timestamp = resource.get("timestamp")
+            return (type(resident_bytes) is int and resident_bytes > 0
+                    and type(resident_since) in (int, float) and math.isfinite(resident_since)
+                    and type(timestamp) in (int, float) and math.isfinite(timestamp)
+                    and timestamp >= resident_since)
+
+        resource = get_gpu_telemetry()
         budget = sharing_budget(resource, config)
+        if resident_bytes > 0:
+            timestamp = resource.get("timestamp")
+            # A resident credit needs an actual post-residency sample. Reuse
+            # the monitor's existing <=1.5s sample only when it already proves
+            # that occupancy, otherwise refresh once without weakening admission.
+            recent = (type(timestamp) in (int, float) and math.isfinite(timestamp)
+                      and 0 <= time.time() - timestamp <= 1.5)
+            if budget is None or not recent or not covers_residency(resource):
+                resource = get_gpu_telemetry(refresh=True)
+                budget = sharing_budget(resource, config)
+        if covers_residency(resource):
+            requested = max(0, requested - resident_bytes)
         if budget is None or requested > budget[1]:
             return False
         lease = store.acquire_capacity_lease(owner=f"opencode-share:{kind}:{uuid.uuid4().hex}",
