@@ -2,11 +2,64 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 from typing import Any, Callable, Iterable
 
 from .llama_cpp import LlamaCppRouter
 
 PROVIDER = "basalt-cuda"
+logger = logging.getLogger(__name__)
+
+
+def native_chat_request_id(response: Any) -> str | None:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    all_values = getattr(headers, "get_all", None)
+    values = all_values("X-Request-Id") if callable(all_values) else [headers.get("X-Request-Id")]
+    value = values[0] if values and len(values) == 1 else None
+    return value if isinstance(value, str) and re.fullmatch(r"chatcmpl-[0-9a-f]{24}", value) else None
+
+
+class _ThinkingRepeat:
+    """Detect exact, sustained contiguous repetition, not long/diverse reasoning."""
+
+    def __init__(self) -> None:
+        self.tail = ""
+        self.until_check = 128
+
+    def push(self, delta: str) -> tuple[int, int] | None:
+        # Fixed check boundaries make the detector independent of HTTP chunk sizes.
+        for offset in range(0, len(delta), 128):
+            part = delta[offset:offset + 128]
+            while part:
+                take = min(len(part), self.until_check)
+                self.tail = (self.tail + part[:take])[-8192:]
+                part = part[take:]
+                self.until_check -= take
+                if self.until_check:
+                    continue
+                self.until_check = 128
+                if len(self.tail) < 1536:
+                    continue
+                end = len(self.tail) - 64
+                anchor = self.tail[end:]
+                # The last 64 characters locate a possible exact cycle. Verify
+                # the whole repeated region, not merely a repeated short n-gram.
+                start = self.tail.rfind(anchor, max(0, end - 1024), len(self.tail) - 1)
+                if start < 0:
+                    continue
+                width = end - start
+                if not 0 < width <= 1024:
+                    continue
+                repetitions = max(6, (1536 + width - 1) // width)
+                span = width * repetitions
+                block = self.tail[-width:]
+                if span <= len(self.tail) and len({c.casefold() for c in block if c.isalpha()}) >= 2 \
+                        and self.tail[-span:] == block * repetitions:
+                    return width, repetitions
+        return None
 
 
 def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
@@ -88,10 +141,15 @@ def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
 def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str,
                       alias: str, on_chunk: Callable[[str], None] | None = None,
                       on_thinking: Callable[[str], None] | None = None,
-                      should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+                      should_stop: Callable[[], bool] | None = None,
+                      request_id: str | None = None,
+                      answer_now: Callable[[], str] | None = None) -> dict[str, Any]:
     """Read exact SSE completion/usage, keeping reasoning separate and refusing torn tool calls."""
     text: list[str] = []
-    thinking: list[str] = []
+    thinking_seen = False
+    visible_seen = False
+    watch = _ThinkingRepeat() if answer_now and request_id and re.fullmatch(r"chatcmpl-[0-9a-f]{24}", request_id) else None
+    control: dict[str, Any] | None = None
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] | None = None
     finish = None
@@ -100,7 +158,8 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
 
     def fail(reason: str, **extra: Any) -> dict[str, Any]:
         return {"success": False, "error": reason, "_lah_provider": PROVIDER,
-                "_lah_partial_response": bool(text or thinking or calls), "retryable": False, **extra}
+                "_lah_partial_response": bool(text or thinking_seen or calls), "retryable": False,
+                **({"reasoning_control": control} if control else {}), **extra}
 
     try:
         for raw in lines:
@@ -118,6 +177,8 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                 return fail("Basalt stream reported an error")
             if row.get("model") not in (None, alias):
                 return fail("Basalt stream model identity changed")
+            if watch is not None and row.get("id") != request_id:
+                watch = None  # missing/mismatched identity cannot authorize a control POST
             if isinstance(row.get("usage"), dict):
                 usage = row["usage"]
             if isinstance(row.get("timings"), dict):
@@ -128,14 +189,35 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
                 delta = choice.get("delta") or {}
                 if not isinstance(delta, dict):
                     return fail("Malformed Basalt stream delta")
-                for key, parts, callback in (("content", text, on_chunk), ("reasoning_content", thinking, on_thinking)):
-                    value = delta.get(key)
+                content, reasoning = delta.get("content"), delta.get("reasoning_content")
+                for value in (content, reasoning):
                     if value is not None and not isinstance(value, str):
                         return fail("Malformed Basalt text delta")
-                    if value:
-                        parts.append(value)
-                        if callback:
-                            callback(value)
+                if (content and content.strip()) or delta.get("tool_calls") or choice.get("finish_reason"):
+                    visible_seen = True  # never steer an answer/tool call or a finished turn
+                    watch = None
+                if content:
+                    text.append(content)
+                    if on_chunk:
+                        on_chunk(content)
+                if reasoning:
+                    thinking_seen = True
+                    if watch is not None and not visible_seen and (evidence := watch.push(reasoning)):
+                        watch = None  # one attempt, including refused/unknown control outcomes
+                        if should_stop and should_stop():
+                            return fail("Basalt request cancelled", preempted=True)
+                        width, repeats = evidence
+                        try:
+                            outcome = answer_now()
+                        except Exception:
+                            outcome = "unconfirmed"
+                        if not isinstance(outcome, str) or outcome not in {"acknowledged", "refused", "not_found", "unconfirmed", "not_sent"}:
+                            outcome = "unconfirmed"
+                        control = {"reason": "repeated_hidden_block", "block_chars": width,
+                                   "exact_repeats": repeats, "outcome": outcome}
+                        logger.info("Basalt reasoning control: block_chars=%d repeats=%d outcome=%s", width, repeats, outcome)
+                    if on_thinking:
+                        on_thinking(reasoning)
                 for item in delta.get("tool_calls", []):
                     index = item.get("index")
                     if type(index) is not int or index < 0:
@@ -173,9 +255,17 @@ def parse_chat_stream(lines: Iterable[bytes | str], *, model: str, endpoint: str
         return fail("Basalt returned incomplete or invalid tool arguments")
     if finish == "tool_calls" and not ready_calls:
         return fail("Basalt reported tool calls without a complete call")
+    if control and (finish not in {"stop", "tool_calls"} or not ("".join(text).strip() or ready_calls)):
+        return fail("Basalt repetition recovery produced no complete answer", _lah_repetition_loop_detected=True,
+                    _lah_backend_completed=True, terminal=True, error_code="basalt_reasoning_loop_no_answer")
     result: dict[str, Any] = {"done": True, "model": model, "response": "".join(text),
                              "prompt_eval_count": counts[0], "eval_count": counts[1],
                              "done_reason": finish, "_lah_retry_count": 0, "_lah_provider": PROVIDER}
+    if control:
+        result["reasoning_control"] = control
+    details = usage.get("completion_tokens_details")
+    if isinstance(details, dict) and details.get("reasoning_wrap_up") in {"budget", "loop"}:
+        result["reasoning_wrap_up"] = details["reasoning_wrap_up"]
     if timing is not None:
         result["timings"] = timing
     if endpoint == "/api/chat":

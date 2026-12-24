@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
 from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt
-from .basalt_transport import PROVIDER, build_chat_payload, parse_chat_stream
+from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, parse_chat_stream
 from .hardware import detect_hardware
 
 
@@ -221,9 +221,14 @@ class BasaltProvider:
         try:
             with self.runtime.open_stream("/v1/chat/completions", body, deadline=deadline,
                                           should_stop=should_stop, on_dispatch=dispatch) as response:
+                request_id = native_chat_request_id(response)
+                make_control = getattr(self.runtime, "answer_now_for", None)
+                answer_now = (make_control(response, request_id, deadline=deadline, should_stop=should_stop)
+                              if request_id and callable(make_control) else None)
                 return parse_chat_stream(response, model=self.route.logical_model, endpoint=endpoint,
                                          alias=self.route.native.alias, on_chunk=on_chunk,
-                                         on_thinking=on_thinking, should_stop=should_stop)
+                                         on_thinking=on_thinking, should_stop=should_stop,
+                                         request_id=request_id, answer_now=answer_now)
         except HTTPError as exc:
             # Never include the native message/body/URL: it can contain prompt data.
             status = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else None

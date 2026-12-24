@@ -24,6 +24,7 @@ import psutil
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
 from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceTelemetryError, sample_resources
+from .basalt_transport import native_chat_request_id
 
 MIB = 1024**2
 GIB = 1024**3
@@ -430,8 +431,10 @@ class BasaltRuntime:
             return False
 
     @contextmanager
-    def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None):
-        if path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
+    def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None,
+              owner_guard: Callable[[], bool] | None = None):
+        control = path == '/v1/answer_now' and owner_guard is not None and isinstance(body, dict) and set(body) == {'request_id'}
+        if not control and path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
             raise ValueError('Unsupported Basalt endpoint')
         from .monotonic_deadline import current_resident_relevance_deadline
         relevance_deadline = current_resident_relevance_deadline()
@@ -442,14 +445,15 @@ class BasaltRuntime:
         should_stop = lambda: self._guard_failed.is_set() or bool(original_stop and original_stop())
         url = self.base_url + path
         key = self._key
-        if key is None or not self._owns_listener():
+        if key is None or (owner_guard is not None and not owner_guard()) or not self._owns_listener():
             raise RuntimeError('Basalt owned listener unavailable')
         sent = False
 
         def before_send(target: str, peer: Any) -> None:
             nonlocal sent
             self._check_resource_guard()
-            if sent or target != url or tuple(peer[:2]) != ('127.0.0.1', self._port) or not self._owns_listener():
+            if (sent or target != url or tuple(peer[:2]) != ('127.0.0.1', self._port)
+                    or (owner_guard is not None and not owner_guard()) or not self._owns_listener()):
                 raise RuntimeError('Basalt route identity changed')
             sent = True
 
@@ -465,8 +469,61 @@ class BasaltRuntime:
             raise RuntimeError('Basalt is not ready')
         if path not in ('/v1/chat/completions', '/v1/completions') or body.get('model') != self.config.alias:
             raise ValueError('Basalt stream requires exact configured model alias')
-        with self._open(path, body, deadline, should_stop, on_dispatch) as response:
-            yield response
+        owner = self._stream_owner()
+        with self._open(path, body, deadline, should_stop, on_dispatch, owner_guard=lambda: self._same_stream_owner(owner)) as response:
+            if path == '/v1/chat/completions':
+                response._lah_basalt_stream_owner = owner
+            try:
+                yield response
+            finally:
+                if path == '/v1/chat/completions':
+                    response._lah_basalt_stream_owner = None
+
+    def _stream_owner(self) -> tuple[Any, float | None, int | None]:
+        return self._process, self._process_created_at, self._port
+
+    def _same_stream_owner(self, owner: tuple[Any, float | None, int | None]) -> bool:
+        return (self.ready is not None and self._process is owner[0] and owner[1] is not None
+                and self._process_created_at == owner[1] and self._port == owner[2])
+
+    def answer_now_for(self, response: Any, request_id: str | None, *, deadline: float,
+                       should_stop: Any = None) -> Callable[[], str] | None:
+        """One control only for this owned chat response; never starts another generation."""
+        owner = getattr(response, '_lah_basalt_stream_owner', None)
+        if (not request_id or native_chat_request_id(response) != request_id or not isinstance(owner, tuple)
+                or len(owner) != 3 or not self._same_stream_owner(owner)):
+            return None
+        attempted = False
+
+        def exact_stream() -> bool:
+            return (getattr(response, '_lah_basalt_stream_owner', None) is owner
+                    and self._same_stream_owner(owner))
+
+        def answer_now() -> str:
+            nonlocal attempted
+            if attempted:
+                return 'not_sent'
+            attempted = True
+            if not exact_stream() or time.monotonic() >= deadline or (should_stop and should_stop()):
+                return 'not_sent'
+            try:
+                with self._open('/v1/answer_now', {'request_id': request_id}, min(deadline, time.monotonic() + 1),
+                                should_stop, owner_guard=exact_stream) as reply:
+                    raw = reply.read(4097)
+                    result = json.loads(raw) if len(raw) <= 4096 else None
+                return ('acknowledged' if isinstance(result, dict) and result.get('object') == 'answer_now'
+                        and result.get('request_id') == request_id and result.get('state') == 'thinking' else 'unconfirmed')
+            except HTTPError as exc:
+                status = exc.code
+                try:
+                    exc.close()
+                except OSError:
+                    pass
+                return 'not_found' if status == 404 else 'refused' if status == 409 else 'unconfirmed'
+            except Exception:
+                return 'unconfirmed'  # original SSE remains the authority, never retry control
+
+        return answer_now
 
     def request_json(self, path: str, body: dict[str, Any] | None = None, timeout: float = 10,
                      should_stop: Any = None) -> dict[str, Any]:
