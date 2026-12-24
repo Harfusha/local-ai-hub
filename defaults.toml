@@ -301,6 +301,8 @@ keep_alive = "10m"
 request_timeout_seconds = 90
 flash_attention = true
 kv_cache_type = "q4_0"
+# Dedicated CUDA/SYCL preprocessing host prompt-state cache, not GPU KV or context.
+prompt_cache_mib = 512
 gpu_overhead_bytes = 268435456
 profile_retry_cooldown_seconds = 120.0
 file_batch_size = 4

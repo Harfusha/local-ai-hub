@@ -221,3 +221,58 @@ def test_isolated_preprocessing_workers_do_not_duplicate_foreground_basalt_regis
         assert cfg["basalt"] == foreground and cfg["basalt"]["enabled"] is True
     finally:
         worker._executor.shutdown(wait=True)
+
+
+def test_native_gpu_preprocessing_prompt_cache_is_bounded_and_inherited_by_recovery(tmp_path, monkeypatch):
+    import pytest
+    from local_ai_hub.background_gpu import _isolated_cuda_config, _isolated_igpu_config
+
+    model = "qwen3.5:4b-test-host-cache"
+    data = b"synthetic host cache fixture"
+    directory = tmp_path / "models" / "llama.cpp"
+    directory.mkdir(parents=True)
+    (directory / "candidate.gguf").write_bytes(data)
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "candidate.gguf", len(data), hashlib.sha256(data).hexdigest()))
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_host_platform", staticmethod(lambda: ("win32", "amd64")))
+    cfg = {"server": {"state_dir": str(tmp_path)},
+           "_hardware": {"gpus": [{"vendor": "nvidia", "name": "RTX test"}]},
+           "preprocessing": {"model": model, "cascade_enabled": False},
+           "model_execution": {"background": {"context_tokens": 65536}}}
+    route = _isolated_cuda_config(cfg, model)
+    assert route is not None
+    caps = frozenset({"--cache-ram"})
+    runtime = LlamaCppManagedRuntime({**cfg, **route})
+    runtime._write_preset(device="CUDA0", supported_options=caps, require_capabilities=True)
+    preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    global_preset = preset.split("[*]", 1)[1].split("[", 1)[0]
+    assert "cache-ram = 512" in global_preset
+    assert "cache-type-k = q4_0" in global_preset and "cache-type-v = q4_0" in global_preset
+    assert "ctx-size = 65536" in preset and "ctx-size = 32768" in preset
+    assert preset.count("cache-ram =") == 1
+    for value in (0, 1024):
+        override = LlamaCppManagedRuntime({**cfg, **route, "background_gpu": {"prompt_cache_mib": value}})
+        override._write_preset(device="CUDA0", supported_options=caps, require_capabilities=True)
+        assert f"cache-ram = {value}" in (override.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    for value in (True, -1, 8193, "512"):
+        invalid = LlamaCppManagedRuntime({**cfg, **route, "background_gpu": {"prompt_cache_mib": value}})
+        with pytest.raises(ValueError, match="prompt_cache_mib"):
+            invalid._write_preset(device="CUDA0", supported_options=caps, require_capabilities=True)
+    with pytest.raises(ValueError, match="does not advertise --cache-ram"):
+        runtime._write_preset(device="CUDA0", supported_options=frozenset(), require_capabilities=True)
+
+    # Same model and context on the general or isolated CPU router are unchanged.
+    general = LlamaCppManagedRuntime({**cfg, "llama_cpp": route["llama_cpp"], "background_gpu": {"prompt_cache_mib": 0}})
+    general._write_preset(device="CUDA0", supported_options=frozenset(), require_capabilities=True)
+    assert "cache-ram =" not in (general.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+    cpu = _isolated_cpu_config(cfg, model, 65536, 4)
+    assert cpu is not None
+    cpu_runtime = LlamaCppManagedRuntime({**cfg, **cpu})
+    cpu_runtime._write_preset(device="none")
+    assert "cache-ram =" not in (cpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+
+    cfg["_hardware"]["gpus"] = [{"vendor": "intel", "integrated": True, "name": "Intel Arc test"}]
+    igpu = _isolated_igpu_config(cfg, model)
+    assert igpu is not None
+    igpu_runtime = LlamaCppManagedRuntime({**cfg, **igpu})
+    igpu_runtime._write_preset(device="SYCL0", supported_options=caps, require_capabilities=True)
+    assert "cache-ram = 512" in (igpu_runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")

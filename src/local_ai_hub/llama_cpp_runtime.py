@@ -790,6 +790,14 @@ class LlamaCppManagedRuntime:
                 raise ValueError("Invalid llama.cpp parallel: expected 1 through 64 slots")
             sections.append(f"parallel = {parallel}")
         sections.extend(cache_options)
+        if self._preprocessing_cuda is not None or self._preprocessing_igpu is not None:
+            # Distinct project-file requests do not need the native 8 GiB host prompt cache.
+            cache_ram = self.config.get("background_gpu", {}).get("prompt_cache_mib", 512)
+            if type(cache_ram) is not int or not 0 <= cache_ram <= 8192:
+                raise ValueError("Invalid background_gpu.prompt_cache_mib: expected 0 through 8192 MiB")
+            if require_capabilities and "--cache-ram" not in (supported_options or ()):
+                raise ValueError("llama.cpp preprocessing runner does not advertise --cache-ram")
+            sections.append(f"cache-ram = {cache_ram}")
         sections.extend(["models-max = 1", ""])
         default_alias = aliases[0][0]
         configured = self.llama_config.get("models", {})
