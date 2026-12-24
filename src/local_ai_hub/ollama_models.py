@@ -348,7 +348,11 @@ class OllamaModelsMixin:
         scheduler/background callers so all adapters share one contract.
         ``cpu_only`` is for the background worker after it verifies endpoint ownership.
         """
+        basalt = getattr(self, "basalt", None)
+        basalt_target = basalt is not None and basalt.supports(model)
         required_device = required_inference_device()
+        if basalt_target and (cpu_only or execution_admission is not None or required_device is not None):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_gpu_only", "operation_not_started": True})
         if required_device is not None:
             route_resolver = getattr(self.llama_cpp, "cpu_route_device_for_model", None)
             if (required_device != "none" or not callable(route_resolver)
@@ -361,8 +365,8 @@ class OllamaModelsMixin:
         if execution_admission is not None:
             return self._prepare_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
         mixed = isinstance(self.config.get("llama_cpp"), dict) and self.config["llama_cpp"].get("managed_with_ollama") is True
-        if mixed:
-            limit = time.monotonic() + max(0.05, float(self.config["llama_cpp"].get("model_load_timeout_seconds", 90)))
+        if mixed or basalt is not None:
+            limit = time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
             if deadline is not None:
                 limit = min(limit, float(deadline))
             acquired = False
@@ -379,15 +383,122 @@ class OllamaModelsMixin:
                             "model preparation deadline expired during provider admission"
                         )
                     acquired = self._mixed_provider_lock.acquire(timeout=min(0.1, remaining))
-                return self._prepare_model_impl(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
+                return self._prepare_model_with_basalt(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
                                                 should_stop=should_stop, deadline=limit, cpu_only=cpu_only,
                                                 task_strategy=task_strategy)
             finally:
                 if acquired:
                     self._mixed_provider_lock.release()
-        return self._prepare_model_impl(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
+        return self._prepare_model_with_basalt(model, unload_others=unload_others, post_unload_admission=post_unload_admission,
                                         should_stop=should_stop, deadline=deadline, cpu_only=cpu_only,
                                         task_strategy=task_strategy)
+
+    def _basalt_inventory_rows(self) -> list[dict[str, Any]]:
+        """Only a complete, identity-bound native inventory authorizes unload."""
+        basalt = getattr(self, "basalt", None)
+        if basalt is None:
+            return []
+        snapshot = basalt.inventory()
+        if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
+            raise RuntimeError("Basalt inventory incomplete")
+        rows = snapshot["models"]
+        if len(rows) > 1:
+            raise RuntimeError("Basalt inventory has more than one owned model")
+        for row in rows:
+            if (not isinstance(row, dict) or row.get("backend") != "basalt-cuda"
+                    or not isinstance(row.get("name"), str) or not basalt.supports(row["name"])
+                    or row.get("model") != row["name"] or row.get("status") != "loaded"
+                    or not isinstance(row.get("endpoint_id"), str) or not row["endpoint_id"]
+                    or row.get("endpoint_url") != row["endpoint_id"]):
+                raise RuntimeError("Basalt resident identity incomplete")
+        return [{**row, "placement_observed": False} for row in rows]
+
+    def _prepare_model_with_basalt(self, model: str, *, unload_others: bool, post_unload_admission: Any | None,
+                                   should_stop: Any | None, deadline: float | None, cpu_only: bool,
+                                   task_strategy: str | None = None) -> list[str]:
+        basalt = getattr(self, "basalt", None)
+        common = dict(unload_others=unload_others, post_unload_admission=post_unload_admission,
+                      should_stop=should_stop, deadline=deadline, cpu_only=cpu_only, task_strategy=task_strategy)
+        if basalt is None or cpu_only:
+            return self._prepare_model_impl(model, **common)
+        limit = min(deadline if deadline is not None else float("inf"),
+                    time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90))))
+        evicted: list[str] = []
+
+        def reject(reason: str) -> None:
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": reason,
+                                                       "operation_not_started": True}, evicted)
+
+        def check() -> None:
+            if _stop_requested(should_stop):
+                raise ModelPreparationCancelled("Basalt provider admission cancelled", operation_not_started=True)
+            if time.monotonic() >= limit:
+                raise ModelPreparationNotStarted("Basalt provider admission deadline expired")
+
+        check()
+        selected = basalt.supports(model)
+        if selected and not callable(post_unload_admission):
+            reject("basalt_post_unload_admission_required")
+        try:
+            own_rows = self._basalt_inventory_rows()
+        except Exception:
+            reject("basalt_inventory_incomplete")
+        if not selected:
+            if own_rows:
+                if not unload_others:
+                    reject("basalt_other_model_loaded")
+                if not self.unload_inventory_model(own_rows[0], should_stop=should_stop, deadline=limit):
+                    reject("basalt_unload_unconfirmed")
+                evicted.append(own_rows[0]["name"])
+            try:
+                return evicted + self._prepare_model_impl(model, **{**common, "deadline": limit})
+            except ModelPreparationAdmissionRejected as exc:
+                raise ModelPreparationAdmissionRejected(exc.admission, evicted + exc.evicted_models) from exc
+        snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
+        if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
+            reject("basalt_inventory_incomplete")
+        def is_selected(row: Any) -> bool:
+            return isinstance(row, dict) and row.get("backend") == "basalt-cuda" and row.get("name") == model
+        for row in snapshot["models"]:
+            check()
+            if is_selected(row):
+                continue
+            if not unload_others:
+                reject("basalt_other_model_loaded")
+            if not self.unload_inventory_model(row, should_stop=should_stop, deadline=limit):
+                reject("basalt_unload_unconfirmed")
+            evicted.append(str(row.get("name") or row.get("model") or ""))
+        check()
+        verified = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
+        if (not isinstance(verified, dict) or verified.get("complete") is not True or not isinstance(verified.get("models"), list)
+                or any(not is_selected(row) for row in verified["models"])):
+            reject("basalt_unload_unconfirmed")
+        if verified["models"]:
+            return evicted  # Already resident and identity confirmed; no second load or eviction.
+        admitted = False
+        def admit() -> dict[str, Any]:
+            nonlocal admitted
+            check()
+            if admitted:
+                reject("basalt_duplicate_admission")
+            try:
+                decision = post_unload_admission()
+            except Exception as exc:
+                raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "post_unload_admission_failed",
+                    "failure_type": type(exc).__name__}, evicted) from exc
+            if not isinstance(decision, dict) or decision.get("state") != "admitted":
+                rejected = dict(decision) if isinstance(decision, dict) else {}
+                rejected.update(state="rejected", reason=rejected.get("reason", "post_unload_admission_rejected"))
+                raise ModelPreparationAdmissionRejected(rejected, evicted)
+            admitted = True
+            return decision
+        basalt.prepare(model, deadline=limit, should_stop=should_stop, admit=admit)
+        self._invalidate_loaded_cache()
+        loaded = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
+        if (not admitted or not isinstance(loaded, dict) or loaded.get("complete") is not True or not isinstance(loaded.get("models"), list)
+                or len(loaded["models"]) != 1 or not is_selected(loaded["models"][0])):
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_residency_unverified"}, evicted)
+        return evicted
 
     def _prepare_model_impl(
         self, model: str, *, unload_others: bool, post_unload_admission: Any | None,
@@ -708,6 +819,8 @@ class OllamaModelsMixin:
     def supports_post_unload_admission(self, model: str) -> bool:
         """Whether this model uses Ollama's unload-then-load preparation path."""
         try:
+            if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
+                return True
             llama = self.config.get("llama_cpp", {})
             if isinstance(llama, dict) and llama.get("managed_with_ollama") is True and model in managed_model_names(llama):
                 return True
@@ -718,6 +831,8 @@ class OllamaModelsMixin:
             return False
 
     def requires_post_unload_admission(self, model: str) -> bool:
+        if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
+            return True
         llama = self.config.get("llama_cpp", {})
         return bool(isinstance(llama, dict) and llama.get("managed_with_ollama") is True
                     and model in managed_model_names(llama))
@@ -729,6 +844,12 @@ class OllamaModelsMixin:
         should_stop: Any | None = None,
         deadline: float | None = None,
     ) -> bool:
+        if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
+            try:
+                rows = self._basalt_inventory_rows()
+                return not rows or self.unload_inventory_model(rows[0], should_stop=should_stop, deadline=deadline)
+            except Exception:
+                return False
         if self._mixed_fallback_model == model and self._mixed_fallback_guard is not None:
             return self.unload_inventory_model({"name": model, "backend": "ollama"},
                                                should_stop=should_stop, deadline=deadline)
@@ -849,6 +970,18 @@ class OllamaModelsMixin:
                 "models": endpoint_rows,
             }
 
+        if getattr(self, "basalt", None) is not None:
+            try:
+                if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
+                    raise RuntimeError("Basalt inventory cancelled or expired")
+                native_rows = self._basalt_inventory_rows()
+                rows.extend(native_rows)
+                backends["basalt"] = {"complete": True, "models": native_rows,
+                                      "endpoints": {row["endpoint_id"]: "complete" for row in native_rows}}
+            except Exception:
+                errors["basalt"] = "Basalt inventory incomplete"
+                backends["basalt"] = {"complete": False, "models": [], "endpoints": {"basalt": "unknown"}}
+
         return {
             "complete": all(item["complete"] for item in backends.values()),
             "backend_available": bool(backends) and any(item["complete"] for item in backends.values()),
@@ -870,6 +1003,23 @@ class OllamaModelsMixin:
         if not name:
             return False
         backend = str(row.get("backend", ""))
+        if backend == "basalt-cuda":
+            basalt = getattr(self, "basalt", None)
+            endpoint = row.get("endpoint_id")
+            if basalt is None or not isinstance(endpoint, str) or not endpoint:
+                return False
+            try:
+                if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
+                    return False
+                fresh = self._basalt_inventory_rows()
+                if len(fresh) != 1 or fresh[0]["name"] != name or fresh[0]["endpoint_id"] != endpoint:
+                    return False
+                if not basalt.unload(name, endpoint):
+                    return False
+                self._invalidate_loaded_cache()
+                return not self._basalt_inventory_rows()
+            except Exception:
+                return False
         if backend == "ollama":
             if not bool(self.config.get("ollama", {}).get("enabled", False)):
                 return False
@@ -977,7 +1127,7 @@ class OllamaModelsMixin:
         # convenience probe cannot distinguish an empty inventory from failure.
         llama_active = include_llama and llama_configured
 
-        backend_names = (["ollama"] if ollama_enabled else []) + (["llama_cpp"] if llama_active else [])
+        backend_names = (["ollama"] if ollama_enabled else []) + (["llama_cpp"] if llama_active else []) + (["basalt"] if getattr(self, "basalt", None) is not None else [])
         if not backend_names:
             reason = "no configured llama.cpp models" if not llama_configured else "backend unavailable"
             return {
@@ -989,6 +1139,16 @@ class OllamaModelsMixin:
 
         last_llama_endpoint_status: dict[str, str] = {}
         last_llama_urls: dict[str, str] = {}
+        last_basalt_urls: dict[str, str] = {}
+
+        def read_basalt_inventory() -> tuple[list[dict[str, Any]], dict[str, str]]:
+            rows = self._basalt_inventory_rows()
+            if rows:
+                last_basalt_urls.clear()
+                last_basalt_urls.update({row["endpoint_id"]: "complete" for row in rows})
+            elif not last_basalt_urls:
+                last_basalt_urls["owned-basalt"] = "complete"
+            return rows, dict(last_basalt_urls)
 
         def read_llama_inventory() -> tuple[list[dict[str, Any]], dict[str, str]]:
             inventory_reader = getattr(self.llama_cpp, "loaded_model_inventory", None)
@@ -1093,6 +1253,8 @@ class OllamaModelsMixin:
                         raise RuntimeError("backend unavailable")
                     rows = response["models"]
                     backend_inventory_status[backend] = {"ollama": "complete"}
+                elif backend == "basalt":
+                    rows, backend_inventory_status[backend] = read_basalt_inventory()
                 else:
                     rows, backend_inventory_status[backend] = read_llama_inventory()
                 if _stop_requested(should_stop):
@@ -1110,7 +1272,7 @@ class OllamaModelsMixin:
                 }
                 backend_inventory_status[backend] = (
                     dict(last_llama_endpoint_status) or configured_llama_status or {"llama.cpp": "unknown"}
-                    if backend == "llama_cpp" else {"ollama": "unknown"}
+                    if backend == "llama_cpp" else ({"owned-basalt": "unknown"} if backend == "basalt" else {"ollama": "unknown"})
                 )
 
         loaded_by_backend: dict[str, list[str]] = {name: [] for name in backend_names}
@@ -1174,6 +1336,9 @@ class OllamaModelsMixin:
                         ok = isinstance(response, dict) and "error" not in response and response.get("done_reason") == "unload"
                         if ok:
                             self._invalidate_loaded_cache()
+                    elif backend == "basalt":
+                        ok = self.unload_inventory_model({"name": model, "backend": "basalt-cuda", "endpoint_id": endpoint_url},
+                                                         should_stop=should_stop, deadline=unload_deadline)
                     else:
                         ok = self.llama_cpp.unload_model(
                             model, endpoint_url=endpoint_url,
@@ -1207,6 +1372,10 @@ class OllamaModelsMixin:
                             raise RuntimeError("post-unload /api/ps unavailable")
                         rows = response["models"]
                         endpoint_rows = {ollama_endpoint: []}
+                    elif backend == "basalt":
+                        rows, post_endpoint_status = read_basalt_inventory()
+                        backend_inventory_status[backend] = post_endpoint_status
+                        endpoint_rows = {url: [] for url in last_basalt_urls}
                     else:
                         rows, post_endpoint_status = read_llama_inventory()
                         backend_inventory_status[backend] = post_endpoint_status
@@ -1238,6 +1407,9 @@ class OllamaModelsMixin:
                 except Exception as exc:
                     if backend == "llama_cpp":
                         backend_inventory_status[backend] = dict(last_llama_endpoint_status) or {"llama.cpp": "unknown"}
+                    elif backend == "basalt":
+                        last_basalt_urls = {url: "unknown" for url in (last_basalt_urls or {"owned-basalt": "unknown"})}
+                        backend_inventory_status[backend] = dict(last_basalt_urls)
                     reason = "unload cancelled during verification" if _stop_requested(should_stop) else str(exc) if isinstance(exc, (RuntimeError, ValueError, TimeoutError)) else f"post-unload verification failed: {type(exc).__name__}"
                     verification_errors.append(f"{backend}: {reason}")
 
@@ -1270,7 +1442,7 @@ class OllamaModelsMixin:
         for backend in backend_names:
             endpoints = (
                 {ollama_endpoint: backend_inventory_status.get(backend, {}).get("ollama", "unknown")}
-                if backend == "ollama" else (last_llama_urls or {"llama.cpp": "unknown"})
+                if backend == "ollama" else ((last_basalt_urls or {"owned-basalt": "unknown"}) if backend == "basalt" else (last_llama_urls or {"llama.cpp": "unknown"}))
             )
             for endpoint_id, endpoint_state in endpoints.items():
                 receipt_key = f"{backend}:{endpoint_id}"
