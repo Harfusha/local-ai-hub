@@ -45,3 +45,5 @@ Related authoritative design pages: [hardware defaults](HARDWARE_MODEL_DEFAULTS.
 
 
 - 2026-12-24 03:08 CET: source `c88fc65e`: Managed full-context track 2/2 exact at 207–210 tok/s then hub-count upstream HTTP500 stopped; source enables documented native fit-max-tokens true (exact rendered token/slack clamp) and sanitized numeric upstream status, 56 targeted checks. Prior HTTP500 still unconfirmed; exact failed-case physical retest underway.
+
+- 2026-12-24 03:10 CET: native fit live proof passed formerly failing hub-count (cold 14.001 s exact, actual launch fit-max-tokens=true max-context32768, managed xhigh). Warm same case 1.229 s native403.6 tok/s, 3/3 initial full track. Entire 27-task benchmark ongoing; no retrospective claim about prior HTTP500 cause.
