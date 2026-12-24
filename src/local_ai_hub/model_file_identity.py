@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,66 @@ from .request_budget import BudgetExceededError
 
 SNAPSHOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 _SNAPSHOT_MAX_FILES = 8192
+
+
+class ProcessModelVerificationCache:
+    """Successful local model verification for this Hub process only.
+
+    Key every configured identity, not the current resident model. Unloading,
+    placement changes and unrelated configuration edits do not discard proof.
+    A cheap source observation detects missing or replaced artifacts; changed
+    bytes must be verified before an exact SHA receipt can be reused.
+    """
+
+    def __init__(self) -> None:
+        from .cache import SingleFlightGroup
+
+        self._lock = threading.Lock()
+        self._verified: dict[tuple[Any, ...], tuple[Any, Any]] = {}
+        self._flights = SingleFlightGroup(default_timeout_seconds=180.0)
+
+    def verify(self, key: tuple[Any, ...], *, observe, verify) -> Any:
+        try:
+            current = observe()
+        except BaseException:
+            with self._lock:
+                self._verified.pop(key, None)
+            raise
+        with self._lock:
+            cached = self._verified.get(key)
+            if cached is not None and cached[0] == current:
+                return cached[1]
+
+        def execute():
+            before = observe()
+            with self._lock:
+                cached = self._verified.get(key)
+                if cached is not None and cached[0] == before:
+                    return cached
+                self._verified.pop(key, None)
+            result = verify()
+            if result is None or result is False:
+                raise ValueError("model snapshot verification did not succeed")
+            after = observe()
+            if before != after:
+                raise ValueError("model snapshot changed during verification")
+            entry = (after, result)
+            with self._lock:
+                self._verified[key] = entry
+            return entry
+
+        flight_key = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
+        entry, _ = self._flights.do(flight_key, execute)
+        if observe() != entry[0]:
+            with self._lock:
+                if self._verified.get(key) is entry:
+                    self._verified.pop(key, None)
+            raise ValueError("model snapshot changed before verification could be reused")
+        return entry[1]
+
+
+# No disk persistence: a fresh Hub process always verifies its own first use.
+MODEL_VERIFICATION_CACHE = ProcessModelVerificationCache()
 
 
 def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES, check=None, observed=None) -> tuple[str, int] | None:

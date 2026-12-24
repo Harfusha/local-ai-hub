@@ -135,8 +135,29 @@ def local_e5_weight_bytes() -> int | None:
 
 
 def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
-    """Resolve and verify the exact cached nine-file model once per owned load."""
+    """Verify exact installed E5 once per identity in the long-lived Hub."""
+    from .model_file_identity import MODEL_VERIFICATION_CACHE
+
     root, repository = _local_e5_snapshot_path()
+    key = ("e5-source", str(root), _E5_MODEL, _E5_REVISION, tuple(sorted(_E5_SOURCE_FILES.items())))
+
+    def observe():
+        _check_e5_source_layout(root, repository)
+        observations = []
+        for name, (size, _) in sorted(_E5_SOURCE_FILES.items()):
+            if check is not None:
+                check()
+            resolved, before = _source_observation(root / name, repository)
+            if before[2] != size:
+                raise ValueError(f"E5 source artifact size mismatch: {name}")
+            observations.append((name, (resolved, before)))
+        return tuple(observations)
+
+    return MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
+        verify=lambda: _verify_local_e5_snapshot(root, repository, check=check))
+
+
+def _verify_local_e5_snapshot(root: Path, repository: Path, *, check=None) -> VerifiedE5Snapshot:
     _check_e5_source_layout(root, repository)
     observations = []
     for name, (size, expected) in sorted(_E5_SOURCE_FILES.items()):

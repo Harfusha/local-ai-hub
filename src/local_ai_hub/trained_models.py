@@ -141,6 +141,40 @@ def verify_hash_manifest(directory: str | Path, hashes: Mapping[str, str]) -> di
     return verified
 
 
+def verify_hash_manifest_once(directory: str | Path, hashes: Mapping[str, str], *,
+                              identity: tuple[str, ...] = ()) -> dict[str, str]:
+    """Reuse actual local hash verification within this Hub process.
+
+    Explicit verify_hash_manifest remains a full-content check; this helper
+    is only for model installation/load reuse. New file identities invalidate.
+    """
+    from .model_file_identity import MODEL_VERIFICATION_CACHE
+
+    if not isinstance(hashes, Mapping) or not _valid_hash_manifest(hashes):
+        raise ValueError("trained model hash manifest is invalid")
+    expected = dict(hashes)
+    root = Path(directory).resolve(strict=True)
+    if not root.is_dir():
+        raise NotADirectoryError("trained model snapshot is not a directory")
+    key = ("hash-manifest", str(root), identity, tuple(sorted(expected.items())))
+
+    def observe():
+        observations = []
+        for relative in sorted(expected):
+            path = root / relative
+            resolved = path.resolve(strict=True)
+            info = resolved.stat()
+            if not stat.S_ISREG(info.st_mode):
+                raise FileNotFoundError(f"required trained model file is absent: {relative}")
+            observations.append((relative, str(resolved), info.st_dev, info.st_ino,
+                                 info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        return tuple(observations)
+
+    result = MODEL_VERIFICATION_CACHE.verify(key, observe=observe,
+        verify=lambda: verify_hash_manifest(root, expected))
+    return dict(result)
+
+
 def selected_model_revision(revision: object) -> str:
     """Return a configured immutable Hugging Face commit, rejecting moving refs."""
     if not _pinned_revision(revision):
@@ -250,7 +284,7 @@ def download_trained_model(
         allow_patterns=patterns,
         local_files_only=not allow_download,
     ))
-    verify_hash_manifest(snapshot, expected)
+    verify_hash_manifest_once(snapshot, expected, identity=(repo_id, revision))
     return snapshot
 
 
@@ -301,7 +335,7 @@ def resolve_runtime_trained_model(
     if expected_sha256:
         hashes = ({"model.safetensors": expected_sha256} if isinstance(expected_sha256, str)
                   else expected_sha256)
-        verify_hash_manifest(snapshot, hashes)
+        verify_hash_manifest_once(snapshot, hashes, identity=(repo_id, revision))
     return snapshot
 
 

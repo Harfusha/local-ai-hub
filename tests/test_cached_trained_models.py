@@ -328,3 +328,108 @@ def test_trained_bge_capacity_variant_size_missing_and_ambiguity_fail_closed(pin
     monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=lambda **kw:str(wrong)))
     assert model._claim_embedding_gpu() is False
     assert claims==[]
+
+def test_verified_model_cache_keeps_role_identities_and_fresh_process_rehashes(tmp_path, monkeypatch):
+    import hashlib
+    from local_ai_hub import model_file_identity as identity
+
+    payload=b"synthetic installed checkpoint"
+    weight=tmp_path/"model.safetensors";weight.write_bytes(payload)
+    expected={weight.name:hashlib.sha256(payload).hexdigest()}
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    actual=trained_models.verify_hash_manifest
+    calls=[]
+    def observed(*args,**kw):
+        calls.append(True)
+        return actual(*args,**kw)
+    monkeypatch.setattr(trained_models,"verify_hash_manifest",observed)
+    a=("model:A","revision:A");b=("model:B","revision:B")
+    for role in (a,b,a,b,a):
+        assert trained_models.verify_hash_manifest_once(tmp_path,expected,identity=role)==expected
+    assert len(calls)==2  # eviction or switching assigned roles does not rehash
+    # Explicit checks still read bytes; a fresh Hub process has no persisted cache.
+    assert trained_models.verify_hash_manifest(tmp_path,expected)==expected
+    assert len(calls)==3
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    assert trained_models.verify_hash_manifest_once(tmp_path,expected,identity=a)==expected
+    assert len(calls)==4
+
+
+def test_verified_model_cache_coalesces_concurrent_exact_loads(tmp_path,monkeypatch):
+    import hashlib,threading,time
+    from concurrent.futures import ThreadPoolExecutor
+    from local_ai_hub import model_file_identity as identity
+
+    weight=tmp_path/"model.safetensors";weight.write_bytes(b"synthetic")
+    expected={weight.name:hashlib.sha256(weight.read_bytes()).hexdigest()}
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    actual=trained_models.verify_hash_manifest
+    barrier=threading.Barrier(6)
+    calls=[]
+    def observed(*args,**kw):
+        calls.append(True)
+        time.sleep(.05)
+        return actual(*args,**kw)
+    monkeypatch.setattr(trained_models,"verify_hash_manifest",observed)
+    def load():
+        barrier.wait()
+        return trained_models.verify_hash_manifest_once(tmp_path,expected,identity=("exact","revision"))
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results=list(pool.map(lambda _:load(),range(6)))
+    assert results==[expected]*6 and len(calls)==1
+
+
+def test_verified_model_cache_changed_missing_failure_is_not_cached(tmp_path,monkeypatch):
+    import hashlib,os
+    from local_ai_hub import model_file_identity as identity
+
+    weight=tmp_path/"model.safetensors";payload=b"syntheticA";weight.write_bytes(payload)
+    expected={weight.name:hashlib.sha256(payload).hexdigest()}
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    actual=trained_models.verify_hash_manifest
+    calls=[]
+    def observed(*args,**kw):
+        calls.append(True)
+        return actual(*args,**kw)
+    monkeypatch.setattr(trained_models,"verify_hash_manifest",observed)
+    def verify():
+        return trained_models.verify_hash_manifest_once(tmp_path,expected,identity=("model","revision"))
+    assert verify()==expected and len(calls)==1
+    old=weight.stat().st_mtime_ns
+    weight.write_bytes(b"syntheticB");os.utime(weight,ns=(old,old+1_000_000_000))
+    for _ in range(2):
+        with pytest.raises(ValueError,match="SHA-256 mismatch"):
+            verify()
+    assert len(calls)==3
+    weight.unlink()
+    with pytest.raises(FileNotFoundError):
+        verify()
+    assert len(calls)==3
+    weight.write_bytes(payload)
+    assert verify()==expected and len(calls)==4
+    assert verify()==expected and len(calls)==4
+
+def test_process_model_cache_never_publishes_false_or_changed_verification():
+    from local_ai_hub.model_file_identity import ProcessModelVerificationCache
+
+    cache=ProcessModelVerificationCache()
+    key=("synthetic","exact")
+    state=[1]
+    calls=[]
+    def failed():
+        calls.append(True)
+        return False
+    for _ in range(2):
+        with pytest.raises(ValueError,match="did not succeed"):
+            cache.verify(key,observe=lambda:state[0],verify=failed)
+    assert len(calls)==2
+    def changes():
+        calls.append(True);state[0]+=1
+        return "observed digest"
+    with pytest.raises(ValueError,match="changed during verification"):
+        cache.verify(key,observe=lambda:state[0],verify=changes)
+    def succeeds():
+        calls.append(True);return "observed digest"
+    assert cache.verify(key,observe=lambda:state[0],verify=succeeds)=="observed digest"
+    assert cache.verify(key,observe=lambda:state[0],verify=succeeds)=="observed digest"
+    assert len(calls)==4

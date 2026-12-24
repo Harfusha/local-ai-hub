@@ -227,3 +227,25 @@ def test_exact_cuda_source_or_physical_receipt_failure_never_falls_back(tmp_path
     another=EmbeddingModel(_cuda_cfg(tmp_path,hashes))
     with pytest.raises(AuxiliaryAdmissionError):another._ensure_st_model()
     assert calls_worker==["start","close"] and another._model is None
+
+def test_e5_verified_snapshot_is_reused_per_hub_process(tmp_path,monkeypatch):
+    from local_ai_hub import model_file_identity as identity
+
+    root,hashes,_=_cached_fixture(tmp_path,monkeypatch)
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    actual=contracts._verify_local_e5_snapshot
+    calls=[]
+    def observed(*args,**kw):
+        calls.append(True)
+        return actual(*args,**kw)
+    monkeypatch.setattr(contracts,"_verify_local_e5_snapshot",observed)
+    first=contracts.verified_local_e5_snapshot()
+    second=contracts.verified_local_e5_snapshot()
+    assert second is first and len(calls)==1 and first.still_matches()
+    monkeypatch.setattr(identity,"MODEL_VERIFICATION_CACHE",identity.ProcessModelVerificationCache())
+    assert contracts.verified_local_e5_snapshot().weight_digest==hashes["model.safetensors"][1]
+    assert len(calls)==2
+    weight=root/"model.safetensors";weight.write_bytes(b"X"*weight.stat().st_size)
+    with pytest.raises(ValueError,match="SHA-256 mismatch"):
+        contracts.verified_local_e5_snapshot()
+    assert len(calls)==3
