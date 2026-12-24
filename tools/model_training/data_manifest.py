@@ -113,8 +113,8 @@ def create_manifest(
     state = state_lexical.resolve(strict=True)
     if not state.is_dir():
         raise ValueError("state_dir must be an existing directory")
-    if dataset_format not in {"card-training", "embedding-corpus", "laya"}:
-        raise ValueError("format must be card-training, embedding-corpus, or laya")
+    if dataset_format not in {"embedding-corpus", "laya"}:
+        raise ValueError("format must be embedding-corpus or laya; preprocessing fine-tuning is retired")
     if dataset_format == "laya" and (not isinstance(snapshot_id, str) or not snapshot_id.strip()):
         raise ValueError("Laya manifests require the verified snapshot_id")
     if dataset_format != "laya" and snapshot_id is not None:
@@ -156,14 +156,7 @@ def create_manifest(
 
     train_hashes: set[str] = set()
     eval_hashes: set[str] = set()
-    if dataset_format == "card-training":
-        train_hashes = _unique_hashes(train_rows, "source_sha256")
-        eval_hashes = _unique_hashes(eval_rows, "source_sha256")
-        if any(not isinstance(row.get("source_sha256"), str)
-               or not _SHA256.fullmatch(row["source_sha256"])
-               for row in train_rows + eval_rows):
-            raise ValueError("card-training rows need valid source_sha256 values")
-    elif dataset_format == "embedding-corpus":
+    if dataset_format == "embedding-corpus":
         train_hashes = _unique_hashes(train_rows, "card_sha256", nested=True)
         eval_hashes = _unique_hashes(eval_rows, "card_sha256", nested=True)
         if len(train_hashes) != len(train_rows) or len(eval_hashes) != len(eval_rows):
@@ -181,9 +174,7 @@ def create_manifest(
     else:
         source_rows = []
 
-    hash_field = "source_sha256" if dataset_format == "card-training" else (
-        "provenance.card_sha256" if dataset_format == "embedding-corpus" else None
-    )
+    hash_field = "provenance.card_sha256" if dataset_format == "embedding-corpus" else None
     manifest: dict[str, Any] = {
         "schema_version": 1,
         "dataset_format": dataset_format,
@@ -228,7 +219,7 @@ def create_manifest(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Create a project-confined dataset manifest")
     parser.add_argument("--state-dir", required=True, type=Path)
-    parser.add_argument("--format", required=True, choices=("card-training", "embedding-corpus", "laya"))
+    parser.add_argument("--format", required=True, choices=("embedding-corpus", "laya"))
     parser.add_argument("--train", required=True, type=Path)
     parser.add_argument("--evaluation", type=Path)
     parser.add_argument("--source", type=Path)

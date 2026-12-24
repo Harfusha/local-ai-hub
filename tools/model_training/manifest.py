@@ -199,8 +199,8 @@ def load_run_manifest(path: Path | str) -> dict[str, Any]:
         raise ValueError(f"run manifest missing fields: {', '.join(missing)}")
     if config["schema_version"] != 1:
         raise ValueError("unsupported run manifest schema_version")
-    if not isinstance(config["task_type"], str) or config["task_type"] not in {"preprocess_card", "decision_model"}:
-        raise ValueError("task_type must be preprocess_card or decision_model")
+    if config["task_type"] != "decision_model":
+        raise ValueError("task_type must be decision_model; preprocessing fine-tuning is retired")
     for key in ("name", "base_model", "system_prompt"):
         if not isinstance(config[key], str) or not config[key].strip():
             raise ValueError(f"run manifest {key} must be a non-empty string")

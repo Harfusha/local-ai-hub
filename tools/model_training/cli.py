@@ -28,7 +28,7 @@ def main() -> int:
     validate.add_argument("--matrix", action="store_true")
 
     existing = subparsers.add_parser(
-        "export-existing-cards", help="read existing indexed Hub cards without model calls"
+        "export-existing-cards", help="export existing indexed card text for retrieval without model calls"
     )
     existing.add_argument("--state-dir", required=True, type=Path)
     root_selector = existing.add_mutually_exclusive_group(required=True)
@@ -36,7 +36,7 @@ def main() -> int:
     root_selector.add_argument("--all-indexed", action="store_true", help="use only roots already registered in the index")
     existing.add_argument("--output", required=True, type=Path,
                           help="JSONL path, absolute or relative to state-dir")
-    existing.add_argument("--format", choices=("card-training", "embedding-corpus"), required=True)
+    existing.add_argument("--format", choices=("embedding-corpus",), required=True)
     existing.add_argument("--resume", action="store_true")
     existing.add_argument("--benchmark-cases", type=Path,
                           help="existing manually judged retrieval cases for embedding-corpus metadata")
@@ -50,7 +50,7 @@ def main() -> int:
     list_root_selector = list_existing.add_mutually_exclusive_group(required=True)
     list_root_selector.add_argument("--roots", type=Path, help="authorized roots file")
     list_root_selector.add_argument("--all-indexed", action="store_true")
-    list_existing.add_argument("--format", choices=("card-training", "embedding-corpus"), required=True)
+    list_existing.add_argument("--format", choices=("embedding-corpus",), required=True)
 
     split = subparsers.add_parser("split", help="create a deterministic group-held-out split")
     split.add_argument("--input", required=True, type=Path)

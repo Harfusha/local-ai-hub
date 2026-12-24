@@ -43,7 +43,7 @@ def test_generate_model_card_for_lora(tmp_path: Path) -> None:
 
     training_run = {
         "base_model": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
-        "task_type": "preprocess_card",
+        "task_type": "decision_model",
         "epochs": 3,
         "quantization": "4bit",
         "gpu": "NVIDIA GeForce RTX 5070 Ti",
@@ -64,6 +64,7 @@ def test_generate_model_card_for_lora(tmp_path: Path) -> None:
     assert "schema_pass_rate" in card
     assert "| `schema_pass_rate` | 0.5000 | 1.0000 | +0.5000 |" in card
     assert "python tools/download_hf_model.py --repo testuser/test-qwen-lora" in card
+    assert "preprocessing_adapter" not in card
 
 
 def test_generate_model_card_for_laya(tmp_path: Path) -> None:
@@ -155,9 +156,34 @@ def test_download_model_and_update_config(tmp_path: Path) -> None:
 
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text("[server]\nport = 11435\n", encoding="utf-8")
-    update_config_file(cfg_file, res)
+    original = cfg_file.read_bytes()
+    assert update_config_file(cfg_file, res) is False
+    assert cfg_file.read_bytes() == original
+    assert not (tmp_path / "new-config.toml").exists()
+    assert update_config_file(tmp_path / "new-config.toml", res) is False
+    assert not (tmp_path / "new-config.toml").exists()
 
-    new_cfg = cfg_file.read_text(encoding="utf-8")
-    assert "[models]" in new_cfg
-    assert "preprocessing_adapter =" in new_cfg
-    assert "downloaded-model" in new_cfg
+
+def test_retired_preprocessing_adapter_cannot_be_published(tmp_path: Path) -> None:
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_model.safetensors").write_bytes(b"mock weights")
+    (adapter / "training_run.json").write_text(json.dumps({"task_type": "preprocess_card"}), encoding="utf-8")
+    with patch("huggingface_hub.HfApi") as api:
+        with pytest.raises(ValueError, match="retired preprocessing"):
+            publish_run_to_hf(tmp_path, "myuser/retired", token="mock")
+        api.assert_not_called()
+    assert not (adapter / "README.md").exists()
+
+
+@pytest.mark.parametrize(("model_type", "gguf_files", "expected"), [
+    ("laya", [], "checkpoint_path ="),
+    ("gguf", ["model.gguf"], "local_model_path ="),
+    ("standard", [], "downloaded_model_path ="),
+])
+def test_supported_explicit_download_config_routes_remain(tmp_path: Path, model_type: str, gguf_files: list[str], expected: str) -> None:
+    target = tmp_path / "config.toml"
+    target.write_text("[server]\nport = 11435\n", encoding="utf-8")
+    assert update_config_file(target, {"model_type": model_type, "local_path": str(tmp_path / "model"), "gguf_files": gguf_files}) is True
+    assert expected in target.read_text(encoding="utf-8")
+    assert "preprocessing_adapter" not in target.read_text(encoding="utf-8")

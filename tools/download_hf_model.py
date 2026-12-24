@@ -100,6 +100,10 @@ def update_config_file(
     model_info: dict[str, Any],
 ) -> bool:
     """Update config.toml with the downloaded model reference."""
+    mtype = model_info.get("model_type")
+    if mtype == "lora":
+        logger.info("Adapter downloaded; no Hub runtime role is inferred and configuration is unchanged.")
+        return False
     cfg_file = Path(config_path).expanduser().resolve()
     if not cfg_file.exists():
         cfg_file.parent.mkdir(parents=True, exist_ok=True)
@@ -107,13 +111,10 @@ def update_config_file(
 
     content = cfg_file.read_text(encoding="utf-8")
     local_path_escaped = model_info["local_path"].replace("\\", "/")
-    mtype = model_info.get("model_type")
 
     # Generate snippet
     if mtype == "laya":
         snippet = f'\n[laya.runtime]\ncheckpoint_path = "{local_path_escaped}"\n'
-    elif mtype == "lora":
-        snippet = f'\n[models]\npreprocessing_adapter = "{local_path_escaped}"\n'
     elif mtype == "gguf" and model_info.get("gguf_files"):
         gguf_path = (Path(model_info["local_path"]) / model_info["gguf_files"][0]).as_posix()
         snippet = f'\n[models]\nlocal_model_path = "{gguf_path}"\n'
@@ -141,7 +142,7 @@ def main() -> int:
     res = download_model(args.repo, destination=args.dest, revision=args.revision, token=args.token)
 
     if args.apply_config:
-        update_config_file(args.config_file, res)
+        res["config_applied"] = update_config_file(args.config_file, res)
 
     print(json.dumps(res, indent=2))
     return 0

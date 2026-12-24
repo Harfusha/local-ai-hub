@@ -75,7 +75,9 @@ def generate_model_card(run_dir: Path | str, repo_id: str, is_laya: bool = False
     train_data = json.loads(training_run_path.read_text(encoding="utf-8")) if training_run_path.exists() else {}
 
     base_model = train_data.get("base_model") or after_data.get("base_model") or "Qwen/Qwen2.5-Coder-3B-Instruct"
-    task_type = train_data.get("task_type") or ("decision_model" if is_laya else "preprocess_card")
+    task_type = train_data.get("task_type") or ("decision_model" if is_laya else "unspecified")
+    if task_type == "preprocess_card":
+        raise ValueError("Publishing retired preprocessing fine-tuned models is no longer supported")
 
     lines = [
         "---",
@@ -142,23 +144,18 @@ def generate_model_card(run_dir: Path | str, repo_id: str, is_laya: bool = False
         f"python tools/download_hf_model.py --repo {repo_id}",
         "```",
         "",
-        "### In `~/.local-ai-hub/config.toml`:",
-        "```toml",
     ])
     if is_laya:
         lines.extend([
+            "### In `~/.local-ai-hub/config.toml`:",
+            "```toml",
             "[laya.runtime]",
-            f"checkpoint_path = \"{repo_id}\"",
+            f'checkpoint_path = "{repo_id}"',
+            "```",
+            "",
         ])
     else:
-        lines.extend([
-            "[models]",
-            f"preprocessing_adapter = \"{repo_id}\"",
-        ])
-    lines.extend([
-        "```",
-        "",
-    ])
+        lines.extend(["Use the adapter with its matching base model in the intended task environment.", "The Hub does not infer a runtime role from an arbitrary adapter.", ""])
 
     return "\n".join(lines)
 

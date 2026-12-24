@@ -1,10 +1,10 @@
 # Local Model Fine-Tuning
 
-Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Profiles `low` through `max` select the Qwen2.5-Coder-3B preprocessing artifact at `Harfusha/local-ai-hub-preprocess-qwen25-coder-3b`; `cpu` and `integrated` select the trained 1.5B artifact. The 0.5B model is an optional smaller alternative. First-use provisioning depends on the effective backend and download policy; see [model distribution](MODEL_DISTRIBUTION.md). The same runner accepts a separate decision-model dataset and base model.
+Opt-in training tools live in `tools/model_training/`. They do not start training by themselves. Preprocessing-model fine-tuning is retired; the preprocessing pipeline uses ordinary selected inference models. Embedding and reranker fine-tuning, Laya's native decision-model training, and the generic decision-model scaffold remain supported.
 
 ## Fine-tuning default and selection rule
 
-New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Preprocessing embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. Keep existing full checkpoints and reports as comparison artifacts; never overwrite or delete them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.
+New training runs default to LoRA; use QLoRA NF4 when the selected backend supports it and paired evaluation confirms comparable quality. Embeddings and rerankers use LoRA by default. Do not start a new full fine-tune merely to compare methods. Reuse independent paired evidence when available; choose full only when it already shows a material quality gain that justifies its extra training time and storage. If the quality gap is small, choose LoRA. For supported training tasks, keep existing full checkpoints and reports as comparison artifacts; do not overwrite them when creating LoRA runs. The direct embedding/reranker runners still accept explicit `--method full` for a documented quality exception.
 
 An earlier task-specific Laya comparison and its full-checkpoint selection are recorded in the [training guide at the documentation baseline](https://github.com/Harfusha/local-ai-hub/blob/1ceafa4b9e991dcfaea1701de7b59d32db17139e/docs/MODEL_TRAINING.md#fine-tuning-default-and-selection-rule). That result describes its pinned model and dataset; it does not establish a quality advantage for a changed checkpoint, task or split. Preserve an existing proven full checkpoint for the evaluated task without repeating training merely to reconfirm it. The LoRA default applies to new tasks without an established full-quality advantage.
 
@@ -12,14 +12,14 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 
 ## Pipeline
 
-1. `list-existing-card-candidates` returns IDs and metadata only. `export-existing-cards` reads selected eligible cards and source text already stored in the Hub index, limited to authorized registered roots. It skips deterministic-generated cards when provenance identifies them. It makes no model calls and generates no new cards.
+1. `list-existing-card-candidates` returns IDs and metadata only. `export-existing-cards` reads eligible card text already stored in the Hub index for embedding/retrieval inputs, limited to authorized registered roots. It skips deterministic-generated cards when provenance identifies them. It makes no model calls and generates no new cards.
 2. `split` creates deterministic group-held-out data. Projects stay intact; exact duplicate source rows stay on one side, and the embedding corpus removes duplicate card text before splitting. `validate` rejects group, ID, and source-hash leakage before loading model weights.
-3. `run-matrix` evaluates each untrained base model first, trains with the selected backend, then runs a paired before/after benchmark on the exact same held-out rows. Preprocessing and generic decision-model manifests use Transformers LoRA; Laya uses its native typed-decision trainer and checkpoint format.
+3. `run-matrix` evaluates each untrained base model first, trains with the selected backend, then runs a paired before/after benchmark on the exact same held-out rows. Generic decision-model manifests use Transformers LoRA; Laya uses its native typed-decision trainer and checkpoint format.
 4. Review `benchmark-before.json`, `training_run.json`, `benchmark-after.json`, and every output row before considering a candidate. The report marks manual source review as required.
 
 ## Dataset provenance
 
-Existing-card candidates are listed without returning card or source text. Card-training export selects only current eligible row IDs, checks already-indexed source hashes, skips deterministic card generators, and confines output to `state_dir`. It performs no card generation, preprocessing, or model call.
+Existing-card candidates are listed without returning any content. Embedding-corpus export uses current already-indexed card text, skips deterministic placeholder cards, confines output to `state_dir`, and does not export raw source text, generate cards, or call a model.
 
 Laya training candidates come only from actual scoped runtime outcomes and export as `provenance.data_class=local_scoped`, with candidate identity/hash, repository/task/session and evidence scope, and verified label provenance. Per-example consent receipts are not required or persisted. Synthetic non-private fixtures instead require a fixture ID. Candidate rows need `label_provenance.status=verified` and `target_sha256`, the SHA-256 of canonical target JSON. The single local operator may confirm a target under the versioned rubric; a capable configured local model may add a separately attributed review. Model review never becomes a human label or satisfies verified-label export. This workflow requires no SSH keys, second annotator, reviewer quorum, adjudicator, or independent verifier. Deterministic labels need evidence IDs. Fixture-oracle labels are accepted only for synthetic non-private rows. The validator checks structure and target binding; it does not authenticate reviewer identities. The scoped `curate_dataset` Laya operation `delete` invalidates affected snapshots and removes associated local train JSONL exports and candidate/runtime event payloads. It cannot recall copies already exported outside `server.state_dir`.
 
@@ -43,67 +43,11 @@ python -m venv .venv-model-training
 & .\.venv-model-training\Scripts\python.exe -m pip install -r tools/model_training/requirements.txt
 ```
 
-The matrix-based preprocessing and causal-model paths use 4-bit QLoRA NF4 and CUDA. The direct embedding/reranker comparison runners use BF16 LoRA and default to LoRA; QLoRA support there is not implemented. Inference uses native NVFP4 model artifacts where the selected backend provides them. Install `tools/model_training/requirements-qlora.txt` in the same environment. Missing 4-bit support fails explicitly. Laya's native trainer supports the LoRA adapter path but not quantized training in the installed API.
+The generic causal decision-model path uses 4-bit QLoRA NF4 and CUDA. The direct embedding/reranker comparison runners use BF16 LoRA and default to LoRA; QLoRA support there is not implemented. Inference uses native NVFP4 model artifacts where the selected backend provides them. Install `tools/model_training/requirements-qlora.txt` in the same environment. Missing 4-bit support fails explicitly. Laya's native trainer supports the LoRA adapter path but not quantized training in the installed API.
 
-## Existing Preprocessing Cards
+## Retired preprocessing fine-tuning
 
-Export existing cards and their already-indexed source text for preprocessing-model fine-tuning. This does not call a teacher model or start preprocessing. Choose the configured Hub `state_dir` explicitly. To use all projects currently registered in the index:
-
-```powershell
-$stateDir = "$env:USERPROFILE\.local-ai-hub\state" # Replace with configured server.state_dir if customized.
-& .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli list-existing-card-candidates `
-  --state-dir $stateDir --all-indexed --format card-training
-# This lists metadata only. Export reads cards and source text already stored in the Hub index.
-& .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli export-existing-cards `
-  --state-dir $stateDir `
-  --all-indexed `
-  --output experiments/model-training/data/preprocess-existing-cards.jsonl `
-  --format card-training
-```
-
-The exporter skips known deterministic cards, uses only existing indexed cards, and does not regenerate cards. Resume rebuilds from rows still indexed. To restrict it to specific projects, copy `tools/model_training/examples/roots.example.json`, use absolute paths and stable IDs, and pass `--roots <file>` instead of `--all-indexed`. Missing or stale indexed source/card pairs are skipped and counted.
-
-Only one export can write to a given output path at a time. A competing run waits up to five seconds for the lock. The `.export.lock` file can remain after the run, and the OS releases the lock when the process exits. After an interrupted export, `--resume` rebuilds the dataset and publishes a fresh manifest. The manifest's `dataset_sha256` identifies the published JSONL bytes.
-
-Each output has a private artifacts directory. Once the lock is acquired, the exporter removes staging files left by an earlier run only if the directory's ownership marker matches. The manifest's `prepared_cases` and `prepared_cases_sha256` identify the optional retrieval benchmark subset for that specific output.
-
-Create train and held-out files by project group:
-
-```powershell
-& .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli split `
-  --input "$stateDir\experiments\model-training\data\preprocess-existing-cards.jsonl" `
-  --train "$stateDir\experiments\model-training\data\preprocess-card-train.jsonl" `
-  --evaluation "$stateDir\experiments\model-training\data\preprocess-card-eval.jsonl" `
-  --evaluation-fraction 0.2 --seed 20261110
-```
-
-Write a local manifest after export and split. It records file hashes, counts, opaque group counts, split leakage checks, and rows removed by embedding deduplication. Paths must stay inside `server.state_dir`; project root paths are not copied into the manifest.
-
-```powershell
-& .\.venv-model-training\Scripts\python.exe -m tools.model_training.data_manifest `
-  --state-dir $stateDir --format card-training `
-  --source "$stateDir\experiments\model-training\data\preprocess-existing-cards.jsonl" `
-  --train "$stateDir\experiments\model-training\data\preprocess-card-train.jsonl" `
-  --evaluation "$stateDir\experiments\model-training\data\preprocess-card-eval.jsonl" `
-  --output "$stateDir\experiments\model-training\data\preprocess-card.dataset-manifest.json"
-```
-
-Create a new local manifest from [preprocess-card-matrix.example.json](../tools/model_training/examples/preprocess-card-matrix.example.json), preserving any existing run manifests. Set `train_file` and `evaluation_file` to the absolute paths produced above and `output_root` to a new run directory. The example's relative `state/...` paths are placeholders for a source checkout, not the configured installation state directory. Set `$matrixPath` to the actual new manifest, then validate without loading models:
-
-```powershell
-& .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli validate `
-  --manifest $matrixPath --matrix
-```
-
-Running the three models is a separate, explicit step. `--allow-model-download` permits missing Hugging Face base checkpoints to download. Without it, cached/local weights only are used. Do not run this while preparing data.
-
-```powershell
-& .\.venv-model-training\Scripts\python.exe -m tools.model_training.cli run-matrix `
-  --manifest $matrixPath `
-  --allow-model-download
-```
-
-Each model gets its own run folder. The command benchmarks base first, trains the adapter, then stores a paired after-training report. Existing successful phases are reused; partial adapter output fails closed. No adapters are promoted or uploaded.
+The former `preprocess_card` run and matrix type, teacher/synthetic card-training generators, and `card-training` dataset format have been removed. Existing preprocessing indexes and historical evaluation evidence remain independent of model training. The embedding corpus below remains available for retrieval use. Set `$stateDir` to the configured Hub `server.state_dir` before using its commands.
 
 ## Existing Cards for Embeddings
 
@@ -149,9 +93,9 @@ The corpus contains existing card text and provenance only. The embedding split 
 
 The recorded export snapshot described in this section contained 19 registered projects; this is historical local evidence, not a current installation inventory. Exporting only already-indexed, non-deterministic file cards with matching stored source produced 742 rows; 19,863 deterministic placeholder cards were skipped and no source pairs were missing. Dataset SHA-256: `2d1f5c959f80fa126f546ae084376f33f6d553f94e006a1e3fb72bb32bc4d447`. The project-held-out split has 334 train rows across 10 groups and 408 evaluation rows across 5 groups, with zero ID, group, or source-hash overlap. The requested 20% evaluation fraction became 54.99% because project groups are uneven. The split manifest reports `evaluation_status="dataset_only"`; the existing cards are teacher outputs, not independent quality labels.
 
-The runnable, not-yet-executed three-model matrix is `server.state_dir/experiments/model-training/preprocess-card-matrix.json`; its data manifest is `server.state_dir/experiments/model-training/data/preprocess-existing-cards.dataset-manifest.json`. It targets Qwen2.5-Coder 0.5B, 1.5B, and 3B with the prepared group-safe files. Validation checked manifest shape and split leakage only. No model was loaded, trained, or benchmarked.
+A retired historical three-model matrix was formerly stored at `server.state_dir/experiments/model-training/preprocess-card-matrix.json`; its data manifest is `server.state_dir/experiments/model-training/data/preprocess-existing-cards.dataset-manifest.json`. It targeted Qwen2.5-Coder 0.5B, 1.5B, and 3B with the prepared group-safe files. Validation at that historical checkpoint checked manifest shape and split leakage only. That matrix is no longer an executable preprocessing training input; retain its recorded evidence only.
 
-The associated historical existing-card embedding export contained 20,774 rows from those 19 projects: 20,602 file cards, 153 module cards, and 19 project cards. Dataset SHA-256: `39a98be3380d7af856fb307abc32b39f647f23790cd460d3c3b0668676f6c104`. Existing fixture `agent-search-manual-2026-11-05-v2` has 22 positive manually judged retrieval cases; 18 fully resolve to cards from this repository and are written to `preprocess-existing-embedding-corpus-retrieval-cases.json`. The benchmark tool accepts the prepared subset with `--cases`; source anchors validate before any run. Two expected paths have no card: `docs/INSTALL_PROMPT.md` is absent from the index; `src/local_ai_hub/preprocess.py` is indexed as source but has no card for this repository root (same-path cards belong to other roots). The manifest records fixture hash, subset hash, and excluded cases. These are retrieval evaluation inputs only; the corpus still has no supervised embedding fine-tuning labels. Both exports and manifests stay under `server.state_dir/experiments/model-training/data/`; export makes no model calls and starts no preprocessing.
+The associated historical existing-card embedding export contained 20,774 rows from those 19 projects: 20,602 file cards, 153 module cards, and 19 project cards. Dataset SHA-256: `39a98be3380d7af856fb307abc32b39f647f23790cd460d3c3b0668676f6c104`. Existing fixture `agent-search-manual-2026-11-05-v2` has 22 positive manually judged retrieval cases; 18 fully resolve to cards from this repository and are written to `preprocess-existing-embedding-corpus-retrieval-cases.json`. The benchmark tool accepts the prepared subset with `--cases`; source anchors validate before any run. Two expected paths have no card: `docs/INSTALL_PROMPT.md` is absent from the index; `src/local_ai_hub/preprocess.py` is indexed as source but has no card for this repository root (same-path cards belong to other roots). The manifest records fixture hash, subset hash, and excluded cases. These are retrieval evaluation inputs only; the corpus still has no supervised embedding fine-tuning labels. The historical exports and manifests were stored under `server.state_dir/experiments/model-training/data/`; export makes no model calls and starts no preprocessing.
 
 Laya training examples may be recorded from actual outcomes of active typed advisory/runtime decisions when capture is enabled. Ordinary context retrieval does not run Laya in the background. Candidate content stays scoped and out of general telemetry, with labels and export governed by the existing evidence/provenance checks.
 

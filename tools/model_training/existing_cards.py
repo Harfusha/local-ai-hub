@@ -16,9 +16,6 @@ from typing import Any
 # The training CLI runs from the checkout in its own environment.
 from src.local_ai_hub.file_locks import exclusive_file_update
 
-from .teacher_cards import build_messages, load_roots
-
-
 _SYNTHETIC_CARD_MODELS = {
     "deterministic",
     "deterministic-stub",
@@ -33,9 +30,8 @@ _STAGING_NAME = re.compile(re.escape(_STAGING_PREFIX) + r"[0-9a-f]{64}", re.IGNO
 _STAGED_FILES = ("dataset.tmp", "manifest.tmp", "retrieval-cases.tmp")
 
 _FILE_CARD_ROWS = """SELECT f.root,f.path,f.content_hash,f.needs_hash,c.card_json,c.model,c.analyzer_version,
-                           c.content_hash AS card_source_hash,s.content_hash AS source_hash
+                           c.content_hash AS card_source_hash
                     FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key
-                    LEFT JOIN source_index s ON s.root=f.root AND s.path=f.path
                     WHERE f.root IN ({placeholders})
                     ORDER BY f.root,f.path,c.card_key"""
 
@@ -68,6 +64,33 @@ def _index_connection(database: Path) -> sqlite3.Connection:
     connection.execute("PRAGMA busy_timeout=2000")
     return connection
 
+
+def load_roots(path: Path | str) -> list[dict[str, str]]:
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read roots manifest: {exc}") from exc
+    roots = value.get("roots") if isinstance(value, dict) else None
+    if not isinstance(roots, list) or not roots:
+        raise ValueError("roots manifest needs a non-empty roots list")
+    result: list[dict[str, str]] = []
+    seen_ids: set[str] = set()
+    seen_paths: set[Path] = set()
+    for index, item in enumerate(roots, 1):
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip():
+            raise ValueError(f"root {index} needs a non-empty id")
+        if not isinstance(item.get("path"), str):
+            raise ValueError(f"root {index} needs an absolute existing directory")
+        candidate = Path(item["path"])
+        if not candidate.is_absolute() or not candidate.is_dir() or candidate.is_symlink():
+            raise ValueError(f"root {index} path must be an absolute existing non-symlink directory")
+        resolved = candidate.resolve()
+        if item["id"] in seen_ids or resolved in seen_paths:
+            raise ValueError("root ids and resolved paths must be unique")
+        seen_ids.add(item["id"])
+        seen_paths.add(resolved)
+        result.append({"id": item["id"], "path": str(resolved)})
+    return result
 
 def _authorized_roots(connection: sqlite3.Connection, roots_file: Path | str | None) -> tuple[dict[str, str], int]:
     registered: dict[str, str] = {}
@@ -127,13 +150,11 @@ def _card_identity(root_id: str, card_kind: str, card_key: str, card_json: str) 
     return card, card_hash, row_id
 
 
-def _current_file_card_hash(record: sqlite3.Row, format: str) -> str | None:
+def _current_file_card_hash(record: sqlite3.Row) -> str | None:
     source_hash = record["content_hash"]
     if not isinstance(source_hash, str) or not source_hash:
         return None
     if record["needs_hash"] != 0 or record["card_source_hash"] != source_hash:
-        return None
-    if format == "card-training" and record["source_hash"] != source_hash:
         return None
     return source_hash
 
@@ -141,10 +162,9 @@ def _current_file_card_hash(record: sqlite3.Row, format: str) -> str | None:
 def _card_row(
     *, root_id: str, card_kind: str, card_key: str, card_json: str,
     card_model: str, card_version: str,
-    path: str = "", source_hash: str = "", source_text: str = "",
+    path: str = "", source_hash: str = "",
 ) -> dict[str, Any]:
     card, card_hash, row_id = _card_identity(root_id, card_kind, card_key, card_json)
-    canonical_card = _canonical(card)
     provenance: dict[str, Any] = {
         "source": "existing_hub_preprocess_card",
         "data_class": "existing_local",
@@ -159,16 +179,6 @@ def _card_row(
     if source_hash:
         provenance["source_sha256"] = source_hash
 
-    if source_text:
-        messages = build_messages(path, source_text)
-        messages.append({"role": "assistant", "content": canonical_card})
-        return {
-            "id": row_id,
-            "group_id": root_id,
-            "source_sha256": source_hash,
-            "messages": messages,
-            "provenance": provenance,
-        }
     return {
         "id": row_id,
         "group_id": root_id,
@@ -251,192 +261,136 @@ def _file_sha256(path: Path) -> str:
 
 
 def _benchmark_inputs(
-    *, output: Path, staging: Path, state_root: Path, format: str, dataset_sha256: str,
+    *, staging: Path, state_root: Path,
     benchmark_cases_file: Path | str | None = None,
     benchmark_root: Path | str | None = None,
     rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    if format == "embedding-corpus":
-        result: dict[str, Any] = {
-            "prepared": False,
-            "reason": "embedding fine-tuning labels are not present",
-        }
-        if benchmark_cases_file is None:
-            return result
-        if benchmark_root is None:
-            return {**result, "retrieval_evaluation": {
-                "prepared": False, "reason": "benchmark root is required to bind case paths",
-            }}
-        raw_cases_path = Path(benchmark_cases_file)
-        if (raw_cases_path.is_symlink()
-                or (hasattr(raw_cases_path, "is_junction") and raw_cases_path.is_junction())):
-            return {**result, "retrieval_evaluation": {
-                "prepared": False, "reason": "benchmark cases path is unsafe",
-            }}
-        raw_root = Path(benchmark_root)
-        if raw_root.is_symlink() or (hasattr(raw_root, "is_junction") and raw_root.is_junction()):
-            return {**result, "retrieval_evaluation": {
-                "prepared": False, "reason": "benchmark root is unsafe",
-            }}
-        try:
-            cases_path = raw_cases_path.resolve(strict=True)
-            root_path = raw_root.resolve(strict=True)
-            if not cases_path.is_file() or not cases_path.is_relative_to(root_path):
-                raise ValueError("benchmark cases must be a file inside benchmark root")
-            cases_data = json.loads(cases_path.read_text(encoding="utf-8"))
-            cases = cases_data.get("cases") if isinstance(cases_data, dict) else None
-            if not isinstance(cases_data, dict) or cases_data.get("schema_version") != 1 or not isinstance(cases, list):
-                raise ValueError("unsupported benchmark cases schema")
-            _, benchmark_root_id = _root_identity(root_path)
-        except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
-            return {**result, "retrieval_evaluation": {
-                "prepared": False, "reason": "benchmark cases are invalid or outside benchmark root",
-            }}
+    result: dict[str, Any] = {
+        "prepared": False,
+        "reason": "embedding fine-tuning labels are not present",
+    }
+    if benchmark_cases_file is None:
+        return result
+    if benchmark_root is None:
+        return {**result, "retrieval_evaluation": {
+            "prepared": False, "reason": "benchmark root is required to bind case paths",
+        }}
+    raw_cases_path = Path(benchmark_cases_file)
+    if (raw_cases_path.is_symlink()
+            or (hasattr(raw_cases_path, "is_junction") and raw_cases_path.is_junction())):
+        return {**result, "retrieval_evaluation": {
+            "prepared": False, "reason": "benchmark cases path is unsafe",
+        }}
+    raw_root = Path(benchmark_root)
+    if raw_root.is_symlink() or (hasattr(raw_root, "is_junction") and raw_root.is_junction()):
+        return {**result, "retrieval_evaluation": {
+            "prepared": False, "reason": "benchmark root is unsafe",
+        }}
+    try:
+        cases_path = raw_cases_path.resolve(strict=True)
+        root_path = raw_root.resolve(strict=True)
+        if not cases_path.is_file() or not cases_path.is_relative_to(root_path):
+            raise ValueError("benchmark cases must be a file inside benchmark root")
+        cases_data = json.loads(cases_path.read_text(encoding="utf-8"))
+        cases = cases_data.get("cases") if isinstance(cases_data, dict) else None
+        if not isinstance(cases_data, dict) or cases_data.get("schema_version") != 1 or not isinstance(cases, list):
+            raise ValueError("unsupported benchmark cases schema")
+        _, benchmark_root_id = _root_identity(root_path)
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+        return {**result, "retrieval_evaluation": {
+            "prepared": False, "reason": "benchmark cases are invalid or outside benchmark root",
+        }}
 
-        available_paths = {
-            str(row.get("provenance", {}).get("relative_path", "")).replace("\\", "/")
-            for row in (rows or [])
-            if row.get("provenance", {}).get("root_id") == benchmark_root_id
-            and row.get("provenance", {}).get("relative_path")
-        }
-        positive_cases = [case for case in cases if isinstance(case, dict) and case.get("negative") is not True]
-        seen_ids: set[str] = set()
-        invalid_cases = 0
-        unresolved_paths: set[str] = set()
-        fully_resolved = 0
-        resolved_cases: list[dict[str, Any]] = []
-        excluded_case_ids: list[str] = []
-        for case in cases:
-            if isinstance(case, dict) and case.get("negative") is True:
-                case_id = case.get("id")
-                query = case.get("query") or case.get("query_b64")
-                if not isinstance(case_id, str) or not case_id or case_id in seen_ids or not isinstance(query, str) or not query:
-                    invalid_cases += 1
-                    continue
-                seen_ids.add(case_id)
-                resolved_cases.append(case)
-        for case in positive_cases:
+    available_paths = {
+        str(row.get("provenance", {}).get("relative_path", "")).replace("\\", "/")
+        for row in (rows or [])
+        if row.get("provenance", {}).get("root_id") == benchmark_root_id
+        and row.get("provenance", {}).get("relative_path")
+    }
+    positive_cases = [case for case in cases if isinstance(case, dict) and case.get("negative") is not True]
+    seen_ids: set[str] = set()
+    invalid_cases = 0
+    unresolved_paths: set[str] = set()
+    fully_resolved = 0
+    resolved_cases: list[dict[str, Any]] = []
+    excluded_case_ids: list[str] = []
+    for case in cases:
+        if isinstance(case, dict) and case.get("negative") is True:
             case_id = case.get("id")
             query = case.get("query") or case.get("query_b64")
-            expected = case.get("expected_paths")
-            if (not isinstance(case_id, str) or not case_id or case_id in seen_ids
-                    or not isinstance(query, str) or not query.strip()
-                    or not isinstance(expected, list) or not expected
-                    or any(not isinstance(path, str) or not path or path.startswith(("/", "\\"))
-                           or ".." in path.replace("\\", "/").split("/") for path in expected)):
+            if not isinstance(case_id, str) or not case_id or case_id in seen_ids or not isinstance(query, str) or not query:
                 invalid_cases += 1
                 continue
             seen_ids.add(case_id)
-            missing = {path.replace("\\", "/") for path in expected} - available_paths
-            unresolved_paths.update(missing)
-            if not missing:
-                fully_resolved += 1
-                resolved_cases.append(case)
-            else:
-                excluded_case_ids.append(case_id)
-        retrieval_ready = invalid_cases == 0 and fully_resolved > 0
-        try:
-            relative_case_path = cases_path.relative_to(root_path).as_posix()
-        except ValueError:
-            relative_case_path = cases_path.name
-        case_output = staging / "retrieval-cases.json"
-        if (case_output.is_symlink()
-                or (hasattr(case_output, "is_junction") and case_output.is_junction())):
-            return {**result, "retrieval_evaluation": {
-                "prepared": False, "reason": "retrieval case output path is unsafe",
-            }}
-        subset_data = dict(cases_data)
-        subset_data["source_case_set"] = cases_data.get("case_set")
-        subset_data["case_set"] = f"{cases_data.get('case_set', 'existing-cases')}-existing-card-subset"
-        subset_data["labeling"] = (
-            str(cases_data.get("labeling", ""))
-            + " Filtered to cases whose expected paths exist in the selected root's already-exported cards."
-        ).strip()
-        subset_data["cases"] = resolved_cases
-        staged_cases = staging / "retrieval-cases.tmp"
-        with _stage_bytes(staged_cases, (_json_bytes(subset_data),)) as subset_sha256:
-            staged_cases.replace(case_output)
-        result["retrieval_evaluation"] = {
-            "prepared": retrieval_ready,
-            "status": (
-                "prepared_complete" if retrieval_ready and fully_resolved == len(positive_cases)
-                else "prepared_subset" if retrieval_ready else "unresolved"
-            ),
-            "reason": (
-                "the filtered existing case subset resolves to exported cards; it is retrieval evaluation data, "
-                "not embedding fine-tuning labels"
-                if retrieval_ready else "no valid positive cases resolve to this root's exported cards"
-            ),
-            "source": relative_case_path,
-            "source_sha256": _file_sha256(cases_path),
-            "case_set": cases_data.get("case_set"),
-            "prepared_cases": case_output.relative_to(state_root).as_posix(),
-            "prepared_cases_sha256": subset_sha256,
-            "case_count": len(resolved_cases),
-            "source_case_count": len(cases),
-            "positive_case_count": sum(case.get("negative") is not True for case in resolved_cases),
-            "fully_resolved_case_count": fully_resolved,
-            "excluded_case_ids": excluded_case_ids,
-            "unresolved_expected_path_count": len(unresolved_paths),
-            "invalid_case_count": invalid_cases,
-            "benchmark_root_id": benchmark_root_id,
-        }
-        return result
-
-    manifest_path = output.with_name(output.name.removesuffix(".jsonl") + ".dataset-manifest.json")
-    if manifest_path.is_symlink() or (hasattr(manifest_path, "is_junction") and manifest_path.is_junction()):
-        return {"prepared": False, "reason": "group-safe dataset manifest is unsafe"}
+            resolved_cases.append(case)
+    for case in positive_cases:
+        case_id = case.get("id")
+        query = case.get("query") or case.get("query_b64")
+        expected = case.get("expected_paths")
+        if (not isinstance(case_id, str) or not case_id or case_id in seen_ids
+                or not isinstance(query, str) or not query.strip()
+                or not isinstance(expected, list) or not expected
+                or any(not isinstance(path, str) or not path or path.startswith(("/", "\\"))
+                       or ".." in path.replace("\\", "/").split("/") for path in expected)):
+            invalid_cases += 1
+            continue
+        seen_ids.add(case_id)
+        missing = {path.replace("\\", "/") for path in expected} - available_paths
+        unresolved_paths.update(missing)
+        if not missing:
+            fully_resolved += 1
+            resolved_cases.append(case)
+        else:
+            excluded_case_ids.append(case_id)
+    retrieval_ready = invalid_cases == 0 and fully_resolved > 0
     try:
-        manifest_path = manifest_path.resolve(strict=True)
-        if not manifest_path.is_relative_to(state_root) or not manifest_path.is_file():
-            raise ValueError("dataset manifest escaped state_dir")
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
-        return {"prepared": False, "reason": "group-safe dataset manifest is unavailable"}
-
-    if not isinstance(manifest, dict):
-        return {"prepared": False, "reason": "group-safe dataset manifest is invalid"}
-    source = manifest.get("source")
-    train = manifest.get("train")
-    evaluation = manifest.get("evaluation")
-    integrity = manifest.get("split_integrity")
-    if (
-        manifest.get("dataset_format") != "card-training"
-        or not isinstance(source, dict) or source.get("sha256") != dataset_sha256
-        or not isinstance(train, dict) or not isinstance(evaluation, dict)
-        or not isinstance(integrity, dict)
-        or any(integrity.get(key) != 0 for key in ("id_overlap_count", "group_overlap_count", "content_hash_overlap_count"))
-    ):
-        return {"prepared": False, "reason": "group-safe dataset manifest does not match this export"}
-
-    verified_sections: dict[str, dict[str, Any]] = {}
-    for name, section in (("train", train), ("evaluation", evaluation)):
-        rel = section.get("path")
-        expected_hash = section.get("sha256")
-        if not isinstance(rel, str) or not isinstance(expected_hash, str):
-            return {"prepared": False, "reason": "group-safe dataset manifest has invalid file references"}
-        path = (state_root / rel)
-        if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
-            return {"prepared": False, "reason": "group-safe split contains an unsafe path"}
-        try:
-            path = path.resolve(strict=True)
-            if not path.is_relative_to(state_root) or not path.is_file() or _file_sha256(path) != expected_hash:
-                return {"prepared": False, "reason": "group-safe split hash does not match its manifest"}
-        except OSError:
-            return {"prepared": False, "reason": "group-safe split file is unavailable"}
-        verified_sections[name] = {
-            "path": path.relative_to(state_root).as_posix(),
-            "sha256": expected_hash,
-            "row_count": section.get("row_count"),
-            "group_count": section.get("group_count"),
-        }
-    return {
-        "prepared": True,
-        "evaluation_status": "dataset_only",
-        "reason": "group-held-out files and hashes are verified; existing card outputs are not independent quality labels",
-        "dataset_manifest": manifest_path.relative_to(state_root).as_posix(),
-        **verified_sections,
+        relative_case_path = cases_path.relative_to(root_path).as_posix()
+    except ValueError:
+        relative_case_path = cases_path.name
+    case_output = staging / "retrieval-cases.json"
+    if (case_output.is_symlink()
+            or (hasattr(case_output, "is_junction") and case_output.is_junction())):
+        return {**result, "retrieval_evaluation": {
+            "prepared": False, "reason": "retrieval case output path is unsafe",
+        }}
+    subset_data = dict(cases_data)
+    subset_data["source_case_set"] = cases_data.get("case_set")
+    subset_data["case_set"] = f"{cases_data.get('case_set', 'existing-cases')}-existing-card-subset"
+    subset_data["labeling"] = (
+        str(cases_data.get("labeling", ""))
+        + " Filtered to cases whose expected paths exist in the selected root's already-exported cards."
+    ).strip()
+    subset_data["cases"] = resolved_cases
+    staged_cases = staging / "retrieval-cases.tmp"
+    with _stage_bytes(staged_cases, (_json_bytes(subset_data),)) as subset_sha256:
+        staged_cases.replace(case_output)
+    result["retrieval_evaluation"] = {
+        "prepared": retrieval_ready,
+        "status": (
+            "prepared_complete" if retrieval_ready and fully_resolved == len(positive_cases)
+            else "prepared_subset" if retrieval_ready else "unresolved"
+        ),
+        "reason": (
+            "the filtered existing case subset resolves to exported cards; it is retrieval evaluation data, "
+            "not embedding fine-tuning labels"
+            if retrieval_ready else "no valid positive cases resolve to this root's exported cards"
+        ),
+        "source": relative_case_path,
+        "source_sha256": _file_sha256(cases_path),
+        "case_set": cases_data.get("case_set"),
+        "prepared_cases": case_output.relative_to(state_root).as_posix(),
+        "prepared_cases_sha256": subset_sha256,
+        "case_count": len(resolved_cases),
+        "source_case_count": len(cases),
+        "positive_case_count": sum(case.get("negative") is not True for case in resolved_cases),
+        "fully_resolved_case_count": fully_resolved,
+        "excluded_case_ids": excluded_case_ids,
+        "unresolved_expected_path_count": len(unresolved_paths),
+        "invalid_case_count": invalid_cases,
+        "benchmark_root_id": benchmark_root_id,
     }
+    return result
 
 
 def _validate_resume_output(path: Path, manifest_path: Path, format: str) -> None:
@@ -458,7 +412,6 @@ def _validate_resume_output(path: Path, manifest_path: Path, format: str) -> Non
             return
 
         # A crash between replacing the dataset and its manifest leaves a complete JSONL file.
-        content_field, content_type = ("messages", list) if format == "card-training" else ("text", str)
         seen: set[str] = set()
         with path.open(encoding="utf-8") as stream:
             for line_number, line in enumerate(stream, 1):
@@ -468,7 +421,7 @@ def _validate_resume_output(path: Path, manifest_path: Path, format: str) -> Non
                 provenance = row.get("provenance") if isinstance(row, dict) else None
                 if (not isinstance(provenance, dict) or provenance.get("source") != "existing_hub_preprocess_card"
                         or not isinstance(row.get("id"), str) or not row["id"]
-                        or not isinstance(row.get(content_field), content_type)):
+                        or not isinstance(row.get("text"), str)):
                     raise ValueError(f"existing card export line {line_number} has unrecognized provenance or format")
                 if row["id"] in seen or len(seen) >= _MAX_EXPORT_ROWS:
                     raise ValueError("existing card export has duplicate rows or exceeds the row limit")
@@ -486,8 +439,8 @@ def list_existing_card_candidates(
     roots_file: Path | str | None = None,
 ) -> dict[str, Any]:
     """List eligible card IDs and metadata without returning card or source text."""
-    if format not in {"card-training", "embedding-corpus"}:
-        raise ValueError("format must be card-training or embedding-corpus")
+    if format != "embedding-corpus":
+        raise ValueError("format must be embedding-corpus; preprocessing fine-tuning is retired")
     raw_state_root = Path(state_dir)
     if raw_state_root.is_symlink() or (hasattr(raw_state_root, "is_junction") and raw_state_root.is_junction()):
         raise ValueError("state_dir cannot be a symlink or junction")
@@ -517,7 +470,7 @@ def list_existing_card_candidates(
                 counts["deterministic_cards_skipped"] += 1
                 continue
             path = str(record["path"])
-            source_hash = _current_file_card_hash(record, format)
+            source_hash = _current_file_card_hash(record)
             if source_hash is None:
                 counts["missing_source_pairs"] += 1
                 continue
@@ -534,34 +487,33 @@ def list_existing_card_candidates(
             })
             counts["file_cards"] += 1
 
-        if format == "embedding-corpus":
-            for record in connection.execute(
-                f"SELECT root,module,revision_hash,card_json FROM module_cards WHERE root IN ({placeholders}) ORDER BY root,module",
-                stored_roots,
-            ):
-                root_key, root_id = _root_identity(record["root"])
-                if root_key in roots:
-                    card_key = str(record["module"])
-                    _, card_hash, row_id = _card_identity(root_id, "module", card_key, str(record["card_json"]))
-                    candidates.append({
-                        "row_id": row_id, "root_id": root_id, "card_kind": "module",
-                        "relative_path": "", "card_sha256": card_hash, "source_sha256": "",
-                        "card_model": "", "card_version": str(record["revision_hash"]),
-                    })
-                    counts["module_cards"] += 1
-            for record in connection.execute(
-                f"SELECT root,revision_hash,card_json FROM project_cards WHERE root IN ({placeholders}) ORDER BY root",
-                stored_roots,
-            ):
-                root_key, root_id = _root_identity(record["root"])
-                if root_key in roots:
-                    _, card_hash, row_id = _card_identity(root_id, "project", "project", str(record["card_json"]))
-                    candidates.append({
-                        "row_id": row_id, "root_id": root_id, "card_kind": "project",
-                        "relative_path": "", "card_sha256": card_hash, "source_sha256": "",
-                        "card_model": "", "card_version": str(record["revision_hash"]),
-                    })
-                    counts["project_cards"] += 1
+        for record in connection.execute(
+            f"SELECT root,module,revision_hash,card_json FROM module_cards WHERE root IN ({placeholders}) ORDER BY root,module",
+            stored_roots,
+        ):
+            root_key, root_id = _root_identity(record["root"])
+            if root_key in roots:
+                card_key = str(record["module"])
+                _, card_hash, row_id = _card_identity(root_id, "module", card_key, str(record["card_json"]))
+                candidates.append({
+                    "row_id": row_id, "root_id": root_id, "card_kind": "module",
+                    "relative_path": "", "card_sha256": card_hash, "source_sha256": "",
+                    "card_model": "", "card_version": str(record["revision_hash"]),
+                })
+                counts["module_cards"] += 1
+        for record in connection.execute(
+            f"SELECT root,revision_hash,card_json FROM project_cards WHERE root IN ({placeholders}) ORDER BY root",
+            stored_roots,
+        ):
+            root_key, root_id = _root_identity(record["root"])
+            if root_key in roots:
+                _, card_hash, row_id = _card_identity(root_id, "project", "project", str(record["card_json"]))
+                candidates.append({
+                    "row_id": row_id, "root_id": root_id, "card_kind": "project",
+                    "relative_path": "", "card_sha256": card_hash, "source_sha256": "",
+                    "card_model": "", "card_version": str(record["revision_hash"]),
+                })
+                counts["project_cards"] += 1
     if len(candidates) > _MAX_EXPORT_ROWS:
         raise ValueError("existing card candidate count exceeds configured row limit")
     if not candidates:
@@ -584,8 +536,8 @@ def export_existing_cards(
     benchmark_root: Path | str | None = None,
 ) -> dict[str, Any]:
     """Export stored Hub cards; never preprocess, call a model, or mutate the index."""
-    if format not in {"card-training", "embedding-corpus"}:
-        raise ValueError("format must be card-training or embedding-corpus")
+    if format != "embedding-corpus":
+        raise ValueError("format must be embedding-corpus; preprocessing fine-tuning is retired")
     if benchmark_cases_file is not None and format != "embedding-corpus":
         raise ValueError("benchmark cases can be attached only to embedding-corpus exports")
     if benchmark_root is not None and benchmark_cases_file is None:
@@ -666,59 +618,47 @@ def _export_existing_cards_locked(
             if model in _SYNTHETIC_CARD_MODELS:
                 counts["deterministic_cards_skipped"] += 1
                 continue
-            source_hash = _current_file_card_hash(record, format)
+            source_hash = _current_file_card_hash(record)
             if source_hash is None:
                 counts["missing_source_pairs"] += 1
                 continue
             card_json = str(record["card_json"])
-            source_text = ""
-            if format == "card-training":
-                source_record = connection.execute(
-                    "SELECT text,content_hash FROM source_index WHERE root=? AND path=?",
-                    (record["root"], record["path"]),
-                ).fetchone()
-                if (source_record is None or source_record["content_hash"] != source_hash
-                        or not isinstance(source_record["text"], str) or not source_record["text"]):
-                    counts["missing_source_pairs"] += 1
-                    continue
-                source_text = str(source_record["text"])
             exported = _card_row(
                 root_id=root_id, card_kind="file", card_key=str(record["path"]),
                 card_json=card_json, card_model=model,
                 card_version=str(record["analyzer_version"] or ""),
-                path=str(record["path"]), source_hash=source_hash, source_text=source_text,
+                path=str(record["path"]), source_hash=source_hash,
             )
             append_row(exported)
             counts["file_cards"] += 1
 
-        if format == "embedding-corpus":
-            for record in connection.execute(
-                f"SELECT root,module,revision_hash,card_json FROM module_cards WHERE root IN ({placeholders}) ORDER BY root,module",
-                stored_roots,
-            ):
-                root_key, root_id = _root_identity(record["root"])
-                if root_key in roots:
-                    card_key = str(record["module"])
-                    card_json = str(record["card_json"])
-                    exported = _card_row(
-                        root_id=root_id, card_kind="module", card_key=card_key,
-                        card_json=card_json, card_model="", card_version=str(record["revision_hash"]),
-                    )
-                    append_row(exported)
-                    counts["module_cards"] += 1
-            for record in connection.execute(
-                f"SELECT root,revision_hash,card_json FROM project_cards WHERE root IN ({placeholders}) ORDER BY root",
-                stored_roots,
-            ):
-                root_key, root_id = _root_identity(record["root"])
-                if root_key in roots:
-                    card_json = str(record["card_json"])
-                    exported = _card_row(
-                        root_id=root_id, card_kind="project", card_key="project",
-                        card_json=card_json, card_model="", card_version=str(record["revision_hash"]),
-                    )
-                    append_row(exported)
-                    counts["project_cards"] += 1
+        for record in connection.execute(
+            f"SELECT root,module,revision_hash,card_json FROM module_cards WHERE root IN ({placeholders}) ORDER BY root,module",
+            stored_roots,
+        ):
+            root_key, root_id = _root_identity(record["root"])
+            if root_key in roots:
+                card_key = str(record["module"])
+                card_json = str(record["card_json"])
+                exported = _card_row(
+                    root_id=root_id, card_kind="module", card_key=card_key,
+                    card_json=card_json, card_model="", card_version=str(record["revision_hash"]),
+                )
+                append_row(exported)
+                counts["module_cards"] += 1
+        for record in connection.execute(
+            f"SELECT root,revision_hash,card_json FROM project_cards WHERE root IN ({placeholders}) ORDER BY root",
+            stored_roots,
+        ):
+            root_key, root_id = _root_identity(record["root"])
+            if root_key in roots:
+                card_json = str(record["card_json"])
+                exported = _card_row(
+                    root_id=root_id, card_kind="project", card_key="project",
+                    card_json=card_json, card_model="", card_version=str(record["revision_hash"]),
+                )
+                append_row(exported)
+                counts["project_cards"] += 1
 
     if not rows and not (resume and output.is_file()):
         raise ValueError("no eligible existing Hub cards were found for this export format")
@@ -730,7 +670,7 @@ def _export_existing_cards_locked(
             "schema_version": 1,
             "dataset_kind": "existing_hub_preprocess_cards",
             "format": format,
-            "data_class": "local_scoped" if format == "card-training" else "existing_local",
+            "data_class": "existing_local",
             "source": "already_indexed_preprocess_cards",
             "project_count": root_count,
             "row_count": len(rows),
@@ -740,7 +680,7 @@ def _export_existing_cards_locked(
             "model_calls": 0,
             "preprocessing_started": False,
             "benchmark_inputs": _benchmark_inputs(
-                output=output, staging=staging, state_root=state_root, format=format, dataset_sha256=dataset_sha256,
+                staging=staging, state_root=state_root,
                 benchmark_cases_file=benchmark_cases_file, benchmark_root=benchmark_root, rows=rows,
             ),
         }

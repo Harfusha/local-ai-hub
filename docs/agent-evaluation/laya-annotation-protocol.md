@@ -102,11 +102,9 @@ An Laya output is never written to the training collector or backfilled from tel
 
 The model-training exporter reads only cards already stored in the Hub
 preprocessing index. It does not call a model or generate new cards. Candidate
-listing returns metadata only; content export is local and scoped to registered
-project roots. Source text is included only when its indexed hash still matches
-the card's source pair. Resume drops rows no longer present in the current
-index. `card-training` export uses selected, currently indexed rows with
-matching source hashes. It skips deterministic-generated cards when provenance
+listing returns metadata only; card-text export for embedding retrieval is local and scoped to registered
+project roots. It does not export raw source text or produce preprocessing training examples.
+Resume drops rows no longer present in the current index. It skips deterministic-generated cards when provenance
 identifies them. It needs no per-example consent manifest and generates no cards.
 
 Laya training/evaluation rows preserve candidate, evidence, label, and group

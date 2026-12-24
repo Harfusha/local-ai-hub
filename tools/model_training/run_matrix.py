@@ -58,8 +58,8 @@ def load_matrix_manifest(path: Path | str) -> dict[str, Any]:
     missing = [key for key in required if key not in config]
     if missing:
         raise ValueError(f"matrix manifest missing fields: {', '.join(missing)}")
-    if config["schema_version"] != 1 or not isinstance(config["task_type"], str) or config["task_type"] not in {"preprocess_card", "decision_model"}:
-        raise ValueError("unsupported matrix manifest schema_version or task_type")
+    if config["schema_version"] != 1 or config["task_type"] != "decision_model":
+        raise ValueError("unsupported matrix manifest schema_version or task_type; preprocessing fine-tuning is retired")
     if not isinstance(config["name"], str) or not config["name"].strip():
         raise ValueError("matrix name must be non-empty")
     if not isinstance(config["output_schema"], dict):

@@ -163,8 +163,8 @@ def test_split_dataset_refuses_to_overwrite_its_input(tmp_path: Path) -> None:
         split_dataset(source, source, tmp_path / "eval.jsonl")
 
 
-def test_teacher_roots_require_explicit_absolute_directories(tmp_path: Path) -> None:
-    from tools.model_training.teacher_cards import load_roots
+def test_existing_export_roots_require_explicit_absolute_directories(tmp_path: Path) -> None:
+    from tools.model_training.existing_cards import load_roots
 
     roots_path = tmp_path / "roots.json"
     project = tmp_path / "project"
@@ -175,14 +175,6 @@ def test_teacher_roots_require_explicit_absolute_directories(tmp_path: Path) -> 
     roots_path.write_text(json.dumps({"roots": [{"id": "project-a", "path": "relative/project"}]}), encoding="utf-8")
     with pytest.raises(ValueError, match="absolute existing non-symlink directory"):
         load_roots(roots_path)
-
-
-def test_teacher_endpoint_must_be_loopback() -> None:
-    from tools.model_training.teacher_cards import validate_local_endpoint
-
-    assert validate_local_endpoint("http://127.0.0.1:11434/api/generate").startswith("http://")
-    with pytest.raises(ValueError, match="loopback"):
-        validate_local_endpoint("https://example.com/api/generate")
 
 
 def test_task_scorer_reports_schema_exact_match_facts_and_forbidden_claims() -> None:
@@ -214,42 +206,13 @@ def test_task_scorer_marks_malformed_output_as_schema_failure() -> None:
     assert result["exact_match"] is False
 
 
-def test_teacher_source_walk_skips_secrets_and_generated_directories(tmp_path: Path) -> None:
-    from tools.model_training.teacher_cards import iter_source_files
-
-    root = tmp_path / "project"
-    (root / ".git").mkdir(parents=True)
-    (root / "node_modules").mkdir()
-    (root / "src").mkdir()
-    (root / "src" / "good.py").write_text("print('ok')\n", encoding="utf-8")
-    (root / ".env").write_text("TOKEN=secret\n", encoding="utf-8")
-    (root / ".git" / "ignored.py").write_text("ignored = True\n", encoding="utf-8")
-    (root / "node_modules" / "ignored.js").write_text("ignored()\n", encoding="utf-8")
-    (root / "large.py").write_text("x" * 50, encoding="utf-8")
-
-    found = list(iter_source_files([{"id": "repo-a", "path": str(root)}], max_bytes=100, max_chars=20))
-
-    assert [(group_id, relative_path) for group_id, _, relative_path, _, _ in found] == [
-        ("repo-a", "src/good.py")
-    ]
-
-
-def test_teacher_messages_include_exact_schema_contract() -> None:
-    from tools.model_training.teacher_cards import CARD_SCHEMA, build_messages
-
-    messages = build_messages("src/example.py", "def example(): return 1")
-
-    assert messages[0]["role"] == "system"
-    assert json.dumps(CARD_SCHEMA, separators=(",", ":")) in messages[0]["content"]
-
-
 def test_matrix_manifest_rejects_path_traversal_model_name(tmp_path: Path) -> None:
     from tools.model_training.run_matrix import load_matrix_manifest
 
     manifest = {
         "schema_version": 1,
         "name": "preprocess",
-        "task_type": "preprocess_card",
+        "task_type": "decision_model",
         "train_file": "train.jsonl",
         "evaluation_file": "eval.jsonl",
         "output_root": "runs",
@@ -274,8 +237,8 @@ def test_run_matrix_orders_baseline_training_and_after_benchmark(tmp_path: Path,
     _write_jsonl(eval_file, [_row("eval-1", "repo-eval", "user")])
     manifest = {
         "schema_version": 1,
-        "name": "preprocess-card",
-        "task_type": "preprocess_card",
+        "name": "decision-model",
+        "task_type": "decision_model",
         "train_file": str(train_file),
         "evaluation_file": str(eval_file),
         "output_root": str(tmp_path / "runs"),
@@ -376,7 +339,7 @@ def test_existing_card_export_lists_metadata_then_exports_local_rows(tmp_path: P
     )
 
     state, _project = _write_existing_card_index(tmp_path)
-    candidates = list_existing_card_candidates(state_dir=state, format="card-training")
+    candidates = list_existing_card_candidates(state_dir=state, format="embedding-corpus")
     assert len(candidates["candidates"]) == 1
     candidate = candidates["candidates"][0]
     assert "private source text" not in json.dumps(candidates)
@@ -389,7 +352,7 @@ def test_existing_card_export_lists_metadata_then_exports_local_rows(tmp_path: P
     result = export_existing_cards(
         state_dir=state,
         output_path=output,
-        format="card-training",
+        format="embedding-corpus",
     )
     rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
     assert result["row_count"] == 1
@@ -397,7 +360,9 @@ def test_existing_card_export_lists_metadata_then_exports_local_rows(tmp_path: P
     assert rows[0]["provenance"]["data_class"] == "existing_local"
     assert "per_example_consented" not in rows[0]["provenance"]
     assert "consent_receipt_sha256" not in rows[0]["provenance"]
-    assert any("private source text" in message["content"] for message in rows[0]["messages"])
+    assert "private source text" not in json.dumps(rows[0])
+    assert rows[0]["text"] == "summary: example"
+    assert "messages" not in rows[0]
 
 
 def test_existing_card_export_resume_drops_rows_missing_from_current_index(tmp_path: Path) -> None:
@@ -420,16 +385,16 @@ def test_existing_card_export_resume_drops_rows_missing_from_current_index(tmp_p
             (str(project), "src/second.py", second_source, second_hash),
         )
         connection.commit()
-    candidates = list_existing_card_candidates(state_dir=state, format="card-training")["candidates"]
+    candidates = list_existing_card_candidates(state_dir=state, format="embedding-corpus")["candidates"]
     output = state / "cards.jsonl"
-    export_existing_cards(state_dir=state, output_path=output, format="card-training")
+    export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus")
     selected = next(row for row in candidates if row["relative_path"] == "src/example.py")
     with closing(sqlite3.connect(state / "preprocess.sqlite3")) as connection:
         connection.execute("DELETE FROM file_refs WHERE path=?", ("src/second.py",))
         connection.commit()
 
     result = export_existing_cards(
-        state_dir=state, output_path=output, format="card-training",
+        state_dir=state, output_path=output, format="embedding-corpus",
         resume=True,
     )
 
@@ -438,8 +403,8 @@ def test_existing_card_export_resume_drops_rows_missing_from_current_index(tmp_p
     assert [row["id"] for row in rows] == [selected["row_id"]]
 
 
-@pytest.mark.parametrize("dataset_format", ["card-training", "embedding-corpus"])
-def test_existing_card_export_resume_drops_card_with_stale_stored_source_hash(tmp_path: Path, dataset_format: str) -> None:
+def test_existing_card_export_resume_drops_card_with_stale_stored_source_hash(tmp_path: Path) -> None:
+    dataset_format = "embedding-corpus"
     from tools.model_training.existing_cards import export_existing_cards, list_existing_card_candidates
 
     state, _project = _write_existing_card_index(tmp_path)
@@ -499,14 +464,15 @@ def test_existing_card_export_reads_one_index_snapshot_during_wal_update(tmp_pat
 
         monkeypatch.setattr(existing_cards, "_authorized_roots", authorize_then_update)
         output = state / "cards.jsonl"
-        report = existing_cards.export_existing_cards(state_dir=state, output_path=output, format="card-training")
+        report = existing_cards.export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus")
         assert report["row_count"] == 1
         assert writer.execute("SELECT content_hash FROM source_index").fetchone() == (updated_hash,)
 
     row = json.loads(output.read_text(encoding="utf-8"))
     assert row["provenance"]["source_sha256"] != updated_hash
-    assert any("private source text" in message["content"] for message in row["messages"])
-    assert json.loads(row["messages"][-1]["content"]) == {"summary": "example"}
+    assert "private source text" not in json.dumps(row)
+    assert row["text"] == "summary: example"
+    assert "messages" not in row
 
 
 def test_existing_card_export_resume_preserves_unrelated_state_files(tmp_path: Path) -> None:
@@ -519,14 +485,14 @@ def test_existing_card_export_resume_preserves_unrelated_state_files(tmp_path: P
     for output in (unrelated, database):
         original = output.read_bytes()
         with pytest.raises(ValueError, match="existing card export|preprocessing index"):
-            export_existing_cards(state_dir=state, output_path=output, format="card-training", resume=True)
+            export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus", resume=True)
         assert output.read_bytes() == original
 
     output = state / "unstarted.jsonl"
     manifest = output.with_name(output.name + ".manifest.json")
     manifest.write_bytes(b'{"unrelated":true}\n')
     with pytest.raises(ValueError, match="existing card export manifest"):
-        export_existing_cards(state_dir=state, output_path=output, format="card-training", resume=True)
+        export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus", resume=True)
     assert not output.exists()
     assert manifest.read_bytes() == b'{"unrelated":true}\n'
 
@@ -537,7 +503,7 @@ def test_existing_card_export_recovers_interrupted_manifest_publication(tmp_path
 
     state, _project = _write_existing_card_index(tmp_path)
     output = state / "cards.jsonl"
-    exported = export_existing_cards(state_dir=state, output_path=output, format="card-training")
+    exported = export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus")
     manifest_path = Path(exported["manifest_path"])
     expected = output.read_bytes()
     if manifest_missing:
@@ -547,7 +513,7 @@ def test_existing_card_export_recovers_interrupted_manifest_publication(tmp_path
         manifest["dataset_sha256"] = hashlib.sha256(b"earlier complete export").hexdigest()
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    resumed = export_existing_cards(state_dir=state, output_path=output, format="card-training", resume=True)
+    resumed = export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus", resume=True)
 
     assert output.read_bytes() == expected
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -590,7 +556,7 @@ sys.argv = [sys.argv[0], *sys.argv[4:]]
 raise SystemExit(main())
 """
     args = ["export-existing-cards", "--state-dir", str(state), "--all-indexed",
-            "--output", str(output), "--format", "card-training"]
+            "--output", str(output), "--format", "embedding-corpus"]
     cli = [sys.executable, "-m", "tools.model_training.cli", *args, "--resume"]
     first = subprocess.Popen(
         [sys.executable, "-c", pause_first, str(ready), str(release), str(manifest_path), *args],
@@ -688,7 +654,7 @@ os.replace = crash_at_manifest
 raise SystemExit(main())
 """
     args = ["export-existing-cards", "--state-dir", str(state), "--all-indexed",
-            "--output", str(output), "--format", "card-training"]
+            "--output", str(output), "--format", "embedding-corpus"]
     first = subprocess.run(
         [sys.executable, "-c", crash, str(manifest_path), *args], capture_output=True, timeout=15,
         **hidden_run_kwargs(),
@@ -718,7 +684,7 @@ def test_existing_card_export_leaves_unowned_staging_directory_untouched(tmp_pat
 
     state, _project = _write_existing_card_index(tmp_path)
     output = state / "cards.jsonl"
-    report = export_existing_cards(state_dir=state, output_path=output, format="card-training")
+    report = export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus")
     stage, = (path for path in state.glob(".card-export-*") if path.is_dir())
     (stage / "owner").unlink()
     foreign = stage / "dataset.tmp"
@@ -728,7 +694,7 @@ def test_existing_card_export_leaves_unowned_staging_directory_untouched(tmp_pat
     published_manifest = manifest.read_bytes()
 
     with pytest.raises(ValueError, match="has no ownership marker"):
-        export_existing_cards(state_dir=state, output_path=output, format="card-training", resume=True)
+        export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus", resume=True)
 
     assert foreign.read_bytes() == b"unrelated fixture"
     assert output.read_bytes() == published
@@ -901,13 +867,13 @@ def test_existing_card_export_includes_all_authorized_indexed_rows(tmp_path: Pat
         )
         connection.commit()
 
-    candidates = list_existing_card_candidates(state_dir=state, format="card-training")
+    candidates = list_existing_card_candidates(state_dir=state, format="embedding-corpus")
     assert candidates["candidate_count"] == 2
     output = state / "cards.jsonl"
     result = export_existing_cards(
         state_dir=state,
         output_path=output,
-        format="card-training",
+        format="embedding-corpus",
     )
     rows = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
     assert result["row_count"] == 2
@@ -920,7 +886,7 @@ def test_existing_card_export_requires_no_per_example_consent(tmp_path: Path) ->
     from tools.model_training.existing_cards import export_existing_cards
 
     state, _project = _write_existing_card_index(tmp_path)
-    result = export_existing_cards(state_dir=state, output_path=state / "cards.jsonl", format="card-training")
+    result = export_existing_cards(state_dir=state, output_path=state / "cards.jsonl", format="embedding-corpus")
     assert result["row_count"] == 1
 
 
@@ -1044,3 +1010,63 @@ def test_laya_dataset_rejects_retired_consent_fields(tmp_path: Path) -> None:
     _write_jsonl(train, [train_row])
     with pytest.raises(ValueError, match="retired consent fields"):
         validate_laya_dataset_pair(train, evaluation)
+
+
+def test_retired_preprocessing_training_entrypoints_reject_without_writes(tmp_path: Path) -> None:
+    from tools.model_training.manifest import load_run_manifest
+    from tools.model_training.run_matrix import load_matrix_manifest
+    from tools.model_training.existing_cards import export_existing_cards, list_existing_card_candidates
+    from tools.model_training.data_manifest import create_manifest
+
+    common = {"schema_version": 1, "name": "retired", "task_type": "preprocess_card",
+              "base_model": "local-base", "train_file": "train.jsonl", "evaluation_file": "eval.jsonl",
+              "output_dir": "adapter", "output_root": "runs", "system_prompt": "Return JSON.",
+              "output_schema": {"type": "object"}, "models": [{"name": "tiny", "base_model": "local-base"}]}
+    path = tmp_path / "retired.json"
+    path.write_text(json.dumps(common), encoding="utf-8")
+    with pytest.raises(ValueError, match="preprocessing fine-tuning is retired"):
+        load_run_manifest(path)
+    with pytest.raises(ValueError, match="preprocessing fine-tuning is retired"):
+        load_matrix_manifest(path)
+    with pytest.raises(ValueError, match="preprocessing fine-tuning is retired"):
+        list_existing_card_candidates(state_dir=tmp_path, format="card-training")
+    output = tmp_path / "retired.jsonl"
+    with pytest.raises(ValueError, match="preprocessing fine-tuning is retired"):
+        export_existing_cards(state_dir=tmp_path, output_path=output, format="card-training")
+    with pytest.raises(ValueError, match="preprocessing fine-tuning is retired"):
+        create_manifest(state_dir=tmp_path, dataset_format="card-training", train_path=path, output_path=output)
+    assert not output.exists()
+
+
+def test_embedding_export_does_not_depend_on_raw_source_index(tmp_path: Path) -> None:
+    from tools.model_training.existing_cards import export_existing_cards, list_existing_card_candidates
+
+    state, _project = _write_existing_card_index(tmp_path)
+    with closing(sqlite3.connect(state / "preprocess.sqlite3")) as connection:
+        connection.execute("DROP TABLE source_index")
+        connection.commit()
+    candidates = list_existing_card_candidates(state_dir=state, format="embedding-corpus")
+    assert candidates["candidate_count"] == 1
+    output = state / "embedding.jsonl"
+    report = export_existing_cards(state_dir=state, output_path=output, format="embedding-corpus")
+    assert report["row_count"] == 1
+    row = json.loads(output.read_text(encoding="utf-8"))
+    assert row["text"] == "summary: example"
+    assert "messages" not in row
+
+
+def test_embedding_and_laya_dataset_manifests_remain_available(tmp_path: Path) -> None:
+    from tools.model_training.data_manifest import create_manifest
+
+    train = tmp_path / "train.jsonl"
+    evaluation = tmp_path / "eval.jsonl"
+    _write_jsonl(train, [{"id": "a", "group_id": "train", "text": "card a", "provenance": {"card_sha256": "a" * 64}}])
+    _write_jsonl(evaluation, [{"id": "b", "group_id": "eval", "text": "card b", "provenance": {"card_sha256": "b" * 64}}])
+    embedding = create_manifest(state_dir=tmp_path, dataset_format="embedding-corpus", train_path=train,
+                                evaluation_path=evaluation, output_path=tmp_path / "embedding-manifest.json")
+    assert embedding["manifest"]["split_integrity"]["content_hash_overlap_count"] == 0
+    assert embedding["manifest"]["labels_present"] is False
+    laya = create_manifest(state_dir=tmp_path, dataset_format="laya", snapshot_id="snapshot-fixture",
+                           train_path=train, output_path=tmp_path / "laya-manifest.json")
+    assert laya["manifest"]["train_only"] is True
+    assert laya["manifest"]["snapshot_id"] == "snapshot-fixture"
