@@ -23,7 +23,7 @@ import psutil
 
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
-from .basalt_resource_guard import ResourceGuard, sample_resources
+from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceTelemetryError, sample_resources
 
 MIB = 1024**2
 GIB = 1024**3
@@ -105,6 +105,57 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             raise RuntimeError('Basalt RAM budget/reserve exceeded')
     except (KeyError, TypeError, IndexError) as exc:
         raise RuntimeError('Invalid Basalt native plan') from exc
+
+
+# Only locally defined failure descriptions may appear in a scheduler error.
+# Native output, arbitrary OS error text and command/config paths never do.
+_PREPARATION_REASONS = {
+    "Basalt native plan failed": "native_plan_failed",
+    "Basalt native memory plan absent": "native_plan_absent",
+    "Invalid Basalt native plan": "native_plan_invalid",
+    "Basalt native feasibility refused": "native_plan_refused",
+    "Basalt plan device/context mismatch": "native_plan_identity_mismatch",
+    "Basalt model identity missing": "native_plan_identity_missing",
+    "Basalt native KV mode unsupported": "native_kv_unsupported",
+    "Basalt VRAM budget/reserve exceeded": "native_plan_vram_budget_exceeded",
+    "Basalt RAM budget/reserve exceeded": "native_plan_ram_budget_exceeded",
+    "Basalt launcher exited before identity capture": "launcher_exited",
+    "Basalt native readiness identity mismatch": "native_identity_mismatch",
+    "Basalt native image capability unverified": "native_image_capability_unverified",
+    "Basalt readiness HTTP rejected": "native_readiness_http_rejected",
+    "Basalt owned server exited before readiness": "owned_server_exited",
+    "Basalt owned process could not be stopped": "owned_cleanup_unconfirmed",
+}
+_RESOURCE_REASONS = frozenset({
+    "gpu_identity_changed", "owned_ram_cap_exceeded", "system_physical_ram_reserve_low",
+    "system_commit_reserve_low", "device_vram_reserve_low", "device_vram_increment_cap_exceeded",
+    "resource_identity_changed", "resource_telemetry_unavailable",
+})
+
+
+def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
+    # Preserve deadline/cancellation categories used by callers.
+    if isinstance(exc, InterruptedError):
+        return InterruptedError(f"Basalt preparation stage={stage} reason=cancelled")
+    if isinstance(exc, TimeoutError):
+        return TimeoutError(f"Basalt preparation stage={stage} reason=deadline_expired")
+    detail = str(exc)
+    reason = _PREPARATION_REASONS.get(detail)
+    if isinstance(exc, ResourceIdentityError):
+        reason = "resource_identity_changed"
+    elif isinstance(exc, ResourceTelemetryError):
+        reason = "resource_telemetry_unavailable"
+    elif detail in {f"Invalid Basalt plan field: {field}" for field in
+                    ("used", "free", "expert_bytes", "pinned", "ple", "pageable", "available")}:
+        reason = "native_plan_invalid"
+    if reason is None:
+        for prefix in ("Basalt resource admission: ", "Basalt resource guard: "):
+            if detail.startswith(prefix) and detail[len(prefix):] in _RESOURCE_REASONS:
+                reason = detail[len(prefix):]
+                break
+    if reason is None:
+        reason = "os_error" if isinstance(exc, OSError) else "invalid_configuration" if isinstance(exc, ValueError) else "unclassified_failure"
+    return RuntimeError(f"Basalt preparation stage={stage} reason={reason}")
 
 
 class BasaltRuntime:
@@ -437,10 +488,13 @@ class BasaltRuntime:
             self._check(deadline, cancelled)
             self._temp = tempfile.TemporaryDirectory(prefix='lah-basalt-')
             directory = Path(self._temp.name)
+            stage = "native_plan"
             try:
                 plan = self._plan(directory, min(deadline, started + 90), cancelled)
                 self._check(deadline, cancelled)
+                stage = "resource_admission"
                 guard = self._prepare_resource_guard()
+                stage = "native_launch"
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); self._port = sock.getsockname()[1]
                 self._key = secrets.token_urlsafe(32)
@@ -452,6 +506,7 @@ class BasaltRuntime:
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
                 self._capture_process_identity()
                 self._start_resource_guard(guard)
+                stage = "native_readiness"
                 while self._process.poll() is None:
                     self._check_resource_guard()
                     self._check(deadline, cancelled)
@@ -481,9 +536,16 @@ class BasaltRuntime:
                         except (URLError, ConnectionError, OSError):
                             self._check(deadline, cancelled)
                     time.sleep(.2)
+                # A guard-triggered exit is not an unexplained launcher crash.
+                self._check_resource_guard()
                 raise RuntimeError('Basalt owned server exited before readiness')
-            except BaseException:
-                self.close()
+            except BaseException as exc:
+                try:
+                    self.close()
+                except Exception as cleanup:
+                    raise _safe_preparation_error("cleanup", cleanup) from None
+                if isinstance(exc, Exception):
+                    raise _safe_preparation_error(stage, exc) from None
                 raise
 
     def close(self) -> None:

@@ -129,7 +129,7 @@ def test_vision_start_requires_both_native_image_fields(images,modalities,passes
             assert runtime.start(timeout=10).health["images"] is True
             runtime.close()
         else:
-            with pytest.raises(RuntimeError,match="image capability unverified"):
+            with pytest.raises(RuntimeError,match="reason=native_image_capability_unverified"):
                 runtime.start(timeout=10)
         assert runtime.ready is None
 
@@ -238,3 +238,61 @@ def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
     proof = runtime.resident_capacity_diagnostic(4096)
     assert proof["reason"] == "device_vram_reserve_low"
     assert proof["native_vram_free_bytes"] == 2047*MIB and proof["native_vram_reserve_bytes"] == 2048*MIB
+
+
+@pytest.mark.parametrize("failure,stage,reason", [
+    ("planner", "native_plan", "native_plan_failed"),
+    ("launch", "native_launch", "os_error"),
+    ("exit", "native_readiness", "owned_server_exited"),
+    ("identity", "native_readiness", "native_identity_mismatch"),
+    ("guard_exit", "native_readiness", "owned_ram_cap_exceeded"),
+])
+def test_preparation_failure_reports_fixed_stage_without_raw_details(failure, stage, reason):
+    from contextlib import ExitStack
+    runtime = BasaltRuntime(config())
+    process = Mock(pid=321)
+    process.poll.return_value = None
+    planner = Mock(returncode=1)
+    planner.poll.return_value = 1
+    health = {"service":"basalt","model":"native-model","loaded":True,"api_key":True,"max_context":32768}
+    model = {"id":"wrong-model","owned_by":"basalt","status":{"value":"loaded"},
+             "context_length":32768,"basalt":{"gpu_ids":[0],"kv":"int8"}}
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(runtime, "_validate_config"))
+        if failure != "planner":
+            stack.enter_context(patch.object(runtime, "_plan", return_value=plan()))
+        if failure == "launch":
+            spawn = stack.enter_context(patch.object(runtime, "_spawn", side_effect=OSError("secret-path credential")))
+        else:
+            if failure in {"exit", "guard_exit"}:
+                process.poll.return_value = 1
+            spawn = stack.enter_context(patch.object(runtime, "_spawn", return_value=planner if failure == "planner" else process))
+        stack.enter_context(patch.object(runtime, "_capture_process_identity"))
+        stack.enter_context(patch.object(runtime, "_prepare_resource_guard"))
+        def start_guard(_):
+            if failure == "guard_exit":
+                runtime._guard_reason = "owned_ram_cap_exceeded"
+                runtime._guard_failed.set()
+        stack.enter_context(patch.object(runtime, "_start_resource_guard", side_effect=start_guard))
+        stack.enter_context(patch.object(runtime, "_owns_listener", return_value=True))
+        stack.enter_context(patch.object(runtime, "request_json", side_effect=[health,{"data":[model]}]))
+        stack.enter_context(patch("local_ai_hub.basalt_runtime.terminate_tree", return_value=True))
+        with pytest.raises(RuntimeError) as caught:
+            runtime.start(timeout=10)
+        assert f"stage={stage}" in str(caught.value)
+        assert f"reason={reason}" in str(caught.value)
+        assert "secret-path" not in str(caught.value) and "credential" not in str(caught.value)
+        assert runtime.ready is None and runtime._process is None and runtime._temp is None
+        assert spawn.call_count == 1
+
+
+def test_preparation_resource_admission_reports_reserve_failure_without_launch():
+    from local_ai_hub.basalt_resource_guard import ResourceSample
+    runtime = BasaltRuntime(config())
+    sample = ResourceSample(0,"GPU-test",GIB,15*GIB,16*GIB,0,2*GIB,20*GIB,time.monotonic())
+    with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch(
+            "local_ai_hub.basalt_runtime.sample_resources",return_value=sample), patch.object(runtime,"_spawn") as spawn:
+        with pytest.raises(RuntimeError, match="stage=resource_admission reason=system_physical_ram_reserve_low"):
+            runtime.start(timeout=10)
+        spawn.assert_not_called()
+        assert runtime.ready is None and runtime._temp is None
