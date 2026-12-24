@@ -35,7 +35,7 @@ from .request_budget import BudgetExceededError, ExecutionBudget, current_execut
 from .auxiliary_execution import (
     auxiliary_call, auxiliary_timeout, auxiliary_tokens, canonical_json, check_auxiliary_budget,
 )
-from .trained_models import _valid_hash_manifest, verify_hash_manifest
+from .trained_models import _valid_hash_manifest, verified_hash_manifest_receipt
 from .opencode_priority import opencode_has_priority
 
 from .laya_decisions import (
@@ -109,13 +109,17 @@ class _LayaWorkerSession:
         expected_sha256: Mapping[str, str],
         device: str,
         startup_timeout: float = 300.0,
+        verified_checkpoint: Mapping[str, Any] | None = None,
     ) -> None:
         if not python.is_absolute() or not python.is_file():
             raise LayaRuntimeUnavailable("isolated Laya Python environment is not installed")
         if not worker.is_absolute() or not worker.is_file():
             raise LayaRuntimeUnavailable("isolated Laya worker is missing")
+        command = [str(python), "-I", str(worker)]
+        if verified_checkpoint is not None:
+            command.append("--managed-verified-checkpoint")
         self._process = popen_managed(
-            [str(python), "-I", str(worker)],
+            command,
             job_name="Local AI Hub Laya runtime",
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -138,6 +142,7 @@ class _LayaWorkerSession:
                 "revision": revision,
                 "expected_sha256": dict(expected_sha256),
                 "device": device,
+                **({"verified_checkpoint": dict(verified_checkpoint)} if verified_checkpoint is not None else {}),
             }, timeout=startup_timeout)
         except Exception as exc:
             if not self._terminate():
@@ -603,7 +608,13 @@ class LayaRuntimeAdapter:
         required = ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json")
         if not path.is_dir() or any(not (path / item).is_file() for item in required):
             raise FileNotFoundError("installed Laya checkpoint is incomplete")
-        verified_hashes = verify_hash_manifest(path, self.expected_sha256)
+        verified_hashes, observations = verified_hash_manifest_receipt(
+            path, self.expected_sha256, identity=("Harfusha/local-ai-hub-laya-run-expanded", self.revision),
+        )
+        verified_checkpoint = None if observations is None else {
+            "path": str(path), "revision": self.revision, "hashes": verified_hashes,
+            "files": [[relative, resolved, list(identity)] for relative, resolved, identity in observations],
+        }
         model_files = {name: digest for name, digest in verified_hashes.items() if not name.startswith("tokenizer/")}
         tokenizer_files = {name: digest for name, digest in verified_hashes.items() if name.startswith("tokenizer/")}
         self._model_digest = hashlib.sha256(canonical_json({"revision": self.revision, "files": model_files}).encode("utf-8")).hexdigest()
@@ -683,6 +694,7 @@ class LayaRuntimeAdapter:
                             revision=self.revision,
                             expected_sha256=self.expected_sha256,
                             device=selected.device,
+                            verified_checkpoint=verified_checkpoint,
                         )
                         actual_device = model.device
                         runtime_version = model.runtime_version

@@ -54,7 +54,21 @@ def _device_of(agent: Any) -> str:
     return str(device)
 
 
-def _open(payload: dict[str, Any]) -> tuple[Any, str, str]:
+def _check_parent_checkpoint(checkpoint: Path, revision: str, hashes: dict[str, str], receipt: Any) -> None:
+    """Check the exact process-local parent proof without reopening model bytes."""
+    from local_ai_hub.trained_models import observe_hash_manifest
+
+    if (type(receipt) is not dict or set(receipt) != {"path", "revision", "hashes", "files"}
+            or receipt["path"] != str(checkpoint.resolve(strict=True)) or receipt["revision"] != revision
+            or receipt["hashes"] != hashes
+            or not {"model.safetensors", "tokenizer/tokenizer.json"}.issubset(hashes)):
+        raise ValueError("managed Laya checkpoint receipt is invalid")
+    current = [[name, path, list(identity)] for name, path, identity in observe_hash_manifest(checkpoint, hashes)]
+    if receipt["files"] != current:
+        raise ValueError("managed Laya checkpoint changed after parent verification")
+
+
+def _open(payload: dict[str, Any], *, managed_verified: bool = False) -> tuple[Any, str, str]:
     checkpoint = Path(payload.get("checkpoint_path", ""))
     revision = payload.get("revision")
     hashes = payload.get("expected_sha256")
@@ -65,6 +79,11 @@ def _open(payload: dict[str, Any]) -> tuple[Any, str, str]:
         raise ValueError("pinned checkpoint hashes are required")
     if not isinstance(device, str) or not device:
         raise ValueError("selected Laya device is invalid")
+    receipt = payload.get("verified_checkpoint")
+    if managed_verified:
+        _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
+    elif "verified_checkpoint" in payload:
+        raise ValueError("managed checkpoint receipt requires the owned worker mode")
 
     module = importlib.import_module("laya")
     router_type = getattr(module, "Router", None)
@@ -87,7 +106,9 @@ def _open(payload: dict[str, Any]) -> tuple[Any, str, str]:
         "preload": False,
     }
     if accepts("sha256_digests"):
-        options["sha256_digests"] = {MODEL_NAME: hashes}
+        # An explicit empty per-model pin masks the Router's ambient digest
+        # fallback only after the parent has verified this exact local snapshot.
+        options["sha256_digests"] = {MODEL_NAME: {} if managed_verified and "sha256_digests" in parameters else hashes}
     elif accepts("agent_kwargs"):
         options["agent_kwargs"] = {"expected_sha256": hashes}
     else:
@@ -107,9 +128,19 @@ def _open(payload: dict[str, Any]) -> tuple[Any, str, str]:
             raise RuntimeError("preloaded Laya model cleanup was not confirmed")
         raise RuntimeError("Laya Router unexpectedly preloaded a model")
 
+    if managed_verified:
+        _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
     agent = load(MODEL_NAME)
     if agent is None or MODEL_NAME not in router.loaded:
         raise RuntimeError("Laya Router did not retain the requested checkpoint")
+    if managed_verified:
+        try:
+            _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
+        except Exception:
+            unload(MODEL_NAME)
+            if MODEL_NAME in router.loaded:
+                raise RuntimeError("changed Laya checkpoint cleanup was not confirmed")
+            raise
     actual_device = _device_of(agent)
     if actual_device != device:
         try:
@@ -125,7 +156,7 @@ def _open(payload: dict[str, Any]) -> tuple[Any, str, str]:
     return router, actual_device, version
 
 
-def main() -> int:
+def main(*, managed_verified: bool = False) -> int:
     router = None
     failed = False
     for raw in sys.stdin.buffer:
@@ -146,7 +177,7 @@ def main() -> int:
         action = request.get("action")
         try:
             if action == "load" and router is None:
-                router, device, version = _open(request)
+                router, device, version = (_open(request, managed_verified=True) if managed_verified else _open(request))
                 _reply({"success": True, "loaded": True, "device": device, "version": version})
             elif action == "predict" and router is not None:
                 state, questions = request.get("state"), request.get("questions")
@@ -188,4 +219,7 @@ if __name__ == "__main__":
 
         protocol_stdout.write(json.dumps([asdict(device) for device in discover_torch_devices()]) + "\n")
         raise SystemExit(0)
+    if sys.argv[1:] == ["--managed-verified-checkpoint"]:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        raise SystemExit(main(managed_verified=True))
     raise SystemExit(main())

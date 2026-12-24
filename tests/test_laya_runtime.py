@@ -247,6 +247,134 @@ def test_managed_adapter_uses_worker_from_install_root_for_probe_and_inference(t
     assert session_calls[0]["worker"] == worker
 
 
+def test_managed_laya_reuses_exact_checkpoint_receipt_across_worker_reloads(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import laya_runtime, trained_models
+    checkpoint = make_checkpoint(tmp_path / "data")
+    original = trained_models.verify_hash_manifest
+    full_verifications = []
+    sessions = []
+    def counted(path, hashes):
+        full_verifications.append(path)
+        return original(path, hashes)
+    monkeypatch.setattr(trained_models, "verify_hash_manifest", counted)
+    monkeypatch.setattr(laya_runtime, "_LayaWorkerSession", lambda **kwargs:
+        sessions.append(kwargs) or SimpleNamespace(device="cpu", runtime_version="fixture"))
+    adapter = LayaRuntimeAdapter(checkpoint_path=checkpoint, revision=REVISION, expected_sha256=HASHES,
+        device_candidates=[candidate("cpu", "cpu")], runtime_python=tmp_path / "python.exe")
+    adapter._load()
+    adapter._load()
+    assert len(full_verifications) == 1 and len(sessions) == 2
+    receipt = sessions[0]["verified_checkpoint"]
+    assert receipt == sessions[1]["verified_checkpoint"]
+    assert receipt["hashes"] == HASHES and receipt["revision"] == REVISION
+    assert receipt["path"] == str(checkpoint.resolve())
+    assert receipt["files"] == [[name, path, list(identity)] for name, path, identity in
+                                trained_models.observe_hash_manifest(checkpoint, HASHES)]
+    artifact = checkpoint / "model.safetensors"
+    before = artifact.stat()
+    artifact.write_bytes(b"modelfx")
+    os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        adapter._load()
+    assert len(full_verifications) == 2 and len(sessions) == 2
+
+
+def test_laya_missing_native_identity_retains_standalone_worker_hashes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import laya_runtime, trained_models
+    from local_ai_hub.model_file_identity import ModelFileChangeTimeUnavailable
+    checkpoint = make_checkpoint(tmp_path / "data")
+    def unavailable(*_args):
+        raise ModelFileChangeTimeUnavailable("synthetic filesystem")
+    monkeypatch.setattr(trained_models, "observe_hash_manifest", unavailable)
+    sessions = []
+    monkeypatch.setattr(laya_runtime, "_LayaWorkerSession", lambda **kwargs:
+        sessions.append(kwargs) or SimpleNamespace(device="cpu", runtime_version="fixture"))
+    adapter = LayaRuntimeAdapter(checkpoint_path=checkpoint, revision=REVISION, expected_sha256=HASHES,
+        device_candidates=[candidate("cpu", "cpu")], runtime_python=tmp_path / "python.exe")
+    adapter._load()
+    assert sessions[0]["verified_checkpoint"] is None and sessions[0]["expected_sha256"] == HASHES
+
+
+def test_laya_worker_only_reuses_exact_managed_parent_receipt_and_rechecks_after_load(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import trained_models
+    checkpoint = make_checkpoint(tmp_path / "data")
+    hashes, observations = trained_models.verified_hash_manifest_receipt(checkpoint, HASHES, identity=("laya-test", REVISION))
+    assert observations is not None
+    receipt = {"path": str(checkpoint.resolve()), "revision": REVISION, "hashes": hashes,
+               "files": [[name, path, list(identity)] for name, path, identity in observations]}
+    payload = {"checkpoint_path": str(checkpoint), "revision": REVISION, "expected_sha256": HASHES, "device": "cpu"}
+    worker_path = Path(__file__).resolve().parents[1] / "tools" / "laya_runtime_worker.py"
+    spec = importlib.util.spec_from_file_location("laya_worker_receipt_fixture", worker_path)
+    worker = importlib.util.module_from_spec(spec)
+    original_stdout = sys.stdout
+    try:
+        spec.loader.exec_module(worker)
+    finally:
+        sys.stdout = original_stdout
+    created = []
+    original_init = FakeRouter.__init__
+    original_load = FakeRouter.load
+    def init(self, *, models, device, default, max_loaded, preload, sha256_digests, vega):
+        original_init(self, models=models, device=device, default=default, max_loaded=max_loaded,
+                      preload=preload, sha256_digests=sha256_digests, vega=vega)
+        created.append(self)
+    monkeypatch.setattr(FakeRouter, "__init__", init)
+    monkeypatch.setattr(worker.importlib, "import_module", lambda _name: SimpleNamespace(Router=FakeRouter))
+    standalone, _, _ = worker._open(payload)
+    assert standalone.config["sha256_digests"] == {worker.MODEL_NAME: HASHES}
+    standalone.unload(worker.MODEL_NAME)
+    with pytest.raises(ValueError, match="owned worker mode"):
+        worker._open({**payload, "verified_checkpoint": receipt})
+    with pytest.raises(ValueError, match="receipt is invalid"):
+        worker._open({**payload, "verified_checkpoint": {**receipt, "revision": "other"}}, managed_verified=True)
+    with pytest.raises(ValueError, match="changed after parent"):
+        worker._open({**payload, "verified_checkpoint": {**receipt, "files": receipt["files"][:-1]}}, managed_verified=True)
+    managed, device, _ = worker._open({**payload, "verified_checkpoint":receipt}, managed_verified=True)
+    assert device == "cpu" and managed.config["sha256_digests"] == {worker.MODEL_NAME: {}}
+    managed.unload(worker.MODEL_NAME)
+    artifact = checkpoint / "model.safetensors"
+    def change_during_load(self, name):
+        result = original_load(self, name)
+        before = artifact.stat()
+        artifact.write_bytes(b"modelfx")
+        os.utime(artifact, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return result
+    monkeypatch.setattr(FakeRouter, "load", change_during_load)
+    with pytest.raises(ValueError, match="changed after parent"):
+        worker._open({**payload, "verified_checkpoint":receipt}, managed_verified=True)
+    assert created[-1].loaded == [] and created[-1].unload_calls == [worker.MODEL_NAME]
+    count = len(created)
+    with pytest.raises(ValueError, match="changed after parent"):
+        worker._open({**payload, "verified_checkpoint":receipt}, managed_verified=True)
+    assert len(created) == count  # reject stale proof before any native model construction
+
+
+def test_laya_worker_parent_receipt_mode_is_only_added_by_owned_launcher(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import laya_runtime
+    python, worker = tmp_path / "python.exe", tmp_path / "worker.py"
+    python.write_bytes(b"fixture")
+    worker.write_bytes(b"fixture")
+    commands, load_payloads = [], []
+    monkeypatch.setattr(laya_runtime, "popen_managed", lambda command, **kwargs:
+        commands.append(command) or SimpleNamespace(stdout=None, stderr=None))
+    monkeypatch.setattr(laya_runtime._LayaWorkerSession, "_request", lambda self, payload, **kwargs:
+        load_payloads.append(payload) or {"success": True, "loaded": True, "device": "cpu"})
+    receipt = {"path": "fixture", "revision": REVISION, "hashes": HASHES, "files": []}
+    common = {"python": python, "worker": worker, "checkpoint_path": tmp_path / REVISION,
+              "revision": REVISION, "expected_sha256": HASHES, "device": "cpu"}
+    laya_runtime._LayaWorkerSession(**common)
+    laya_runtime._LayaWorkerSession(**common, verified_checkpoint=receipt)
+    assert commands == [[str(python), "-I", str(worker)],
+                        [str(python), "-I", str(worker), "--managed-verified-checkpoint"]]
+    assert "verified_checkpoint" not in load_payloads[0]
+    assert load_payloads[1]["verified_checkpoint"] == receipt
+    assert all(payload["expected_sha256"] == HASHES for payload in load_payloads)
+
+
 def test_laya_prefers_igpu_and_keeps_npu_for_retrieval():
     igpu = candidate("xpu:0", "igpu")
     dgpu = candidate("cuda:0", "dgpu")
