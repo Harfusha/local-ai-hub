@@ -155,6 +155,7 @@ from tools.sync_provider_docs import (  # noqa: E402
     write_provider_capability_manifests,
 )
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_backend_selection, llama_cpp_managed_selected  # noqa: E402
+from local_ai_hub.managed_routes import managed_model_names  # noqa: E402
 from local_ai_hub.generator import (
     AUTOSETUP_POLICY_BEGIN as AUTOSETUP_BEGIN,
     AUTOSETUP_POLICY_END as AUTOSETUP_END,
@@ -6164,6 +6165,57 @@ def read_setup_config(source: Path, installed_root: Path | None) -> dict[str, An
         return load_hub_config(str(candidate))
 
 
+def fresh_native_text_plan(raw: dict[str, Any], effective: dict[str, Any], install_dir: Path,
+                           *, allow_download: bool) -> dict[str, Any]:
+    """Select an optional exact native candidate for a fresh, unowned provider only."""
+    if not allow_download or any((install_dir / item).exists() or (install_dir / item).is_symlink()
+                                 for item in ("config.toml", "config.runtime.toml", "tools/service.py")):
+        return {}
+    features = effective.get("features", {})
+    if (features.get("pull_models_during_setup") is not True or features.get("tasks") is False
+            or features.get("local_models") is False or effective.get("hardware", {}).get("auto_tune") is False
+            or effective.get("ollama", {}).get("enabled") is True or effective.get("basalt", {}).get("enabled") is True
+            or effective.get("smart_ollama", {}).get("enabled") is True):
+        return {}
+    roles = {"provider", "background_code", "fast_code", "heavy_code", "reasoning", "general", "draft_code",
+             "vision", "opencode", "compression_fallback", "context_relevance_model"}
+    if (roles.intersection(raw.get("models", {}))
+            or set(raw.get("llama_cpp", {})) - {"model_load_timeout_seconds"}
+            or raw.get("ollama")
+            or {"models", "model", "pack", "python", "executable"}.intersection(raw.get("basalt", {}))
+            or raw.get("smart_ollama")
+            or any(raw.get(table) for table in ("scheduler", "model_execution", "ollama_subagents"))):
+        return {}
+    from local_ai_hub.hardware import native_only_text_profile
+    plan = native_only_text_profile(effective.get("_hardware", {}))
+    if not plan:
+        return {}
+    # Existing optional policy values survive candidate selection; the named
+    # vision role is empty, so a true vision feature preference cannot expose
+    # an unmapped native vision model.
+    if "vision" in raw.get("features", {}):
+        plan["configuration"]["features"].pop("vision", None)
+    if "model_load_timeout_seconds" in raw.get("llama_cpp", {}):
+        plan["configuration"]["llama_cpp"].pop("model_load_timeout_seconds", None)
+    return plan
+
+
+def apply_fresh_native_text_plan(path: Path, plan: dict[str, Any]) -> None:
+    """Persist just the selected plan into a disposable reviewed config."""
+    changes = plan["configuration"]
+    raw_text = path.read_text(encoding="utf-8")
+    raw = tomllib.loads(raw_text)
+    lines = raw_text.splitlines(keepends=True)
+    for table, values in changes.items():
+        for key, value in values.items():
+            _set_table_value(lines, table, key, value)
+    rendered = "".join(lines)
+    from local_ai_hub.config import deep_merge
+    if tomllib.loads(rendered) != deep_merge(raw, changes):
+        raise ValueError("Unable to preserve the fresh native model configuration layout")
+    path.write_text(rendered, encoding="utf-8")
+
+
 @contextmanager
 def prepared_setup_config(
     args: argparse.Namespace, config_source: Path, cfg: dict[str, Any], install_dir: Path,
@@ -6224,6 +6276,13 @@ def prepared_setup_config(
         if source_defaults.is_file():
             shutil.copy2(source_defaults, prepared.parent / "defaults.toml")
         effective = load_hub_config(str(prepared))
+        native_plan = fresh_native_text_plan(tomllib.loads(prepared.read_text(encoding="utf-8")), effective, install_dir,
+            allow_download=not getattr(args, "skip_model_pull", False) and not getattr(args, "ollama_model", None))
+        if native_plan:
+            apply_fresh_native_text_plan(prepared, native_plan)
+            effective = load_hub_config(str(prepared))
+            log("Selected native CUDA models for on-demand loading: " + ", ".join(native_plan["assets"]) +
+                f" ({sum(item['size_bytes'] for item in native_plan['assets'].values()) / 1024**3:.2f} GiB weights).")
         target = expand(str(effective.get("setup", {}).get("install_dir", install_dir)))
         if target != install_dir:
             raise ValueError("The effective configuration changes the reviewed installation directory")
@@ -7508,6 +7567,11 @@ def install_managed_runtime(
             "fp4_model_catalog": fp4_model_catalog,
             "managed_llama_cpp_selected": managed_llama_cpp_selected,
             "managed_llama_cpp_ok": managed_llama_cpp_ok,
+            "native_foreground_models": {
+                "status": "provisioned_on_demand" if managed_llama_cpp_ok else "unavailable",
+                "models": list(managed_model_names(cfg.get("llama_cpp", {}))),
+                "runtime_admitted": None,
+            } if cfg.get("llama_cpp", {}).get("lazy_load_models") is True else {"status": "not_selected", "models": []},
             "hugging_face_model_preload": local_nlp_preload_ok,
             "hugging_face_models": local_nlp_model_report,
             "openvino_model_preload": openvino_preload_ok,
@@ -7552,7 +7616,8 @@ def install_managed_runtime(
             "performance": optional_runtime_extras["performance"]["status"],
             "profiling": optional_runtime_extras["profiling"]["status"],
             "managed_llama_cpp": (
-                "ready" if managed_llama_cpp_selected and managed_llama_cpp_ok
+                "provisioned_on_demand" if managed_llama_cpp_selected and managed_llama_cpp_ok and cfg.get("llama_cpp", {}).get("lazy_load_models") is True
+                else "ready" if managed_llama_cpp_selected and managed_llama_cpp_ok
                 else "failed" if managed_llama_cpp_selected
                 else "not_selected"
             ),

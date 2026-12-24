@@ -140,16 +140,16 @@ def test_review_preserves_extra_files_with_unsupported_json_syntax(paths):
 @pytest.mark.parametrize(
     ("profile", "gpu", "expected_backend", "openvino", "laya"),
     [
-        ("cpu", {}, "managed", False, True),
-        ("high", {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}, "ollama", False, True),
-        ("integrated", {"vendor": "intel", "integrated": True, "vram_mb": 0}, "managed", True, True),
+        ("cpu", {}, "off", False, True),
+        ("high", {"vendor": "nvidia", "integrated": False, "vram_mb": 16384}, "preserve", False, True),
+        ("integrated", {"vendor": "intel", "integrated": True, "vram_mb": 0}, "off", True, True),
     ],
 )
 def test_recommended_choices_explain_hardware_and_opt_in_defaults(paths, monkeypatch, profile, gpu, expected_backend, openvino, laya):
     _home, scratch = paths
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
         "profile": profile if requested == "auto" else requested,
-        "cpu": {"name": "Test CPU"}, "ram": {"total_gb": 32}, "gpus": [gpu] if gpu else [], "npus": [],
+        "platform": "win32", "arch": "AMD64", "cpu": {"name": "Test CPU"}, "ram": {"total_gb": 32}, "gpus": [gpu] if gpu else [], "npus": [],
     })
     monkeypatch.setattr(windows_setup, "_agents", lambda: {"codex": True})
     plan = windows_setup.inspect_installation({"profile": profile}, scratch)
@@ -353,7 +353,7 @@ def test_install_uses_reviewed_options_and_fails_unready_service(paths, monkeypa
     home, scratch = paths
     root = home / ".local-ai-hub"
     monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda requested: {
-        "profile": "cpu", "gpus": [], "ram": {"total_gb": 8},
+        "profile": "high", "gpus": [{"vendor":"nvidia","vram_mb":16384}], "ram": {"total_gb": 32},
     })
     request = {
         "backend": "ollama", "desktop": False, "skip_ollama_install": True,
@@ -703,3 +703,121 @@ def test_install_failure_reports_the_failed_stage_and_reason(paths, monkeypatch)
     assert result["exit_code"] != 0
     assert result["needs_repair"] is True
     assert any("dependencies" in action and "Insufficient free space" in action for action in result["manual_actions"])
+
+
+def _test_native_inventory(profile):
+    return {"profile":"high" if profile == "auto" else profile,"platform":"win32","arch":"AMD64",
+            "ram":{"total_gb":32},"gpus":[{"vendor":"nvidia","vram_mb":16384}],"npus":[]}
+
+
+def test_fresh_windows_review_and_cli_staging_use_same_native_candidate(paths, monkeypatch):
+    import argparse
+    import tomllib
+    home,scratch=paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", _test_native_inventory)
+    request={"backend":"preserve","choices":{"pull_ollama_models":True},"profile":"high"}
+    plan=windows_setup.review_installation(request,scratch)
+    rows=[row for row in plan["models"] if row["source"]=="Native CUDA"]
+    assert {row["model"] for row in rows}=={"minicpm5:15b-a2.5b-q4-k-m","qwen3.8:27b-iq3-s"}
+    assert all(row["selected"] and row["bytes"]>0 and row["runtime_admitted"] is None for row in rows)
+    assert not any(row["source"]=="Managed llama.cpp" for row in plan["models"])
+    assert plan["backend"]=="preserve" and plan["recommended_backend"]=="preserve"
+    reviewed=(scratch/"config.toml").read_bytes()
+    raw=tomllib.loads(reviewed.decode("utf-8"))
+    assert raw["llama_cpp"]["lazy_load_models"] and raw["llama_cpp"]["allow_cpu_fallback"] is False
+    assert raw["models"]["reasoning"]=="qwen3.8:27b-iq3-s"
+    assert windows_setup.verify_review({**request,"review_id":plan["review_id"]},scratch)["review_id"]==plan["review_id"]
+    cfg=windows_setup.setup.load_hub_config(str(scratch/"config.toml"))
+    args=argparse.Namespace(profile="high",ollama_model=None,skip_model_pull=False,
+        **{key:None for key in ("skip_tools","skip_token_economy","skip_agent_config","skip_service",
+           "skip_companion_skills","skip_laya_runtime","skip_ast_index","skip_performance","skip_profiling")},
+        persisted_setup_choices=plan["choices"],persist_config_choices=True)
+    with windows_setup.setup.prepared_setup_config(args,scratch/"config.toml",cfg,Path(plan["install_dir"])) as (prepared,effective):
+        assert effective["llama_cpp"]["managed_model_logicals"]==raw["llama_cpp"]["managed_model_logicals"]
+        assert effective["models"]["reasoning"]==raw["models"]["reasoning"]
+        assert effective["features"]["pull_models_during_setup"] is True
+    assert not (Path(plan["install_dir"])/"config.toml").exists()
+
+
+@pytest.mark.parametrize("selection", [
+    {"choices":{"pull_ollama_models":False}},
+    {"backend":"off","choices":{"pull_ollama_models":True}},
+    {"backend":"external","choices":{"pull_ollama_models":True}},
+    {"profile":"cpu","choices":{"pull_ollama_models":True}},
+    {"profile":"integrated","choices":{"pull_ollama_models":True}},
+    {"settings":{"local_ai_tasks":False},"choices":{"pull_ollama_models":True}},
+    {"settings":{"model_fast_code":"custom"},"choices":{"pull_ollama_models":True}},
+])
+def test_fresh_windows_review_never_overrides_explicit_policy_or_optout(paths,monkeypatch,selection):
+    import tomllib
+    _home,scratch=paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
+    plan=windows_setup.review_installation(selection,scratch)
+    assert not any(row["source"]=="Native CUDA" for row in plan["models"])
+    assert tomllib.loads((scratch/"config.toml").read_text(encoding="utf-8")).get("llama_cpp",{}).get("lazy_load_models") is not True
+
+
+@pytest.mark.parametrize("existing_marker", ["config.toml", "config.runtime.toml", "tools/service.py"])
+def test_native_plan_never_changes_existing_or_repair_targets(paths,monkeypatch,existing_marker):
+    home,scratch=paths
+    root=home/"existing"
+    marker=root/existing_marker
+    marker.parent.mkdir(parents=True,exist_ok=True)
+    marker.write_text("existing marker",encoding="utf-8")
+    effective={"features":{"pull_models_during_setup":True,"tasks":True},"_hardware":_test_native_inventory("high")}
+    assert windows_setup.setup.fresh_native_text_plan({},effective,root,allow_download=True)=={}
+    assert marker.read_text(encoding="utf-8")=="existing marker"
+
+@pytest.mark.parametrize("raw", [{"llama_cpp":{"cache_type_k":"f16"}}, {"scheduler":{"max_loaded_models":2}},
+    {"model_execution":{"fast":{"context_tokens":12345}}}, {"ollama":{"enabled":False}},
+    {"ollama_subagents":{"enabled":False}}, {"basalt":{"pack":"custom.basalt"}}])
+def test_native_plan_preserves_raw_provider_or_tuning(paths,raw):
+    home,_scratch=paths
+    effective={"features":{"pull_models_during_setup":True,"tasks":True},"_hardware":_test_native_inventory("high")}
+    assert windows_setup.setup.fresh_native_text_plan(raw,effective,home/"fresh",allow_download=True)=={}
+
+
+def test_cli_fresh_staged_config_plans_only_explicit_model_download(paths,monkeypatch):
+    import argparse,tomllib
+    home,scratch=paths
+    root=home/"direct"
+    source=scratch/"direct.toml"
+    source.write_text(f'[local_ai_hub]\nconfig_schema_version=1\n[setup]\ninstall_dir="{root.as_posix()}"\n[server]\nstate_dir="{(root/"state").as_posix()}"\n[llama_cpp]\nmodel_load_timeout_seconds=333\n',encoding="utf-8")
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
+    cfg=windows_setup.setup.load_hub_config(str(source))
+    flags={key:None for key in ("skip_tools","skip_token_economy","skip_agent_config","skip_service",
+        "skip_companion_skills","skip_laya_runtime","skip_ast_index","skip_performance","skip_profiling")}
+    args=argparse.Namespace(profile="balanced",ollama_model=None,skip_model_pull=False,**flags,
+        persisted_setup_choices={"pull_ollama_models":True},persist_config_choices=True)
+    with windows_setup.setup.prepared_setup_config(args,source,cfg,root) as (prepared,effective):
+        assert effective["models"]["fast_code"]=="qwen3.5:4b-q4_K_M"
+        assert effective["llama_cpp"]["managed_model_logicals"]==["qwen3.5:4b-q4_K_M"]
+        assert effective["llama_cpp"]["model_load_timeout_seconds"]==333
+        assert tomllib.loads(prepared.read_text(encoding="utf-8"))["llama_cpp"]["lazy_load_models"]
+    args.skip_model_pull=True
+    with windows_setup.setup.prepared_setup_config(args,source,cfg,root) as (_prepared,effective):
+        assert effective["llama_cpp"].get("lazy_load_models") is not True
+    assert not root.exists()
+    assert "lazy_load_models" not in source.read_text(encoding="utf-8")
+
+
+def test_windows_native_review_forwards_opt_in_without_ollama_arguments(paths,monkeypatch):
+    import argparse,tomllib
+    home,scratch=paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware",_test_native_inventory)
+    request={"backend":"preserve","desktop":False,"choices":{"pull_ollama_models":True,"service":False}}
+    request["review_id"]=windows_setup.review_installation(request,scratch)["review_id"]
+    def run_setup(command,**_kwargs):
+        assert not any(flag.startswith("--ollama-model=") for flag in command)
+        choices=json.loads((scratch/"choices.json").read_text(encoding="utf-8"))
+        assert choices["pull_ollama_models"] is True
+        cfg=tomllib.loads((scratch/"config.toml").read_text(encoding="utf-8"))
+        assert cfg["llama_cpp"]["lazy_load_models"] is True
+        root=home/".local-ai-hub"
+        root.mkdir()
+        (root/"setup-report.json").write_text(json.dumps({"status":"completed","manual_actions":[],
+            "model_provisioning":{"laya_cpu_verified":True}}),encoding="utf-8")
+        return argparse.Namespace(returncode=0)
+    _mock_windows_setup_run(monkeypatch,run_setup)
+    result=windows_setup.install(request,scratch,"a"*40)
+    assert result["status"]=="completed"

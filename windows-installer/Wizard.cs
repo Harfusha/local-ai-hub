@@ -544,9 +544,10 @@ internal sealed class Wizard : Form
             Paragraph(clients);
         else
             Paragraph("No coding agent was detected. You can connect one later or select a client in custom setup.");
-        var suggested = Value(inspection, "recommended_backend", "managed");
-        var inference = Checkbox($"Download models for foreground AI ({(suggested == "ollama" ? "Ollama" : "llama.cpp")})",
-            Value(request, "backend") == suggested);
+        var suggested = Value(inspection, "recommended_backend", "off");
+        var inference = Checkbox(suggested == "ollama" ? "Provision local Ollama models" : suggested == "off" ? "No automatic foreground model for this hardware" : "Provision local native CUDA models",
+            suggested != "off" && Value(request, "backend") == suggested && Flag(Choices, "pull_ollama_models"));
+        inference.Enabled = suggested != "off";
         var search = Checkbox("Download models for search by meaning", Flag(Choices, "download_hf_models"));
         Add(inference, 3);
         var hardware = inspection["hardware"];
@@ -575,7 +576,7 @@ internal sealed class Wizard : Form
             request["desktop"] = true;
             Choices["service"] = true;
             Choices["agent_config"] = connect.Checked;
-            Choices["pull_ollama_models"] = inference.Checked && suggested == "ollama";
+            Choices["pull_ollama_models"] = inference.Checked && suggested != "off";
             Choices["download_hf_models"] = search.Checked;
             if (search.Checked) Choices["local_nlp"] = true;
             Choices["laya_runtime"] = laya.Checked;
@@ -633,7 +634,7 @@ internal sealed class Wizard : Form
     private void Models()
     {
         string[] ids = ["preserve", "off", "external", "managed", "ollama"];
-        string[] names = ["Use imported or current configuration", "Core Hub without foreground inference",
+        string[] names = ["Automatic native recommendation or preserve existing configuration", "Core Hub without foreground inference",
             "Existing loopback llama.cpp", "Install managed llama.cpp and its pinned model", "Ollama"];
         Heading("Choose models and backend", "Local inference is optional. The profile uses the Hub’s hardware detector and model routes.");
         var hardware = inspection?["hardware"];
@@ -643,7 +644,9 @@ internal sealed class Wizard : Form
             (vram.Length == 0 ? "No GPU reported." : vram));
         var profile = Select("Hardware profile", Profiles, Value(request, "profile"));
         var backend = Select("Inference backend", names, names[Math.Max(0, Array.IndexOf(ids, Value(request, "backend")))]);
-        var recommended = Value(inspection, "recommended_backend") == "ollama" ? "Ollama" : "managed llama.cpp";
+        var recommended = Value(inspection, "recommended_backend") switch {
+            "ollama" => "Ollama", "preserve" => "automatic native CUDA / preserve configuration", _ => "auxiliary tools only"
+        };
         Paragraph($"Suggested backend for this hardware: {recommended}. Current preview: {Value(inspection, "effective_backend")}.");
         var allowOllama = Checkbox(Flag(inspection, "ollama_installed") ? "Keep the detected Ollama installation" : "Allow setup to install Ollama when selected",
             !Flag(request, "skip_ollama_install"));

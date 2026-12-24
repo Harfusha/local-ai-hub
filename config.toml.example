@@ -28,9 +28,10 @@ allow_hf_downloads = false
 # current model-capabilities documentation; do not copy old static role maps.
 # Check actual installed aliases with Ollama /api/tags or llama.cpp /models.
 
-# Auto-tuning chooses a native mixed CUDA route on compatible Medium/High/Max
-# NVIDIA Windows systems when Ollama is explicitly enabled. Set a backend or
-# model mapping only to override that choice; full defaults are in defaults.toml.
+# A fresh compatible Windows CUDA installation can select exact native-only
+# routes when you opt in to local model provisioning. Existing or explicitly
+# configured providers are preserved. Explicitly enabled Ollama may use mixed
+# native CUDA routes; full defaults are in defaults.toml.
 [llama_cpp]
 # mode = "auto" # off | auto (external only) | on (managed install)
 model_load_timeout_seconds = 600

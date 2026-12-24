@@ -19,7 +19,8 @@ sys.path[:0] = [str(ROOT), str(ROOT / "src")]
 
 from local_ai_hub import __version__
 from local_ai_hub.config import deep_merge, load_config
-from local_ai_hub.llama_cpp_runtime import MODEL_FILENAME, llama_cpp_backend_selection, llama_cpp_managed_selected
+from local_ai_hub.llama_cpp_runtime import MODEL_FILENAME, MANAGED_MODEL_ASSETS, llama_cpp_backend_selection, llama_cpp_managed_selected
+from local_ai_hub.managed_routes import managed_model_names
 from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
 from local_ai_hub.trained_models import laya_downloads_allowed
 from tools import setup, setup_wizard
@@ -30,7 +31,7 @@ from tools.update_transaction import _has_link_component
 
 BACKENDS = ("preserve", "off", "external", "managed", "ollama")
 OPTION_LABELS = {
-    "pull_ollama_models": "Download models for selected Ollama routes",
+    "pull_ollama_models": "Provision selected local models (native CUDA or Ollama)",
     "download_hf_models": "Allow pinned Hugging Face model downloads",
     "local_nlp": "Local embeddings and reranking dependencies",
     "openvino": "OpenVINO for compatible Intel hardware",
@@ -315,6 +316,11 @@ def _config(request: dict[str, Any], work: Path) -> tuple[dict[str, Any], str, s
 
     _write_config(config_path, baseline, changes)
     cfg = load_config(config_path)
+    native_plan = setup.fresh_native_text_plan(tomllib.loads(config_path.read_text(encoding="utf-8")), cfg, root,
+        allow_download=not bool(request.get("ollama_models")))
+    if native_plan:
+        setup.apply_fresh_native_text_plan(config_path, native_plan)
+        cfg = load_config(config_path)
     if "extra_agent_files" in request:
         agents = cfg["agents"]
         standard = {os.path.normcase(path) for path in agents.get("extra_mcp_json_paths", [])}
@@ -349,7 +355,10 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
     profile = hardware.get("profile")
     dedicated = [gpu for gpu in hardware.get("gpus", []) if not gpu.get("integrated")]
     vram = max((gpu.get("vram_mb", 0) or 0 for gpu in dedicated), default=0)
-    backend = "ollama" if profile in {"balanced", "medium", "high", "max"} and vram >= 6144 else "managed"
+    from local_ai_hub.hardware import native_only_text_profile
+    native_candidate = native_only_text_profile(hardware)
+    backend = ("ollama" if cfg.get("ollama", {}).get("enabled") is True
+               else "preserve" if cfg.get("llama_cpp", {}).get("lazy_load_models") is True or native_candidate else "off")
     ov_cfg = cfg.get("openvino", {})
     openvino = (
         defaults["openvino"] and setup.needs_openvino_for_setup(cfg)
@@ -368,10 +377,11 @@ def _recommendations(cfg: dict[str, Any], agents: dict[str, bool]) -> tuple[str,
     }
     reasons = {
         "backend": (
-            f"The {profile} profile and {vram / 1024:.1f} GiB of dedicated video memory favor Ollama."
-            if backend == "ollama" else "The selected profile or available graphics memory favors the smaller managed llama.cpp model."
+            f"The selected {profile} profile uses the configured Ollama provider." if backend == "ollama"
+            else f"The {profile} profile and {vram / 1024:.1f} GiB dedicated VRAM allow an on-demand native CUDA candidate when model provisioning is selected. Existing explicit routes are preserved."
+                if backend == "preserve" else "Auxiliary and deterministic tools only by default; no qualified automatic foreground route for this hardware."
         ),
-        "pull_ollama_models": "Opt in to download the selected Ollama models.",
+        "pull_ollama_models": "Opt in to provision the selected local models. Native candidates are listed before review; inference starts only when requested.",
         "download_hf_models": "Opt in to download models for semantic search and ranking." if search else "Semantic search and reranking are disabled.",
         "local_nlp": "Install dependencies for local search and ranking when those features are enabled.",
         "openvino": "Selected for the Intel accelerator or the configured backend." if openvino else "No enabled OpenVINO route for this hardware and profile.",
@@ -415,7 +425,18 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
             local_preload and choices["download_hf_models"] and cfg["features"].get(feature, True)
             and cfg["models"].get(f"{key}_backend") != "ollama" and (choices["local_nlp"] or choices["openvino"]))
     if llama_cpp_managed_selected(cfg):
-        add(MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
+        llama = cfg.get("llama_cpp", {})
+        if llama.get("lazy_load_models") is True:
+            for name in managed_model_names(llama):
+                route = llama.get("models", {}).get(name, {})
+                asset = MANAGED_MODEL_ASSETS.get(name)
+                size = asset[3] if asset and route.get("model_filename") == asset[2] and route.get("model_sha256") == asset[4] else None
+                purposes = [role for key, role in MODEL_ROLES.items() if cfg["models"].get(key) == name]
+                add(name, "Native CUDA", (", ".join(purposes) or "Native model") + " (on demand)",
+                    choices["pull_ollama_models"], size)
+                models[-1]["runtime_admitted"] = None
+        else:
+            add(MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
     laya = cfg.get("laya", {})
     runtime = laya.get("runtime", {})
     if laya.get("enabled", True) and not runtime.get("checkpoint_path"):
@@ -449,7 +470,7 @@ def inspect_installation(request: dict[str, Any], work: Path) -> dict[str, Any]:
         "desktop": request.get("desktop", not (root / ".desktop-disabled").exists()),
         "ollama_installed": bool(setup.find_ollama_executable()),
         "whisper_available": bool(shutil.which("whisper")),
-        "backend": request.get("backend", "preserve" if existing or request.get("config") else "off"),
+        "backend": request.get("backend", "preserve" if existing or request.get("config") or recommended_backend == "preserve" else "off"),
         "effective_backend": llama_cpp_backend_selection(cfg),
         "recommended_backend": recommended_backend, "recommended_choices": recommended_choices,
         "recommendation_reasons": reasons,
@@ -515,7 +536,7 @@ def _service_ready(port: int) -> bool:
 def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any]:
     plan = verify_review(request, work)
     plan["choices"]["pull_ollama_models"] = any(
-        model["source"] == "Ollama" and model["selected"] for model in plan["models"]
+        model["source"] in {"Ollama", "Native CUDA"} and model["selected"] for model in plan["models"]
     )
     choices = work / "choices.json"
     choices.write_text(json.dumps(plan["choices"]), encoding="utf-8")

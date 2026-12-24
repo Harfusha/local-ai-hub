@@ -145,15 +145,19 @@ def defaults_from_config(cfg: dict[str, Any]) -> dict[str, Any]:
     profile = str(hardware.get("profile") or "auto").lower()
     if profile not in PROFILES:
         profile = "auto"
+    from local_ai_hub.hardware import native_only_text_profile
+    native_candidate = bool(native_only_text_profile(cfg.get("_hardware", {})))
     return {
         "profile": profile,
         "pull_ollama_models": bool(
             features.get("pull_models_during_setup", True)
-            and isinstance(ollama, dict) and ollama.get("enabled") is True
-            and isinstance(server, dict) and server.get("auto_start_ollama") is True
-            and isinstance(llama_cpp, dict) and (llama_cpp.get("fallback_to_ollama") is True
-                or (llama_cpp.get("mode") == "on" and llama_cpp.get("backend") == "cuda"
-                    and llama_cpp.get("managed_with_ollama") is True))
+            and isinstance(llama_cpp, dict) and (
+                llama_cpp.get("lazy_load_models") is True or native_candidate
+                or (isinstance(ollama, dict) and ollama.get("enabled") is True
+                    and isinstance(server, dict) and server.get("auto_start_ollama") is True
+                    and (llama_cpp.get("fallback_to_ollama") is True
+                        or (llama_cpp.get("mode") == "on" and llama_cpp.get("backend") == "cuda"
+                            and llama_cpp.get("managed_with_ollama") is True))))
         ),
         "download_hf_models": bool(
             isinstance(models, dict) and models.get("allow_hf_downloads", False) is True
@@ -246,7 +250,7 @@ def collect_choices(cfg: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any
     choices = dict(configured_defaults)
     choices["profile"] = _ask_profile(str(configured_defaults["profile"]))
     prompts = {
-        "pull_ollama_models": "Stáhnout všechny nakonfigurované modely Ollama (jen když je Ollama zapnutá)",
+        "pull_ollama_models": "Stáhnout vybrané lokální modely (nativní CUDA nebo Ollama)",
         "download_hf_models": "Stáhnout chybějící Hugging Face modely pro embeddingy a reranker",
         "local_nlp": "Instalovat lokální NLP závislosti pro embeddingy a reranker",
         "openvino": "Povolit automatickou instalaci OpenVINO při potřebě Intel akcelerace",
