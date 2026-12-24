@@ -1039,6 +1039,23 @@ def test_disabled_background_gpu_can_still_use_ready_cpu_fallback():
     assert calls[0]["preprocessing"] is True
 
 
+@pytest.mark.parametrize("source", ["preprocess:file-card", "preprocess:module", "preprocess:project"])
+def test_cpu_only_cooldown_does_not_dispatch_generic_generation(source):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("CPU-only cooldown must not dispatch any generation")
+    prep = object.__new__(ProjectPreprocessor)
+    prep.config = {"server": {}}
+    prep.cfg = {}
+    prep.background_gpu = SimpleNamespace(enabled=False, cpu_fallback_enabled=True,
+        model="cpu-model", ready=lambda: False, generate=forbidden)
+    prep.services = SimpleNamespace(_generate=forbidden)
+    prep._gpu_yield = lambda: False
+    result = prep._run_background_generate("cpu-model", "prompt", "system", {}, 16, source)
+    assert result["success"] is False and result["preempted"] is True
+    assert result["operation_not_started"] is True and result["request_not_sent"] is True
+    assert result["retryable"] is True
+
+
 def test_module_preprocessing_uses_deterministic_card_without_model_qualification():
     calls = []
     stored = []

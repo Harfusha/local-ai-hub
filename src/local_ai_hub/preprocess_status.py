@@ -402,7 +402,8 @@ def format_status_details(
         and phase_str == "files"
         and pending_stub_cards
         and background_gpu is not None
-        and bool(getattr(background_gpu, "enabled", True))
+        and (bool(getattr(background_gpu, "enabled", True))
+             or bool(getattr(background_gpu, "cpu_fallback_enabled", False)))
         and not background_gpu.ready()
     )
     is_scheduler_waiting = status_str == "running" and phase_str == "rag" and not bg_allowed

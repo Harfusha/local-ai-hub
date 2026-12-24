@@ -445,9 +445,12 @@ def test_idle_maintenance_prunes_missing_roots_before_full_interval(
         pre.close()
 
 
-@pytest.mark.parametrize(("worker_enabled", "expected_waiting"), [(True, True), (False, False)])
+@pytest.mark.parametrize(("worker_enabled", "cpu_fallback", "ready", "expected_waiting"), [
+    (True, False, False, True), (False, False, False, False),
+    (False, True, False, True), (False, True, True, False),
+])
 def test_preprocess_status_reports_resource_wait_for_pending_file_cards(
-    tmp_path: Path, worker_enabled: bool, expected_waiting: bool,
+    tmp_path: Path, worker_enabled: bool, cpu_fallback: bool, ready: bool, expected_waiting: bool,
 ):
     cfg = _cfg(tmp_path)
     repo = tmp_path / "repo"
@@ -458,7 +461,7 @@ def test_preprocess_status_reports_resource_wait_for_pending_file_cards(
         root = str(repo.resolve())
         pre._background_work_allowed = lambda: True
         pre._file_card_enrichment_enabled = lambda: True
-        pre.background_gpu = SimpleNamespace(enabled=worker_enabled, ready=lambda: False)
+        pre.background_gpu = SimpleNamespace(enabled=worker_enabled, cpu_fallback_enabled=cpu_fallback, ready=lambda: ready)
         now = time.time()
         with closing(pre._connect()) as con:
             con.execute(

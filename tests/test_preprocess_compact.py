@@ -161,6 +161,57 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
 
 
 
+def test_cpu_only_file_cards_wait_without_claim_then_resume_on_dedicated_lane(tmp_path, monkeypatch):
+    root, state = tmp_path / "project", tmp_path / "state"
+    root.mkdir()
+    raw = b"def can_book(limit, used):\n    return used < limit\n"
+    (root / "slot.py").write_bytes(raw)
+    set_operational_mode(state, "active")
+    model = "gemma4:e2b-it-qat-q4_0"
+    cfg = {"server": {"state_dir": str(state)}, "preprocessing": {
+        "enabled": False, "model": model, "cascade_enabled": False, "compact_semantic": True,
+        "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,
+    }}
+    ready, calls = [False], []
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("CPU-only preprocessing must not dispatch generic generation")
+    def generate_many(tasks, **_kwargs):
+        assert ready[0]
+        calls.extend(tasks)
+        return [{"success": True, "model": model, "data": {"purpose": PURPOSE, "business_rules": [RULE]}} for _ in tasks]
+    gpu = SimpleNamespace(enabled=False, cpu_fallback_enabled=True, ready=lambda: ready[0],
+                          model=model, generate_many=generate_many)
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=forbidden)
+    prep = ProjectPreprocessor(cfg, services, SimpleNamespace(workspace_id=lambda _root: "workspace"),
+        scheduler, None, RepositoryTools(cfg), background_gpu=gpu)
+    try:
+        prep.enabled = True
+        monkeypatch.setattr(prep, "_yield", lambda: False)
+        assert prep.register(str(root))["success"]
+        prep.deterministic = SimpleNamespace(file_card=lambda *_: {"success": True, "card": {
+            "purpose": "Python source", "symbols": ["can_book"], "dependencies": [],
+            "side_effects": [], "risks": [], "tests": [], "keywords": ["capacity"]}})
+        resolved = prep._root(str(root))
+        with closing(prep._connect()) as con, con:
+            con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (resolved, "slot.py", hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
+        prep._step_file_card({"root": resolved, "phase": "file_card_enrichment"})
+        with closing(prep._connect()) as con:
+            claim = con.execute("SELECT status,attempts FROM file_card_enrichment").fetchone()
+            row = con.execute("SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
+        assert row[0] == "deterministic" and (claim is None or tuple(claim) == ("pending", 0))
+        assert not calls
+        ready[0] = True
+        prep._step_file_card({"root": resolved, "phase": "file_card_enrichment"})
+        with closing(prep._connect()) as con:
+            claim = con.execute("SELECT status,attempts FROM file_card_enrichment").fetchone()
+            row = con.execute("SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
+        assert len(calls) == 1 and tuple(claim) == ("complete", 1) and row[0] == model
+    finally:
+        prep.close()
+
+
 @pytest.mark.parametrize("mode", ["warm", "race", "context", "stale", "foreign", "barrel", "warm_cpu_ready", "cpu_owner_race"])
 def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, monkeypatch, mode):
     root, state = tmp_path / "project", tmp_path / "state"

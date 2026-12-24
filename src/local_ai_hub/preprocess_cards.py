@@ -1491,14 +1491,22 @@ class PreprocessCardsMixin:
         # and reranking never enter this path.
         if self.background_gpu is not None:
             worker_enabled = bool(getattr(self.background_gpu, "enabled", True))
+            cpu_enabled = bool(getattr(self.background_gpu, "cpu_fallback_enabled", False))
             worker_ready = bool(getattr(self.background_gpu, "ready", lambda: worker_enabled)())
         else:
-            worker_enabled = worker_ready = False
+            worker_enabled = cpu_enabled = worker_ready = False
         worker_model = getattr(self.background_gpu, "model", model) if self.background_gpu is not None else model
         supports_model = getattr(self.background_gpu, "supports_preprocessing_model", None)
         dedicated_model = model == worker_model or (callable(supports_model) and supports_model(model) is True)
         if (not resident_basalt_only and self.background_gpu is not None and dedicated_model
-                and (worker_enabled or worker_ready or active_cpu_fallback)):
+                and (worker_enabled or cpu_enabled or worker_ready or active_cpu_fallback)):
+            # A configured CPU-only lane is still the owner during cooldown;
+            # do not accidentally dispatch its work on the foreground runtime.
+            if cpu_enabled and not worker_enabled and not worker_ready:
+                return {"success": False, "preempted": True, "idle_wait": True,
+                        "operation_not_started": True, "request_not_sent": True, "retryable": True,
+                        "error_code": "background_capacity_deferred",
+                        "error": "Waiting for preprocessing CPU model or resources"}
             try:
                 result = self.background_gpu.generate(
                     prompt=prompt, system=system, schema=schema, max_tokens=int(max_tokens), source=source,
@@ -2115,9 +2123,10 @@ class PreprocessCardsMixin:
             return progressed
         if self.background_gpu is not None and not warm_available:
             worker_enabled = bool(getattr(self.background_gpu, "enabled", True))
+            cpu_enabled = bool(getattr(self.background_gpu, "cpu_fallback_enabled", False))
             worker_ready = bool(getattr(self.background_gpu, "ready", lambda: worker_enabled)())
             use_background_gpu = worker_ready
-            if not worker_ready and worker_enabled:
+            if not worker_ready and (worker_enabled or cpu_enabled):
                 return progressed
         claimed_tasks: list[dict[str, services_module.Any]] = []
         claimed_meta: list[tuple[services_module.sqlite3.Row, str, services_module._FileCardClaim, dict[str, services_module.Any] | None]] = []
