@@ -704,10 +704,20 @@ class LocalAgentPipeline:
             return packed
         packed_ev = packed.get("evidence") if isinstance(packed, dict) else None
         packed_ev_count = len(packed_ev) if isinstance(packed_ev, (list, tuple)) else 0
+        # The hybrid pack may provide the first persisted evidence in this
+        # request. Trace-only context IDs cannot authorize a Laya advisory.
+        guidance_evidence_ids = list(dict.fromkeys(
+            evidence_id for evidence_id in [
+                item.get("evidence_id") for item in (packed_ev if isinstance(packed_ev, (list, tuple)) else ())
+                if isinstance(item, dict)
+            ] + evidence_ids
+            if isinstance(evidence_id, str) and evidence_id
+            and not evidence_id.startswith(("local-", "rag-"))
+        ))[:64]
         laya_cfg = self.config.get("laya", {})
         if (
             isinstance(laya_cfg, dict) and laya_cfg.get("enabled") is True
-            and evidence_ids
+            and guidance_evidence_ids
             and callable(evaluate_laya)
         ):
             try:
@@ -718,13 +728,7 @@ class LocalAgentPipeline:
                 risk_level = str(impact.get("risk", {}).get("level", "unknown")) if isinstance(impact, dict) and isinstance(impact.get("risk"), dict) else "unknown"
                 if risk_level in {"high", "critical"}:
                     guidance_options.append("ask_human")
-                guidance_evidence_ids = list(dict.fromkeys(
-                    [
-                        item.get("evidence_id") for item in (packed_ev if isinstance(packed_ev, (list, tuple)) else ())
-                        if isinstance(item, dict) and isinstance(item.get("evidence_id"), str) and item["evidence_id"]
-                    ] + evidence_ids
-                ))[:64]
-                if len(guidance_options) >= 2 and guidance_evidence_ids:
+                if len(guidance_options) >= 2:
                     if risk_level in {"high", "critical"}:
                         guidance_baseline = "ask_human"
                     elif "run_test" in guidance_options:

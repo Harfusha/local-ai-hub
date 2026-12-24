@@ -638,6 +638,24 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 })
                 cached = cache.get(cache_key)
                 if cached is not None:
+                    # A cached suggestion is not authority for mutable source
+                    # evidence. Fresh inference already verifies in its scoped
+                    # evaluator, so only revalidate here on a cache hit.
+                    from .laya_candidates import LayaCandidateStore
+
+                    evidence_store = getattr(self, "evidence_store", None)
+                    evidence_ids = data.get("evidence_ids") if isinstance(data, Mapping) else None
+                    if not isinstance(evidence_ids, list) or not evidence_ids or evidence_store is None:
+                        record_laya_usage(self, category, "unavailable", "unverified_evidence")
+                        return None
+                    try:
+                        LayaCandidateStore._validate_context_source_evidence(
+                            data, evidence_store=evidence_store,
+                            canonical_root=str(Path(root).resolve(strict=True)),
+                        )
+                    except Exception:
+                        record_laya_usage(self, category, "unavailable", "unverified_evidence")
+                        return None
                     record_laya_usage(self, category, "cached", "cache")
                     return cached
             except (TypeError, ValueError, OSError):

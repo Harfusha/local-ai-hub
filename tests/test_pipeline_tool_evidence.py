@@ -265,6 +265,88 @@ def test_laya_next_step_advisory_is_returned_as_non_executing_pipeline_guidance(
     assert result["canonical"]["route"]["laya_next_step"] != "executed"
 
 
+@pytest.mark.parametrize("kind", ["current", "mixed_trace", "none", "trace_only", "stale", "foreign", "missing"])
+def test_laya_next_step_from_packed_only_current_evidence(tmp_path, kind):
+    import hashlib
+
+    from local_ai_hub.evidence import EvidenceStore
+    from local_ai_hub.laya_candidates import LayaCandidateStore
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    store = EvidenceStore(tmp_path / "state")
+    evidence_root = root if kind != "foreign" else tmp_path / "foreign"
+    evidence_root.mkdir(exist_ok=True)
+    file = evidence_root / "sample.py"
+    file.write_bytes(b"def capacity(): return 2\n")
+    evidence = store.put_many(str(evidence_root), [{
+        "path": "sample.py", "file_sha256": hashlib.sha256(file.read_bytes()).hexdigest(),
+        "start_line": 1, "end_line": 1, "raw": "def capacity(): return 2",
+    }], source_code="indexed")
+    evidence_id = evidence[0]["evidence_id"]
+    assert store.get_many([evidence_id], verify=True, root=str(evidence_root))[0]["stale"] is False
+    if kind == "none":
+        evidence = []
+    elif kind == "trace_only":
+        evidence = [{"evidence_id": "local-trace"}, {"evidence_id": "rag-trace"}]
+    elif kind == "mixed_trace":
+        evidence = [*evidence, {"evidence_id": "local-trace"},
+                    {"evidence_id": "rag-trace"}, *evidence]
+    elif kind == "stale":
+        file.write_bytes(b"def capacity(): return 3\n")
+    elif kind == "missing":
+        evidence = [{"evidence_id": "E00000000000000000000"}]
+
+    pipeline = _pipeline(root, {"success": True, "text": "answer", "model": "fast"})
+    pipeline.config["laya"] = {"enabled": True}
+    pipeline.services.router = SimpleNamespace(classify=lambda *_args: {
+        "task_type": "code", "complexity": "fast", "complexity_score": 1,
+        "semantic_required": True,
+    })
+    pipeline.services.deterministic = SimpleNamespace()
+    pipeline.services.deterministic_query = lambda *_args: {
+        "success": True, "direct_answer": False, "requires_synthesis": True,
+        "intent": "implementation", "evidence": [], "confidence": 0.1,
+    }
+    pipeline.services.repo_impact = lambda *_args: {
+        "success": True, "changed_files": [], "suggested_tests": ["tests/test_unit.py"],
+        "risk": {"score": 0, "level": "low"},
+    }
+    pipeline.services.evidence_store = store
+    pipeline.services._available_laya_model_route_options = lambda *_args: {"fast", "smart"}
+    pipeline.services.laya_advisory_available = lambda: True
+    evaluated = []
+
+    def evaluate(operation, **kwargs):
+        decision = operation["decision"]
+        # Use the actual authorization validator before accepting a synthetic
+        # model choice; no model, task execution, or live evidence is involved.
+        LayaCandidateStore._validate_context_source_evidence(
+            decision, evidence_store=store, canonical_root=kwargs["root"],
+        )
+        evaluated.append(decision)
+        return "run_test"
+
+    pipeline.services.evaluate_laya_advisory = evaluate
+    pipeline.services._hybrid_context = lambda root, _task, **_kwargs: {
+        "success": True, "root": root, "context": "verified excerpt",
+        "evidence": evidence, "retrieval": {"evidence_persistence": "stored"},
+    }
+
+    result = pipeline.solve_repo({
+        "root": str(root), "task": "implement bounded feature", "mode": "adaptive",
+    })
+    assert result["success"] is True
+    if kind in {"current", "mixed_trace"}:
+        assert len(evaluated) == 1
+        assert evaluated[0]["category"] == "next_step"
+        assert evaluated[0]["evidence_ids"] == [evidence_id]
+        assert result["canonical"]["route"]["laya_next_step"] == "run_test"
+    else:
+        assert not evaluated
+        assert "laya_next_step" not in result["canonical"]["route"]
+
+
 @pytest.mark.parametrize(("task_type", "complexity"), [("code", "heavy"), ("reasoning", "fast")])
 @pytest.mark.parametrize("suggestion", ["fast", "smart"])
 def test_laya_advisory_preserves_workflow_complexity(tmp_path, task_type, complexity, suggestion):
