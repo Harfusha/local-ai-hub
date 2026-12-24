@@ -1,4 +1,4 @@
-"""Explicit, storage-only structural E5 shadow index. Never activates itself."""
+"""Explicit structural E5 shadow storage. Never activates itself."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -97,7 +97,7 @@ def _validate_shadow_identity(con: sqlite3.Connection, identity_json: str, finge
 
 
 class StructuralE5ShadowStore(RAGStorageMixin):
-    """Storage only. No indexing, search, scheduler, or activation interface."""
+    """Explicit storage/manual publication only; no search, scheduler or activation."""
 
     indexing_ready = False
 
@@ -121,7 +121,9 @@ class StructuralE5ShadowStore(RAGStorageMixin):
         isolated = {**config, "server": {**config["server"], "state_dir": str(directory)},
             "models": {**config["models"], "embedding_backend": identity["backend"],
                 "embedding_device": identity["device"], "embedding_digest": identity["digest"],
-                "embedding_dimension": identity["dimension"], "embedding_normalized": True},
+                "embedding_dimension": identity["dimension"], "embedding_normalized": True,
+                "allow_hf_downloads": False},
+            "openvino": {**config.get("openvino", {}), "cache_dir": str(directory / "openvino-cache")},
             "cpu_retrieval": {**config.get("cpu_retrieval", {}), "embedding_max_seq_length": identity["max_seq_length"]}}
         fingerprint = stable_hash({"base": rag_index_fingerprint(isolated), "storage_variant": identity})
         if db_path.is_file() and db_path.stat().st_size:
@@ -134,6 +136,11 @@ class StructuralE5ShadowStore(RAGStorageMixin):
         elif cache_path.is_file() and cache_path.stat().st_size:
             raise RuntimeError("structural shadow identity unavailable for existing cache; original preserved")
         super().__init__(isolated)
+
+    def index_manual_file(self, root: Path | str, relative: str, *, embedding_model: Any) -> dict[str, Any]:
+        """Explicit one-file shadow publication; not a qualified RAG runtime."""
+        from .rag_structural_index import index_manual_file
+        return index_manual_file(self, root, relative, embedding_model=embedding_model)
 
     def _initialize_storage_variant_schema(self, con: sqlite3.Connection) -> None:
         # Called inside the base schema's serialized BEGIN IMMEDIATE transaction.
