@@ -9,6 +9,7 @@ choosing an action.
 
 | Goal | Guide |
 | --- | --- |
+| Current plan, progress, evidence and next priorities | [Development status](DEVELOPMENT_STATUS.md) |
 | Understand the project and try the supported setup | [Project README](../README.md) |
 | Install or update a managed Hub | [Installation](INSTALLATION.md) |
 | Recover from an interrupted installation or update | [Installer recovery](INSTALLER_RECOVERY.md) |

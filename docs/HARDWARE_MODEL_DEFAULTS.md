@@ -1,15 +1,33 @@
 # Local model defaults by hardware
 
-The hardware profile selects a memory-appropriate model, not an additional task hierarchy. Operator model/provider choices override automatic defaults. CPU-only and GPU profiles other than the reference High machine are capacity projections, not measured throughput claims.
+Updated 2026-12-24. This document states the desired hardware profile policy and current measured reference; the [development status](DEVELOPMENT_STATUS.md) tracks work in progress. Operator choices override automatic defaults. CPU-only / integrated defaults are auxiliary + deterministic, not autonomous coding. Underloaded devices may run additional explicitly configured models, but unavailable capabilities must not be advertised.
 
-| Hardware profile | Ordinary text and code | Most complex / OpenCode | Context |
+## Foreground model selection
+
+Use compatible Basalt first when a pack, local engine, owned process and scheduler placement are actually qualified. Basalt's native GPU requirements are NVIDIA Blackwell (x64 SM 12.0 with R580+ and compatible CUDA 13 runtime; ARM SM 12.1 requires its own platform proof). Never select it for RTX 40, AMD, Intel, Apple, CPU, or an unknown device. Use the best applicable native CUDA/ROCm/Metal/SYCL/CPU route otherwise; do not silently substitute Vulkan on a known unreliable route. The table is a **target matrix**, not a claim that the listed model has already been measured or enabled on every device.
+
+| Profile | GPU / memory class | Foreground target (native alternative) | Basalt compatible candidate |
 | --- | --- | --- | --- |
-| CPU | Qwen3.5 2B Q4 below 16 GiB RAM; 4B Q4 otherwise | Same model | 8–16k |
-| Low | Qwen3.5 2B Q4 below 5 GiB dedicated VRAM, otherwise 4B Q4 | Same model | 8–16k |
-| Balanced | Qwen3.5 4B Q4 from 5 GiB; 9B Q4 from 8 GiB | Same model | 8–16k / 16–32k |
-| Medium (Windows x64 NVIDIA, Ollama selected) | MiniCPM5 15B-A2.5B IQ3_M below 12 GiB; Q4_K_M otherwise | Gemma4 12B Q4 | Native 16k/32k |
-| High, Max (Windows x64 NVIDIA, at least 15 GiB VRAM and 24 GiB RAM, Ollama selected) | MiniCPM5 15B-A2.5B Q4_K_M | Qwen3.8 27B IQ3_S | 128k / 64k Q4 KV |
+| CPU | No dedicated GPU | No general LLM or OpenCode by default; deterministic + auxiliary | None |
+| Integrated | Shared memory, e.g. Intel iGPU/NPU | No general LLM or OpenCode by default; deterministic + auxiliary | None |
+| Low | <6 GiB dedicated VRAM | <4 GiB deterministic/aux by default; at 4–5 GiB small Qwen2B Q4 or 4B Q4 only with actual bounded fit. No complex work or OpenCode. | None |
+| Balanced | 6–<10 GiB dedicated | Qwen3.5 4B Q4, 9B Q4 at sufficient memory; only bounded task capabilities | Qwen4 STQ2 at 6 GiB, STQ2.5 at 8 GiB; theoretical, host memory/native plan required |
+| Medium | 10–<15 GiB | Native MiniCPM5 15B-A2.5B IQ3 at <12 GiB; Q4 when capacity permits; Gemma4 12B or Qwen9 Q4 for specific qualified roles | STQ2.5 at 10 GiB, STQ2.75 at 12 GiB; theoretical |
+| High | 15–<20 GiB | MiniCPM5 Q4 economical Fast; Qwen3.8 27B IQ3 strongest measured reference, role-appropriate vision model separately | 16 GiB Qwen4 STQ3 measured 302.85 tok/s, 20/27 at 32k context, 2 GiB reserved. Max candidate must improve quality at ≥50 tok/s. |
+| Max | ≥20 GiB | Higher-quality Qwen27 Q4 or successor only if actual memory/quality justify it | 20–<24 GiB STQ3; ≥24 GiB STQ4 candidate; actual planner and testing required |
 
-Integrated Intel GPU: compact MiniCPM5 IQ3_M on Vulkan is under qualification with 16k Q4 KV; a short 4k reference run reached 23.2 tok/s warm at 6.5 GiB incremental physical RAM. It is not yet a production default. On High, the actual sequential Hub/OpenCode gateway test correctly switched MiniCPM → Qwen → MiniCPM at 230–248 / 55 / 248 tok/s. Max reuses the measured model until a higher quantization or larger model is demonstrated to improve quality within the budget.
+Apple unified memory uses its own Metal profile capacity mapping (16/24/32/64 GiB class); no Basalt. AMD/Intel require a proven native backend; no cross-device throughput promises. Context is per physical resident/preset with actual current RAM/VRAM admission and KV cache, not a single UI number. Preserve Windows and concurrent application headroom.
 
-The native catalog installs only selected exact model artifacts with automatic integrity verification when model downloads are enabled. Mixed CUDA mode preserves the existing Ollama vision and fine-tuned preprocessing routes, and only one generation model should be resident. Embeddings, reranking and preprocessing remain independently selected. MiniCPM uses concise internal output, Qwen3.8 does not. Audio and creative user-facing text require their own stylistic settings. Do not equate asset-generation models or hardware profiles with language task tiers.
+Quality selection targets on the reference High machine: maximize task success at ≥50 tok/s for Max; maximize quality/latency at ≥100 tok/s for Fast/Smart. Include total preparation→execution latency, measured reasoning tokens, cold load, and physical memory. Short easy operations may omit preparation; no blind critic. Avoid switching when the resident model satisfies the role and speed. A size/quantization label is not a quality result.
+
+## Auxiliary selection (all profiles)
+
+| Role | Desired default | Device preference |
+| --- | --- | --- |
+| Preprocessing | Stock Qwen3.5 4B Q4 direct compact grounded cards is current reference. CPU/iGPU compare Granite H-Tiny and Ministral3; dedicated GPU may select a higher-quality fast model (MiniCPM5 MoE / larger Qwen or Gemma candidate). No Qwen cascade or training. | Use the best measured eligible accelerator per hardware; dedicated GPU when it improves end-to-end quality/latency, iGPU for independent background work, CPU fallback. |
+| Embeddings | Existing trained identity retained until new independently grouped comparisons; base showed marginally higher quality in the current small benchmark. | Qualified NPU → compatible iGPU → other device/CPU. |
+| Reranker | Stock BAAI BGE v2 M3 is the replacement winner in current paired code retrieval; GTE multilingual 306M, mMiniLM 118M, Jina multilingual 278M pending. | Qualified NPU → compatible iGPU → other device/CPU. |
+| Laya | Existing trained typed model, use only meaningful current-evidence advisory decisions. No generic generation or pseudo-label training. | Compatible iGPU → CPU, with actual device identity. |
+| Vision, speech, assets | Separate role/model selection where needed. Actual task support and output quality, not generic model marketing. | Device and model specific; unavailable features stay absent from generated integration surfaces. |
+
+Embedding/reranking/fine-tuning evaluation must use source-anchored independent data, exact ranking, Czech/English and realistic latency. Do not copy model weights or datasets into source control. No role is marked active simply because the hardware is theoretically capable.
