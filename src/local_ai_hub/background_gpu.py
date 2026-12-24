@@ -60,6 +60,12 @@ def _host_memory_admission() -> str | None:
         return "system_memory_telemetry_unavailable"
 
 
+def _native_preprocessing_alias(model: str) -> str:
+    """Safe opaque preset ID; llama.cpp parses colon-bearing model tags specially."""
+    import hashlib
+    return "hub-prep-" + hashlib.sha256(model.encode("utf-8")).hexdigest()[:16]
+
+
 def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
     """Use only registered local artifacts and an unambiguous Intel integrated adapter."""
     if os.name != "nt":
@@ -88,7 +94,7 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
             "llama_cpp": {"mode": "on", "backend": "auto", "fallback_to_ollama": False,
                           "managed_model_logicals": list(entries), "parallel": 1,
                           "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
-                          "models": {name: {"url": endpoint, "served_model": name,
+                          "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name),
                                              "model_filename": entry[0],
                                              "model_sha256": entry[2],
                                              "context_length": context}
@@ -122,7 +128,7 @@ def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] 
         "mode": "on", "backend": "cuda", "fallback_to_ollama": False,
         "managed_model_logicals": list(entries), "parallel": 1,
         "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
-        "models": {name: {"url": endpoint, "served_model": name, "model_filename": entry[0],
+        "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name), "model_filename": entry[0],
                          "model_sha256": entry[2], "context_length": context} for name, entry in entries.items()},
     }}
 
@@ -198,7 +204,7 @@ def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threa
         "mode": "on", "backend": "auto", "fallback_to_ollama": False,
         "managed_model_logicals": list(entries), "parallel": 1, "threads": threads, "threads_batch": threads,
         "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
-        "models": {name: {"url": endpoint, "served_model": name, "model_filename": entry[0],
+        "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name), "model_filename": entry[0],
                          "model_sha256": entry[2], "context_length": context} for name, entry in entries.items()},
     }, "features": {**config.get("features", {}), "pull_models_during_setup": False, "vision": False}}
 

@@ -160,3 +160,12 @@ def test_cuda_native_preprocessing_uses_live_free_vram_not_total(tmp_path, monke
     assert worker._cuda_preprocessing_fit(MODEL)
     gpu["vram_free_mb"] = None
     assert not worker._cuda_preprocessing_fit(MODEL)
+
+
+def test_native_preprocessing_alias_is_preset_safe_and_distinct():
+    from local_ai_hub.background_gpu import _native_preprocessing_alias
+    import re
+    a = _native_preprocessing_alias("qwen3.5:4b-q4_K_M")
+    b = _native_preprocessing_alias("qwen3.5:2b-q4_K_M")
+    assert re.fullmatch(r"hub-prep-[0-9a-f]{16}", a)
+    assert a != b
