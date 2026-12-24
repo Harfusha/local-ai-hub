@@ -47,3 +47,8 @@ Related authoritative design pages: [hardware defaults](HARDWARE_MODEL_DEFAULTS.
 - 2026-12-24 03:08 CET: source `c88fc65e`: Managed full-context track 2/2 exact at 207–210 tok/s then hub-count upstream HTTP500 stopped; source enables documented native fit-max-tokens true (exact rendered token/slack clamp) and sanitized numeric upstream status, 56 targeted checks. Prior HTTP500 still unconfirmed; exact failed-case physical retest underway.
 
 - 2026-12-24 03:10 CET: native fit live proof passed formerly failing hub-count (cold 14.001 s exact, actual launch fit-max-tokens=true max-context32768, managed xhigh). Warm same case 1.229 s native403.6 tok/s, 3/3 initial full track. Entire 27-task benchmark ongoing; no retrospective claim about prior HTTP500 cause.
+
+
+- 2026-12-24 03:14 CET: source `a5a3821c`: Desktop distinguishes native Basalt planned GPU/host expert weight complement from actual physical memory, native KV/spec/context/alias. 19 HTTP checks; Rust syntax only, full build pending.
+
+- Full managed direct-xhigh 27/27 complete, 19/27 exact (8/8 easy,1/5 medium,7/8 hard,3/6 ultra), 21,583 native generated tokens / 8,610 prompt tokens; 304.42 tok/s weighted, 108.23 s summed warm request wall (excludes natural yields), DFlash 59.46%. 56 resume samples peak native RSS 9.862GB, VRAM14.507GB/min free2.266GB, min physical free11.484GB/commit18.772GB. True context32768/xhigh all; no 500 after fit. Raw high 20/27 @302.85 remains quality reference, do not claim xhigh gain. Prep-high running, 9/9 at 03:14. NTB BAAI stock actual loaded OpenVINO/NPU on battery69%, rank proof on AC pending, old cache retained.
