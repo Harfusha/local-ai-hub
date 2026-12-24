@@ -1,0 +1,249 @@
+"""Stat-bound Basalt v0.11 artifact and native execution identity.
+
+Single-file BASALTMF v2 layout follows official tools/model_file.py and
+serve/engine/modelfile.py. Multipart v3 requires a future all-parts receipt.
+Full weight/executable verification is explicit provisioning/qualification work;
+status/dispatch observation only compares previously verified file identities.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import stat
+import struct
+import time
+from typing import Any, Callable
+
+_HEADER_BYTES = 64 << 10
+_ALIGN = 2 << 20
+_HEADER = struct.Struct("<8sIIQBB6s32s")
+_ENTRY = struct.Struct("<64sQQ32sB15s")
+_TOKENIZER = ("tokenizer/vocab.json", "tokenizer/merges.txt", "tokenizer/token_type.json", "tokenizer/tokenizer.json")
+_TEMPLATE = "tokenizer/chat_template.jinja"
+_MAX_METADATA = 64 << 20
+_MAX_TOKENIZER_TOTAL = 96 << 20
+_CHUNK = 4 << 20
+_SHA = re.compile(r"[0-9a-f]{64}\Z")
+_QWEN4_ENCODER_FILES = ("serve/models/qwen4.py", "serve/models/qwen4_encoding.py", "serve/models/qwen.py",
+                       "serve/models/__init__.py", "serve/frontend.py", "serve/server.py")
+
+
+def _hash(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _stat_key(value: Any) -> dict[str, int]:
+    if not stat.S_ISREG(value.st_mode):
+        raise ValueError("Basalt identity requires a regular file")
+    return {"device": value.st_dev, "inode": value.st_ino, "size_bytes": value.st_size,
+            "mtime_ns": value.st_mtime_ns, "creation_or_change_ns": getattr(value, "st_birthtime_ns", value.st_ctime_ns)}
+
+
+def _path_identity(path: Path | str) -> dict[str, Any]:
+    resolved = Path(path).resolve(strict=True)
+    return {"path": str(resolved), **_stat_key(resolved.stat())}
+
+
+def verify_basalt_file(path: Path | str, *, expected_sha256: str | None = None,
+                       deadline: float | None = None, should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """Explicit streaming hash. Call only at provisioning or qualification, not status."""
+    before = _path_identity(path)
+    if expected_sha256 is not None and (not isinstance(expected_sha256, str) or not _SHA.fullmatch(expected_sha256)):
+        raise ValueError("Invalid expected Basalt file SHA-256")
+    digest = hashlib.sha256()
+    with Path(before["path"]).open("rb") as handle:
+        import os
+        opened = _stat_key(os.fstat(handle.fileno()))
+        if any(before[key] != value for key, value in opened.items()):
+            raise ValueError("Basalt file changed before hashing")
+        while True:
+            if should_stop and should_stop():
+                raise InterruptedError("Basalt identity verification cancelled")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError("Basalt identity verification timeout")
+            chunk = handle.read(_CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+        if _stat_key(os.fstat(handle.fileno())) != opened:
+            raise ValueError("Basalt file changed during hashing")
+    if _path_identity(path) != before:
+        raise ValueError("Basalt file identity changed during hashing")
+    actual = digest.hexdigest()
+    if expected_sha256 is not None and actual != expected_sha256:
+        raise ValueError("Basalt file SHA-256 mismatch")
+    return {"schema": "basalt-verified-file/1", "file_identity": before, "sha256": actual,
+            "verified_at_ns": time.time_ns()}
+
+
+def valid_basalt_file_receipt(path: Path | str, receipt: Any) -> bool:
+    """Cheap stat-only check of an already locally produced receipt."""
+    try:
+        return (isinstance(receipt, Mapping) and receipt.get("schema") == "basalt-verified-file/1"
+                and isinstance(receipt.get("sha256"), str) and _SHA.fullmatch(receipt["sha256"]) is not None
+                and type(receipt.get("verified_at_ns")) is int and receipt["verified_at_ns"] > 0
+                and receipt.get("file_identity") == _path_identity(path))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def read_basalt_pack_metadata(path: Path | str) -> dict[str, Any]:
+    """Bounded real section bytes and hashes; never trusts just header digests."""
+    import os
+    before = _path_identity(path)
+    with Path(before["path"]).open("rb") as handle:
+        opened = _stat_key(os.fstat(handle.fileno()))
+        if any(before[key] != value for key,value in opened.items()):
+            raise ValueError("Basalt pack changed before section read")
+        head = handle.read(_HEADER_BYTES)
+        if len(head) != _HEADER_BYTES:
+            raise ValueError("Truncated Basalt header")
+        magic, version, count, size, part, extras, _, _ = _HEADER.unpack_from(head)
+        if magic != b"BASALTMF" or version != 2 or part != 0 or extras != 0:
+            raise ValueError("Only verified single-file Basalt v2 packs supported")
+        if size != opened["size_bytes"] or not 1 <= count <= (_HEADER_BYTES-_HEADER.size)//_ENTRY.size:
+            raise ValueError("Invalid Basalt pack size or section count")
+        sections = {}
+        spans = []
+        for index in range(count):
+            raw, offset, length, digest, section_part, _ = _ENTRY.unpack_from(head, _HEADER.size+index*_ENTRY.size)
+            if b"\0" not in raw:
+                raise ValueError("Invalid Basalt section name")
+            name = raw.split(b"\0", 1)[0].decode("utf-8")
+            if (not name or name in sections or section_part != 0 or offset < _ALIGN or offset % _ALIGN
+                    or offset > size or length > size-offset):
+                raise ValueError("Invalid Basalt section bounds or identity")
+            sections[name] = (offset,length,digest)
+            if length:
+                spans.append((offset,offset+length))
+        spans.sort()
+        if any(a[1] > b[0] for a,b in zip(spans,spans[1:])):
+            raise ValueError("Overlapping Basalt sections")
+        def section(name: str, cap: int) -> tuple[bytes,str]:
+            offset,length,expected = sections[name]
+            if not 0 < length <= cap:
+                raise ValueError("Basalt identity section exceeds bounded read")
+            handle.seek(offset); data=handle.read(length)
+            actual=hashlib.sha256(data).digest()
+            if len(data)!=length or actual!=expected:
+                raise ValueError("Basalt section SHA-256 mismatch")
+            return data,actual.hex()
+        if "meta" not in sections or "tokenizer/vocab.json" not in sections:
+            raise ValueError("Basalt tokenizer or meta section missing")
+        metadata_bytes, meta_sha=section("meta",_MAX_METADATA)
+        meta=json.loads(metadata_bytes)
+        if not isinstance(meta,dict):
+            raise ValueError("Invalid Basalt meta object")
+        kv=meta.get("gguf_kv")
+        if not isinstance(kv,dict) or not isinstance(kv.get("general.architecture"),str):
+            raise ValueError("Missing native architecture")
+        tokenizer_names=[name for name in _TOKENIZER if name in sections]
+        if sum(sections[name][1] for name in tokenizer_names)>_MAX_TOKENIZER_TOTAL:
+            raise ValueError("Basalt tokenizer exceeds bounded read")
+        tokenizer={name:section(name,_MAX_TOKENIZER_TOTAL)[1] for name in tokenizer_names}
+        template_sha=section(_TEMPLATE,8<<20)[1] if _TEMPLATE in sections else None
+        stq=meta.get("stq")
+        quantization=None
+        if isinstance(stq,dict) and isinstance(stq.get("format"),str) and type(stq.get("avg_bpw")) in (int,float) and math.isfinite(stq["avg_bpw"]):
+            quantization=f"Basalt STQ:{stq['format']}:avg_bpw={stq['avg_bpw']}"
+        protocol=kv.get("tokenizer.chat_protocol") or ("qwen4" if kv.get("tokenizer.ggml.pre")=="qwen4" else None)
+        if _stat_key(os.fstat(handle.fileno()))!=opened or _path_identity(path)!=before:
+            raise ValueError("Basalt pack changed during section read")
+        return {"file_identity":before,"meta_sha256":meta_sha,"architecture":kv["general.architecture"],
+                "chat_protocol":protocol,"tokenizer_digest":_hash(tokenizer),"tokenizer_sections":tokenizer,
+                "embedded_template_digest":template_sha,"quantization":quantization}
+
+
+def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *, runtime_version: str,
+                                    pack_receipt: Any = None, engine_receipt: Any = None,
+                                    expected_pack_sha256: str | None = None, deadline: float | None = None,
+                                    should_stop: Callable[[],bool] | None = None) -> dict[str, Any]:
+    """Explicit qualification binding actual file digests to real tokenizer/template bytes."""
+    if not isinstance(runtime_version,str) or not runtime_version.strip():
+        raise ValueError("Known Basalt runtime version required")
+    if not valid_basalt_file_receipt(pack,pack_receipt):
+        pack_receipt=verify_basalt_file(pack,expected_sha256=expected_pack_sha256,deadline=deadline,should_stop=should_stop)
+    elif expected_pack_sha256 is not None and pack_receipt["sha256"]!=expected_pack_sha256:
+        raise ValueError("Basalt pack proof does not match expected digest")
+    if not valid_basalt_file_receipt(executable,engine_receipt):
+        engine_receipt=verify_basalt_file(executable,deadline=deadline,should_stop=should_stop)
+    metadata=read_basalt_pack_metadata(pack)
+    if metadata["file_identity"]!=pack_receipt["file_identity"]:
+        raise ValueError("Basalt pack changed between hash and section read")
+    renderer=[]
+    if metadata["chat_protocol"]=="qwen4":
+        # Qwen4's v0.11 dialect ignores the embedded template; actual Python encoder is the template.
+        runtime_root=Path(executable).resolve().parent.parent
+        for name in _QWEN4_ENCODER_FILES:
+            path=runtime_root/name
+            if path.stat().st_size>8<<20:
+                raise ValueError("Basalt encoder source exceeds bounded read")
+            renderer.append(verify_basalt_file(path,deadline=deadline,should_stop=should_stop))
+        template_digest=_hash({name:receipt["sha256"] for name,receipt in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)})
+        template_source="native_qwen4_encoder_source_bundle"
+    elif (metadata["embedded_template_digest"] and metadata["architecture"] not in {"deepseek41", "mistral5", "ernie55"}
+          and metadata["architecture"] in {"gemma4", "glm5next", "glm5-next", "hy4flash", "hy_v4_flash", "museglimmer", "inkling2", "qwen35", "qwen35moe"}):
+        template_digest=metadata["embedded_template_digest"]
+        template_source="embedded_chat_template_section"
+    else:
+        raise ValueError("Basalt effective chat template source unverified")
+    if not valid_basalt_file_receipt(pack,pack_receipt) or not valid_basalt_file_receipt(executable,engine_receipt):
+        raise ValueError("Basalt artifact changed during qualification")
+    return {"schema":"basalt-execution-proof/1","pack":pack_receipt,"engine":engine_receipt,
+            "metadata":metadata,"renderer":renderer,"template_digest":template_digest,
+            "template_source":template_source,"runtime_version":runtime_version}
+
+
+def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any] | None:
+    """Bind exact native readiness to prior local artifact proof; stat-only hot path."""
+    try:
+        if not isinstance(proof,Mapping) or proof.get("schema")!="basalt-execution-proof/1" or ready is None:
+            return None
+        cfg=route.native
+        if not valid_basalt_file_receipt(cfg.pack,proof.get("pack")) or not valid_basalt_file_receipt(cfg.executable,proof.get("engine")):
+            return None
+        metadata=proof["metadata"]
+        if metadata["file_identity"]!=proof["pack"]["file_identity"] or not metadata.get("quantization"):
+            return None
+        if not all(isinstance(d,str) and _SHA.fullmatch(d) for d in (metadata["tokenizer_digest"],proof["template_digest"])):
+            return None
+        renderer=proof.get("renderer",[])
+        if proof.get("template_source")=="native_qwen4_encoder_source_bundle":
+            if len(renderer)!=len(_QWEN4_ENCODER_FILES): return None
+            root=Path(cfg.executable).resolve().parent.parent
+            if not all(valid_basalt_file_receipt(root/name,r) for name,r in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)):
+                return None
+            if proof["template_digest"]!=_hash({name:r["sha256"] for name,r in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)}): return None
+        elif proof.get("template_source")!="embedded_chat_template_section" or proof["template_digest"]!=metadata.get("embedded_template_digest"):
+            return None
+        health, model, plan=ready.health,ready.model,ready.plan
+        cards=plan["cards"];memory=plan["memory"]
+        if (ready.alias!=cfg.alias or ready.architecture!=metadata["architecture"] or ready.context!=cfg.context
+                or ready.gpu_index!=cfg.gpu_index or health.get("loaded") is not True or health.get("model")!=cfg.alias
+                or model.get("id")!=cfg.alias or model.get("owned_by")!="basalt" or model.get("context_length")!=cfg.context
+                or model.get("status",{}).get("value")!="loaded" or memory.get("context")!=cfg.context or memory.get("kv")!=cfg.kv
+                or plan.get("spec")!=cfg.spec or plan.get("arch")!=ready.architecture or plan.get("model")!=ready.native_model
+                or model.get("basalt",{}).get("gpu_ids")!=[0] or model.get("basalt",{}).get("kv")!=cfg.kv
+                or len(cards)!=1 or cards[0].get("smi")!=cfg.gpu_index or not cards[0].get("name")):
+            return None
+        settings={"context":cfg.context,"kv":cfg.kv,"spec":cfg.spec,"gpu_index":cfg.gpu_index,
+                  "resident_budget_gib":cfg.resident_budget_gib,"ram_cap_bytes":cfg.ram_cap_bytes,
+                  "vram_cap_bytes":cfg.vram_cap_bytes,"ram_reserve_mib":cfg.ram_reserve_mib,
+                  "vram_reserve_mib":cfg.vram_reserve_mib,"vision":cfg.vision}
+        return {"model":route.logical_model,"model_digest":proof["pack"]["sha256"],"provider":"basalt-cuda",
+                "quantization":metadata["quantization"],"tokenizer_digest":metadata["tokenizer_digest"],
+                "template_digest":proof["template_digest"],"template_source":proof["template_source"],
+                "runtime_version":f"basalt:{proof['runtime_version']}:sha256:{proof['engine']['sha256']}",
+                "provider_settings_hash":_hash(settings),"provider_settings":settings,
+                "device":f"cuda:{cfg.gpu_index}:{cards[0]['name']}","device_kind":"gpu",
+                "max_context_tokens":cfg.context,"provider_max_context_tokens":cfg.context,
+                "size_bytes":proof["pack"]["file_identity"]["size_bytes"],"served_model":cfg.alias,
+                "native_model":ready.native_model,"identity_source":"basalt_native_ready_stat_bound_artifact_proof",
+                "identity_verified":True,"physical_qualification":False}
+    except (AttributeError,KeyError,ValueError,TypeError,OSError,IndexError):
+        return None

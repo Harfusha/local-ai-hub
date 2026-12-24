@@ -1,0 +1,87 @@
+import hashlib,json,struct
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+from local_ai_hub.basalt_identity import (read_basalt_pack_metadata, verify_basalt_file, valid_basalt_file_receipt,
+    prepare_basalt_identity_receipt, observe_basalt_identity, _QWEN4_ENCODER_FILES)
+
+
+def pack(path, *, protocol=None, template=True, overlap=False, wrong_hash=False, version=2):
+    header=struct.Struct('<8sIIQBB6s32s');entry=struct.Struct('<64sQQ32sB15s');align=2<<20
+    kv={"general.architecture":"gemma4" if protocol is None else "qwen4exp"}
+    if protocol: kv['tokenizer.chat_protocol']=protocol
+    data={"meta":json.dumps({"gguf_kv":kv,"stq":{"format":"fixture-stq","avg_bpw":3.0}}).encode(),
+          "tokenizer/vocab.json":b'{"a":1}',"tokenizer/merges.txt":b'a b'}
+    if template:data["tokenizer/chat_template.jinja"]=b'{{ fixture }}'
+    table=[]
+    with path.open('wb') as f:
+        for idx,(name,raw) in enumerate(data.items()):
+            off=(idx+1)*align; f.seek(off);f.write(raw)
+            table.append(entry.pack(name.encode(),align if overlap and idx==1 else off,len(raw),
+                                    b'X'*32 if wrong_hash and idx==1 else hashlib.sha256(raw).digest(),0,b'\0'*15))
+        end=f.tell();f.seek(0);f.write(header.pack(b'BASALTMF',version,len(table),end,0,0,b'\0'*6,b'\0'*32)+b''.join(table))
+    return path
+
+
+def ready(cfg,architecture):
+    return SimpleNamespace(alias=cfg.alias,architecture=architecture,context=cfg.context,gpu_index=cfg.gpu_index,
+        native_model='fixture',health={'loaded':True,'model':cfg.alias},
+        model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
+               'basalt':{'gpu_ids':[0],'kv':cfg.kv}},
+        plan={'arch':architecture,'model':'fixture','spec':cfg.spec,'memory':{'context':cfg.context,'kv':cfg.kv},
+              'cards':[{'smi':cfg.gpu_index,'name':'fixture GPU'}]})
+
+
+def test_exact_embedded_template_tokenizer_and_stat_bound_receipt(tmp_path,monkeypatch):
+    p=pack(tmp_path/'a.basalt');exe=tmp_path/'bin'/'basalt.exe';exe.parent.mkdir();exe.write_bytes(b'engine')
+    metadata=read_basalt_pack_metadata(p)
+    assert metadata['embedded_template_digest']==hashlib.sha256(b'{{ fixture }}').hexdigest()
+    assert metadata['tokenizer_sections']['tokenizer/vocab.json']==hashlib.sha256(b'{"a":1}').hexdigest()
+    proof=prepare_basalt_identity_receipt(p,exe,runtime_version='0.11.0')
+    from local_ai_hub.basalt_runtime import BasaltConfig
+    route=SimpleNamespace(logical_model='basalt:test',native=BasaltConfig(exe,Path('python'),p,'fixture'))
+    actual=ready(route.native,'gemma4')
+    # Hot-path identity does not re-open the artifact or hash it.
+    monkeypatch.setattr('local_ai_hub.basalt_identity.verify_basalt_file',lambda *a,**k:pytest.fail('hot hash'))
+    monkeypatch.setattr('local_ai_hub.basalt_identity.read_basalt_pack_metadata',lambda *a,**k:pytest.fail('hot metadata read'))
+    identity=observe_basalt_identity(route,actual,proof)
+    assert identity['model_digest']==proof['pack']['sha256'] and identity['tokenizer_digest']==metadata['tokenizer_digest']
+    assert identity['template_digest']==metadata['embedded_template_digest'] and identity['physical_qualification'] is False
+    assert observe_basalt_identity(route,actual,None) is None
+    actual.plan['spec']=99
+    assert observe_basalt_identity(route,actual,proof) is None
+    actual.plan['spec']=route.native.spec
+    exe.write_bytes(b'new-engine')
+    assert observe_basalt_identity(route,actual,proof) is None
+
+
+@pytest.mark.parametrize('bad',[{'overlap':True},{'wrong_hash':True},{'version':3}])
+def test_bad_pack_refused_without_loading(tmp_path,bad):
+    p=pack(tmp_path/'bad.basalt',**bad)
+    with pytest.raises(ValueError):read_basalt_pack_metadata(p)
+
+
+def test_builtin_qwen4_encoder_source_bundle_is_not_fake_jinja(tmp_path):
+    p=pack(tmp_path/'a.basalt',protocol='qwen4',template=False)
+    exe=tmp_path/'bin'/'basalt.exe';exe.parent.mkdir();exe.write_bytes(b'engine')
+    for name in _QWEN4_ENCODER_FILES:
+        path=tmp_path/name;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(name.encode())
+    proof=prepare_basalt_identity_receipt(p,exe,runtime_version='0.11.0')
+    assert proof['template_source']=='native_qwen4_encoder_source_bundle' and proof['metadata']['embedded_template_digest'] is None
+    from local_ai_hub.basalt_runtime import BasaltConfig
+    route=SimpleNamespace(logical_model='basalt:test',native=BasaltConfig(exe,Path('python'),p,'fixture'))
+    actual=ready(route.native,'qwen4exp')
+    assert observe_basalt_identity(route,actual,proof)['template_digest']==proof['template_digest']
+    (tmp_path/_QWEN4_ENCODER_FILES[0]).write_bytes(b'changed source')
+    assert observe_basalt_identity(route,actual,proof) is None
+
+
+def test_external_digest_without_same_stat_provenance_never_reused(tmp_path):
+    p=tmp_path/'asset';p.write_bytes(b'original')
+    proof=verify_basalt_file(p,expected_sha256=hashlib.sha256(b'original').hexdigest())
+    assert valid_basalt_file_receipt(p,proof)
+    assert not valid_basalt_file_receipt(p,{'sha256':proof['sha256']})
+    p.write_bytes(b'changed')
+    assert not valid_basalt_file_receipt(p,proof)
+    with pytest.raises(ValueError,match='SHA-256 mismatch'):
+        verify_basalt_file(p,expected_sha256=proof['sha256'])
