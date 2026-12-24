@@ -11,6 +11,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Activity", "Aktivita"),
     ("Index inventory", "Přehled indexů"),
     ("Project settings", "Nastavení projektu"),
+    ("Architecture connections", "Vazby mezi projekty"),
+    ("Compare recorded packages and routes across registered projects.", "Porovnejte evidované balíčky a trasy mezi registrovanými projekty."),
     ("Memory", "Paměť"),
     ("Agent events", "Události agentů"),
     ("Request history", "Historie požadavků"),

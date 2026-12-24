@@ -5,7 +5,7 @@ pub(super) const PAGES: &[(&str, &[&str])] = &[
     ("Home", &["Overview", "Activity", "Agent event stream"]),
     (
         "Projects",
-        &["Projects", "Search workspaces", "Project config"],
+        &["Projects", "Search workspaces", "Project config", "Architecture connections"],
     ),
     (
         "Work",
@@ -251,6 +251,7 @@ pub(super) fn view_description(view: &str) -> &'static str {
         "Overview" => "Check Hub health and return to your projects or drafts.",
         "Projects" => "Open a repository and check its indexing progress.",
         "Project config" => "Configure search and processing for this repository.",
+        "Architecture connections" => "Compare recorded packages and routes across registered projects.",
         "Tasks" => "Create tasks, set acceptance criteria and check progress.",
         "Work Center" => "See what a task needs next, review its evidence and manage changes.",
         "Plan execution" => "Inspect the verified task and dependency state of a repository plan.",

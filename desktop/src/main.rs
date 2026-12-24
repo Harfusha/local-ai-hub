@@ -6,6 +6,7 @@ mod drafts;
 mod execution;
 mod feedback;
 mod global_tasks;
+mod architecture;
 mod history;
 mod i18n;
 mod inspector;
@@ -573,6 +574,7 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
             | "trace_content"
             | "trace_metrics"
             | "task_page"
+            | "architecture_graph"
             | "event_page"
             | "operator_catalog"
             | "memory_find"
@@ -1034,6 +1036,7 @@ struct Desktop {
     view_cache: VecDeque<(u64, String, CachedView)>,
     inventory_prefetch: inventory_prefetch::State,
     global_tasks: global_tasks::State,
+    architecture: architecture::State,
     inventory_loaded_at: Option<Instant>,
     evicted_views: VecDeque<(u64, String)>,
     operation_views: BTreeMap<u64, u64>,
@@ -1328,6 +1331,7 @@ impl Desktop {
             view_cache: VecDeque::new(),
             inventory_prefetch: inventory_prefetch::State::default(),
             global_tasks: global_tasks::State::default(),
+            architecture: architecture::State::default(),
             inventory_loaded_at: None,
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
@@ -2748,6 +2752,7 @@ impl Desktop {
         self.view_cache.clear();
         self.inventory_prefetch.reset_scope();
         self.global_tasks.sync(None);
+        self.architecture.sync(None);
         self.evicted_views.clear();
         self.drafts = drafts::State::default();
         self.shell.drafts_open = false;
@@ -3291,6 +3296,10 @@ impl Desktop {
             return;
         }
         let view = self.current();
+        if view == "Architecture connections" {
+            self.refresh_architecture(ctx);
+            return;
+        }
         if view == "Tasks" && self.repo.trim().is_empty() {
             self.refresh_global_tasks(ctx);
             return;

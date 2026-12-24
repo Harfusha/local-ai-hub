@@ -20,6 +20,37 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
     if not isinstance(args, dict):
         raise ValueError("args must be an object")
 
+    if op == "architecture_graph":
+        from tools.desktop_dispatch_observability import checked_get
+        from urllib.parse import urlencode
+
+        raw_roots = args.get("roots")
+        if set(args) != {"roots"} or not isinstance(raw_roots, list) or not 2 <= len(raw_roots) <= 12:
+            raise ValueError("Select two to twelve explicit repository roots.")
+        roots = [bridge.explicit_root(root) for root in raw_roots]
+        if len(set(map(os.path.normcase, roots))) != len(roots):
+            raise ValueError("Duplicate repository roots.")
+        result = checked_get(control, "/api/cross_project_graph?" + urlencode({"roots": roots}, doseq=True))
+        expected = set(roots)
+
+        def check_roots(rows):
+            return (isinstance(rows, list) and len(rows) == len(expected)
+                    and all(isinstance(row, dict) and isinstance(row.get("root"), str) for row in rows)
+                    and {row["root"] for row in rows} == expected)
+
+        if not check_roots(result.get("nodes")):
+            raise RuntimeError("Architecture response does not match the requested project scope.")
+        coverage = result.get("coverage")
+        if coverage is not None and (not isinstance(coverage, dict) or not check_roots(coverage.get("roots"))):
+            raise RuntimeError("Architecture coverage does not match the requested project scope.")
+        edges, evidence = result.get("edges"), result.get("evidence", [])
+        if (not isinstance(edges, list) or not isinstance(evidence, list)
+            or any(not isinstance(row, dict) or row.get("from") not in roots or row.get("to") not in roots
+                   or row.get("from") == row.get("to") for row in edges)
+            or any(not isinstance(row, dict) or row.get("root") not in roots for row in evidence)):
+            raise RuntimeError("Architecture evidence contains an invalid project scope.")
+        return result
+
     if op == "tray_snapshot":
         status = control.read("Overview", desktop_monitor=True)
         resources = control.read("Tray resources", desktop_monitor=True)

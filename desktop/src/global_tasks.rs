@@ -175,6 +175,20 @@ fn inventory(
     Ok((projects, excluded))
 }
 
+pub(super) fn registered_inventory(
+    value: &Value,
+) -> Result<(BTreeMap<String, String>, Vec<(String, &'static str)>), &'static str> {
+    inventory(value).map(|(projects, excluded)| {
+        (
+            projects
+                .into_iter()
+                .map(|(root, project)| (root, project.label))
+                .collect(),
+            excluded,
+        )
+    })
+}
+
 fn page(value: &Value, root: &str, offset: i64) -> Result<Page, &'static str> {
     if value["success"] != true
         || value["root"].as_str() != Some(root)

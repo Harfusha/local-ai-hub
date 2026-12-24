@@ -790,6 +790,7 @@ impl Desktop {
         self.receive_inventory_prefetch();
         self.start_requested_projects_inventory(ctx);
         self.poll_global_tasks(ctx);
+        self.poll_architecture(ctx);
         self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
@@ -1332,6 +1333,12 @@ impl Desktop {
                         }
                         inspector::render_record_body(ui, self.locale, record, &detail);
                     });
+                return;
+            }
+            if self.current() == "Architecture connections" {
+                egui::ScrollArea::vertical().id_salt("architecture_content").show(ui, |ui| {
+                    self.render_architecture(ui, ctx);
+                });
                 return;
             }
             if self.current() == "Tasks" && self.repo.trim().is_empty() {
