@@ -128,6 +128,12 @@ class FeatureSet:
         # An explicitly configured external auto route is hardware independent;
         # endpoint validity and health are checked by LlamaCppRouter at use time.
         self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
+        # In mixed mode the router deliberately rejects leftover mappings that
+        # are not in its managed logical model list. Mirror that static scope.
+        from local_ai_hub.managed_routes import managed_model_names
+        llama_allowed = (set(managed_model_names(llama)) if llama.get("managed_with_ollama") is True
+                         else set(llama_models))
+        llama_routes = {name for name in llama_allowed if self.llama_cpp and isinstance(llama_models.get(name), dict)}
         basalt_cfg = _tbl("basalt")
         basalt_inventory = detected_hardware.get("basalt", {})
         basalt_models = basalt_cfg.get("models", {})
@@ -145,11 +151,17 @@ class FeatureSet:
         self.task_tool_available: bool = bool(feat.get("tasks", True))
         self.task_tools_enabled: bool = self.task_tool_available and bool(feat.get("local_models", True))
         text_roles = ("fast_code", "heavy_code", "reasoning", "general", "background_code")
-        text_configured = (any(isinstance(mdl.get(role), str) and bool(mdl[role].strip()) for role in text_roles)
-                           if any(role in mdl for role in text_roles) else True)
-        route_configured = (self.ollama or self.llama_cpp) and text_configured
-        basalt_text = any(mdl.get(role) in basalt_routes for role in text_roles if isinstance(mdl.get(role), str))
-        self._text_route_configured = route_configured or basalt_text
+        def valid_model(value: Any) -> bool:
+            return isinstance(value, str) and bool(value) and value == value.strip() and "\x00" not in value
+
+        selected_text = {mdl[role] for role in text_roles if valid_model(mdl.get(role))}
+        roles_declared = any(role in mdl for role in text_roles)
+        if not roles_declared:
+            # Unmerged legacy callers use these implicit default roles.
+            selected_text = {"qwen2.5-coder:3b", "qwen2.5-coder:7b", "qwen2.5-coder:0.5b"}
+        # A registered unrelated model does not make the selected role usable.
+        self._text_route_configured = bool(selected_text and (
+            self.ollama or selected_text.intersection(llama_routes | basalt_routes)))
         self.tasks: bool = self.task_tools_enabled and self._text_route_configured
         vision_model = mdl.get("vision", "" if "models" in clean_cfg else "qwen3-vl:4b")
         vision_model_is_valid = (
@@ -158,7 +170,15 @@ class FeatureSet:
             and vision_model.strip() == vision_model
             and "\x00" not in vision_model
         )
-        self.vision: bool = self.tasks and bool(feat.get("vision", True))
+        # Ollama supports explicit caller-selected vision models, even when
+        # no default is specified. Native-only routes must map the named model.
+        basalt_vision = False
+        if vision_model_is_valid and vision_model in basalt_routes:
+            route = basalt_models.get(vision_model, {}) if isinstance(basalt_models, dict) else {}
+            basalt_vision = route.get("allow_images", basalt_cfg.get("allow_images")) is True
+        vision_route = basalt_vision if vision_model_is_valid and vision_model in basalt_routes else (
+            self.ollama or (vision_model_is_valid and vision_model in llama_routes))
+        self.vision: bool = self.tasks and bool(feat.get("vision", True)) and vision_route
 
         # Code-intelligence backends
         self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))

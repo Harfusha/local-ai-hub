@@ -215,24 +215,25 @@ The 2026-12-23 device-routing decision separates accelerator roles from the text
 
 Apple unified-memory thresholds remain separate; do not treat shared RAM as dedicated VRAM. All profiles retain deterministic project introspection, lexical/RAG retrieval and specialized preprocessing/Laya where the actual provider is usable. The model proposals for unmeasured hardware are estimates, not measured performance claims. On the reference Intel Core Ultra 155H iGPU, Qwen3.5 4B/9B prepared 3/10 and 2/10, direct difficult tasks 0/6 for Qwen3.5 4B and Qwen3-VL4B; Gemma E4B QAT direct 3/10 (one hard task), 16.46 tok/s and 6.16 GiB peak RAM. These do not support general Smart/Max routing there. On RTX 5070 Ti, Qwen3.8 IQ3 own preparation 5/6 complex tasks; MiniCPM Q4 normal Caveman 3/6 and much faster; Qwen Q4 partial offload was much slower. Do not equate model architecture or number of parameters with capability.
 
-Implementation should reuse the existing `CAPABILITY_REGISTRY`, `FeatureSet.operation_enabled` and operation/schema generation rather than create a separate matrix. At present, the registry's complex operations have advisory minimum `cpu`; actual Low/4 GiB effective config with text enabled still advertises `reason`, `delegate`, `solve`, `scaffold` and `submit`. Explicit `features.tasks=false` removes their MCP and generated instruction/skill guidance, as verified. Proposed minimum tiers: complex advisory reasoning/repo solve and full code generation at `medium`, narrowly bounded medium review/explore at `balanced`, autonomous work submission at `high`; retain job read/wait/cancel and deterministic operations on all profiles. Use the same effective gate for runtime, async dispatch, generated MCP selectors, instructions, skill descriptions, and hooks. Do not require per-request quality test receipts; model availability, resource fit and role qualification remain separate. Verify whole generated surface parity before deploying the capability policy.
+The effective `CAPABILITY_REGISTRY`, `FeatureSet.operation_enabled` and operation/schema generation share the minimum tiers below. Low-VRAM bounded assistance is available only if a selected text role has a configured provider route. A stale unrelated native mapping does not enable semantic actions. CPU/integrated and auxiliary-only Low profiles retain deterministic, retrieval, preprocessing, Laya and independent tools, but no general model actions by default. Per-request evaluation receipts are not access gates; runtime provider admission, context and resource availability are separate.
 
 ## Capability profiles
 
-This table reports profile labels from `CAPABILITY_REGISTRY`. They do not
-measure hardware performance or control access to an operation.
+These are effective hardware policy minimums for configured operations, not measured performance or physical model qualification. A compatible configured model route is also required for local model actions.
 
 | Capability | Minimum profile | Additional gate |
 | --- | --- | --- |
-| Repository search summaries | `cpu` | Per-call `summarize_results=true`; advisory local inference uses normal request/context budgets. Exact search rows remain authoritative; evaluation receipts do not gate access. |
-| Local text actions (`delegate`, `explore`, `reason`, `review`, `second_opinion`, `continue`, `batch`) | `cpu` | Advisory only; uses the configured local model and normal request/context budgets. No qualification receipt or semantic-analysis opt-in is required. |
-| Repository diff review, delegation, and `solve` | `cpu` | Available with local task inference. Results are advisory; evaluation is informative and does not gate access. Repository scope, context budget, cancellation, and local-provider routing still apply. |
-| Vision | `cpu` | Tasks and `features.vision` enabled with a configured model; each request checks the selected local model's vision capability and normal resource budget. Evaluation evidence is informational. |
-| Code-generation proposals (`complete_code`, `scaffold`, `speculative_draft`) | `cpu` | Available with local task inference. Evaluation is informational; generated code is returned as an unvalidated proposal and is never applied by this action. |
+| Repository search summaries | `balanced` | Per-call `summarize_results=true`; advisory local inference uses normal request/context budgets. Exact search rows remain authoritative; evaluation receipts do not gate access. |
+| Local bounded exploration and review (`explore`, `review`) | `balanced` | Advisory only, configured local model. |
+| Local complex text actions (`delegate`, `reason`, `second_opinion`, `continue`, `batch`) | `medium` | Advisory only, configured local model and normal request/context budgets. |
+| Repository diff review | `balanced` | Available with local task inference, repository scope and cancellation. |
+| Repository delegation and `solve` | `medium` | Available with local task inference; results advisory. |
+| Vision | `balanced` | Tasks and `features.vision` enabled. Native providers must map the named model; Basalt must enable image input. Each request verifies actual capability and resources. |
+| Code-generation proposals (`complete_code`, `scaffold`, `speculative_draft`) | `medium` | Available with local task inference. Evaluation is informational; generated code is returned as an unvalidated proposal and is never applied by this action. |
 | Speculative lint | `cpu` | Runs local commands only when `speculative_lint.enabled=true`; command scope and runtime limits remain enforced. |
 | Local automation | `cpu` | `[automation].enabled=true`; the broker checks the configured target, owned session and each requested operation. Model evaluation does not authorize or block a direct operation. |
 | RAG reranking | `cpu` | RAG and reranker are enabled; installed runtime/provider availability is checked when used. |
-| Bounded work `submit` / `continue` | `cpu` | Bounded-work opt-in and enabled executor. File scope remains explicit; only listed commands can run, and an empty command list runs no shell. Model evaluation and manual permissions objects are not required. |
+| Bounded work `submit` / `continue` | `high` | Bounded-work opt-in and enabled executor. File scope remains explicit; only listed commands can run, and an empty command list runs no shell. Model evaluation and manual permissions objects are not required. |
 
 Grouped code-generation status lists the configured actions in
 `eligible_actions`. Availability reflects feature settings. Provider readiness

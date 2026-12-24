@@ -204,6 +204,7 @@ def test_external_llama_auto_on_nvidia_exposes_generated_model_tools(monkeypatch
     cfg = _config(work_orchestrator=True)
     cfg["ollama"] = {"enabled": False}
     cfg["_hardware"] = {"gpus": [{"vendor": "nvidia", "integrated": False}]}
+    cfg["models"] = {"fast_code": "example"}
     cfg["llama_cpp"] = {
         "mode": "auto", "models": {"example": {"url": "http://127.0.0.1:12438"}},
     }
@@ -273,3 +274,46 @@ def test_http_context_docs_match_guarded_warning_and_degraded_fields():
         "`continuation`", "`model_degraded`", "`model_degraded_reason`",
     ):
         assert field in docs
+
+
+@pytest.mark.parametrize("profile,vram", [("cpu",0),("integrated",0),("low",3072),("low",5120),
+    ("balanced",8192),("medium",12288),("high",16384),("max",24576)])
+def test_fresh_profile_does_not_advertise_unmapped_native_roles(profile, vram, tmp_path, monkeypatch):
+    from local_ai_hub.config import load_config
+    path = tmp_path / "config.toml"
+    path.write_text("[local_ai_hub]\nconfig_schema_version=1\n", encoding="utf-8")
+    gpus = [] if profile == "cpu" else [{"vendor":"intel" if profile == "integrated" else "nvidia",
+                                           "integrated":profile == "integrated", "vram_mb":vram}]
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", lambda _: {
+        "profile":profile,"platform":"win32","arch":"AMD64","ram":{"total_gb":32},"gpus":gpus})
+    cfg = load_config(path, include_capability_evidence=False)
+    fs = FeatureSet(cfg)
+    # The shipped external legacy mappings are not the current selected roles.
+    assert cfg["ollama"]["enabled"] is False and cfg["llama_cpp"]["mode"] == "auto"
+    assert not fs.tasks and not fs.has_any_model()
+    actions = set(_actions(generate_mcp_tool_schemas(cfg)["local_ai_task"]))
+    assert not actions.intersection({"assist","reason","review","vision","complete_code"})
+    assert {"transcribe","browser","status","wait","cancel"}.issubset(actions)
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+    assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
+    assert cfg["preprocessing"]["model"] == ("gemma4:e2b-it-qat-q4_0" if profile in {"cpu","integrated"} else "qwen3.5:4b-q4_K_M")
+
+
+def test_native_route_identity_and_explicit_vision_capability():
+    cfg = {"hardware":{"profile":"high"}, "ollama":{"enabled":False},
+           "models":{"fast_code":"selected","vision":"image"},
+           "llama_cpp":{"mode":"auto","models":{"other":{"url":"http://127.0.0.1:12438"}}}}
+    assert not FeatureSet(cfg).tasks
+    cfg["llama_cpp"]["models"]["selected"] = {"url":"http://127.0.0.1:12438"}
+    assert FeatureSet(cfg).tasks and not FeatureSet(cfg).vision
+    cfg["llama_cpp"]["models"]["image"] = {"url":"http://127.0.0.1:12438"}
+    assert FeatureSet(cfg).vision
+    cfg["llama_cpp"].update(managed_with_ollama=True, managed_model_logicals=["other"])
+    assert not FeatureSet(cfg).tasks
+    cfg["basalt"] = {"enabled":True,"models":{"selected":{"pack":"C:/models/text.basalt"},
+                                                       "image":{"pack":"C:/models/image.basalt"}}}
+    cfg["_hardware"] = {"profile":"high","basalt":{"compatible":True,"candidate":{"pack":"theoretical"}}}
+    assert FeatureSet(cfg).tasks and not FeatureSet(cfg).vision
+    cfg["basalt"]["models"]["image"]["allow_images"] = True
+    assert FeatureSet(cfg).vision
