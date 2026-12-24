@@ -382,3 +382,22 @@ def test_basalt_api_list_and_resident_projection_preserve_native_identity():
     resident = HTTPAdminMixin._resident_model_snapshot(runtime)["loaded_model_details"][0]
     assert resident["backend"] == "basalt-cuda" and resident["context_length"] == 32768
     assert resident["placement_observed"] is False and resident["vram_bytes"] is None
+
+
+def test_native_basalt_plan_projection_exposes_only_safe_estimates():
+    from types import SimpleNamespace
+    row = {"name":"basalt:qwen4", "served_model":"Qwen4-35B-A3B", "backend":"basalt-cuda",
+           "status":"loaded", "placement_observed":False, "context_length":32768,
+           "native_plan":{"spec":8,"memory":{"context":32768,"kv":"int8",
+                "cards":[{"used":12*1024**3,"path":"private"}],
+                "host":{"expert_bytes":8*1024**3,"pinned":123,"private":"secret"}},
+                "path":"secret"}}
+    runtime=SimpleNamespace(loaded_model_inventory=lambda **kw:{"backend_available":True,"complete":True,"models":[row]})
+    projected=HTTPAdminMixin._resident_model_snapshot(runtime)["loaded_model_details"][0]
+    assert projected["served_model"] == "Qwen4-35B-A3B" and projected["status"] == "loaded"
+    assert projected["native_plan_settings"] == {"kv":"int8","spec":8,"gpu_planned_bytes":12*1024**3,"host_expert_planned_bytes":8*1024**3}
+    assert projected["placement_observed"] is False and projected["vram_bytes"] is None and projected["cpu_bytes"] is None
+    assert "secret" not in str(projected) and "private" not in str(projected) and "native_plan" not in projected
+    row["native_plan"]["memory"]["context"] = 4096
+    projected=HTTPAdminMixin._resident_model_snapshot(runtime)["loaded_model_details"][0]
+    assert "native_plan_settings" not in projected

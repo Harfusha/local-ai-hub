@@ -877,6 +877,27 @@ fn loaded_model_runtime_fields(
             fields.push((label, value));
         }
     }
+    if row["backend"] == "basalt-cuda" {
+        let plan = &row["native_plan_settings"];
+        if let Some(kv) = plan["kv"].as_str().filter(|value| !value.trim().is_empty()) {
+            fields.push(("Native plan KV cache", kv.to_owned()));
+            runner_settings_reported = true;
+        }
+        if let Some(spec) = plan["spec"].as_u64() {
+            fields.push(("Native plan speculative tokens", spec.to_string()));
+            runner_settings_reported = true;
+        }
+        for (label, key) in [("Planned GPU memory (estimate)", "gpu_planned_bytes"),
+                            ("Host expert weights (planned complement)", "host_expert_planned_bytes")] {
+            if let Some(bytes) = plan[key].as_u64() {
+                fields.push((label, format!("{:.2} GiB", bytes as f64 / 1024_f64.powi(3))));
+                runner_settings_reported = true;
+            }
+        }
+        if row["placement_observed"] != true {
+            fields.push(("Current physical memory allocation", translations::text(locale, "Not reported").into()));
+        }
+    }
     if !runner_settings_reported {
         fields.push((
             "Runner execution settings",
@@ -2327,6 +2348,22 @@ mod tests {
         );
         assert!(unknown.contains(&("Runner execution settings", "Not reported".into())));
         assert!(!unknown.iter().any(|(label, _)| matches!(*label, "GPU allocation" | "CPU allocation" | "Effective context")));
+    }
+
+    #[test]
+    fn basalt_native_plan_is_not_current_physical_memory() {
+        let fields = super::loaded_model_runtime_fields(crate::settings::Locale::English, &json!({
+            "backend":"basalt-cuda", "served_model":"Qwen4-35B-A3B", "status":"loaded",
+            "context_length":32768, "placement_observed":false,
+            "native_plan_settings":{"kv":"int8","spec":8,"gpu_planned_bytes":12884901888_u64,
+                                    "host_expert_planned_bytes":8589934592_u64}
+        }));
+        for (key, value) in [("Effective context", "32768 tokens"), ("Native plan KV cache", "int8"),
+            ("Native plan speculative tokens", "8"), ("Planned GPU memory (estimate)", "12.00 GiB"),
+            ("Host expert weights (planned complement)", "8.00 GiB"), ("Current physical memory allocation", "Not reported")] {
+            assert!(fields.contains(&(key, value.to_owned())));
+        }
+        assert!(!fields.iter().any(|(label, _)| matches!(*label, "GPU allocation" | "CPU allocation" | "Runner execution settings")));
     }
 
     #[test]

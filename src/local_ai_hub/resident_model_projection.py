@@ -92,6 +92,31 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
                 value = entry.get(source, entry.get(key))
                 if type(value) is int and value > 0:
                     row[key] = value
+            if backend == "basalt-cuda":
+                row["status"] = "loaded"
+                alias = entry.get("served_model")
+                if isinstance(alias, str) and 0 < len(alias) <= 256 and all(c.isalnum() or c in "._:+-" for c in alias):
+                    row["served_model"] = alias
+                # The native plan is not a measurement of current allocated memory.
+                # Expose only selected safe estimates, never the raw native plan.
+                plan = entry.get("native_plan")
+                memory = plan.get("memory") if isinstance(plan, dict) else None
+                if isinstance(memory, dict) and row["context_length"] is not None and memory.get("context") == row["context_length"]:
+                    settings: dict[str, Any] = {}
+                    kv = memory.get("kv")
+                    if isinstance(kv, str) and 0 < len(kv) <= 32 and all(c.isalnum() or c in "_-" for c in kv):
+                        settings["kv"] = kv
+                    if type(plan.get("spec")) is int and plan["spec"] >= 0:
+                        settings["spec"] = plan["spec"]
+                    cards, host = memory.get("cards"), memory.get("host")
+                    if isinstance(cards, list) and len(cards) == 1 and isinstance(cards[0], dict):
+                        planned = cards[0].get("used")
+                        if type(planned) is int and planned >= 0:
+                            settings["gpu_planned_bytes"] = planned
+                    if isinstance(host, dict) and type(host.get("expert_bytes")) is int and host["expert_bytes"] >= 0:
+                        settings["host_expert_planned_bytes"] = host["expert_bytes"]
+                    if settings:
+                        row["native_plan_settings"] = settings
             if placement_observed:
                 vram = entry.get("vram_bytes", entry.get("size_vram"))
                 cpu = entry.get("cpu_bytes")

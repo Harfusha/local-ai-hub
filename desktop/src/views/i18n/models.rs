@@ -1,6 +1,11 @@
 use crate::settings::Locale;
 
 const CATALOG: &[(&str, &str)] = &[
+    ("Native plan KV cache", "KV cache podle nativního plánu"),
+    ("Native plan speculative tokens", "Spekulativní tokeny podle nativního plánu"),
+    ("Planned GPU memory (estimate)", "Plánovaná paměť GPU (odhad)"),
+    ("Host expert weights (planned complement)", "Váhy expertů mimo GPU (plánovaný objem)"),
+    ("Current physical memory allocation", "Aktuální fyzické přidělení paměti"),
     ("Find setting", "Najít nastavení"),
     ("Model, profile or value…", "Model, profil nebo hodnota…"),
     ("No matching settings", "Žádné nastavení neodpovídá hledání"),
