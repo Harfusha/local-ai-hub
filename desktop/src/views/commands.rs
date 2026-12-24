@@ -965,7 +965,7 @@ mod tests {
     use super::{
         approved_operation_fields, approved_operation_fields_complete, catalog_has_operation,
         command_active_rows, command_blocked_reasons, command_cells, command_column_widths,
-        command_metrics, command_recent_rows, path_picker_label, view_destination, CommandRow,
+        command_metrics, command_recent_rows, path_picker_label, translations, view_destination, CommandRow,
         Desktop, COMMAND_DETAILS_WIDTH,
     };
     use eframe::egui;
