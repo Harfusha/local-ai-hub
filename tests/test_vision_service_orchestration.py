@@ -255,3 +255,103 @@ def test_unsupported_metadata_endpoint_does_not_block_generation() -> None:
     )
     assert result["success"] is True
     assert [call[0] for call in runtime.calls] == ["/api/show", "/api/generate"]
+
+@pytest.mark.parametrize("state", ["cold", "warm", "wrong_modalities", "wrong_alias", "wrong_metadata", "missing_metadata", "unowned", "missing_projector", "wrong_projector_pin", "fallback", "no_scheduler"])
+def test_managed_vision_requires_scheduler_and_exact_image_metadata(tmp_path, state):
+    from types import SimpleNamespace
+    from local_ai_hub.ollama import OllamaRuntime
+
+    model = "qwen3.5:9b-nvfp4-vision"
+    alias = "native-qwen9-image"
+    url = "http://127.0.0.1:12438"
+    route = {"url": url, "served_model": alias, "model_filename": "model.gguf",
+             "model_sha256": "a" * 64, "mmproj_filename": "projector.gguf",
+             "mmproj_sha256": "b" * 64}
+    (tmp_path / "model.gguf").write_bytes(b"GGUF model")
+    if state != "missing_projector":
+        (tmp_path / "projector.gguf").write_bytes(b"GGUF projector")
+    if state == "wrong_projector_pin":
+        route["mmproj_sha256"] = "not-a-sha"
+    config = {"models": {"vision": model}, "ollama": {"enabled": True}, "llama_cpp": {
+        "mode": "on", "backend": "cuda", "managed_with_ollama": True,
+        "managed_model_logicals": [model], "models": {model: route},
+        "fallback_to_ollama": state == "fallback"}}
+    calls = []
+    resident = state == "warm"
+    runtime = OllamaRuntime.__new__(OllamaRuntime)
+    runtime.config = config
+    managed = SimpleNamespace(model_dir=tmp_path, _port_and_url=lambda: (12438, url),
+                              process_identity=lambda: (123, 456) if resident and state != "unowned" else None,
+                              current_device=lambda: "CUDA0")
+    runtime.llama_cpp_managed = managed
+    runtime.basalt = None
+
+    def describe(name):
+        calls.append("native_metadata")
+        assert name == model and resident
+        if state == "missing_metadata":
+            return None
+        return {"model": "wrong" if state == "wrong_metadata" else model, "capabilities": ["completion", "vision"],
+                "details": {"architecture": {"input_modalities": ["text"] if state == "wrong_modalities" else ["text", "image"]}}}
+
+    runtime.llama_cpp = SimpleNamespace(managed_runtime=managed, model_capabilities=describe)
+
+    def inventory(**kwargs):
+        calls.append("native_inventory")
+        assert kwargs["force_refresh"] is True and resident
+        return {"complete": True, "models": [{"name": model, "model": model,
+                "served_model": "wrong" if state == "wrong_alias" else alias, "backend": "llama.cpp-cuda",
+                "endpoint_url": url, "status": "loaded"}]}
+
+    runtime.loaded_model_inventory = inventory
+    def request(endpoint, payload, **kwargs):
+        calls.append(endpoint)
+        if endpoint == "/api/show":
+            return {"error": "model not found"} if not resident else {"capabilities": ["completion", "vision"]}
+        return {"response": json.dumps({"summary": "A clear page.", "findings": [], "unknowns": [], "recommended_checks": []}), "done": True}
+    runtime.request = request
+    def submit(name, *, execute, **kwargs):
+        nonlocal resident
+        calls.append("scheduler_prepare")
+        assert name == model
+        resident = True
+        return execute()
+    scheduler = None if state == "no_scheduler" else SimpleNamespace(submit=submit)
+    service = VisionService(config=config, runtime=runtime, artifacts=_Artifacts(), model_policy=_ModelPolicy(),
+                            repo_tools=None, max_output_tokens=4096, scheduler=scheduler)
+    result = service.run({"image": "data:image/png;base64,ZmFrZQ=="})
+    if state in {"cold", "warm"}:
+        assert result["success"] is True
+        assert calls == ["scheduler_prepare", "native_inventory", "native_metadata", "/api/generate"]
+    elif state == "unowned":
+        assert result["success"] is False and result["operation_not_started"] is True
+        assert result["request_not_sent"] is True and calls == ["scheduler_prepare"]
+    elif state in {"wrong_modalities", "wrong_alias", "wrong_metadata", "missing_metadata"}:
+        assert result["success"] is False and result["operation_not_started"] is True
+        assert result["request_not_sent"] is True and "/api/generate" not in calls
+        assert calls[:2] == ["scheduler_prepare", "native_inventory"]
+    else:
+        assert result["success"] is False and result["operation_not_started"] is True
+        assert result["request_not_sent"] is True and not calls
+
+
+def test_managed_vision_preset_validates_exact_projector_digest(tmp_path):
+    import hashlib
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+
+    model = "native-image"
+    weights, projector = b"GGUF-fixture-model", b"GGUF-fixture-projector"
+    route = {"url": "http://127.0.0.1:12438", "served_model": "native-vision", "context_length": 8192,
+             "model_filename": "model.gguf", "model_sha256": hashlib.sha256(weights).hexdigest(),
+             "mmproj_filename": "projector.gguf", "mmproj_sha256": hashlib.sha256(projector).hexdigest()}
+    managed = LlamaCppManagedRuntime({"server": {"state_dir": str(tmp_path)}, "models": {"vision": model},
+        "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": True,
+                      "managed_model_logicals": [model], "models": {model: route}}})
+    managed.model_dir.mkdir(parents=True)
+    (managed.model_dir / "model.gguf").write_bytes(weights)
+    (managed.model_dir / "projector.gguf").write_bytes(b"wrong")
+    with pytest.raises(RuntimeError, match="wrong SHA-256 digest: projector.gguf"):
+        managed._write_preset()
+    (managed.model_dir / "projector.gguf").write_bytes(projector)
+    managed._write_preset()
+    assert "mmproj = " in (managed.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")

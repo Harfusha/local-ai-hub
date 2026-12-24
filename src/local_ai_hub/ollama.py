@@ -385,6 +385,107 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return "llama.cpp CPU" if mode == "none" else "llama.cpp"
         return "llama.cpp external"
 
+    def managed_vision_candidate(self, model: str) -> dict[str, Any] | None:
+        """Recognize an exact local managed CUDA vision declaration without loading it."""
+        settings = self.config.get("llama_cpp", {})
+        if not managed_cuda_admission(settings) or model not in managed_model_names(settings):
+            return None
+        routes = settings.get("models", {})
+        entry = routes.get(model) if isinstance(routes, dict) else None
+        selected = self.config.get("models", {}).get("vision") == model
+        if not selected and not (isinstance(entry, dict) and "mmproj_filename" in entry):
+            return None
+        basalt = getattr(self, "basalt", None)
+        if basalt is not None and basalt.supports(model):
+            return None  # The existing native Basalt vision route owns this model.
+
+        def invalid() -> dict[str, Any]:
+            return {"success": False, "error_code": "managed_vision_identity_invalid",
+                    "error": "Managed CUDA vision needs an exact local model and projector, with fallback disabled.",
+                    "terminal": True, "retryable": False, "operation_not_started": True, "request_not_sent": True}
+
+        managed = getattr(self, "llama_cpp_managed", None)
+        router = getattr(self, "llama_cpp", None)
+        if (settings.get("mode") != "on" or settings.get("backend") != "cuda"
+                or settings.get("fallback_to_ollama") is True or not isinstance(entry, dict)
+                or managed is None or getattr(router, "managed_runtime", None) is not managed):
+            return invalid()
+        from .llama_cpp import _loopback_url
+        try:
+            url = _loopback_url(entry.get("url"))
+            _, owned_url = managed._port_and_url()
+        except (ValueError, TypeError):
+            return invalid()
+        alias = entry.get("served_model", model)
+        if (not url or url != owned_url or not isinstance(alias, str) or not alias or alias != alias.strip()
+                or any(name != model and isinstance(routes.get(name), dict)
+                       and routes[name].get("served_model", name) == alias for name in managed_model_names(settings))):
+            return invalid()
+        identity = {"url": url, "alias": alias}
+        try:
+            model_dir = Path(managed.model_dir).resolve()
+            paths = []
+            for filename_key, digest_key in (("model_filename", "model_sha256"), ("mmproj_filename", "mmproj_sha256")):
+                filename, digest = entry.get(filename_key), entry.get(digest_key)
+                if (not isinstance(filename, str) or Path(filename).name != filename
+                        or not filename.lower().endswith(".gguf") or not isinstance(digest, str)
+                        or re.fullmatch(r"[0-9a-f]{64}", digest) is None):
+                    return invalid()
+                path = model_dir / filename
+                if path.is_symlink() or path.resolve().parent != model_dir or not path.is_file():
+                    return invalid()
+                paths.append(path)
+                identity.update({filename_key: filename, digest_key: digest})
+            if paths[0].samefile(paths[1]):
+                return invalid()
+        except (OSError, ValueError, TypeError):
+            return invalid()
+        # The managed preset builder validates the pinned file digests before load.
+        # This is only a declaration, not a loaded/capable model claim.
+        return identity
+
+    def managed_vision_preflight(self, model: str, candidate: dict[str, Any], *,
+                                 deadline: float | None = None, should_stop: Any | None = None) -> dict[str, Any] | None:
+        """Check actual scheduler-prepared native residency and image capability before dispatch."""
+        def unstarted(code: str, message: str, *, retryable: bool = False) -> dict[str, Any]:
+            return {"success": False, "error_code": code, "error": message, "terminal": not retryable,
+                    "retryable": retryable, "operation_not_started": True, "request_not_sent": True}
+
+        if self.managed_vision_candidate(model) != candidate:
+            return unstarted("managed_vision_identity_invalid", "Managed vision route changed before dispatch.")
+        managed = self.llama_cpp_managed
+        identity = managed.process_identity()
+        if identity is None or managed.current_device() != "CUDA0":
+            return unstarted("managed_vision_not_resident", "Managed vision process ownership is not verified.", retryable=True)
+        try:
+            snapshot = self.loaded_model_inventory(force_refresh=True, should_stop=should_stop, deadline=deadline)
+        except Exception:
+            snapshot = None
+        rows = snapshot.get("models") if isinstance(snapshot, dict) and snapshot.get("complete") is True else None
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or any(
+            rows[0].get(key) != value for key, value in {"name": model, "model": model, "served_model": candidate["alias"],
+                "endpoint_url": candidate["url"], "backend": "llama.cpp-cuda", "status": "loaded"}.items()
+        ):
+            return unstarted("managed_vision_not_resident", "Managed vision residency is not verified.", retryable=True)
+        if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
+            return unstarted("vision_preflight_failed", "Managed vision metadata preflight stopped.", retryable=True)
+        # The fresh inventory above refreshes the same router's model metadata.
+        # Read it directly; /api/show could fall through to a same-named Ollama model.
+        try:
+            metadata = self.llama_cpp.model_capabilities(model)
+        except Exception:
+            metadata = None
+        details = metadata.get("details") if isinstance(metadata, dict) else None
+        architecture = details.get("architecture") if isinstance(details, dict) else None
+        modalities = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+        if not isinstance(metadata, dict) or metadata.get("error"):
+            return unstarted("vision_preflight_failed", "Managed vision capability metadata is unavailable.", retryable=True)
+        if managed.process_identity() != identity:
+            return unstarted("managed_vision_not_resident", "Managed vision process changed before dispatch.", retryable=True)
+        if (metadata.get("model") != model or not isinstance(modalities, list) or not any(isinstance(value, str) and value.lower() == "image" for value in modalities)):
+            return unstarted("vision_model_unsupported", "The loaded managed model does not verify image input capability.")
+        return None
+
     def request(
         self,
         endpoint: str,

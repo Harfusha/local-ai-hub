@@ -6,6 +6,7 @@ import base64
 import math
 import os
 import threading
+import time
 from dataclasses import asdict
 from typing import Any
 from .execution_admission import generation_boundary, installed_policy, measured_usage, model_input_tokens, request_budgeted
@@ -394,12 +395,21 @@ class VisionService:
         try:
             if is_cancelled():
                 return self.cancelled_result(model)
-            capability_response = self.runtime.request(
-                "/api/show",
-                {"name": model},
-                timeout=min(timeout, 1.0),
-            )
-            capability_error = vision_capability_error(capability_response, model)
+            candidate_fn = getattr(type(self.runtime), "managed_vision_candidate", None)
+            candidate = candidate_fn(self.runtime, model) if callable(candidate_fn) else None
+            if candidate is not None:
+                if candidate.get("success") is False:
+                    return {**candidate, "model": model}
+                if self.scheduler is None or payload.get("options", {}).get("num_gpu") == 0:
+                    return {"success": False, "model": model, "error_code": "managed_vision_scheduler_required",
+                            "error": "Managed CUDA vision requires the shared GPU scheduler.", "terminal": True,
+                            "retryable": False, "operation_not_started": True, "request_not_sent": True}
+                capability_response, capability_error = {}, None
+            else:
+                capability_response = self.runtime.request(
+                    "/api/show", {"name": model}, timeout=min(timeout, 1.0),
+                )
+                capability_error = vision_capability_error(capability_response, model)
             if is_cancelled():
                 return self.cancelled_result(model)
             # A failed metadata probe cannot prove incompatibility. Let the
@@ -422,6 +432,18 @@ class VisionService:
                     return {**self.cancelled_result(model), "operation_not_started": True}
             def generate() -> dict[str, Any]:
                 remaining_timeout = min(timeout, budget.deadline.remaining_seconds) if budget is not None else timeout
+                if candidate is not None:
+                    deadline = min(time.monotonic() + remaining_timeout, budget.deadline.deadline) if budget is not None else time.monotonic() + remaining_timeout
+                    error = self.runtime.managed_vision_preflight(model, candidate, deadline=deadline, should_stop=is_cancelled)
+                    if error is not None:
+                        return error
+                    if is_cancelled():
+                        return {**self.cancelled_result(model), "operation_not_started": True, "request_not_sent": True}
+                    remaining_timeout = deadline - time.monotonic()
+                    if remaining_timeout <= 0:
+                        return {"success": False, "error_code": "vision_preflight_failed",
+                                "error": "Managed vision deadline expired before dispatch.", "timed_out": True,
+                                "terminal": True, "retryable": False, "operation_not_started": True, "request_not_sent": True}
                 ticket = None
                 if budget is not None:
                     try:
