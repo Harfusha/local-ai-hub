@@ -256,14 +256,18 @@ class LocalAgentPipeline:
         direct_smart_risk_score: int, fast_model: str, heavy_model: str,
         reasoning_model: str | None = None, generic_model: str | None = None,
     ) -> str:
-        """Keep ordinary repository workers on Qwen 2.5; escalate intentionally."""
+        """Use the configured worker role, including the reasoning route for heavy analysis."""
         route_dict = route if isinstance(route, dict) else {}
         strategy = LocalAgentPipeline._select_worker_strategy(route_dict, mode, risk_score, direct_smart_risk_score, generic_model)
         if strategy == "smart":
             if route_dict.get("laya_model_route") == "smart":
                 smart_role = route_dict.get("laya_model_role", "reasoning" if route_dict.get("task_type") == "reasoning" else "heavy_code")
-                if smart_role == "reasoning" and isinstance(reasoning_model, str) and reasoning_model:
-                    return reasoning_model
+            else:
+                # Match ModelRouter's ordinary heavy reasoning role. An independently
+                # verified Laya role above is authoritative, even if it is heavy_code.
+                smart_role = "reasoning" if route_dict.get("task_type") == "reasoning" and route_dict.get("complexity") == "heavy" else "heavy_code"
+            if smart_role == "reasoning" and isinstance(reasoning_model, str) and reasoning_model:
+                return reasoning_model
             return heavy_model
         if strategy == "generic":
             return generic_model

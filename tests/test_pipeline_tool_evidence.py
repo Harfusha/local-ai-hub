@@ -485,3 +485,25 @@ def test_smart_advice_reaches_the_only_planned_stage(tmp_path):
     result = pipeline.solve_repo({"root": str(tmp_path), "task": "find symbol"})
     assert result["success"] is True
     assert calls == [("heavy", "explorer")]
+
+
+def test_heavy_reasoning_uses_configured_reasoning_model_for_prepare_and_worker(tmp_path):
+    from local_ai_hub.planner import AdaptivePlanner
+    from local_ai_hub.router import ModelRouter
+    pipeline = _pipeline(tmp_path, {})
+    model = "basalt:qualified-max"
+    pipeline.config["models"] = {"fast_code":"fast", "heavy_code":"smart", "reasoning":model, "general":"fast"}
+    pipeline.services.router = ModelRouter(pipeline.config)
+    pipeline.planner = AdaptivePlanner(pipeline.config)
+    pipeline.services.repo_impact = lambda *_args:{"success":True,"changed_files":[],"risk":{"score":0,"level":"low"}}
+    calls=[]
+    def run(selected,role,*args,**kwargs):
+        calls.append((selected,role,kwargs["task_strategy"],kwargs.get("system_suffix", "")))
+        return {"success":True,"text":"prepared evidence and answer","model":selected}
+    pipeline.tool_agent.run=run
+    result=pipeline.solve_repo({"root":str(tmp_path),"task":"Analyze architecture and concurrent transaction rollback",
+                                "task_type":"reasoning","complexity":"heavy"})
+    assert result["success"] is True, result
+    assert [(selected, role, strategy) for selected,role,strategy,_ in calls] == [(model,"explorer","smart"),(model,"worker","smart")]
+    assert "Do not solve the task yet" in calls[0][3]
+    assert "implementation plan" in calls[1][3]
