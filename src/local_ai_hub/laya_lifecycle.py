@@ -44,6 +44,13 @@ class LayaSessionLifecycle:
     ) -> None:
         self.idle_unload_seconds = validate_idle_unload_seconds(idle_unload_seconds)
         config = runtime_configuration if isinstance(runtime_configuration, Mapping) else {}
+        allow_cpu = config.get("allow_cpu", True) is True
+        if config.get("cpu_only") is True:
+            self._device_policy = "cpu_only" if allow_cpu else "unavailable"
+        else:
+            self._device_policy = "prefer_accelerator_allow_cpu" if allow_cpu else "accelerator_only"
+        self._loaded_device_class: str | None = None
+        self._device_fallback: str | None = None
         source, self._missing_configuration_fields = laya_checkpoint_configuration(config)
         if not self._missing_configuration_fields:
             self._model_configuration = "configured_unverified"
@@ -69,6 +76,7 @@ class LayaSessionLifecycle:
     @property
     def status(self) -> dict[str, Any]:
         with self._condition:
+            device_visible = self._session is not None and not self._closing and not self._last_close_error
             return {
                 "available": self._session is not None,
                 "model_configuration": self._model_configuration,
@@ -82,7 +90,21 @@ class LayaSessionLifecycle:
                 "unload_count": self._unload_count,
                 "last_close_error": self._last_close_error,
                 "runtime_verification": "NOT_VERIFIED",
+                "device_policy": self._device_policy,
+                "loaded_device_class": self._loaded_device_class if device_visible else None,
+                "device_fallback": self._device_fallback if device_visible else None,
             }
+
+    def record_session_device(self, session: Any, device_class: str, fallback: str | None = None) -> bool:
+        """Record only actual load-verified placement of this owned session, not quality."""
+        if device_class not in ("cpu", "igpu", "dgpu") or fallback not in (None, "EARLIER_DEVICE_UNAVAILABLE"):
+            return False
+        with self._condition:
+            if self._session is not session or not self._inflight or self._closing:
+                return False
+            self._loaded_device_class = device_class
+            self._device_fallback = fallback
+            return True
 
     def bind_close_session(self, close_session: Callable[[Any], Any]) -> None:
         """Bind the shared provider's close callback once before its first load."""
@@ -226,6 +248,8 @@ class LayaSessionLifecycle:
         with self._condition:
             if self._session is session:
                 self._session = None
+                self._loaded_device_class = None
+                self._device_fallback = None
                 self._unload_count += 1
             self._closing = False
             self._last_close_error = None
@@ -264,6 +288,8 @@ class LayaSessionLifecycle:
         with self._condition:
             if self._session is session:
                 self._session = None
+                self._loaded_device_class = None
+                self._device_fallback = None
             self._closing = False
             self._condition.notify_all()
         return True

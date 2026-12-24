@@ -423,6 +423,9 @@ class AppStatusMixin:
                     "unload_count": 0,
                     "last_close_error": None,
                     "runtime_verification": "NOT_VERIFIED",
+                    "device_policy": "unavailable",
+                    "loaded_device_class": None,
+                    "device_fallback": None,
                 },
                 "observability": observability,
                 "preprocessing": {

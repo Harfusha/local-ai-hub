@@ -14,9 +14,11 @@ def _record_optional_telemetry(telemetry: Any, method: str, *args: Any, **kwargs
         pass
 
 
-def _create_laya_lifecycle(laya_cfg: Any, close_session: Any) -> LayaSessionLifecycle:
+def _create_laya_lifecycle(laya_cfg: Any, close_session: Any, *, force_cpu_only: bool = False) -> LayaSessionLifecycle:
     settings = laya_cfg if isinstance(laya_cfg, dict) else {}
     runtime = settings.get("runtime", {})
+    if force_cpu_only:
+        runtime = {**(runtime if isinstance(runtime, dict) else {}), "cpu_only": True}
     return LayaSessionLifecycle(
         settings.get("idle_unload_seconds", DEFAULT_IDLE_UNLOAD_SECONDS),
         runtime_configuration=runtime if isinstance(runtime, dict) else {},
@@ -152,7 +154,8 @@ class AppRuntimeMixin:
             model_roles=self.config.get("models"),
             training_capture_enabled=training_capture_enabled,
         )
-        self.laya_lifecycle = _create_laya_lifecycle(laya_cfg, self._close_laya_runtime_session)
+        self.laya_lifecycle = _create_laya_lifecycle(laya_cfg, self._close_laya_runtime_session,
+            force_cpu_only=self.config.get("_hardware", self.config.get("hardware", {})).get("profile") == "cpu")
         self._laya_runtime_adapter_lock = threading.Lock()
         self._laya_runtime_adapter = None
         self.scheduler.add_idle_maintenance_callback(self._poll_laya_idle_unload)

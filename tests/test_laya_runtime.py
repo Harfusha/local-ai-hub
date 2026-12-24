@@ -694,14 +694,17 @@ def test_prediction_capacity_failure_does_not_capture_raw_example(tmp_path):
     assert calls == []
 
 
-def test_fatal_xpu_failure_retires_device_before_next_decision(tmp_path):
+@pytest.mark.parametrize("failure", ["UR_RESULT_ERROR_DEVICE_LOST / OUT_OF_RESOURCES", "No layout format available for gather"])
+def test_fatal_xpu_failure_retires_device_before_next_decision(tmp_path, failure):
     attempts = []
+    checkpoint_pins = []
     class FailingAgent(FakeAgent):
         def predict(self, state, questions):
-            raise RuntimeError("UR_RESULT_ERROR_DEVICE_LOST / OUT_OF_RESOURCES")
+            raise RuntimeError(failure)
 
     def load(_path, *, device, expected_sha256):
         attempts.append(device)
+        checkpoint_pins.append((_path, dict(expected_sha256)))
         return FailingAgent(device) if device == "xpu:0" else FakeAgent(device)
 
     model = adapter(tmp_path, load, devices=[candidate("xpu:0", "igpu"), candidate("cpu", "cpu")])
@@ -710,11 +713,16 @@ def test_fatal_xpu_failure_retires_device_before_next_decision(tmp_path):
     first = model.evaluate_decision(request, evidence, session_lifecycle=shared)
     assert first.decision.status is DecisionStatus.ERROR
     assert attempts == ["xpu:0"]  # no retry of an uncertain decision
+    assert shared.status["loaded_device_class"] is None
+    assert not model.gpu_session_selected()
     second = model.evaluate_decision(replace(request, decision_id="decision-2"), evidence, session_lifecycle=shared)
     assert second.decision.suggestion == "artifact"
     assert attempts == ["xpu:0", "cpu"]
+    assert checkpoint_pins[0] == checkpoint_pins[1]
     assert second.runtime.device == "cpu"
     assert second.runtime.fallback_reason == "EARLIER_DEVICE_UNAVAILABLE"
+    assert shared.status["loaded_device_class"] == "cpu"
+    assert shared.status["device_fallback"] == "EARLIER_DEVICE_UNAVAILABLE"
 
 
 def test_fatal_xpu_failure_never_falls_back_without_confirmed_cleanup(tmp_path):

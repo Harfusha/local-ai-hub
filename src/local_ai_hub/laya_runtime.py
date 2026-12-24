@@ -868,6 +868,7 @@ class LayaRuntimeAdapter:
     def _close_with_capacity(self, model: Any) -> bool:
         if not self._close(model):
             return False
+        self._selected_device = None
         lease = self._capacity_lease
         if lease is not None:
             if not self._release_capacity_lease(lease):
@@ -1012,6 +1013,9 @@ class LayaRuntimeAdapter:
                     selected = self._selected_device
                     if selected is None:
                         raise LayaRuntimeUnavailable("selected Laya device metadata is unavailable")
+                    record_device = getattr(session_lifecycle, "record_session_device", None)
+                    if callable(record_device):
+                        record_device(model, selected.device_class, "EARLIER_DEVICE_UNAVAILABLE" if self._failed_devices else None)
                     with auxiliary_call(model="convaiinnovations/laya-multilingual", kind="laya",
                             input_tokens=auxiliary_tokens({"state": state, "questions": questions, "options": {"advisory": True}})):
                         result = model.predict(state, questions)
@@ -1027,6 +1031,9 @@ class LayaRuntimeAdapter:
                             "device_lost", "device lost", "out_of_resources", "device removed",
                         )
                     )
+                    if selected is not None and selected.device_class == "igpu" and "no layout format available for gather" in failure_signature:
+                        # Exact reported native compilation failure; quarantine this device, not the architecture.
+                        fatal_gpu_failure = True
                     if fatal_gpu_failure:
                         failed_device = (selected.provider, selected.device)
                         self._failed_devices.add(failed_device)

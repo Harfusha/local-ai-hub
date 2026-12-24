@@ -532,3 +532,21 @@ def test_idle_maintenance_probes_gpu_only_for_a_resident_session():
     assert calls == ["probe"] and closed == [session]
     assert AppRuntimeMixin._poll_laya_idle_unload(runtime) == "disabled"
     assert calls == ["probe"]
+
+
+def test_cpu_only_policy_is_not_a_loaded_or_verified_device():
+    lifecycle = LayaSessionLifecycle(600, runtime_configuration={**_PINNED_RUNTIME, "cpu_only": True, "allow_cpu": True},
+                                     close_session=lambda _session: True)
+    assert lifecycle.status["device_policy"] == "cpu_only"
+    assert lifecycle.status["loaded_device_class"] is None
+    session=object()
+    with lifecycle.inference_session(lambda: session):
+        assert lifecycle.status["loaded_device_class"] is None
+        assert not lifecycle.record_session_device(object(), "igpu")
+        assert lifecycle.record_session_device(session, "cpu")
+        assert lifecycle.status["loaded_device_class"] == "cpu"
+        assert lifecycle.status["device_fallback"] is None
+        assert lifecycle.status["runtime_verification"] == "NOT_VERIFIED"
+    assert lifecycle.poll_idle_unload(force=True) == "unloaded"
+    assert lifecycle.status["loaded_device_class"] is None
+    assert lifecycle.status["device_fallback"] is None

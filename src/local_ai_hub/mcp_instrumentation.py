@@ -513,6 +513,7 @@ def _agent_output(
         allowed = {
             "model_configuration", "missing_configuration_fields", "provider_close_configured",
             "idle_unload_seconds", "inflight", "loading", "closing", "runtime_verification",
+            "device_policy", "loaded_device_class", "device_fallback",
         }
         result["runtime"] = {key: item for key, item in value["runtime"].items() if key in allowed}
 
