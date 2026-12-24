@@ -769,6 +769,10 @@ class IdleGPUWorker:
         policy: ModelExecutionPolicy | None = None, config: dict[str, Any] | None = None,
         preemptible: bool = True, preprocessing: bool = False,
     ) -> dict[str, Any]:
+        hold = getattr(self, "admission_hold", None)
+        if hold is not None and hold.active():
+            from .background_admission_hold import background_hold_deferred
+            return background_hold_deferred()
         # A queued batch may have waited while other work consumed memory.
         # Recheck before each new inference; never stop a call already running.
         reason = _host_memory_admission()
@@ -886,6 +890,10 @@ class IdleGPUWorker:
                 or (caller_cancel is not None and caller_cancel.is_set())
                 or (job_cancel is not None and job_cancel())
             )
+        hold = getattr(self, "admission_hold", None)
+        if hold is not None and hold.active():
+            from .background_admission_hold import background_hold_deferred
+            return background_hold_deferred()
         from .request_budget import BudgetExceededError, current_execution_budget
         budget = current_execution_budget()
         ticket = budget.reserve(self.model, prepared.estimated_tokens + fixed_input_tokens + 32, max_tokens) if budget is not None else None
@@ -998,6 +1006,11 @@ class IdleGPUWorker:
             # Fence profile replacement against session acquisition and batch
             # accounting. The active count includes queued executor work.
             with self._setup_lock:
+                hold = getattr(self, "admission_hold", None)
+                if hold is not None and hold.active():
+                    from .background_admission_hold import background_hold_deferred
+                    all_results.extend(background_hold_deferred() for _ in tasks[batch_start:])
+                    break
                 if not self._configure_parallel_for_mode():
                     all_results.extend({"success": False, "preempted": True, "idle_wait": True,
                                         "error": "background profile transition pending"} for _ in tasks[batch_start:])

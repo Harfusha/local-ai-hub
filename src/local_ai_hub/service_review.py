@@ -816,6 +816,19 @@ class ServiceReviewMixin:
                 return {"success": False, "error": "root is required", "terminal": True, "retryable": False}
             authorized_root = authorized_repository_root(self.config, args["root"])
             return self.preprocessor.refresh_business_logic(authorized_root)
+        if action in {"hold_admissions", "release_admissions", "admission_hold_status"}:
+            hold = self.preprocessor.background_admission_hold
+            fields = {"hold_admissions": {"action", "ttl_seconds"},
+                      "release_admissions": {"action", "hold_id"},
+                      "admission_hold_status": {"action"}}
+            if set(args) != fields[action]:
+                return {"success": False, "error_code": "invalid_background_hold_request", "status_code": 400}
+            if action == "admission_hold_status":
+                return hold.status()
+            result = hold.acquire(args["ttl_seconds"]) if action == "hold_admissions" else hold.release(args["hold_id"])
+            if result.get("success"):
+                self.preprocessor._wake_all()
+            return result
         if action == "pause":
             return self.preprocessor.pause(root if args.get("root") else None)
         if action == "resume":

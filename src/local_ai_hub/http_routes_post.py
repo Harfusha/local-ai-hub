@@ -1078,7 +1078,11 @@ class HTTPPostRoutesMixin:
                     self._send(200, result); return
                 self._send(200, services_module.APP.services.complete_code(payload)); return
             if 'post_preprocess_1' in post_route_ids:
-                self._send(200, services_module.APP.services.preprocess(payload)); return
+                hold_action = str(payload.get("action", "")).strip().lower().replace("-", "_") in {"hold_admissions", "release_admissions", "admission_hold_status"}
+                if hold_action and not services_module._is_loopback_client_address(getattr(self, "client_address", None)):
+                    self._send(403, {"success": False, "error_code": "loopback_operator_required"}); return
+                result = services_module.APP.services.preprocess(payload)
+                self._send(int(result.get("status_code", 200)) if hold_action else 200, result); return
             if 'post_dead_code_1' in post_route_ids:
                 root = str(payload.get("root", "."))
                 limit = int(payload.get("limit", 50))

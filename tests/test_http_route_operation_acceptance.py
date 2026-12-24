@@ -3737,3 +3737,24 @@ def test_mcp_status_over_loopback_reports_missing_reranker(running_http_hub, mon
     assert cell["operational_state"] == "backend_unavailable"
     assert cell["provider_readiness"] == "unavailable"
     assert cell["reason"] == "reranker_backend_unavailable"
+
+
+def test_http_background_admission_hold_owned_roundtrip(running_http_hub):
+    base_url, app = running_http_hub
+    def post(payload):
+        request = urllib_request.Request(base_url + "/api/preprocess", data=json.dumps(payload).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib_request.urlopen(request, timeout=5) as response:
+                return response.status, json.load(response)
+        except HTTPError as exc:
+            return exc.code, json.load(exc)
+    code, acquired = post({"action": "hold_admissions", "ttl_seconds": 60})
+    assert code == 200 and acquired["held"], acquired
+    assert not app.preprocessor._background_work_allowed()
+    status_code, status = post({"action": "admission_hold_status"})
+    assert status_code == 200 and status["held"] and "hold_id" not in status
+    assert post({"action": "release_admissions", "hold_id": "wrong"})[0] == 409
+    code, released = post({"action": "release_admissions", "hold_id": acquired["hold_id"]})
+    assert code == 200 and not released["held"]
+    assert app.preprocessor._background_work_allowed()

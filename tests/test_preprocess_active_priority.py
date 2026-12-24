@@ -298,3 +298,33 @@ def test_gpu_does_not_select_a_project_in_retry_cooldown(scheduler):
         con.execute("UPDATE projects SET retry_after=10100 WHERE root='cooldown'")
         con.commit()
     assert instance._next_gpu_project() is None
+
+
+def test_operator_admission_hold_does_not_change_paused_projects_or_exhausted_cards(scheduler, tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.background_admission_hold import BackgroundAdmissionHold
+    from local_ai_hub.service_review import ServiceReviewMixin
+    scheduler, _connect = scheduler
+    scheduler.state_dir = tmp_path
+    scheduler.background_admission_hold = BackgroundAdmissionHold()
+    scheduler._wake_all = lambda: None
+    service = SimpleNamespace(preprocessor=scheduler)
+    with closing(scheduler._connect()) as con:
+        con.executemany("INSERT INTO projects(root,status,phase,paused) VALUES(?,?,?,?)",
+                        [(f"paused-{i}", "error", "cards", 1) for i in range(9)] +
+                        [("running", "running", "cards", 0)])
+        con.executemany("INSERT INTO file_card_enrichment(content_hash,model,pipeline_version,status,attempts,retry_after,lease_until,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                        [(str(i), "local", "1", "terminal_failure", 3, 100, 0, 1) for i in range(88)])
+        con.commit()
+        before_projects = con.execute("SELECT * FROM projects ORDER BY root").fetchall()
+        before_cards = con.execute("SELECT * FROM file_card_enrichment ORDER BY content_hash").fetchall()
+        assert scheduler._background_work_allowed()
+        acquired = ServiceReviewMixin.preprocess(service, {"action": "hold_admissions", "ttl_seconds": 60})
+        assert acquired["success"] and not scheduler._background_work_allowed()
+        assert scheduler.background_admission_hold.status()["held"]
+        rejected = ServiceReviewMixin.preprocess(service, {"action": "release_admissions", "hold_id": "wrong"})
+        assert rejected["status_code"] == 409 and not scheduler._background_work_allowed()
+        assert ServiceReviewMixin.preprocess(service, {"action": "release_admissions", "hold_id": acquired["hold_id"]})["success"]
+        assert scheduler._background_work_allowed()
+        assert con.execute("SELECT * FROM projects ORDER BY root").fetchall() == before_projects
+        assert con.execute("SELECT * FROM file_card_enrichment ORDER BY content_hash").fetchall() == before_cards

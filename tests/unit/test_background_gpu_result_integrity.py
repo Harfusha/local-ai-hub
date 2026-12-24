@@ -92,3 +92,27 @@ def test_insufficient_fixed_context_is_terminal_before_dispatch(worker, monkeypa
     assert result["operation_not_started"] is True
     assert result["terminal"] is True
     assert result["retryable"] is False
+
+
+def test_admission_hold_drains_existing_batch_and_defers_new_work(worker):
+    from threading import Event
+    from local_ai_hub.background_admission_hold import BackgroundAdmissionHold
+    hold = worker.admission_hold = BackgroundAdmissionHold()
+    started, finish = Event(), Event()
+    worker.parallel = 1
+    worker._generate_one = lambda task, **kwargs: (started.set(), finish.wait(3), {"success": True})[-1]
+    with ThreadPoolExecutor(max_workers=1) as executor, ThreadPoolExecutor(max_workers=1) as caller:
+        worker._executor = executor
+        active = caller.submit(worker.generate_many, [{"kind": "existing"}, {"kind": "next"}])
+        assert started.wait(2)
+        token = hold.acquire(60)["hold_id"]
+        assert worker._active == 1
+        assert worker._generate_one_admitted({"prompt": "queued"})["error_code"] == "background_admissions_held"
+        assert not active.done()
+        finish.set()
+        completed, deferred = active.result(timeout=3)
+        assert completed["success"] is True
+        assert deferred["operation_not_started"] and deferred["preempted"]
+        assert worker._active == 0
+        assert hold.release(token)["success"]
+        assert worker.generate_many([{"kind": "after"}]) == [{"success": True}]

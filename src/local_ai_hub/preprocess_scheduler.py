@@ -836,6 +836,9 @@ class PreprocessSchedulerMixin:
 
     def _background_work_allowed(self) -> bool:
         """Allow processing only in modes that explicitly permit it."""
+        hold = getattr(self, "background_admission_hold", None)
+        if hold is not None and hold.active():
+            return False
         from . import preprocess as services_module
         path = self.state_dir / "operational_mode.json"
         try:

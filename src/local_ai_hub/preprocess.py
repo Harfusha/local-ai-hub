@@ -518,6 +518,10 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self.deterministic = deterministic
         self.telemetry = telemetry
         self.background_gpu = background_gpu
+        from .background_admission_hold import BackgroundAdmissionHold
+        self.background_admission_hold = BackgroundAdmissionHold()
+        if background_gpu is not None:
+            background_gpu.admission_hold = self.background_admission_hold
         self.external_tools = external_tools
         self.debug_traces = debug_traces
         self.cfg = config.get("preprocessing", {}) if isinstance(config, dict) else {}

@@ -265,6 +265,8 @@ File-card synthesis defaults to a two-phase path: deterministic or stub cards ar
 
 Existing registered projects reach enrichment through ordinary incremental inventory or auto-recheck. Pending provisional cards re-enter the normal `files` phase; no database refresh or bulk regeneration is required.
 
+For a temporary background-only measurement window, an authenticated loopback client may POST `/api/preprocess` with `{"action":"hold_admissions","ttl_seconds":900}`. It returns an opaque `hold_id`. No new preprocessing/background admissions are made while held; already-running physical inference is not interrupted. The normal worker idle-release timer still owns GPU cleanup. Query `{"action":"admission_hold_status"}` and release with `{"action":"release_admissions","hold_id":"..."}`. Only the matching owner can release an active hold. Holds expire automatically within 1–3600 seconds or on process restart; no project pause flags, retry counters, or foreground mode are changed. A hold is not evidence that GPU cleanup is complete.
+
 When inference or preprocessing is active, a gaming transition persists the mode and reports unload as deferred; running work is not force-terminated. The service does not queue an automatic unload retry after that work finishes, so an operator must repeat the mode change through `POST /api/admin/mode` once the Hub is quiescent. A timed-out in-process release returns at its deadline, but its daemon worker may continue holding model locks until reference destruction completes. These results do not prove physical GPU memory release.
 
 ## Repository retrieval and context
