@@ -550,6 +550,28 @@ class PreprocessStorageMixin:
                 pass
         self._init_db()
 
+    @staticmethod
+    def _ensure_structural_rag_routes(con: sqlite3.Connection) -> None:
+        # Additive opt-in only: normal legacy startup/search never creates this.
+        con.execute("""CREATE TABLE IF NOT EXISTS structural_rag_routes(
+            root TEXT PRIMARY KEY REFERENCES projects(root) ON DELETE CASCADE,
+            workspace TEXT NOT NULL UNIQUE, request_id TEXT NOT NULL,
+            backend TEXT NOT NULL, device TEXT NOT NULL, target_identity TEXT NOT NULL,
+            active_profile TEXT NOT NULL DEFAULT 'legacy' CHECK(active_profile IN ('legacy','structural_e5')),
+            status TEXT NOT NULL CHECK(status IN ('pending','ready','error')),
+            source_revision INTEGER NOT NULL DEFAULT -1,
+            cursor TEXT NOT NULL DEFAULT '',
+            target_generation INTEGER NOT NULL DEFAULT 0,
+            target_publication TEXT, target_space TEXT, target_files INTEGER NOT NULL DEFAULT 0, error_code TEXT
+        )""")
+
+    @staticmethod
+    def _structural_rag_route(con: sqlite3.Connection, root: str) -> dict[str, Any] | None:
+        if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone() is None:
+            return None
+        row=con.execute("SELECT * FROM structural_rag_routes WHERE root=?",(root,)).fetchone()
+        return dict(row) if row is not None else None
+
     def _project_row(self, root: str) -> sqlite3.Row | None:
         from . import preprocess as services_module
         with self._db_lock, services_module.closing(self._connect()) as con:

@@ -6,6 +6,14 @@ from .rag_outcomes import unconfirmed_embedding_result
 
 
 class PreprocessRAGMixin:
+    def request_structural_rag_stage(self, root: str, *, backend: str, device: str) -> dict[str, Any]:
+        from .preprocess_rag_routes import request_structural_rag_stage
+        return request_structural_rag_stage(self,root,backend=backend,device=device)
+
+    def _step_structural_rag_stage(self, root: str, workspace: str, *, limit: int) -> bool | None:
+        from .preprocess_rag_routes import step_structural_rag_stage
+        return step_structural_rag_stage(self,root,workspace,limit=limit)
+
     def _audit_rag_sync_batch(self, root: str, workspace: str, limit: int = 128) -> bool:
         """Audit one page and report whether another page may remain."""
         from . import preprocess as services_module
@@ -206,6 +214,9 @@ class PreprocessRAGMixin:
                     all_paths = [str(r[0]) for r in con.execute("SELECT path FROM file_refs WHERE root=? ORDER BY path", (root,)).fetchall()]
         if not pending:
             if all_paths is None:
+                staged=self._step_structural_rag_stage(root,workspace,limit=limit)
+                if staged is not None:
+                    return staged
                 with self._db_lock:
                     batch_limits.pop(root, None)
                     batch_successes.pop(root, None)
@@ -266,6 +277,9 @@ class PreprocessRAGMixin:
             if not hasattr(self, "_rag_inventory_digests"):
                 self._rag_inventory_digests = {}
             self._rag_inventory_digests[root] = (inventory_digest, services_module.time.time())
+            staged=self._step_structural_rag_stage(root,workspace,limit=limit)
+            if staged is not None:
+                return staged
             self._set_project(root, phase="files")
             return True
         pending_hashes = {str(item["path"]): str(item["content_hash"]) for item in pending}
@@ -472,6 +486,19 @@ class PreprocessRAGMixin:
             self._stats["rag_embedded_chunks"] = self._stats.get("rag_embedded_chunks", 0) + embedded_chunks
             self._stats["rag_reused_chunks"] = self._stats.get("rag_reused_chunks", 0) + reused_chunks
         processed = set(str(x) for x in result.get("processed_paths", []))
+        if isinstance(getattr(self.rag,"_managed_structural_identity",None),dict) and processed:
+            actual=result.get("processed_source_sha256")
+            recorded={}
+            ordered=sorted(processed)
+            if isinstance(actual,dict) and set(actual)==processed:
+                for offset in range(0,len(ordered),512):
+                    recorded.update(self.rag.structural_source_receipts(root,workspace=workspace,paths=ordered[offset:offset+512]))
+            if (not isinstance(actual,dict) or set(actual)!=processed
+                    or any(actual[path]!=pending_hashes.get(path) for path in processed) or recorded!=actual):
+                # Never acknowledge expected inventory hashes from a different
+                # or incomplete structural source publication.
+                self._set_project(root,phase="inventory",status="queued",force_refresh=1,next_check_at=0)
+                return True
         read_uncertain_paths = result.get("read_uncertain_paths", [])
         if (
             not isinstance(read_uncertain_paths, list)

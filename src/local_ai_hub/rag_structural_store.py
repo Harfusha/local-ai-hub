@@ -252,6 +252,76 @@ class ManagedStructuralE5Store(RAGStore):
                     (workspace, *batch)))
         return verified
 
+    def structural_source_receipts(self, root: str, *, workspace: str, paths: list[str]) -> dict[str, str]:
+        """Prove persisted source bytes and contextual vectors for a bounded staging page."""
+        import hashlib
+        from .rag_structural_index import _embedding_text, _sha, managed_chunk_hash, structural_blob_valid
+        if workspace != self.workspace_id(root) or len(paths)>512:
+            raise ValueError("canonical bounded structural receipt scope required")
+        self.require_workspace_root(workspace=workspace,root=root)
+        verified = {}
+        identity = self._managed_structural_identity
+        with closing(self._connect()) as con:
+            con.execute("BEGIN")
+            space = self._stored_workspace_embedding_space(con,workspace)
+            if self._workspace_read_uncertain_paths(con,workspace):
+                return verified
+            for path in paths:
+                rows=con.execute("""SELECT f.size,f.source_hash,f.content_hash,f.language,f.route_id,f.chunk_count,o.root
+                    FROM files f JOIN project_file_owners o ON o.workspace=f.workspace AND o.path=f.path
+                    WHERE f.workspace=? AND f.path=? LIMIT 2""",(workspace,path)).fetchall()
+                if len(rows)!=1 or rows[0][6]!=root:
+                    continue
+                size,source_sha1,file_hash,language,route,count,_=rows[0]
+                if (type(count) is not int or count<0 or type(size) is not int or size<0
+                        or not isinstance(language,str) or not isinstance(route,str)
+                        or self._document_route_id(self._embedding_retrieval_route("document",language=language))!=route):
+                    continue
+                digest=hashlib.sha256(); legacy=hashlib.sha1(usedforsecurity=False)
+                char_end=byte_end=seen=0
+                inputs=[]
+                valid=True
+                chunks=con.execute("""SELECT c.chunk_no,c.content_hash,c.text,c.embedding,c.embedding_space,
+                    s.protocol,s.source_sha256,s.start_char,s.end_char,s.start_byte,s.end_byte,s.raw_sha256,
+                    s.context,s.context_sha256,s.retrieval_sha256,cas.chunk_text,cas.embedding_blob
+                    FROM chunks c LEFT JOIN rag_structural_spans s ON s.workspace=c.workspace AND s.path=c.path AND s.chunk_no=c.chunk_no
+                    LEFT JOIN content_rag_chunks cas ON cas.content_hash=? AND cas.embedding_space=c.embedding_space AND cas.chunk_index=c.chunk_no
+                    WHERE c.workspace=? AND c.path=? ORDER BY c.chunk_no""",(file_hash,workspace,path))
+                fts=con.execute("""SELECT t.chunk_no,t.text,t.workspace,t.path FROM chunk_fts_path_rows m
+                    JOIN chunk_fts t ON t.rowid=m.fts_rowid WHERE m.workspace=? AND m.path=? ORDER BY CAST(t.chunk_no AS INTEGER)""",
+                    (workspace,path))
+                source=None
+                for row in chunks:
+                    (number,chash,raw,blob,chunk_space,protocol,src,start,end,begin_byte,finish_byte,raw_sha,
+                     context,context_sha,retrieval_sha,cas_text,cas_blob)=row
+                    lexical=fts.fetchone()
+                    if (lexical is None or tuple(lexical)!=(number,raw,workspace,path)
+                            or number!=seen or not isinstance(raw,str) or not raw or not isinstance(context,str)
+                            or protocol!=STRUCTURAL_CONTEXT_PROTOCOL or not space or chunk_space!=space
+                            or not isinstance(src,str) or not re.fullmatch(r"[a-f0-9]{64}",src)
+                            or (source is not None and source!=src) or start!=char_end or begin_byte!=byte_end):
+                        valid=False;break
+                    raw_bytes=raw.encode("utf-8");retrieval=context+raw;norm=_embedding_text(retrieval)
+                    input_sha=_sha(("passage: "+norm).encode("utf-8"))
+                    if (end!=start+len(raw) or finish_byte!=begin_byte+len(raw_bytes)
+                            or _sha(raw_bytes)!=raw_sha or _sha(context.encode("utf-8"))!=context_sha
+                            or _sha(retrieval.encode("utf-8"))!=retrieval_sha or cas_text!=norm or cas_blob!=blob
+                            or chash!=managed_chunk_hash(identity,path,language,route,input_sha)
+                            or not structural_blob_valid(blob,identity["dimension"])):
+                        valid=False;break
+                    digest.update(raw_bytes);legacy.update(raw_bytes);inputs.append(input_sha)
+                    char_end=end;byte_end=finish_byte;seen+=1;source=src
+                chunks.close()
+                valid=valid and fts.fetchone() is None
+                fts.close()
+                actual=digest.hexdigest()
+                actual_hash=stable_hash({"protocol":STRUCTURAL_CONTEXT_PROTOCOL,"identity":identity,"path":path,
+                                         "source_sha256":actual,"embedding_inputs":inputs,"language":language,"route_id":route})
+                if (valid and seen==count and byte_end==size and legacy.hexdigest()==source_sha1 and actual_hash==file_hash
+                        and (source==actual or (count==0 and size==0))):
+                    verified[path]=actual
+        return verified
+
     def chunker_migration_paths(self, *args: Any, **kwargs: Any) -> list[str]:
         return []  # Explicit selected-workspace rebuild only, never automatic.
 
