@@ -65,3 +65,21 @@ def registered_basalt_install_candidate(hardware: Mapping[str, Any], *, requeste
                    "vram_cap_bytes": 16_000_000_000, "ram_reserve_mib": 6144, "vram_reserve_mib": 2048},
             "current_headroom_reason": capability.get("reason"),
             "next_step": "verify_local_artifacts_and_native_scheduler_acceptance"}
+
+
+def review_basalt_provisioning(candidate: Any, *, requested: bool = False) -> dict[str, Any]:
+    """One-shot installer review only; never persists a choice or starts provisioning."""
+    if type(requested) is not bool:
+        raise ValueError("Invalid Basalt provisioning choice")
+    if not isinstance(candidate, dict) or candidate.get("status") != "registered_candidate":
+        if requested:
+            raise ValueError("Basalt provisioning requires an exact compatible fresh native candidate and model provisioning opt-in. Refresh the model review.")
+        return {}
+    pack, runtime = candidate["pack"], candidate["runtime"]
+    return {"runtime_admitted": None, "provisioning_state": "candidate_not_provisioned",
+            "provisioning_requested": requested, "provisioning_available": False,
+            "pack_revision": pack["revision"], "pack_sha256": pack["sha256"],
+            "runtime_version": runtime["version"], "runtime_archive_bytes": runtime["size_bytes"],
+            "minimum_download_bytes": pack["size_bytes"] + runtime["size_bytes"],
+            "environment_size_bytes": None, "environment": runtime["environment"],
+            "native_fallback_retained": True}

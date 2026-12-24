@@ -6323,6 +6323,7 @@ def main() -> int:
     parser.add_argument("--config", type=Path, default=None, help="Import/replace config from this path. Without it, reruns preserve the installed config.")
     parser.add_argument("--profile", choices=["auto", "cpu", "integrated", "low", "balanced", "medium", "high", "max"])
     parser.add_argument("--skip-model-pull", action="store_true", default=None)
+    parser.add_argument("--provision-basalt", action="store_true", help="Request optional Basalt provisioning (currently unavailable; no download or activation)")
     parser.add_argument("--ollama-model", action="append", help="Limit model provisioning to this configured Ollama model (repeatable)")
     parser.add_argument("--skip-local-nlp-preload", action="store_true")
     parser.add_argument("--skip-laya-runtime", action="store_true", default=None)
@@ -6368,6 +6369,9 @@ def main() -> int:
     parser.add_argument("--superpowers-entrypoint", type=Path, help="Absolute Gemini CLI JavaScript entrypoint for a native Node launcher.")
     parser.add_argument("--superpowers-consent", action="store_true", help="Explicitly acknowledge third-party Gemini extension installation risks.")
     args = parser.parse_args()
+    if args.provision_basalt:
+        # Stage A only: do not acquire an installation lock or mutate a target.
+        parser.error("Basalt provisioning is not yet available. Omit --provision-basalt to install the native fallback.")
     _ADOPT_UNOWNED_HUB_BLOCKS = bool(args.adopt_existing_hub_blocks)
     _REPLACE_EDITED_HUB_BLOCKS = bool(args.replace_edited_hub_blocks)
     _REFRESH_HUB_SKILLS = bool(args.refresh_hub_skills) or _REPLACE_EDITED_HUB_BLOCKS

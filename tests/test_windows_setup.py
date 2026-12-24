@@ -828,3 +828,48 @@ def test_windows_native_review_forwards_opt_in_without_ollama_arguments(paths,mo
     _mock_windows_setup_run(monkeypatch,run_setup)
     result=windows_setup.install(request,scratch,"a"*40)
     assert result["status"]=="completed"
+
+
+def test_basalt_explicit_review_is_bound_but_deferred(paths, monkeypatch):
+    home, scratch = paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", _test_native_inventory)
+    request = {"backend": "preserve", "choices": {"pull_ollama_models": True}, "profile": "high"}
+    original = windows_setup.review_installation(request, scratch)
+    selected = {**request, "provision_basalt": True}
+    plan = windows_setup.review_installation(selected, scratch)
+    row = next(item for item in plan["models"] if item["source"] == "Basalt candidate")
+    assert row["provisioning_requested"] is True and row["provisioning_available"] is False
+    assert row["runtime_admitted"] is None and row["selected"] is False
+    assert row["runtime_archive_bytes"] == 106_434_979
+    assert row["minimum_download_bytes"] == 28_617_627_464 and row["environment_size_bytes"] is None
+    assert row["native_fallback_retained"] is True
+    assert all(item["selected"] for item in plan["models"] if item["source"] == "Native CUDA")
+    assert plan["review_id"] != original["review_id"]
+    with pytest.raises(ValueError, match="installation plan changed"):
+        windows_setup.verify_review({**selected, "review_id": original["review_id"]}, scratch)
+    monkeypatch.setattr(windows_setup.subprocess, "run", lambda *a, **k: pytest.fail("must not install deferred request"))
+    with pytest.raises(ValueError, match="not yet available"):
+        windows_setup.install({**selected, "review_id": plan["review_id"]}, scratch, "a" * 40)
+    assert not (home / ".local-ai-hub").exists()
+    assert not tomllib.loads((scratch / "config.toml").read_text(encoding="utf-8")).get("basalt", {}).get("enabled", False)
+
+
+@pytest.mark.parametrize("override", [
+    {"profile": "cpu"}, {"backend": "off"}, {"choices": {"pull_ollama_models": False}},
+    {"settings": {"model_fast_code": "custom"}}, {"provision_basalt": "true"},
+])
+def test_basalt_review_rejects_unavailable_or_invalid_selection(paths, monkeypatch, override):
+    _home, scratch = paths
+    monkeypatch.setattr("local_ai_hub.hardware.detect_hardware", _test_native_inventory)
+    request = {"backend": "preserve", "choices": {"pull_ollama_models": True}, "profile": "high", "provision_basalt": True, **override}
+    with pytest.raises(ValueError, match="Basalt provisioning|Invalid option: provision_basalt"):
+        windows_setup.review_installation(request, scratch)
+
+
+def test_cli_basalt_deferred_choice_refuses_before_config_or_install(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["setup.py", "--provision-basalt", "--non-interactive"])
+    monkeypatch.setattr(windows_setup.setup, "select_config_source", lambda *a: pytest.fail("must not access installation"))
+    with pytest.raises(SystemExit) as exc:
+        windows_setup.setup.main()
+    assert exc.value.code == 2
+    assert "Basalt provisioning is not yet available" in capsys.readouterr().err

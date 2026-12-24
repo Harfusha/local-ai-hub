@@ -210,6 +210,8 @@ internal sealed class Wizard : Form
                 review = await installer.Request("review", request);
                 break;
             case 5:
+                if (Flag(request, "provision_basalt"))
+                    throw new InvalidOperationException("Basalt provisioning is not yet available. Go back and deselect it to install the native fallback.");
                 SaveDraft();
                 request["review_id"] = Value(review, "review_id");
                 step = 6;
@@ -657,6 +659,15 @@ internal sealed class Wizard : Form
         Add(pull);
         Add(download);
         Add(preload);
+        var basaltCandidate = Items(inspection?["models"]).FirstOrDefault(item => Value(item, "source") == "Basalt candidate");
+        var basalt = Checkbox("Optional Basalt provisioning (not yet available)", Flag(request, "provision_basalt"));
+        basalt.Enabled = basaltCandidate is not null && Flag(basaltCandidate, "provisioning_available");
+        if (!basalt.Enabled) basalt.Checked = false;
+        if (basaltCandidate is not null)
+        {
+            Add(basalt);
+            Paragraph($"Basalt pack: {SizeOf(basaltCandidate["bytes"])}; runtime archive: {SizeOf(basaltCandidate["runtime_archive_bytes"])}; private Python environment size not yet known. Native CUDA fallback remains selected.");
+        }
         var models = new List<(string Model, CheckBox Control)>();
         var selected = request["ollama_models"] as JsonArray;
         foreach (var item in Items(inspection?["models"]))
@@ -704,6 +715,8 @@ internal sealed class Wizard : Form
             request["skip_local_nlp_preload"] = !preload.Checked;
             Choices["pull_ollama_models"] = pull.Checked;
             Choices["download_hf_models"] = download.Checked;
+            if (changedRoute || !pull.Checked || !basalt.Enabled) request.Remove("provision_basalt");
+            else request["provision_basalt"] = basalt.Checked;
             if (changedRoute) request.Remove("ollama_models");
             else if (models.Count > 0)
                 request["ollama_models"] = new JsonArray(models.Where(item => item.Control.Checked).Select(item => (JsonNode?)JsonValue.Create(item.Model)).ToArray());
@@ -947,6 +960,9 @@ internal sealed class Wizard : Form
             lines.Add($"• {Value(item, "model")} ({Value(item, "source")}, {SizeOf(item["bytes"])})");
         if (downloads.Any(item => item["bytes"] is null))
             lines.Add("Some downloads have no size in the model catalog. Cached models can reduce transfer size.");
+        foreach (var item in Items(review?["models"]).Where(item => Value(item, "source") == "Basalt candidate"))
+            lines.Add($"Basalt candidate: {SizeOf(item["minimum_download_bytes"])} pack + archive, plus unknown private Python environment. " +
+                (Flag(item, "provisioning_requested") ? "Requested but not yet installable. Go back and deselect Basalt before installing." : "Not selected; native CUDA fallback retained."));
         lines.Add("");
         lines.Add("Optional components");
         foreach (var (key, label) in Options.Where(pair => !pair.Key.StartsWith("agent_", StringComparison.Ordinal) && pair.Key is not ("service" or "pull_ollama_models" or "download_hf_models")))

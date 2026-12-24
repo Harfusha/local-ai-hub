@@ -175,7 +175,7 @@ def _validate_request(request: Any) -> None:
     if not isinstance(request, dict):
         raise ValueError("Setup choices must be a JSON object.")
     strings = {"config", "install_dir", "state_dir", "profile", "backend", "review_id"}
-    booleans = {"desktop", "skip_ollama_install", "skip_local_nlp_preload"}
+    booleans = {"desktop", "skip_ollama_install", "skip_local_nlp_preload", "provision_basalt"}
     objects = {"choices", "settings", "agent_paths", "extra_agent_files"}
     for key, value in request.items():
         if key in strings:
@@ -440,14 +440,14 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
         else:
             add(MODEL_FILENAME, "Managed llama.cpp", "Pinned foreground model and runtime", True)
     basalt_candidate = cfg.get("_basalt_install_candidate")
-    if isinstance(basalt_candidate, dict) and basalt_candidate.get("status") == "registered_candidate":
+    from local_ai_hub.basalt_distribution import review_basalt_provisioning
+    basalt_review = review_basalt_provisioning(basalt_candidate, requested=request.get("provision_basalt", False))
+    if basalt_review:
         pack = basalt_candidate["pack"]
         add(pack["logical_model"], "Basalt candidate",
-            "Registered reference pack; separate provisioning and local acceptance needed (not selected)",
+            "Optional reference pack; provisioning is not yet available; native fallback retained",
             False, pack["size_bytes"])
-        models[-1].update({"runtime_admitted": None, "provisioning_state": "candidate_not_provisioned",
-            "pack_revision": pack["revision"], "pack_sha256": pack["sha256"],
-            "runtime_version": basalt_candidate["runtime"]["version"]})
+        models[-1].update(basalt_review)
     laya = cfg.get("laya", {})
     runtime = laya.get("runtime", {})
     if laya.get("enabled", True) and not runtime.get("checkpoint_path"):
@@ -546,6 +546,9 @@ def _service_ready(port: int) -> bool:
 
 def install(request: dict[str, Any], work: Path, revision: str) -> dict[str, Any]:
     plan = verify_review(request, work)
+    if request.get("provision_basalt"):
+        # Stage A only. Never claim or perform a deferred Basalt installation.
+        raise ValueError("Basalt provisioning is not yet available. Deselect it to install the reviewed native fallback.")
     plan["choices"]["pull_ollama_models"] = any(
         model["source"] in {"Ollama", "Native CUDA"} and model["selected"] for model in plan["models"]
     )
