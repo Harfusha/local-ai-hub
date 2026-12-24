@@ -970,7 +970,8 @@ def native_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
                           "model_load_timeout_seconds": 600},
             "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "model_vram_estimates_bytes": estimate},
             "ollama": {"num_parallel": 1}, "model_execution": model_execution,
-            "token_saving": {"caveman_by_model": {"minicpm*": True, "hub-minicpm*": True, "qwen3.8*": False, "hub-qwen38*": False}},
+            "token_saving": {"caveman_by_model": {"minicpm*": True, "hub-minicpm*": True,
+                **({smart: True, routes[smart]["served_model"]: True} if full else {})}},
             "ollama_subagents": _advisory_profiles(mini, mini, smart)}
 
 

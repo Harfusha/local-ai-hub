@@ -176,3 +176,81 @@ def test_basalt_qwen4_native_effort_matches_selected_task_strategy():
                                             role="smart", host_memory_free_mb=8192)
     assert profile.think is False and payload["think"] is False
     assert build_chat_payload("/api/generate", payload, "Qwen4-35B-A3B", context=32768)["reasoning_effort"] == "none"
+
+
+def _reference_qwen_caveman_config():
+    from local_ai_hub.config import deep_merge
+    # Existing AdamPC wildcard exclusions remain for specialized routes. The
+    # operator explicitly enables only the registered normal generation models.
+    base = {"token_saving": {"concise_local_output": True, "compress_local_input": True,
+                             "caveman_by_model": {"qwen*": False, "hub-qwen*": False,
+                                                  "minicpm*": True, "hub-minicpm*": True}},
+            "llama_cpp": {"models": {"qwen3.8:27b-iq3-s": {"served_model": "hub-qwen38-27b"}}}}
+    return deep_merge(base, {"token_saving": {"caveman_by_model": {
+        "basalt:qwen4-35b-a3b-stq3": True, "qwen3.8:27b-iq3-s": True, "hub-qwen38-27b": True,
+    }}})
+
+
+@pytest.mark.parametrize("model", ["basalt:qwen4-35b-a3b-stq3", "qwen3.8:27b-iq3-s", "MiniCPM5:15b"])
+@pytest.mark.parametrize("role", ["explorer", "worker", "opencode"])
+def test_registered_qwen_normal_caveman_on_preparation_work_and_opencode(model, role):
+    from local_ai_hub.prompt_contracts import TASK_PREPARATION_SYSTEM
+    policy = ModelExecutionPolicy(_reference_qwen_caveman_config())
+    system = TASK_PREPARATION_SYSTEM if role == "explorer" else "Preserve exact code and values."
+    original = {"prompt": "Implement the current task.", "system": system, "think": False}
+    payload, _ = policy.apply_payload(model, original, role=role)
+    assert payload["prompt"] == original["prompt"]
+    assert payload["system"].startswith(system)
+    assert payload["system"].count("Caveman style (full)") == 1
+    assert "Caveman style (ultra)" not in payload["system"]
+    assert "Preserve exact code, JSON schema, tool arguments, strings and values" in payload["system"]
+
+
+def test_exact_caveman_name_and_served_alias_take_priority_over_globs():
+    from local_ai_hub.caveman_instructions import caveman_flags
+    from local_ai_hub.config import deep_merge
+    cfg = _reference_qwen_caveman_config()
+    assert caveman_flags(cfg, "QWEN3.8:27B-IQ3-S") == (True, True)
+    assert caveman_flags(cfg, "hub-qwen38-27b") == (True, True)
+    aliases = deep_merge(cfg, {"llama_cpp": {"models": {"candidate": {"served_model": "hub-qwen38-27b"}}}})
+    assert caveman_flags(aliases, "candidate") == (True, True)
+    conflicts = deep_merge(aliases, {"token_saving": {"caveman_by_model": {"candidate": False}}})
+    assert caveman_flags(conflicts, "candidate") == (False, False)
+    # Strict bool filtering and original wildcard order still apply when exact names are absent.
+    ordered = {"token_saving": {"caveman_by_model": {"qwen*": False, "qwen3*": True, "qwen3.5": "true"}}}
+    assert caveman_flags(ordered, "qwen3.5") == (False, False)
+
+
+def test_registered_qwen_caveman_keeps_specialist_input_and_raw_contracts():
+    from local_ai_hub.caveman_instructions import compact_local_prompt
+    policy = ModelExecutionPolicy(_reference_qwen_caveman_config())
+    schema = {"type": "object", "properties": {"count": {"type": "integer"}}}
+    original = {"prompt": "Return  exact values: [1, 2].", "system": "Return this schema.", "format": schema, "think": False}
+    vision, _ = policy.apply_payload("qwen3.5:9b-nvfp4-vision", {**original, "images": ["synthetic-image"]}, role="vision")
+    assert vision["system"] == original["system"]
+    assert vision["prompt"] == original["prompt"] and vision["format"] == schema
+    assert vision["images"] == ["synthetic-image"]
+    for options in ({"role": "background", "background": True}, {"role": "complete_code"}):
+        payload, _ = policy.apply_payload("qwen3.8:27b-iq3-s", original, **options)
+        assert payload["system"] == original["system"] and payload["format"] == schema
+    raw, _ = policy.apply_payload("qwen3.8:27b-iq3-s", {**original, "raw": True}, role="worker")
+    assert raw["system"] == original["system"] and raw["format"] == schema
+    text, system = compact_local_prompt(original["prompt"], original["system"],
+                                            input_enabled=True, output_enabled=True, structured=True)
+    assert text == original["prompt"] and "Caveman style (full)" in system
+
+
+@pytest.mark.parametrize("profile,vram", [("high", 16384), ("max", 24576)])
+def test_reference_cuda_profile_enables_exact_qwen_generation_identity(profile, vram):
+    from local_ai_hub.hardware import native_text_profile
+    from local_ai_hub.caveman_instructions import caveman_flags
+    from local_ai_hub.config import deep_merge
+    cfg = native_text_profile({"platform": "win32", "arch": "AMD64", "profile": profile,
+                               "gpus": [{"vendor": "nvidia", "vram_mb": vram}], "ram": {"total_gb": 32}})
+    model = cfg["models"]["reasoning"]
+    alias = cfg["llama_cpp"]["models"][model]["served_model"]
+    cfg = deep_merge({"token_saving": {"caveman_by_model": {"qwen*": False, "hub-qwen*": False}}}, cfg)
+    assert model.startswith("qwen3.8") and alias == "hub-qwen38-27b"
+    assert caveman_flags(cfg, model) == (True, True)
+    assert caveman_flags(cfg, alias) == (True, True)
+    assert caveman_flags(cfg, cfg["models"]["vision"]) == (False, False)

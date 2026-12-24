@@ -34,7 +34,7 @@ class StagedInstruction:
 
 
 def caveman_flags(config: dict, model: str) -> tuple[bool, bool]:
-    """Resolve strict boolean per-model glob overrides, otherwise use global flags."""
+    """Resolve exact names before ordered boolean globs, then global flags."""
     from fnmatch import fnmatchcase
     saving = config.get("token_saving", {})
     if not isinstance(saving, dict):
@@ -45,6 +45,15 @@ def caveman_flags(config: dict, model: str) -> tuple[bool, bool]:
         routes = config.get("llama_cpp", {}).get("models", {})
         route = routes.get(model, {}) if isinstance(routes, dict) else {}
         served = str(route.get("served_model", "")).strip().lower() if isinstance(route, dict) else ""
+        # A runtime exact-model override must be effective even when an older
+        # user/profile wildcard already matches the name. Prefer the logical
+        # identity over its served alias if both were explicitly configured.
+        for identity in (name, served):
+            if not identity:
+                continue
+            for pattern, enabled in overrides.items():
+                if isinstance(pattern, str) and pattern.lower() == identity and type(enabled) is bool:
+                    return enabled, enabled
         for pattern, enabled in overrides.items():
             if isinstance(pattern, str) and pattern and type(enabled) is bool and (
                 fnmatchcase(name, pattern.lower()) or (served and fnmatchcase(served, pattern.lower()))
