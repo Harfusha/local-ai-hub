@@ -425,3 +425,58 @@ fn moe_runner_observation_labels_are_localized_and_unknown_is_explicit() {
         assert_eq!(super::translations::text(crate::settings::Locale::English, english), english);
     }
 }
+
+#[test]
+fn actual_retrieval_settings_and_npu_static_compile_state_are_explicit() {
+    use crate::settings::Locale;
+    let mut snapshot = fixture();
+    snapshot["embeddings"]["effective_max_seq_length"] = json!(384);
+    snapshot["embeddings"]["npu_static_compile_pending"] = json!(true);
+    snapshot["embeddings"]["npu_static_sequence_length"] = Value::Null;
+    snapshot["embeddings"]["active_backend"] = json!("openvino");
+    snapshot["embeddings"]["active_device"] = json!("NPU");
+    let mut view = app("Search runtimes", snapshot.clone());
+    let text = labels(&render(&mut view, 800.0));
+    for value in ["Configured input limit", "512 tokens", "Reported input limit", "384 tokens",
+                  "Configured batch", "Awaiting static compilation", "NPU static sequence"] {
+        assert!(text.contains(value), "Missing actual/configured value: {value}");
+    }
+    let mut czech = app("Search runtimes", snapshot.clone());
+    czech.locale = Locale::Czech;
+    let text = labels(&render(&mut czech, 800.0));
+    assert!(text.contains("Nahlášený limit vstupu"));
+    assert!(text.contains("384 tokenů"));
+    assert!(text.contains("Čeká na statickou kompilaci"));
+
+    snapshot["reranker"]["enabled"] = json!(true);
+    snapshot["reranker"]["loaded"] = json!(true);
+    snapshot["reranker"]["effective_batch_size"] = json!(1);
+    snapshot["reranker"]["npu_static_compile_pending"] = json!(false);
+    snapshot["reranker"]["npu_static_sequence_length"] = json!(128);
+    let mut view = app("Search runtimes", snapshot.clone());
+    let text = labels(&render_tab(&mut view, 800.0, 1));
+    assert!(text.contains("Configured batch"));
+    assert!(text.contains("Reported batch"));
+    assert!(text.contains("128 tokens"));
+    assert!(!text.contains("Awaiting static compilation"));
+
+    snapshot["snapshot_stale"] = json!(true);
+    let mut stale = app("Search runtimes", snapshot);
+    let text = labels(&render(&mut stale, 800.0));
+    assert!(text.contains("Last reported: 384 tokens"));
+    assert!(text.contains("Last reported: NPU"));
+    assert!(text.contains("Last reported: Awaiting static compilation"));
+}
+
+#[test]
+fn runtime_shape_projection_does_not_infer_missing_or_contradictory_evidence() {
+    use crate::settings::Locale::English;
+    for (pending, width) in [(Some(false), None), (Some(true), Some(128)), (None, Some(128)), (Some(false), Some(0))] {
+        assert_eq!(static_sequence_label(English, Signal::Loaded, pending, width).as_deref(), Some("Not reported"));
+    }
+    assert_eq!(static_sequence_label(English, Signal::Loaded, None, None), None);
+    assert_eq!(reported_runtime_number(English, Signal::Loaded, &Value::Null, "tokens"), "Not reported");
+    assert_eq!(reported_runtime_number(English, Signal::Idle, &json!(384), "tokens"), "Not reported");
+    assert_eq!(reported_runtime_number(English, Signal::Unavailable, &json!(384), "tokens"), "Unavailable");
+    assert_eq!(reported_runtime_number(English, Signal::Stale, &json!(384), "tokens"), "Last reported: 384 tokens");
+}

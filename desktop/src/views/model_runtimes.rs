@@ -368,6 +368,50 @@ fn managed_profile_card(
     );
 }
 
+fn reported_runtime_value(
+    locale: crate::settings::Locale,
+    signal: Signal,
+    value: String,
+    present: bool,
+) -> String {
+    if !present {
+        return translations::text(locale, "Not reported").into();
+    }
+    match signal {
+        Signal::Loaded => value,
+        Signal::Stale => format!("{}: {value}", translations::text(locale, "Last reported")),
+        Signal::Unavailable => translations::text(locale, "Unavailable").into(),
+        _ => translations::text(locale, "Not reported").into(),
+    }
+}
+
+fn reported_runtime_number(
+    locale: crate::settings::Locale,
+    signal: Signal,
+    value: &Value,
+    unit: &str,
+) -> String {
+    reported_runtime_value(locale, signal, number(locale, value, unit),
+                           value.as_u64().is_some_and(|value| value > 0))
+}
+
+fn static_sequence_label(
+    locale: crate::settings::Locale,
+    signal: Signal,
+    pending: Option<bool>,
+    width: Option<u64>,
+) -> Option<String> {
+    if pending.is_none() && width.is_none() {
+        return None;
+    }
+    let (value, present) = match (pending, width) {
+        (Some(true), None) => (translations::text(locale, "Awaiting static compilation").into(), true),
+        (Some(false), Some(width)) if width > 0 => (format!("{width} {}", translations::text(locale, "tokens")), true),
+        _ => (String::new(), false),
+    };
+    Some(reported_runtime_value(locale, signal, value, present))
+}
+
 fn runtime_card(
     ui: &mut egui::Ui,
     locale: crate::settings::Locale,
@@ -378,6 +422,7 @@ fn runtime_card(
 ) {
     card(ui, locale, snapshot, key, title, description, |ui| {
         let data = &snapshot[key];
+        let signal = source_signal(Some(snapshot), key);
         ui.add(egui::Label::new(theme::title(scalar(locale, &data["model"]), 15.0)).wrap());
         ui.columns(2, |columns| {
             field(
@@ -390,30 +435,36 @@ fn runtime_card(
                 &mut columns[0],
                 locale,
                 "Active backend",
-                scalar(locale, &data["active_backend"]),
+                reported_runtime_value(locale, signal, scalar(locale, &data["active_backend"]),
+                                       data["active_backend"].as_str().is_some_and(|value| !value.trim().is_empty())),
             );
             field(
                 &mut columns[0],
                 locale,
-                "Configured",
+                "Configured backend",
                 scalar(locale, &data["backend"]),
             );
             field(
                 &mut columns[1],
                 locale,
                 "Loaded",
-                scalar(locale, &data["loaded"]),
+                if matches!(signal, Signal::Stale | Signal::Unavailable) {
+                    reported_runtime_value(locale, signal, scalar(locale, &data["loaded"]), data["loaded"].is_boolean())
+                } else {
+                    scalar(locale, &data["loaded"])
+                },
             );
             field(
                 &mut columns[1],
                 locale,
                 "Active device",
-                scalar(locale, &data["active_device"]),
+                reported_runtime_value(locale, signal, scalar(locale, &data["active_device"]),
+                                       data["active_device"].as_str().is_some_and(|value| !value.trim().is_empty())),
             );
             field(
                 &mut columns[1],
                 locale,
-                "Configured",
+                "Configured device",
                 scalar(locale, &data["device"]),
             );
         });
@@ -454,24 +505,27 @@ fn runtime_card(
             );
         });
         ui.horizontal_wrapped(|ui| {
-            ui.small(format!(
-                "{} {}",
-                translations::text(locale, "Batch"),
-                number(locale, &data["batch_size"], "")
+            field(ui, locale, "Configured batch", number(locale, &data["batch_size"], ""));
+            field(ui, locale, "Configured input limit", number(
+                locale,
+                &data[if key == "embeddings" { "max_seq_length" } else { "max_length" }],
+                translations::text(locale, "tokens"),
             ));
-            ui.small(format!(
-                "{} {}",
-                translations::text(locale, "Input limit"),
-                number(
-                    locale,
-                    &data[if key == "embeddings" {
-                        "max_seq_length"
-                    } else {
-                        "max_length"
-                    }],
-                    "tokens"
-                )
-            ));
+            if key == "embeddings" {
+                field(ui, locale, "Reported input limit", reported_runtime_number(
+                    locale, signal, &data["effective_max_seq_length"], translations::text(locale, "tokens"),
+                ));
+            } else {
+                field(ui, locale, "Reported batch", reported_runtime_number(
+                    locale, signal, &data["effective_batch_size"], "",
+                ));
+            }
+            if let Some(shape) = static_sequence_label(
+                locale, signal, data["npu_static_compile_pending"].as_bool(),
+                data["npu_static_sequence_length"].as_u64(),
+            ) {
+                field(ui, locale, "NPU static sequence", shape);
+            }
         });
         if data["cache_enabled"].is_boolean() {
             field(
