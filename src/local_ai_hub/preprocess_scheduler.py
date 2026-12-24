@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any
 from .preprocess_write_actor import BatchRolledBackError
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS,
-    ENRICHABLE_MODEL_PLACEHOLDERS,
     FILE_CARD_ENRICHMENT_BLOCKED,
 )
 
@@ -448,7 +447,7 @@ class PreprocessSchedulerMixin:
                     return True
         return False
 
-    def _next_gpu_project(self, *, rag_only: bool = False) -> sqlite3.Row | None:
+    def _next_gpu_project(self, *, rag_only: bool = False, warm_cards_only: bool = False) -> sqlite3.Row | None:
         from . import preprocess as services_module
         now = services_module.time.time()
         order_sql, order_params = self._scheduler_order(now)
@@ -460,14 +459,37 @@ class PreprocessSchedulerMixin:
         with self._db_lock, services_module.closing(self._connect()) as con:
             # CPU phases have their own workers. They must not block ready
             # GPU work belonging to another project at the head of the queue.
-            phase_filter = "phase='rag'" if rag_only else (
-                "phase IN ('rag', 'files', 'file_card_enrichment', 'modules', 'project', 'hot_queries')"
-            )
+            phase_params: tuple[Any, ...] = ()
+            # Barrel cards are already deliberately deterministic; their ordinary
+            # refresh must not keep the opportunistic warm worker spinning.
+            card_models = tuple(model for model in ENRICHABLE_DETERMINISTIC_MODELS
+                                if not warm_cards_only or model != "deterministic-barrel")
+            card_placeholders = ",".join("?" for _ in card_models)
+            if warm_cards_only:
+                # A warm-only step must have a due provisional card. Do not select
+                # a finished enrichment phase whose next work is module synthesis.
+                if not self._file_card_enrichment_enabled():
+                    return None
+                phase_filter = f"""phase='file_card_enrichment' AND EXISTS (
+                    SELECT 1 FROM file_refs f LEFT JOIN content_cards c ON c.card_key=f.card_key
+                    WHERE f.root=projects.root AND f.size<=? AND f.needs_hash=0
+                    AND (f.card_key IS NULL OR c.model IN ({card_placeholders}))
+                    AND NOT EXISTS (SELECT 1 FROM file_card_enrichment e
+                      WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
+                      AND e.status!='complete' AND {FILE_CARD_ENRICHMENT_BLOCKED})
+                )"""
+                phase_params = (int(self.cfg.get("file_card_max_bytes", 180000)),
+                                *card_models, self._configured_preprocessing_model(),
+                                self._file_card_pipeline_version(), now, now)
+            elif rag_only:
+                phase_filter = "phase='rag'"
+            else:
+                phase_filter = "phase IN ('rag', 'files', 'file_card_enrichment', 'modules', 'project', 'hot_queries')"
             rows = con.execute(
                 """SELECT * FROM projects
                    WHERE paused=0 AND retry_after<=? AND status IN ('queued','running','error')
                      AND """ + phase_filter + " ORDER BY " + order_sql + " LIMIT ?",
-                (now, *order_params, self._selection_candidate_limit()),
+                (now, *phase_params, *order_params, self._selection_candidate_limit()),
             ).fetchall()
             if rows:
                 return self._first_unowned_project(rows)
@@ -489,13 +511,14 @@ class PreprocessSchedulerMixin:
             model = self._configured_preprocessing_model()
             pipeline = self._file_card_pipeline_version()
             max_bytes = int(self.cfg.get("file_card_max_bytes", 180000))
+            warm_hash_filter = "AND f.needs_hash=0" if warm_cards_only else ""
             candidate = con.execute(
                 f"""SELECT p.root FROM projects p
                    WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
                      AND EXISTS (
                        SELECT 1 FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key
-                       WHERE f.root=p.root AND f.size<=?
-                         AND c.model IN ({ENRICHABLE_MODEL_PLACEHOLDERS})
+                       WHERE f.root=p.root AND f.size<=? {warm_hash_filter}
+                         AND c.model IN ({card_placeholders})
                          AND NOT EXISTS (
                            SELECT 1 FROM file_card_enrichment e
                            WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
@@ -503,7 +526,7 @@ class PreprocessSchedulerMixin:
                          )
                      )
                    ORDER BY p.next_check_at ASC,p.updated_at ASC LIMIT 1""",
-                (now, max_bytes, *ENRICHABLE_DETERMINISTIC_MODELS, model, pipeline, now, now),
+                (now, max_bytes, *card_models, model, pipeline, now, now),
             ).fetchone()
             if candidate is None:
                 return None
@@ -767,12 +790,22 @@ class PreprocessSchedulerMixin:
                 self._gpu_wakeup.clear()
                 continue
             generation_ready = self.background_gpu is not None and self.background_gpu.ready()
-            if not generation_ready and getattr(self, "rag", None) is None:
+            warm_ready = not generation_ready and self._warm_file_card_ready()
+            if not generation_ready and not warm_ready and getattr(self, "rag", None) is None:
                 self._gpu_wakeup.wait(poll)
                 self._gpu_wakeup.clear()
                 continue
             try:
-                row = self._next_gpu_project() if generation_ready else self._next_gpu_project(rag_only=True)
+                warm_step = False
+                if generation_ready:
+                    row = self._next_gpu_project()
+                elif warm_ready:
+                    row = self._next_gpu_project(warm_cards_only=True)
+                    warm_step = row is not None
+                    if row is None and getattr(self, "rag", None) is not None:
+                        row = self._next_gpu_project(rag_only=True)
+                else:
+                    row = self._next_gpu_project(rag_only=True)
             except services_module._RetryablePreprocessingError as exc:
                 # A busy selection writer is temporary. Keep the worker alive
                 # and wake promptly for new work or shutdown.
@@ -802,7 +835,7 @@ class PreprocessSchedulerMixin:
                 continue
             root = str(row["root"])
             try:
-                progressed = self._run_project_step(dict(row))
+                progressed = self._run_project_step(dict(row), **({"warm_cards_only": True} if warm_step else {}))
                 if progressed is None:
                     self._gpu_wakeup.wait(min(0.1, poll))
                     self._gpu_wakeup.clear()
@@ -1065,6 +1098,8 @@ class PreprocessSchedulerMixin:
             return self._step_file_card(row)
         if phase == "file_card_enrichment":
             if not self._file_card_enrichment_enabled():
+                if row.get("_warm_cards_only"):
+                    return False
                 return self._refresh_deferred_card_summaries(row)
             return self._step_file_card(row)
         if phase == "modules":

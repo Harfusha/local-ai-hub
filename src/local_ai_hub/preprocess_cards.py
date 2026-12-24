@@ -1709,6 +1709,9 @@ class PreprocessCardsMixin:
     def _step_file_card(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
         root = str(row["root"])
+        warm_only = row.get("_warm_cards_only") is True
+        if warm_only and not self._warm_file_card_ready():
+            return False
         migration_paths = getattr(getattr(self, "rag", None), "chunker_migration_paths", None)
         if row.get("phase") == "files" and row.get("workspace") and callable(migration_paths):
             stale = migration_paths(root, workspace=str(row["workspace"]), limit=128)
@@ -1740,6 +1743,8 @@ class PreprocessCardsMixin:
         batch_size = max(1, int(bg_cfg.get("file_batch_size", 64)))
         items = self._find_next_files(root, batch_size, enrich_cards=enrich_cards)
         if not items:
+            if warm_only:
+                return False
             def store_oversized(con: services_module.sqlite3.Connection) -> None:
                 oversized = con.execute(
                     "SELECT * FROM file_refs WHERE root=? AND card_key IS NULL AND size>?",
@@ -1782,12 +1787,7 @@ class PreprocessCardsMixin:
             draft_model = ""
         accepted_models = {background_model, *candidates} if background_model else set()
         # Optional exact provider alias: never part of ordinary model fallback.
-        from .basalt_routes import configured_basalt_model_ids
-        warm_model = self.cfg.get("warm_basalt_model", "")
-        if (not self.cfg.get("compact_semantic", False) or hierarchical or draft_model
-                or not isinstance(warm_model, str) or warm_model == background_model
-                or warm_model not in configured_basalt_model_ids(self.config, distinct_only=True)):
-            warm_model = ""
+        warm_model = self._warm_file_card_model()
         if warm_model:
             accepted_models.add(warm_model)
 
@@ -2057,6 +2057,8 @@ class PreprocessCardsMixin:
         use_background_gpu = False
         hint = getattr(self.scheduler, "resident_basalt_context_hint", None)
         warm_available = bool(warm_model and callable(hint) and hint(warm_model))
+        if warm_only and not warm_available:
+            return progressed
         if self.background_gpu is not None and not warm_available:
             worker_enabled = bool(getattr(self.background_gpu, "enabled", True))
             worker_ready = bool(getattr(self.background_gpu, "ready", lambda: worker_enabled)())
@@ -2440,6 +2442,12 @@ class PreprocessCardsMixin:
                                     if generated.get("success") is not True:
                                         generated = {**generated, "terminal": True, "retryable": False}
                             if generated is None:
+                                if warm_only:
+                                    defer_remaining(index, services_module._RetryablePreprocessingError(
+                                        "resident Basalt no longer available",
+                                        retry_after_seconds=max(0.2, float(self.cfg.get("poll_seconds", 1.0))),
+                                    ))
+                                    return
                                 generated = self._run_background_generate(attempted_model, *args)
                                 generated = fallback_scheduled_card(task, generated, attempted_model)
                     yield generated

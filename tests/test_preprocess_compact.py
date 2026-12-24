@@ -1,6 +1,7 @@
 from contextlib import closing
 import hashlib
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -143,3 +144,85 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
         prep.close()
 
 
+
+
+@pytest.mark.parametrize("mode", ["warm", "race", "stale", "foreign", "barrel"])
+def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, monkeypatch, mode):
+    root, state = tmp_path / "project", tmp_path / "state"
+    root.mkdir()
+    raw = b"def can_book(limit, used):\n    return used < limit\n"
+    (root / "slot.py").write_bytes(raw)
+    set_operational_mode(state, "active")
+    model, alias = "qwen3.5:4b-q4_K_M", "basalt:fixture"
+    cfg = {"server": {"state_dir": str(state)}, "preprocessing": {
+        "enabled": False, "model": model, "cascade_enabled": False, "compact_semantic": True,
+        "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,
+        "warm_basalt_model": alias, "startup_delay_seconds": 0, "poll_seconds": 0.2,
+    }, "basalt": {"enabled": True, "model": alias, "pack": "fixture.basalt", "alias": "fixture",
+                  "executable": "fixture.exe", "python": "fixture.py"}}
+    calls, hints = [], []
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("warm-only worker must not generate cold cards or summaries")
+    gpu = SimpleNamespace(enabled=True, ready=lambda: False, model=model, generate_many=forbidden,
+                          generate=forbidden, cpu_fallback_enabled=False)
+    def hint(selected):
+        assert selected == alias
+        hints.append(selected)
+        if mode == "foreign" or (mode == "stale" and len(hints) > 1) or (mode == "race" and calls):
+            return None
+        return 32768
+    def generate(logical, prompt, system, max_tokens, temperature, **kwargs):
+        assert logical == alias and kwargs["resident_basalt_only"] is True
+        calls.append(logical)
+        if mode == "race":
+            return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
+                    "request_not_sent": True, "terminal": True, "retryable": False}
+        return {"success": True, "model": alias, "text": json.dumps({"purpose": PURPOSE, "business_rules": [RULE]})}
+    services = SimpleNamespace(_battery_context_budget_factor=lambda: 1.0, _generate=generate)
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: mode == "foreign",
+                                resident_basalt_context_hint=hint)
+    rag = SimpleNamespace(workspace_id=lambda _root: "workspace")
+    prep = ProjectPreprocessor(cfg, services, rag, scheduler, None, RepositoryTools(cfg), background_gpu=gpu)
+    try:
+        prep.enabled = True
+        monkeypatch.setattr(prep, "_yield", lambda: False)
+        assert prep.register(str(root))["success"]
+        other = tmp_path / "unrelated"
+        other.mkdir()
+        assert prep.register(str(other))["success"]
+        prep._set_project(str(other), phase="modules", status="queued")
+        baseline = {"purpose": "Python source", "symbols": ["can_book"], "dependencies": [],
+                    "side_effects": [], "risks": [], "tests": [], "keywords": ["capacity"]}
+        prep.deterministic = SimpleNamespace(file_card=lambda *_: {"success": True, "card": baseline})
+        resolved = prep._root(str(root))
+        with closing(prep._connect()) as con, con:
+            con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (resolved, "slot.py", hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
+        assert prep._step_file_card({"root": resolved, "phase": "files"})
+        prep._set_project(resolved, phase="complete", status="complete", next_check_at=10**12)
+        if mode == "barrel":
+            with closing(prep._connect()) as con, con:
+                con.execute("UPDATE content_cards SET model='deterministic-barrel'")
+        # A real GPU loop will select/reopen the completed root, then sleep once
+        # no due warm cards remain. Stop the fixture on that idle wait.
+        class StopOnWait:
+            def wait(self, *_):
+                prep._stop.set()
+                return True
+            def clear(self): pass
+            def set(self): pass
+        prep._gpu_wakeup = StopOnWait()
+        monkeypatch.setattr(prep, "_refresh_deferred_card_summaries", forbidden)
+        prep._gpu_loop()
+        with closing(prep._connect()) as con:
+            row = con.execute("SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
+            claim = con.execute("SELECT status,attempts FROM file_card_enrichment").fetchone()
+        assert prep._project_row(str(other))["phase"] == "modules"
+        if mode == "warm":
+            assert calls == [alias] and row[0] == alias and claim[0] == "complete"
+        elif mode == "race":
+            assert calls == [alias] and row[0] == "deterministic" and tuple(claim) == ("pending", 0)
+        else:
+            assert not calls and row[0] == ("deterministic-barrel" if mode == "barrel" else "deterministic") and claim is None
+    finally:
+        prep.close()

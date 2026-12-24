@@ -119,6 +119,27 @@ class PreprocessControlsMixin:
     def _configured_preprocessing_draft_model(self) -> str:
         return self._role_graph().draft_model or ""
 
+    def _warm_file_card_model(self) -> str:
+        """Explicit compact/direct Basalt alias, independent of residency."""
+        warm_model = self.cfg.get("warm_basalt_model", "")
+        if not isinstance(warm_model, str) or not warm_model or not self.cfg.get("compact_semantic", False):
+            return ""
+        from . import preprocess as services_module
+        from .basalt_routes import configured_basalt_model_ids
+        graph = self._role_graph()
+        resilience = self.config.get("resilience", {})
+        max_fallbacks = max(0, services_module._safe_int(resilience.get("max_model_fallbacks"), 2))
+        effective_draft = graph.draft_model in graph.fallback_models[:max_fallbacks]
+        if (not graph.primary_model or graph.hierarchical or effective_draft or warm_model == graph.primary_model
+                or warm_model not in configured_basalt_model_ids(self.config, distinct_only=True)):
+            return ""
+        return warm_model
+
+    def _warm_file_card_ready(self) -> bool:
+        model = self._warm_file_card_model()
+        hint = getattr(getattr(self, "scheduler", None), "resident_basalt_context_hint", None)
+        return bool(model and self._file_card_enrichment_enabled() and callable(hint) and hint(model))
+
     def _file_card_enrichment_enabled(self) -> bool:
         if bool(self.cfg.get("disable_llm_card_synthesis", False)):
             return False

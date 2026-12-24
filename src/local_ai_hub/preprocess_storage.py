@@ -157,6 +157,7 @@ class PreprocessStorageMixin:
 
     def _run_project_step(
         self, row: dict[str, Any], *, exclusive_only: bool = False, cpu_index_only: bool = False,
+        warm_cards_only: bool = False,
     ) -> bool | None:
         """Run one durable project step with a single in-process owner.
 
@@ -188,6 +189,10 @@ class PreprocessStorageMixin:
                     or (fresh.get("status") == "complete" and row.get("status") != "complete")
                     or float(fresh.get("retry_after") or 0) > services_module.time.time()):
                 return None
+            if warm_cards_only:
+                if fresh.get("phase") != "file_card_enrichment" or not self._warm_file_card_ready():
+                    return None
+                fresh["_warm_cards_only"] = True
             if cpu_index_only:
                 if fresh.get("phase") not in self.CPU_INDEX_PHASES:
                     return None
