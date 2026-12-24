@@ -193,6 +193,11 @@ class PreprocessStorageMixin:
                 if fresh.get("phase") != "file_card_enrichment" or not self._warm_file_card_ready():
                     return None
                 fresh["_warm_cards_only"] = True
+            elif (not cpu_index_only and fresh.get("phase") == "file_card_enrichment"
+                  and self._warm_file_card_ready() and self._warm_file_cards_due(root)):
+                # The ordinary CPU loop can win the per-project owner lock before
+                # the GPU loop. Apply the same no-cold policy at this boundary.
+                fresh["_warm_cards_only"] = True
             if cpu_index_only:
                 if fresh.get("phase") not in self.CPU_INDEX_PHASES:
                     return None

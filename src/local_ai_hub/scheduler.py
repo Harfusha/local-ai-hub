@@ -1508,6 +1508,19 @@ class AffinityScheduler:
                                                 "observed_at": time.time()}
         return context
 
+    def _record_resident_basalt_admission(self, model: str, context_tokens: int, state: str,
+                                          reason: str, admission: Mapping[str, Any] | None = None) -> None:
+        metadata = admission if isinstance(admission, Mapping) else {}
+        # Only structured admission enums and numeric capacity, never errors,
+        # prompts, native paths, request IDs, or reservation identities.
+        fields = {key: metadata[key] for key in ("pressure_level", "host_resource_pressure_level",
+            "vram_admission", "vram_estimate_source") if isinstance(metadata.get(key), str)}
+        fields.update({key: metadata[key] for key in ("vram_available_bytes", "vram_budget_bytes",
+            "vram_incremental_required_bytes") if type(metadata.get(key)) is int})
+        with self._cond:
+            self._resident_basalt_last_admission = {"model": model, "context_tokens": context_tokens,
+                "state": state, "reason": reason, "observed_at": time.time(), **fields}
+
     def submit_resident_basalt(self, model: str, *, source: str, execute: Callable[[], dict[str, Any]],
                                context_tokens: int, wait_timeout: float | None = None,
                                cancel_event: threading.Event | None = None) -> dict[str, Any]:
@@ -1518,15 +1531,22 @@ class AffinityScheduler:
         # execution; this first check only avoids unnecessary queue admission.
         observed = self._resident_basalt_context(model)
         if observed is None or observed < context_tokens:
+            self._record_resident_basalt_admission(model, context_tokens, "rejected", "resident_context_unavailable")
             return self._resident_basalt_unstarted()
+        self._record_resident_basalt_admission(model, context_tokens, "attempting", "resident_verified")
         try:
-            return self.submit(model, source=source, execute=execute, priority=0,
+            result = self.submit(model, source=source, execute=execute, priority=0,
                                background=True, task_strategy="background", wait_timeout=wait_timeout,
                                cancel_event=cancel_event, request_context_tokens=context_tokens,
                                resident_basalt_context=context_tokens)
+            self._record_resident_basalt_admission(model, context_tokens,
+                "completed" if result.get("success") is True else "not_completed",
+                str(result.get("error_code") or "backend_result"), result.get("admission"))
+            return result
         except QueueFullError as exc:
             # Admission rejection is definitive before dispatch. Unknown GPU/CPU
             # outcomes are returned separately by submit and must remain fenced.
+            self._record_resident_basalt_admission(model, context_tokens, "rejected", exc.reason, exc.admission)
             return {**self._resident_basalt_unstarted(), "admission": exc.admission}
 
     def _queue_job_locked(
@@ -4157,6 +4177,7 @@ class AffinityScheduler:
             return {
                 "active_model": self._active_model,
                 "resident_basalt_last_hint": getattr(self, "_resident_basalt_last_hint", None),
+                "resident_basalt_last_admission": getattr(self, "_resident_basalt_last_admission", None),
                 "idle_timeout_seconds": self.idle_timeout_seconds,
                 "idle_unload_state": self._idle_unload_state,
                 "active_parallel_limit": self._active_parallel_limit(),

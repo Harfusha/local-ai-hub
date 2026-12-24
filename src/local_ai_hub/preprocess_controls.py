@@ -140,6 +140,24 @@ class PreprocessControlsMixin:
         hint = getattr(getattr(self, "scheduler", None), "resident_basalt_context_hint", None)
         return bool(model and self._file_card_enrichment_enabled() and callable(hint) and hint(model))
 
+    def _warm_file_cards_due(self, root: str) -> bool:
+        """Only due direct cards, not the derived summaries at this phase's tail."""
+        from . import preprocess as services_module
+        now = services_module.time.time()
+        models = tuple(model for model in ENRICHABLE_DETERMINISTIC_MODELS if model != "deterministic-barrel")
+        placeholders = ",".join("?" for _ in models)
+        with self._db_lock, services_module.closing(self._connect()) as con:
+            return con.execute(
+                f"""SELECT 1 FROM file_refs f LEFT JOIN content_cards c ON c.card_key=f.card_key
+                WHERE f.root=? AND f.size<=? AND f.needs_hash=0
+                  AND (f.card_key IS NULL OR c.model IN ({placeholders}))
+                  AND NOT EXISTS (SELECT 1 FROM file_card_enrichment e
+                    WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
+                    AND e.status!='complete' AND {FILE_CARD_ENRICHMENT_BLOCKED}) LIMIT 1""",
+                (root, int(self.cfg.get("file_card_max_bytes", 180000)), *models,
+                 self._configured_preprocessing_model(), self._file_card_pipeline_version(), now, now),
+            ).fetchone() is not None
+
     def _file_card_enrichment_enabled(self) -> bool:
         if bool(self.cfg.get("disable_llm_card_synthesis", False)):
             return False

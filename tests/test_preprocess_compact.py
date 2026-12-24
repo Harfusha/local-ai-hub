@@ -146,7 +146,7 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
 
 
 
-@pytest.mark.parametrize("mode", ["warm", "race", "stale", "foreign", "barrel", "warm_cpu_ready"])
+@pytest.mark.parametrize("mode", ["warm", "race", "stale", "foreign", "barrel", "warm_cpu_ready", "cpu_owner_race"])
 def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, monkeypatch, mode):
     root, state = tmp_path / "project", tmp_path / "state"
     root.mkdir()
@@ -175,7 +175,7 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
     def generate(logical, prompt, system, max_tokens, temperature, **kwargs):
         assert logical == alias and kwargs["resident_basalt_only"] is True
         calls.append(logical)
-        if mode == "race":
+        if mode in {"race", "cpu_owner_race"}:
             return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
                     "request_not_sent": True, "terminal": True, "retryable": False}
         return {"success": True, "model": alias, "text": json.dumps({"purpose": PURPOSE, "business_rules": [RULE]})}
@@ -225,14 +225,20 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
                 prep._stop.set()
                 return result
             monkeypatch.setattr(prep, "_run_project_step", run_once)
-        prep._gpu_loop()
+        if mode == "cpu_owner_race":
+            # Invoke the exact ordinary CPU owner entrypoint without the GPU-only
+            # keyword. It must still defer rather than fall through to Qwen.
+            prep._set_project(resolved, phase="file_card_enrichment", status="queued")
+            prep._run_project_step(dict(prep._project_row(resolved)))
+        else:
+            prep._gpu_loop()
         with closing(prep._connect()) as con:
             row = con.execute("SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
             claim = con.execute("SELECT status,attempts FROM file_card_enrichment").fetchone()
         assert prep._project_row(str(other))["phase"] == "modules"
         if mode in {"warm", "warm_cpu_ready"}:
             assert calls == [alias] and row[0] == alias and claim[0] == "complete"
-        elif mode == "race":
+        elif mode in {"race", "cpu_owner_race"}:
             assert calls == [alias] and row[0] == "deterministic" and tuple(claim) == ("pending", 0)
         else:
             assert not calls and row[0] == ("deterministic-barrel" if mode == "barrel" else "deterministic") and claim is None

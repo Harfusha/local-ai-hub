@@ -190,3 +190,18 @@ def test_resident_hint_reports_native_inventory_or_ownership_without_prompt(sche
     monkeypatch.setattr(manager, "_capacity_sharing_active", lambda: True)
     assert manager.resident_basalt_context_hint(MODEL) is None
     assert manager._resident_basalt_last_hint["reason"] == "capacity_sharing_or_unknown"
+
+
+
+def test_resident_native_queue_rejection_records_exact_admission_reason(scheduler, monkeypatch):
+    manager, runtime = scheduler
+    monkeypatch.setattr(manager, "_resource_status", lambda: fresh_gpu_resource(
+        pressure_level="high", throttle_background=True, vram_total_mb=16303, vram_available_mb=2204))
+    assert manager.resident_basalt_context_hint(MODEL) == 32768
+    result = manager.submit_resident_basalt(MODEL, source="preprocess:file-card", context_tokens=4096,
+        wait_timeout=2, execute=lambda: pytest.fail("ordinary admission still rejects high pressure"))
+    assert result["error_code"] == "resident_basalt_unavailable" and result["request_not_sent"] is True
+    diagnostic = manager.status()["resident_basalt_last_admission"]
+    assert diagnostic["reason"] == "resource_pressure" and diagnostic["state"] == "rejected"
+    assert diagnostic["pressure_level"] == "high" and diagnostic["vram_available_bytes"] == 2204 * 1024**2
+    assert runtime.operations == []
