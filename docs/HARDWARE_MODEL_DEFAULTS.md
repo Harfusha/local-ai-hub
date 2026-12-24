@@ -24,7 +24,7 @@ Quality selection targets on the reference High machine: maximize task success a
 
 | Role | Desired default | Device preference |
 | --- | --- | --- |
-| Preprocessing | Stock Qwen3.5 4B Q4 direct compact grounded cards is current reference. CPU/iGPU compare Granite H-Tiny and Ministral3; dedicated GPU may select a higher-quality fast model (MiniCPM5 MoE / larger Qwen or Gemma candidate). No Qwen cascade or training. | Use the best measured eligible accelerator per hardware; dedicated GPU when it improves end-to-end quality/latency, iGPU for independent background work, CPU fallback. |
+| Preprocessing | Stock Qwen3.5 4B Q4 direct compact grounded cards is the GPU reference. CPU/iGPU need a separate efficient winner; H-Tiny was faster but less accurate, Ministral3 and potential 2.6B LFM pending; dedicated GPU may select a higher-quality fast model (MiniCPM5 MoE / larger Qwen or Gemma candidate). No Qwen cascade or training. | Use the best measured eligible accelerator per hardware; dedicated GPU when it improves end-to-end quality/latency, iGPU for independent background work, CPU fallback. |
 | Embeddings | Existing trained identity retained until new independently grouped comparisons; base showed marginally higher quality in the current small benchmark. | Qualified NPU → compatible iGPU → other device/CPU. |
 | Reranker | Stock BAAI BGE v2 M3 is the replacement winner in current paired code retrieval; GTE multilingual 306M, mMiniLM 118M, Jina multilingual 278M pending. | Qualified NPU → compatible iGPU → other device/CPU. |
 | Laya | Existing trained typed model, use only meaningful current-evidence advisory decisions. No generic generation or pseudo-label training. | Compatible iGPU → CPU, with actual device identity. |
