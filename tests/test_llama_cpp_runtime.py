@@ -109,7 +109,10 @@ def test_managed_preprocessing_asset_hashes_once_per_process_across_presets_and_
     assert hashed == [model.resolve()]  # same asset across separate runtime instances/roles
     assert "model = " + model.resolve().as_posix() in (other.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
 
+    before = model.stat()
     model.write_bytes(b"other synthetic model bytes")
+    os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert model.stat().st_size == before.st_size and model.stat().st_mtime_ns == before.st_mtime_ns
     for _ in range(2):
         with pytest.raises(RuntimeError, match="wrong SHA-256"):
             first._write_preset(device=device)

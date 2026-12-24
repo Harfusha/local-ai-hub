@@ -615,7 +615,7 @@ class LlamaCppManagedRuntime:
 
     def _verify_model_asset_once(self, path: Path, expected: str) -> bool:
         """Verify installed GGUF bytes once per process and exact artifact identity."""
-        from .model_file_identity import MODEL_VERIFICATION_CACHE
+        from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 
         try:
             resolved = path.resolve(strict=True)
@@ -625,7 +625,7 @@ class LlamaCppManagedRuntime:
                 if (path.is_symlink() or path.resolve(strict=True) != resolved
                         or resolved.parent != model_dir or not path.is_file()):
                     raise ValueError("unsafe managed model asset")
-                return tuple(self._lazy_asset_stat(path))
+                return model_file_stat_identity(resolved)
 
             def verify() -> bool:
                 if self._sha256(resolved) != expected:
