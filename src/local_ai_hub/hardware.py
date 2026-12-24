@@ -804,11 +804,18 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
         and nvidia[0]["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB
     )
     observed = ram_gb > 0
+    # A forced profile label or provider opt-in cannot create a capable text
+    # accelerator. Missing inventory is not proof of an auxiliary-only host;
+    # preserve actual discrete and supported Apple unified configurations.
+    auxiliary_only_topology = (
+        isinstance(gpus_list, list) and unified_mb == 0
+        and all(isinstance(gpu, dict) and gpu.get("integrated") is True for gpu in gpus_list)
+    )
     models = result["models"]
     if observed:
         affordable = _QWEN_2 if ram_gb >= 8 else ""
-        if profile_name in {"cpu", "integrated"}:
-            # Keep auxiliary inference independent from general task generation.
+        if profile_name in {"cpu", "integrated"} or auxiliary_only_topology:
+            # Explicit per-role settings are still merged after these defaults.
             models = _text_roles("")
         elif profile_name == "low":
             model = ""

@@ -1026,3 +1026,61 @@ def test_explicit_basalt_only_backend_requires_registered_role_and_compatible_in
     cfg["_hardware"]["basalt"]["compatible"]=True
     cfg["models"]={"fast_code":"unregistered"}
     assert not FeatureSet(cfg).has_any_model()
+
+
+@pytest.mark.parametrize("profile", ["balanced", "high", "max"])
+@pytest.mark.parametrize("integrated", [False, True])
+def test_forced_workstation_profile_cannot_enable_text_defaults_on_aux_only_hardware(profile, integrated):
+    import tomllib
+    from local_ai_hub.config import deep_merge
+    from local_ai_hub.hardware import profile_overrides
+
+    with (SRC.parent / "defaults.toml").open("rb") as f:
+        defaults = tomllib.load(f)
+    hardware = {
+        "profile": profile, "platform": "win32", "arch": "AMD64",
+        "ram": {"total_gb": 32},
+        "gpus": [{"vendor": "intel", "name": "Intel Arc", "integrated": True, "vram_mb": 0}] if integrated else [],
+        "npus": [{"vendor": "intel", "name": "Intel AI Boost"}] if integrated else [],
+    }
+    # Provider opt-in alone is not a per-role model override.
+    cfg = deep_merge(deep_merge(defaults, profile_overrides(profile, hardware)), {"ollama": {"enabled": True}})
+    cfg["_hardware"] = hardware
+    fs = FeatureSet(cfg)
+    assert not any(cfg["models"][key] for key in ("general", "fast_code", "background_code", "heavy_code",
+                                                 "reasoning", "draft_code", "vision", "opencode"))
+    assert not fs.tasks and not fs.subagents and not fs.vision
+    assert not {"reason", "assist", "complete_code"}.intersection(fs.supported_task_actions())
+    assert not {"delegate", "solve", "review_diff"}.intersection(fs.supported_repo_actions())
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert cfg["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
+    assert cfg["background_gpu"]["enabled"] is False and cfg["background_gpu"]["cpu_fallback_enabled"] is True
+    assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
+    assert cfg["ollama"]["enable_vulkan"] is False
+    # The normal user/runtime merge must still honor a named per-role choice.
+    explicit = deep_merge(cfg, {"models": {"general": "operator-picked"}})
+    assert explicit["models"]["general"] == "operator-picked"
+    assert FeatureSet(explicit).tasks
+
+
+@pytest.mark.parametrize("hardware,expected", [
+    ({"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
+      "gpus": [{"vendor": "nvidia", "name": "RTX 5070 Ti", "integrated": False, "vram_mb": 16384}]},
+     "gemma4:12b-it-q4_K_M"),
+    ({"platform": "darwin", "arch": "arm64", "ram": {"total_gb": 32},
+      "gpus": [{"vendor": "apple", "name": "Apple GPU", "integrated": True, "unified_memory_mb": 32768}]},
+     "gemma4:12b-it-q4_K_M"),
+])
+def test_forced_upper_profile_preserves_supported_discrete_or_apple_unified_defaults(hardware, expected):
+    from local_ai_hub.hardware import profile_overrides
+
+    overrides = profile_overrides("high", hardware)
+    assert overrides["models"]["general"] == expected
+    assert overrides["ollama"]["enable_vulkan"] is False
+
+
+def test_deferred_inventory_does_not_claim_known_aux_only_topology():
+    from local_ai_hub.hardware import profile_overrides
+
+    # Missing inventory is not evidence that no physical GPU is available.
+    assert profile_overrides("high", {"ram": {"total_gb": 32}})["models"]["general"] == "qwen3.5:2b-q4_K_M"
