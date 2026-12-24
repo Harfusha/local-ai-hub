@@ -185,7 +185,8 @@ class BasaltProvider:
         self.runtime.start(cancelled=should_stop, timeout=max(0.01, deadline - time.monotonic()))
 
     @resident_relevance_stage("provider_inventory")
-    def inventory(self) -> dict[str, Any]:
+    def inventory(self, *, deadline: float | None = None,
+                  should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
         ready = self.runtime.ready
         if ready is None:
             # Native cleanup can fail after clearing readiness, retaining the
@@ -195,18 +196,26 @@ class BasaltProvider:
                 return {"complete": False, "models": [], "error": "Basalt owned process not confirmed stopped"}
             return {"complete": True, "models": []}
         try:
-            deadline = current_resident_relevance_deadline()
+            relevance = current_resident_relevance_deadline()
+            if relevance is not None:
+                deadline = min(deadline if deadline is not None else float("inf"), relevance.deadline)
             if deadline is not None:
-                deadline.check("resident relevance inventory")
-                health = self.runtime.request_json("/health", timeout=deadline.remaining_or_default(2),
-                                                   should_stop=lambda: deadline.is_expired)
-                deadline.check("resident relevance inventory")
+                def stopped() -> bool:
+                    return time.monotonic() >= deadline or bool(should_stop and should_stop())
+                if stopped():
+                    raise TimeoutError("Basalt inventory deadline expired or cancelled")
+                health = self.runtime.request_json("/health", timeout=min(2, max(0.0, deadline - time.monotonic())),
+                                                   should_stop=stopped)
+                if stopped():
+                    raise TimeoutError("Basalt inventory deadline expired or cancelled")
             else:
                 health = self.runtime.request_json("/health", timeout=2)
-            if health.get("loaded") is not True or health.get("model") != ready.alias:
-                raise RuntimeError("Basalt resident identity changed")
+            if health.get("loaded") is not True:
+                return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
+            if health.get("model") != ready.alias:
+                return {"complete": False, "models": [], "error": "Basalt resident identity changed"}
             if self.route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
-                raise RuntimeError("Basalt native image capability changed")
+                return {"complete": False, "models": [], "error": "Basalt native image capability changed"}
         except Exception:
             return {"complete": False, "models": [], "error": "Basalt live model inventory unavailable"}
         # Native planner figures remain estimates, not measured allocations.
@@ -362,23 +371,32 @@ class BasaltProviderRouter:
         return model in self._providers
 
     @resident_relevance_stage("router_inventory")
-    def inventory(self) -> dict[str, Any]:
-        deadline = current_resident_relevance_deadline()
-        if deadline is not None and deadline.is_expired:
+    def inventory(self, *, deadline: float | None = None,
+                  should_stop: Callable[[], bool] | None = None) -> dict[str, Any]:
+        relevance = current_resident_relevance_deadline()
+        if relevance is not None:
+            deadline = min(deadline if deadline is not None else float("inf"), relevance.deadline)
+        if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
             return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
-        if not self._lock.acquire(blocking=deadline is None):
+        if deadline is not None:
+            acquired = self._lock.acquire(blocking=False)
+        else:
+            acquired = self._lock.acquire()
+        if not acquired:
             return {"complete": False, "models": [], "error": "Basalt inventory busy"}
         try:
             rows: list[dict[str, Any]] = []
             for provider in self._providers.values():
                 try:
-                    snapshot = provider.inventory()
+                    snapshot = provider.inventory() if deadline is None else provider.inventory(deadline=deadline, should_stop=should_stop)
                     if snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
+                        if snapshot.get("error") in {"Basalt resident identity changed", "Basalt native image capability changed"}:
+                            return {"complete": False, "models": [], "error": snapshot["error"]}
                         raise RuntimeError("Basalt inventory incomplete")
                     for row in snapshot["models"]:
                         if (not isinstance(row, dict) or row.get("name") != provider.route.logical_model
                                 or row.get("model") != provider.route.logical_model or row.get("backend") != PROVIDER):
-                            raise RuntimeError("Basalt inventory identity mismatch")
+                            return {"complete": False, "models": [], "error": "Basalt inventory identity mismatch"}
                     rows.extend(snapshot["models"])
                 except Exception:
                     # No fallback to a different pack if any owned process state is unknown.

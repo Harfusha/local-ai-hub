@@ -16,6 +16,11 @@ from .inference_route import required_inference_device
 logger = logging.getLogger(__name__)
 
 _GAMING_UNLOAD_MAX_TIMEOUT_SECONDS = 5.0
+_BASALT_INVENTORY_WAIT_SECONDS = 3.0
+
+
+class _BasaltInventoryIncomplete(RuntimeError):
+    """An incomplete observation, not an empty or identity-verified inventory."""
 
 
 def ollama_model_identity(name: str) -> str:
@@ -397,12 +402,19 @@ class OllamaModelsMixin:
                                         should_stop=should_stop, deadline=deadline, cpu_only=cpu_only,
                                         task_strategy=task_strategy)
 
-    def _basalt_inventory_rows(self) -> list[dict[str, Any]]:
+    def _basalt_inventory_rows(self, *, deadline: float | None = None,
+                               should_stop: Any | None = None) -> list[dict[str, Any]]:
         """Only a complete, identity-bound native inventory authorizes unload."""
         basalt = getattr(self, "basalt", None)
         if basalt is None:
             return []
-        snapshot = basalt.inventory()
+        snapshot = basalt.inventory() if deadline is None else basalt.inventory(deadline=deadline, should_stop=should_stop)
+        if (isinstance(snapshot, dict) and snapshot.get("complete") is False
+                and snapshot.get("models") == []
+                and snapshot.get("error") not in {"Basalt resident identity changed",
+                    "Basalt native image capability changed", "Basalt inventory identity mismatch",
+                    "Basalt exclusive residency violated"}):
+            raise _BasaltInventoryIncomplete("Basalt inventory incomplete")
         if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
             raise RuntimeError("Basalt inventory incomplete")
         rows = snapshot["models"]
@@ -450,10 +462,34 @@ class OllamaModelsMixin:
                     reject("basalt_experimental_identity_missing")
         if selected and not callable(post_unload_admission):
             reject("basalt_post_unload_admission_required")
-        try:
-            own_rows = self._basalt_inventory_rows()
-        except Exception:
-            reject("basalt_inventory_incomplete")
+        # Before any mutation, wait briefly for a fresh authoritative inventory.
+        # Never act on partial rows or retry the unload/load itself.
+        inventory_limit = min(limit, time.monotonic() + _BASALT_INVENTORY_WAIT_SECONDS)
+
+        def wait_for_inventory() -> None:
+            check()
+            remaining = inventory_limit - time.monotonic()
+            if remaining <= 0:
+                reject("basalt_inventory_incomplete")
+            time.sleep(min(0.1, remaining))
+            check()
+            if time.monotonic() >= inventory_limit:
+                reject("basalt_inventory_incomplete")
+
+        while True:
+            check()
+            try:
+                own_rows = self._basalt_inventory_rows(deadline=inventory_limit, should_stop=should_stop)
+                check()
+                if time.monotonic() >= inventory_limit:
+                    reject("basalt_inventory_incomplete")
+                break
+            except _BasaltInventoryIncomplete:
+                wait_for_inventory()
+            except (ModelPreparationCancelled, ModelPreparationNotStarted, ModelPreparationAdmissionRejected):
+                raise
+            except Exception:
+                reject("basalt_inventory_incomplete")
         if not selected:
             if own_rows:
                 if not unload_others:
@@ -465,9 +501,27 @@ class OllamaModelsMixin:
                 return evicted + self._prepare_model_impl(model, **{**common, "deadline": limit})
             except ModelPreparationAdmissionRejected as exc:
                 raise ModelPreparationAdmissionRejected(exc.admission, evicted + exc.evicted_models) from exc
-        snapshot = self.loaded_model_inventory(should_stop=should_stop, deadline=limit, force_refresh=True)
-        if not isinstance(snapshot, dict) or snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
-            reject("basalt_inventory_incomplete")
+        # A healthy initial mixed-backend scan keeps the existing preparation
+        # deadline; the brief readiness window bounds only repeated reads.
+        first_mixed_read = True
+        while True:
+            check()
+            snapshot = self.loaded_model_inventory(should_stop=should_stop,
+                deadline=limit if first_mixed_read else inventory_limit, force_refresh=True)
+            check()
+            if not first_mixed_read and time.monotonic() >= inventory_limit:
+                reject("basalt_inventory_incomplete")
+            if isinstance(snapshot, dict) and snapshot.get("complete") is True and isinstance(snapshot.get("models"), list):
+                break
+            # Only a transiently unknown Basalt observation is eligible here;
+            # malformed/other backends remain an immediate rejection.
+            if (not isinstance(snapshot, dict) or snapshot.get("complete") is not False
+                    or not isinstance(snapshot.get("models"), list)
+                    or snapshot.get("errors") != {"basalt": "Basalt inventory incomplete"}
+                    or any(isinstance(row, dict) and row.get("backend") == "basalt-cuda" for row in snapshot["models"])):
+                reject("basalt_inventory_incomplete")
+            first_mixed_read = False
+            wait_for_inventory()
         def is_selected(row: Any) -> bool:
             return isinstance(row, dict) and row.get("backend") == "basalt-cuda" and row.get("name") == model
         for row in snapshot["models"]:
@@ -985,12 +1039,13 @@ class OllamaModelsMixin:
             try:
                 if _stop_requested(should_stop) or (deadline is not None and time.monotonic() >= deadline):
                     raise RuntimeError("Basalt inventory cancelled or expired")
-                native_rows = self._basalt_inventory_rows()
+                native_rows = self._basalt_inventory_rows(deadline=deadline, should_stop=should_stop)
                 rows.extend(native_rows)
                 backends["basalt"] = {"complete": True, "models": native_rows,
                                       "endpoints": {row["endpoint_id"]: "complete" for row in native_rows}}
-            except Exception:
-                errors["basalt"] = "Basalt inventory incomplete"
+            except Exception as exc:
+                errors["basalt"] = ("Basalt inventory incomplete" if isinstance(exc, _BasaltInventoryIncomplete)
+                                    else "Basalt inventory identity unverified")
                 backends["basalt"] = {"complete": False, "models": [], "endpoints": {"basalt": "unknown"}}
 
         return {

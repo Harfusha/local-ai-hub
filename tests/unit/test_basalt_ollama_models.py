@@ -12,7 +12,7 @@ class FakeBasalt:
         self.stuck = False
     def supports(self, model):
         return model == "basalt-model"
-    def inventory(self):
+    def inventory(self, **kwargs):
         rows = [{"name": "basalt-model", "model": "basalt-model", "backend": "basalt-cuda", "status": "loaded",
                  "endpoint_id": "http://127.0.0.1:9988", "endpoint_url": "http://127.0.0.1:9988",
                  "placement_observed": False, "native_plan": {"vram_bytes": 200}}] if self.resident else []
@@ -122,3 +122,64 @@ def test_pause_unloads_basalt_and_verifies_owned_endpoint_empty():
     runtime.basalt.resident=True;runtime.basalt.stuck=True
     failed=runtime.unload_configured_models()
     assert not failed["success"] and failed["remaining"] == ["basalt-model"]
+
+
+def test_basalt_startup_inventory_resamples_before_mutating(monkeypatch):
+    runtime=Runtime(); runtime.other=False
+    reads=0
+    original=runtime.basalt.inventory
+    def inventory(**kwargs):
+        nonlocal reads
+        reads+=1
+        if reads==1:
+            assert runtime.events == []
+            return {"complete":False,"models":[]}
+        return original()
+    runtime.basalt.inventory=inventory
+    assert runtime.prepare_model("basalt-model", post_unload_admission=lambda:{"state":"admitted"})==[]
+    assert reads>=2 and runtime.events==["prepare","load"]
+
+
+def test_basalt_startup_mixed_inventory_resamples_before_mutating(monkeypatch):
+    runtime=Runtime(); runtime.other=False
+    original=runtime.loaded_model_inventory
+    reads=0
+    def inventory(**kwargs):
+        nonlocal reads
+        reads+=1
+        if reads==1:
+            assert runtime.events==[]
+            return {"complete":False,"models":[],"errors":{"basalt":"Basalt inventory incomplete"}}
+        return original(**kwargs)
+    runtime.loaded_model_inventory=inventory
+    assert runtime.prepare_model("basalt-model",post_unload_admission=lambda:{"state":"admitted"})==[]
+    assert runtime.events==["prepare","load"]
+
+
+def test_basalt_startup_inventory_wrong_identity_not_resampled():
+    runtime=Runtime(); runtime.other=False
+    reads=0
+    def inventory(**kwargs):
+        nonlocal reads
+        reads+=1
+        return {"complete":True,"models":[{"name":"foreign"}]}
+    runtime.basalt.inventory=inventory
+    with pytest.raises(ModelPreparationAdmissionRejected,match="basalt_inventory_incomplete"):
+        runtime.prepare_model("basalt-model",post_unload_admission=lambda:{"state":"admitted"})
+    assert reads==1 and runtime.events==[]
+
+
+def test_basalt_startup_inventory_deadline_and_cancel():
+    from local_ai_hub.ollama_models import ModelPreparationCancelled, ModelPreparationNotStarted
+    runtime=Runtime(); runtime.basalt.complete=False
+    with pytest.raises((ModelPreparationAdmissionRejected,ModelPreparationNotStarted)):
+        runtime.prepare_model("ordinary",deadline=time.monotonic()+.03)
+    assert runtime.events==[]
+    calls=0
+    def cancelled():
+        nonlocal calls
+        calls+=1
+        return calls>=5
+    with pytest.raises(ModelPreparationCancelled):
+        runtime.prepare_model("ordinary",should_stop=cancelled)
+    assert runtime.events==[]
