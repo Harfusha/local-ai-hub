@@ -119,6 +119,25 @@ class BasaltProvider:
         proof = self._identity_proof()
         return proof["pack"]["sha256"] if proof is not None else None
 
+    def explicit_long_context_limit(self, model: str) -> int | None:
+        """Existing measured STQ3 placement setting, not residency or a load permit."""
+        from .basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
+        c = self.route.native
+        if (not self.supports(model) or c.native_profile != "stable"
+                or c.context not in (131072, 262144) or c.prefill_chunk_tokens != 4096
+                or c.kv != "nvfp4" or c.spec != 8 or c.resident_budget_gib != 3
+                or c.vision or c.gpu_index != 0
+                or not 0 < c.ram_cap_bytes <= 10_000_000_000
+                or not 0 < c.vram_cap_bytes <= 16_000_000_000
+                or c.ram_reserve_mib < 6144 or c.vram_reserve_mib < 2560):
+            return None
+        proof = self._identity_proof()
+        if (proof is None or proof.get("runtime_version") != WINDOWS_X64_V011["version"]
+                or proof.get("pack", {}).get("sha256") != STQ3_REFERENCE["sha256"]
+                or proof.get("engine", {}).get("sha256") != WINDOWS_X64_V011["engine_sha256"]):
+            return None
+        return c.context
+
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         if not self.supports(model) or self.runtime.ready is None:
             return None
@@ -413,6 +432,10 @@ class BasaltProviderRouter:
     def model_digest(self, model: str) -> str | None:
         provider = self.provider_for_model(model)
         return provider.model_digest(model) if provider else None
+
+    def explicit_long_context_limit(self, model: str) -> int | None:
+        provider = self.provider_for_model(model)
+        return provider.explicit_long_context_limit(model) if provider else None
 
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         provider = self.provider_for_model(model)

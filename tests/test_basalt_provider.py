@@ -252,3 +252,29 @@ def test_prefill_chunk_config_validation_and_toml_roundtrip(tmp_path):
     cfg["basalt"]["prefill_chunk_tokens"] = 4096
     with pytest.raises(ConfigError, match="explicit per model"):
         validate_config(cfg)
+
+@pytest.mark.parametrize('context',[131072,262144])
+def test_exact_prefill_long_context_limit_requires_reference_pack_runtime_and_settings(context):
+    from dataclasses import replace
+    from local_ai_hub.basalt_distribution import STQ3_REFERENCE, WINDOWS_X64_V011
+    cfg = BasaltConfig(Path('exe'),Path('py'),Path('pack'),'alias',context=context,kv='nvfp4',spec=8,
+                       resident_budget_gib=3,prefill_chunk_tokens=4096,ram_reserve_mib=6144,
+                       vram_reserve_mib=2560,vram_cap_bytes=16_000_000_000)
+    proof = {'runtime_version':WINDOWS_X64_V011['version'],
+             'pack':{'sha256':STQ3_REFERENCE['sha256']},
+             'engine':{'sha256':WINDOWS_X64_V011['engine_sha256']}}
+    provider = BasaltProvider(BasaltRoute('custom-alias',cfg))
+    provider._identity_proof = lambda: proof
+    assert provider.explicit_long_context_limit('custom-alias') == context
+    assert provider.explicit_long_context_limit('other-alias') is None
+    for changed in ({'prefill_chunk_tokens':None},{'kv':'int8'},{'spec':1},{'resident_budget_gib':4},
+                    {'ram_cap_bytes':12_000_000_000},{'vram_cap_bytes':17_000_000_000},
+                    {'ram_reserve_mib':4096},{'vram_reserve_mib':2048},{'vision':True},
+                    {'context':65536}):
+        provider.route = BasaltRoute('custom-alias',replace(cfg,**changed))
+        assert provider.explicit_long_context_limit('custom-alias') is None
+    provider.route = BasaltRoute('custom-alias',cfg)
+    proof['pack']['sha256'] = '0'*64
+    assert provider.explicit_long_context_limit('custom-alias') is None
+    provider._identity_proof = lambda: None
+    assert provider.explicit_long_context_limit('custom-alias') is None

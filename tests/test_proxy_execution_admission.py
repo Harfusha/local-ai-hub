@@ -369,3 +369,42 @@ def test_resident_general_chat_rechecks_context_before_provider(tmp_path, monkey
         assert runtime._recheck_expected_model_digest.call_count == 2
         assert result["_local_ai_cache"]["hit"] is False
         assert result["_lah_resident_only"] is True
+
+@pytest.mark.parametrize('context',[131072,262144])
+@pytest.mark.parametrize('available',[None,2500])
+def test_proxy_explicit_measured_fixed_context_cold_admission_is_exact(tmp_path,context,available):
+    from types import SimpleNamespace
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    name = 'basalt:fixture-long'
+    service.config['models']['general'] = name
+    service.config['basalt'] = {'enabled':True,'model':name,'pack':'fixture.basalt','alias':'fixture',
+        'executable':'basalt.exe','python':'python.exe','context_tokens':context,'prefill_chunk_tokens':4096}
+    service.config['model_execution']['generic'] = {'context_tokens':32768,'large_context_tokens':65536,'max_context_tokens':context}
+    service.model_policy = ModelExecutionPolicy(service.config)
+    service._available_vram_mb = lambda: available
+    runtime.basalt = SimpleNamespace(supports=lambda target: target==name,inventory=lambda:{'complete':True,'models':[]},
+                                      explicit_long_context_limit=lambda target:context if target==name else None)
+    def request(num_ctx):
+        return {'model':name,'messages':[{'role':'user','content':'Synthetic context test.'}],
+                'options':{'num_ctx':num_ctx,'num_predict':128}}
+    result=service.proxy_request('/api/chat',request(context),source='proxy:agent')
+    assert result.get('response') == 'ERROR',result
+    assert result['_local_ai_execution']['num_ctx']==context
+    assert runtime.calls[0]['payload']['options']['num_ctx']==context
+    assert scheduler.calls[0]['request_context_tokens']==context
+    # An explicit oversized request is not silently shortened for this measured route.
+    oversized=service.proxy_request('/api/chat',request(context+1),source='proxy:agent')
+    assert oversized['error_code']=='context_budget_exceeded' and oversized['request_not_sent']
+    assert len(scheduler.calls)==len(runtime.calls)==1
+    # The operator's independent role ceiling is still authoritative.
+    service.config['model_execution']['generic']['max_context_tokens']=65536
+    limited=service.proxy_request('/api/chat',request(context),source='proxy:agent')
+    assert limited['error_code']=='context_budget_exceeded' and limited['request_not_sent']
+    assert len(scheduler.calls)==len(runtime.calls)==1
+    # Without the provider's exact measured route, preserve the normal context policy.
+    service.config['model_execution']['generic']['max_context_tokens']=context
+    runtime.basalt.explicit_long_context_limit=lambda target:None
+    unverified=service.proxy_request('/api/chat',request(context),source='proxy:agent')
+    assert unverified['_local_ai_execution']['num_ctx']==(16384 if available is None else 8192)
+    assert scheduler.calls[-1]['request_context_tokens']==unverified['_local_ai_execution']['num_ctx']

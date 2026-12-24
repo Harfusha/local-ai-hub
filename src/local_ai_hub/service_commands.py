@@ -30,7 +30,8 @@ from .repository_scope import (
     reject_retired_tenancy_fields,
 )
 from .service_cancellation import resolve_request_cancel_event
-from .model_policy import observed_basalt_context, observed_resident_context, resource_device_for_model
+from .model_policy import (explicit_basalt_context_limit, observed_basalt_context,
+                           observed_resident_context, resource_device_for_model)
 from .service_helpers import (
     _active_sqlite_databases,
     _generation_cache_dispatch,
@@ -596,6 +597,9 @@ class ServiceCommandMixin:
                             and 2048 <= vram_free < 8192 and not model_load else None)
             fixed_basalt_ctx = (resident_context if resident_request else
                                 observed_basalt_context(self.runtime, model) if not model_load else None)
+            requested_context = opts.get("num_ctx")
+            explicit_limit = (explicit_basalt_context_limit(self.runtime, model, requested_context)
+                              if not resident_request else None)
             clean, proxy_profile = self.model_policy.apply_payload(
                 model, clean, role=proxy_role, input_tokens=input_tokens, output_tokens=output_tokens,
                 preserve_explicit_think=True,
@@ -604,7 +608,14 @@ class ServiceCommandMixin:
                 resource_device=resource_device_for_model(self.runtime, model),
                 resident_context_tokens=resident_ctx,
                 fixed_resident_context_tokens=fixed_basalt_ctx,
+                explicit_native_context_limit=explicit_limit,
             )
+            if explicit_limit is not None and proxy_profile.num_ctx != requested_context:
+                return {"success": False, "error_code": "context_budget_exceeded",
+                        "error": "The explicit native context exceeds the configured route or active context policy.",
+                        "request_not_sent": True, "operation_not_started": True,
+                        "terminal": True, "retryable": False,
+                        "_local_ai_execution": proxy_profile.cache_scope()}
             clean["model"] = model
             if resident_request and (proxy_profile is None or not 0 < proxy_profile.num_ctx <= resident_context):
                 return resident_rejected("resident_context_mismatch")

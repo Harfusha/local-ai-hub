@@ -105,3 +105,12 @@ MiniCPM's experimental profile remains unchanged. The configured backend
 context and operator model-execution tier limits are separate: each must allow
 the desired request and actual native admission is still required. Other models
 and hardware profiles are not qualified by these observations.
+
+For this measured pack and engine digest, an explicit native chat/OpenCode
+request above 64k can select the configured 128k/256k context without the
+ordinary cold 64k heuristic. The already verified local artifact receipt,
+exact model-local settings and unchanged physical guard are required; this
+is not an automatic default, a resident assertion, or an admission bypass.
+Insufficient role/context budget rejects the explicit request before dispatch
+rather than silently shortening it. The scheduler still receives the exact
+effective context, and native planning/owned-process checks remain decisive.

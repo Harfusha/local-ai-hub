@@ -75,7 +75,7 @@ def observed_resident_context(runtime: Any, model: str, *, task_strategy: str) -
 
 def observed_basalt_context(runtime: Any, model: str) -> int | None:
     """Fixed context of the exact native loaded process, not estimated placement bytes."""
-    basalt = getattr(runtime, "basalt", None)
+    basalt = getattr(getattr(runtime, "fast", runtime), "basalt", None)
     if basalt is None:
         return None
     try:
@@ -93,6 +93,21 @@ def observed_basalt_context(runtime: Any, model: str) -> int | None:
     except (AttributeError, TypeError, RuntimeError, OSError):
         pass
     return None
+
+
+def explicit_basalt_context_limit(runtime: Any, model: str, requested: Any) -> int | None:
+    """Only a long explicit request consults the already configured native provider."""
+    if type(requested) is not int or requested <= 65536:
+        return None
+    provider = getattr(getattr(runtime, "fast", runtime), "basalt", None)
+    resolver = getattr(provider, "explicit_long_context_limit", None)
+    if not callable(resolver):
+        return None
+    try:
+        value = resolver(model)
+        return value if type(value) is int and value in (131072, 262144) else None
+    except (AttributeError, RuntimeError, TypeError, OSError):
+        return None
 
 
 def task_strategy_for_role(role: str, *, background: bool = False) -> str:
@@ -351,6 +366,7 @@ class ModelExecutionPolicy:
         resident_context_tokens: int | None = None,
         fixed_resident_context_tokens: int | None = None,
         requested_reasoning_effort: str | None = None,
+        explicit_native_context_limit: int | None = None,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
         tier = self.resolve_task_strategy(model, role=role_l, task_strategy=task_strategy, background=background)
@@ -375,6 +391,9 @@ class ModelExecutionPolicy:
             large_ctx = min(large_ctx, model_ctx_limit)
             max_ctx = min(max_ctx, model_ctx_limit)
             background_ctx = min(background_ctx, model_ctx_limit)
+        explicit_native = (not background and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
+                           and type(requested_ctx) is int and type(explicit_native_context_limit) is int
+                           and 65536 < requested_ctx <= explicit_native_context_limit)
         if max_ctx > 65536:
             # A larger already-resident cache is measured capacity, not a model-name guess.
             # Cold loads remain bounded until the specific runner/context is proven.
@@ -383,7 +402,8 @@ class ModelExecutionPolicy:
                            if type(fixed_resident_context_tokens) is int
                            and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}
                            else 0)
-            max_ctx = min(max_ctx, max(65536, resident_limit, fixed_limit))
+            explicit_limit = explicit_native_context_limit if explicit_native else 0
+            max_ctx = min(max_ctx, max(65536, resident_limit, fixed_limit, explicit_limit))
             default_ctx = min(default_ctx, max_ctx)
             large_ctx = min(large_ctx, max_ctx)
         parallel = _safe_int(cfg.get("parallel", 1), 1, minimum=1)
@@ -403,7 +423,8 @@ class ModelExecutionPolicy:
         safe_requested_ctx = _safe_optional_nonnegative_int(requested_ctx)
         if safe_requested_ctx is not None and safe_requested_ctx > 0:
             # Callers may ask for more context, but cannot exceed the safe tier cap.
-            target = max(target, min(safe_requested_ctx, max_ctx))
+            target = (min(safe_requested_ctx, max_ctx) if explicit_native
+                      else max(target, min(safe_requested_ctx, max_ctx)))
         isolated_native_card = bool(background and role_l == "file-card"
                                     and (self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu")))
         if (background and role_l == "file-card" and type(fixed_resident_context_tokens) is int
@@ -425,7 +446,7 @@ class ModelExecutionPolicy:
         safe_vram = None if cpu_only else _safe_optional_nonnegative_int(vram_free_mb)
         if not cpu_only and type(fixed_resident_context_tokens) is int and fixed_resident_context_tokens >= 4096:
             target = min(target, fixed_resident_context_tokens)
-        elif not cpu_only:
+        elif not cpu_only and not explicit_native:
             if safe_vram is not None:
                 if safe_vram < 2048:
                     target = min(target, 8192)
@@ -541,6 +562,7 @@ class ModelExecutionPolicy:
         resource_device: str | None = None,
         resident_context_tokens: int | None = None,
         fixed_resident_context_tokens: int | None = None,
+        explicit_native_context_limit: int | None = None,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
@@ -575,6 +597,7 @@ class ModelExecutionPolicy:
             resident_context_tokens=resident_context_tokens,
             fixed_resident_context_tokens=fixed_resident_context_tokens if is_basalt or isolated_native_card else None,
             requested_reasoning_effort=explicit_effort,
+            explicit_native_context_limit=explicit_native_context_limit if is_basalt else None,
         )
         llama_options = self.config.get("llama_cpp", {})
         llama_models = llama_options.get("models", {}) if isinstance(llama_options, Mapping) else {}
