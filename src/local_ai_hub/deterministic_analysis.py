@@ -288,18 +288,22 @@ class DeterministicAnalysisMixin:
         return text[:max_chars]
 
     def cross_project_graph(self, roots: list[str]) -> dict[str, Any]:
-        """Build a dependency graph linking multiple projects by shared packages, routes, and types.
+        """Observe shared indexed names and route literals, not verified project dependencies.
 
-        Returns a graph with nodes (projects) and edges (shared dependencies/routes).
-        This allows the agent to understand inter-project dependencies in a monorepo or
-        multi-service architecture.
+        The additive coverage receipt describes a single stored-index read,
+        including bounded collections and prior index metadata. It never certifies
+        current source coverage or the direction of a dependency.
         """
         nodes: dict[str, dict[str, Any]] = {}
-        # Map: package_name -> list of roots that use it
         package_map: dict[str, list[str]] = defaultdict(list)
-        # Map: route -> list of roots that define/use it
         route_map: dict[str, list[str]] = defaultdict(list)
-
+        coverage: dict[str, dict[str, Any]] = {}
+        examples: dict[str, dict[str, dict[str, str]]] = {}
+        collections = (
+            ("packages", "SELECT name, MIN(source) FROM dependencies WHERE root=? GROUP BY name ORDER BY name LIMIT ?", 500),
+            ("routes", "SELECT value, MIN(path) FROM facts WHERE root=? AND kind='route' GROUP BY value ORDER BY value LIMIT ?", 200),
+            ("entrypoints", "SELECT DISTINCT value FROM facts WHERE root=? AND kind='entrypoint_file' ORDER BY value LIMIT ?", 20),
+        )
         unique_roots: list[tuple[str, str]] = []
         seen_roots: set[str] = set()
         for raw_root in roots:
@@ -308,38 +312,77 @@ class DeterministicAnalysisMixin:
                 continue
             seen_roots.add(root)
             unique_roots.append((raw_root, root))
+            nodes[raw_root] = {"root": raw_root, "packages": [], "routes": [], "entrypoints": []}
+            examples[raw_root] = {"packages": {}, "routes": {}}
+            coverage[raw_root] = {
+                "root": raw_root, "read_state": "unavailable", "read_complete": False,
+                "index_state": "unknown", "indexed_file_rows": None, "manifest_scan_recorded": None,
+                "generation": None, "index_updated_at": None, "errors": [],
+                "collections": {field: {"limit": limit, "returned": None, "truncated": None}
+                                for field, _, limit in collections},
+            }
 
-        for raw_root, root in unique_roots:
-            node: dict[str, Any] = {"root": raw_root, "packages": [], "routes": [], "entrypoints": []}
+        snapshot_started = False
+        snapshot_error: dict[str, str] | None = None
+        if unique_roots:
             try:
                 with self._lock, closing(self._connect()) as con:
-                    # Collect all dependencies for this project
-                    deps = con.execute(
-                        "SELECT DISTINCT name FROM dependencies WHERE root=? ORDER BY name LIMIT 500",
-                        (root,),
-                    ).fetchall()
-                    for d in deps:
-                        pkg = str(d[0])
-                        node["packages"].append(pkg)
-                        package_map[pkg].append(raw_root)
-                    # Collect routes
-                    routes = con.execute(
-                        "SELECT DISTINCT value FROM facts WHERE root=? AND kind='route' LIMIT 200",
-                        (root,),
-                    ).fetchall()
-                    for r in routes:
-                        rt = str(r[0])
-                        node["routes"].append(rt)
-                        route_map[rt].append(raw_root)
-                    # Collect entrypoints
-                    eps = con.execute(
-                        "SELECT DISTINCT value FROM facts WHERE root=? AND kind='entrypoint_file' LIMIT 20",
-                        (root,),
-                    ).fetchall()
-                    node["entrypoints"] = [str(e[0]) for e in eps]
-            except (OSError, sqlite3.Error):
-                pass
-            nodes[raw_root] = node
+                    con.execute("BEGIN")
+                    snapshot_started = True
+                    for raw_root, root in unique_roots:
+                        receipt = coverage[raw_root]
+                        if not con.in_transaction:
+                            receipt["errors"].append({"stage": "snapshot", "error_class": "SnapshotUnavailable"})
+                            continue
+                        try:
+                            state = con.execute(
+                                "SELECT manifest_hash,generation,updated_at FROM project_state WHERE root=?", (root,),
+                            ).fetchone()
+                            file_rows = int(con.execute("SELECT COUNT(*) FROM files WHERE root=?", (root,)).fetchone()[0])
+                            manifest_recorded = bool(state and state[0])
+                            receipt.update({
+                                "indexed_file_rows": file_rows, "manifest_scan_recorded": manifest_recorded,
+                                "generation": state[1] if state else None, "index_updated_at": state[2] if state else None,
+                                "index_state": "recorded" if manifest_recorded and file_rows else (
+                                    "partial" if manifest_recorded or file_rows else "unrecorded"
+                                ),
+                            })
+                        except (OSError, sqlite3.Error) as exc:
+                            receipt["errors"].append({"stage": "index_metadata", "error_class": type(exc).__name__})
+                        for field, query, limit in collections:
+                            if not con.in_transaction:
+                                receipt["errors"].append({"stage": "snapshot", "error_class": "SnapshotUnavailable"})
+                                break
+                            try:
+                                rows = con.execute(query, (root, limit + 1)).fetchall()
+                            except (OSError, sqlite3.Error) as exc:
+                                receipt["errors"].append({"stage": field, "error_class": type(exc).__name__})
+                                continue
+                            retained = rows[:limit]
+                            nodes[raw_root][field] = [str(row[0]) for row in retained]
+                            receipt["collections"][field].update({"returned": len(retained), "truncated": len(rows) > limit})
+                            if field in examples[raw_root]:
+                                # MIN(path/source) is a real stored path for that exact label, not a guessed line or version.
+                                examples[raw_root][field] = {str(row[0]): str(row[1]) for row in retained if row[1]}
+            except (OSError, sqlite3.Error) as exc:
+                snapshot_error = {"stage": "snapshot", "error_class": type(exc).__name__}
+
+        for raw_root, _ in unique_roots:
+            receipt = coverage[raw_root]
+            metadata_read = receipt["index_state"] != "unknown"
+            observed = sum(item["returned"] is not None for item in receipt["collections"].values())
+            if snapshot_error is not None:
+                receipt["errors"].append(snapshot_error.copy())
+            receipt["read_state"] = "observed" if metadata_read and observed == len(collections) and not receipt["errors"] else (
+                "partial" if metadata_read or observed else "unavailable"
+            )
+            receipt["read_complete"] = receipt["read_state"] == "observed" and all(
+                item["truncated"] is False for item in receipt["collections"].values()
+            )
+            for package in nodes[raw_root]["packages"]:
+                package_map[package].append(raw_root)
+            for route in nodes[raw_root]["routes"]:
+                route_map[route].append(raw_root)
 
         # Build edges from shared packages/routes
         edges: list[dict[str, Any]] = []
@@ -376,13 +419,34 @@ class DeterministicAnalysisMixin:
                                 edge.setdefault("labels", [edge["label"]]).append(route)
                                 break
 
+        shared_packages = {name for name, participants in package_map.items() if len(participants) >= 2}
+        shared_routes = {value for value, participants in route_map.items() if len(participants) >= 2}
+        evidence = [
+            {"root": raw_root, "type": kind, "label": label, "path": path}
+            for raw_root, _ in unique_roots
+            for field, kind, matches in (("packages", "shared_package", shared_packages),
+                                         ("routes", "shared_route", shared_routes))
+            for label, path in examples[raw_root][field].items() if label in matches
+        ]
+        read_complete = bool(coverage) and snapshot_started and snapshot_error is None and all(
+            receipt["read_complete"] for receipt in coverage.values()
+        )
         return {
             "success": True,
             "nodes": list(nodes.values()),
             "edges": edges,
             "projects": len(nodes),
-            "shared_packages": len([p for p, rs in package_map.items() if len(rs) >= 2]),
-            "shared_routes": len([r for r, rs in route_map.items() if len(rs) >= 2]),
+            "shared_packages": len(shared_packages),
+            "shared_routes": len(shared_routes),
+            "evidence": evidence,
+            "coverage": {
+                "scope": "recorded_deterministic_index", "source_current": None,
+                "snapshot_started": snapshot_started, "read_complete": read_complete,
+                "observation_complete": read_complete and all(
+                    receipt["index_state"] == "recorded" for receipt in coverage.values()
+                ),
+                "roots": list(coverage.values()),
+            },
         }
 
     def cross_repo_symbol_find(self, roots: list[str], query: str, limit: int = 50) -> dict[str, Any]:
