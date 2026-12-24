@@ -1005,12 +1005,12 @@ def test_http_rag_search_does_not_retry_a_second_publication(
         if lexical and _kwargs.get("semantic_only"):
             return {"success": True, "degraded": True, "fallback": "embedding_backend", "results": []}
         assert bool(_kwargs.get("lexical_only")) is lexical
-        with closing(app.rag._connect()) as con:
-            calls.append(app.rag._bump_workspace_index_generation(con, workspace))
+        with closing(app.rag.legacy_store._connect()) as con:
+            calls.append(app.rag.legacy_store._bump_workspace_index_generation(con, workspace))
             con.commit()
         return {"success": True, "results": [{"path": "stale.py"}]}
 
-    monkeypatch.setattr(app.rag, "_search_uncached", publish)
+    monkeypatch.setattr(app.rag.legacy_store, "_search_uncached", publish)
     request = urllib_request.Request(
         f"{base_url}/api/rag/search",
         data=json.dumps({"root": root, "workspace": workspace, "query": "needle"}).encode(),
@@ -3116,8 +3116,8 @@ def test_http_post_rag_ingest_publishes_lexically_on_scheduler_rejection(running
         "language": "en", "model": "fixture", "backend": "fixture", "device": "cpu",
         "model_digest": "a" * 64,
     }
-    monkeypatch.setattr(app.rag, "_embedding_document_route", lambda _language: ("en", route))
-    monkeypatch.setattr(app.rag, "services", SimpleNamespace(embed=reject_embedding))
+    monkeypatch.setattr(app.rag.legacy_store, "_embedding_document_route", lambda _language: ("en", route))
+    monkeypatch.setattr(app.rag.legacy_store, "services", SimpleNamespace(embed=reject_embedding))
     request = urllib_request.Request(
         f"{base_url}/api/rag/ingest_document",
         data=json.dumps({

@@ -64,7 +64,7 @@ def _source_bundle(tmp_path: Path, source_root: Path) -> bytes:
                 (source_root_path, "new.py", "new-hash", "python", 0, time.time()),
             )
             con.commit()
-        with closing(source_app.rag._connect()) as con:
+        with closing(source_app.rag.legacy_store._connect()) as con:
             con.execute(
                 "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
                 (source_workspace, "new.py", 1, 8, "new-hash"),
@@ -134,7 +134,7 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
         monkeypatch.setattr(app.preprocessor, "enabled", True)
         # This scenario verifies that lexical bundle rows do not become
         # semantically eligible without an independently qualified route.
-        monkeypatch.setattr(app.rag, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(app.rag.legacy_store, "_embedding_retrieval_route", lambda *_args, **_kwargs: None)
         for root, relative in ((source, source_file), (target, "old_topic.py")):
             assert app.preprocessor.register(str(root), source="desktop")["success"] is True
             update = app.preprocessor.fast_update_file(str(root), relative)
@@ -220,13 +220,13 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
         assert restored["status"] == "queued" and restored["phase"] == "code_index"
         assert restored["workspace"] == target_workspace
         assert app.code_index.find_symbol(native_target, "portable_topic")["returned_count"] == 0
-        with closing(app.rag._connect()) as read:
+        with closing(app.rag.legacy_store._connect()) as read:
             binding = read.execute(
                 "SELECT value FROM rag_meta WHERE key=?",
-                (app.rag._workspace_root_identity_key(target_workspace),),
+                (app.rag.legacy_store._workspace_root_identity_key(target_workspace),),
             ).fetchone()
             assert binding is not None
-            assert binding[0] == app.rag._project_root_identity(native_target)
+            assert binding[0] == app.rag.legacy_store._project_root_identity(native_target)
         # A normal destination RAG worker can reprocess imported source rows
         # under the destination root without an ambiguous-workspace rejection.
         rag_reindex = app.rag.index_paths_step(
@@ -268,7 +268,7 @@ def test_project_bundle_roundtrip_preserves_native_root_indexes(tmp_path: Path, 
             assert [row[0] for row in saved] == [source_file]
             facts = read.execute("SELECT name FROM facts WHERE root=?", (native_target,)).fetchall()
             assert "portable_topic" in {row[0] for row in facts}
-        with closing(app.rag._connect()) as read:
+        with closing(app.rag.legacy_store._connect()) as read:
             owners = read.execute(
                 "SELECT root, path FROM project_file_owners WHERE workspace=?", (target_workspace,)
             ).fetchall()
@@ -359,12 +359,12 @@ def test_bundle_import_refuses_ambiguous_or_foreign_rag_workspace_without_replac
     try:
         workspace = app.rag.workspace_id(str(target_root.resolve()))
         path = "existing.py"
-        with closing(app.rag._connect()) as con:
+        with closing(app.rag.legacy_store._connect()) as con:
             if foreign_binding:
                 con.execute(
                     "INSERT INTO rag_meta(key,value) VALUES(?,?)",
-                    (app.rag._workspace_root_identity_key(workspace),
-                     app.rag._project_root_identity(foreign_root)),
+                    (app.rag.legacy_store._workspace_root_identity_key(workspace),
+                     app.rag.legacy_store._project_root_identity(foreign_root)),
                 )
             con.execute(
                 "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
@@ -381,7 +381,7 @@ def test_bundle_import_refuses_ambiguous_or_foreign_rag_workspace_without_replac
 
         assert result["success"] is False
         assert result["error_code"] == "rag_workspace_binding_conflict"
-        with closing(app.rag._connect()) as read:
+        with closing(app.rag.legacy_store._connect()) as read:
             assert read.execute(
                 "SELECT content_hash FROM files WHERE workspace=? AND path=?", (workspace, path),
             ).fetchone()[0] == "existing-hash"
@@ -390,10 +390,10 @@ def test_bundle_import_refuses_ambiguous_or_foreign_rag_workspace_without_replac
             ).fetchone()[0] == "preserve these rows"
             binding = read.execute(
                 "SELECT value FROM rag_meta WHERE key=?",
-                (app.rag._workspace_root_identity_key(workspace),),
+                (app.rag.legacy_store._workspace_root_identity_key(workspace),),
             ).fetchone()
             if foreign_binding:
-                assert binding[0] == app.rag._project_root_identity(foreign_root)
+                assert binding[0] == app.rag.legacy_store._project_root_identity(foreign_root)
             else:
                 assert binding is None
         with closing(app.preprocessor._connect()) as read:
@@ -437,7 +437,7 @@ def test_bundle_import_rejects_malformed_rag_embedding_before_staging(tmp_path: 
         with closing(target_app.deterministic._connect()) as con:
             assert con.execute("SELECT COUNT(*) FROM files WHERE root=?", (root_path,)).fetchone()[0] == 0
         workspace = target_app.rag.workspace_id(root_path)
-        with closing(target_app.rag._connect()) as con:
+        with closing(target_app.rag.legacy_store._connect()) as con:
             assert con.execute(
                 "SELECT COUNT(*) FROM chunks WHERE workspace=?", (workspace,)
             ).fetchone()[0] == 0
@@ -464,7 +464,7 @@ def test_bundle_roundtrip_preserves_rag_language_provenance_without_qualifying_s
     try:
         root = source_root.as_posix()
         workspace = source_app.rag.workspace_id(root)
-        with closing(source_app.rag._connect()) as con:
+        with closing(source_app.rag.legacy_store._connect()) as con:
             con.execute(
                 "INSERT INTO files(workspace,path,mtime_ns,size,content_hash,source_hash,language,route_id,chunk_count) "
                 "VALUES(?,?,?,?,?,?,?,?,?)",
@@ -489,7 +489,7 @@ def test_bundle_roundtrip_preserves_rag_language_provenance_without_qualifying_s
         result = target_app.import_bundle(bundle, target_root.as_posix())
         assert result["success"] is True
         workspace = target_app.rag.workspace_id(target_root.as_posix())
-        with closing(target_app.rag._connect()) as con:
+        with closing(target_app.rag.legacy_store._connect()) as con:
             assert tuple(con.execute(
                 "SELECT source_hash,language,route_id,chunk_count FROM files WHERE workspace=? AND path='doc:guide'",
                 (workspace,),
@@ -531,7 +531,7 @@ def test_bundle_import_rejects_unqualified_rag_language_before_mutation(tmp_path
         assert result["success"] is False
         assert "language provenance" in result["error"]
         workspace = target_app.rag.workspace_id(target_root.as_posix())
-        with closing(target_app.rag._connect()) as con:
+        with closing(target_app.rag.legacy_store._connect()) as con:
             assert con.execute("SELECT COUNT(*) FROM files WHERE workspace=?", (workspace,)).fetchone()[0] == 0
             assert con.execute("SELECT COUNT(*) FROM chunks WHERE workspace=?", (workspace,)).fetchone()[0] == 0
     finally:
@@ -596,11 +596,11 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
                 (target_root_path, "old.py", "old-hash", "python", 0, time.time()),
             )
             con.commit()
-        with closing(target_app.rag._connect()) as con:
+        with closing(target_app.rag.legacy_store._connect()) as con:
             con.execute(
                 "INSERT INTO rag_meta(key,value) VALUES(?,?)",
-                (target_app.rag._workspace_root_identity_key(target_workspace),
-                 target_app.rag._project_root_identity(target_storage_root)),
+                (target_app.rag.legacy_store._workspace_root_identity_key(target_workspace),
+                 target_app.rag.legacy_store._project_root_identity(target_storage_root)),
             )
             con.execute(
                 "INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,?,?,?)",
@@ -616,9 +616,9 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
                 lambda: _CrashBeforeTransaction(original_connect()),
             )
         elif crash_point == "after_deterministic":
-            original_connect = target_app.rag._connect
+            original_connect = target_app.rag.legacy_store._connect
             monkeypatch.setattr(
-                target_app.rag,
+                target_app.rag.legacy_store,
                 "_connect",
                 lambda: _CrashBeforeTransaction(original_connect()),
             )
@@ -670,8 +670,8 @@ def test_bundle_import_recovers_after_store_commit_crash(tmp_path: Path, monkeyp
             files = con.execute(
                 "SELECT path,content_hash FROM files WHERE root=?", (target_storage_root,)
             ).fetchall()
-        with closing(recovered_app.rag._connect()) as con:
-            assert recovered_app.rag._workspace_index_generation(con, target_workspace) > 0
+        with closing(recovered_app.rag.legacy_store._connect()) as con:
+            assert recovered_app.rag.legacy_store._workspace_index_generation(con, target_workspace) > 0
             chunks = con.execute(
                 "SELECT path,text FROM chunks WHERE workspace=?",
                 (target_workspace,),

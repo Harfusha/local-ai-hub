@@ -169,8 +169,8 @@ def test_isolated_desktop_embedding_routes_keep_configured_identity_and_respect_
         features["rag"] = True
         features["local_models"] = True
 
-        document_language, document_route = app.rag._embedding_document_route("en")
-        query_route = app.rag._embedding_retrieval_route("query", language="en")
+        document_language, document_route = app.rag.legacy_store._embedding_document_route("en")
+        query_route = app.rag.legacy_store._embedding_retrieval_route("query", language="en")
 
         assert document_language == expected["language"]
         for operation, route in (("document", document_route), ("query", query_route)):
@@ -181,8 +181,8 @@ def test_isolated_desktop_embedding_routes_keep_configured_identity_and_respect_
                 assert route[key] == value
 
         features["rag"] = False
-        assert app.rag._embedding_document_route("en") == ("en", None)
-        assert app.rag._embedding_retrieval_route("query", language="en") is None
+        assert app.rag.legacy_store._embedding_document_route("en") == ("en", None)
+        assert app.rag.legacy_store._embedding_retrieval_route("query", language="en") is None
 
 
 def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(tmp_path, monkeypatch):
@@ -196,7 +196,7 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
 
     with desktop_smoke.isolated_hub(hub_temp):
         app = http_server.APP
-        assert app is not None and app.rag.services is not None
+        assert app is not None and app.rag.legacy_store.services is not None
         models = app.rag.config.setdefault("models", {})
         models.update({
             "embedding": model_name,
@@ -209,7 +209,7 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
         features["rag"] = True
         features["local_models"] = True
 
-        embedder = app.rag.services.embeddings
+        embedder = app.rag.legacy_store.services.embeddings
         observed_revisions = [revision]
         calls = []
 
@@ -244,7 +244,7 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
             assert result.get("success") is True, result
             assert result.get("embedded") is True, result
             document_path = f"doc:{title}"
-            with closing(app.rag._connect()) as connection:
+            with closing(app.rag.legacy_store._connect()) as connection:
                 document = connection.execute(
                     "SELECT language, route_id FROM rag_documents WHERE workspace=? AND path=?",
                     (workspace, document_path),
@@ -255,14 +255,14 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
                 ).fetchall()
             assert document is not None
             assert document[0] == ("en" if metadata else "und")
-            persisted_route = app.rag._embedding_retrieval_route(
+            persisted_route = app.rag.legacy_store._embedding_retrieval_route(
                 "document", language=document[0],
             )
-            assert document[1] == app.rag._document_route_id(persisted_route)
+            assert document[1] == app.rag.legacy_store._document_route_id(persisted_route)
             assert chunks and all(row[0] and row[1] for row in chunks)
 
-        with closing(app.rag._connect()) as connection:
-            stored_space = app.rag._stored_workspace_embedding_space(connection, workspace)
+        with closing(app.rag.legacy_store._connect()) as connection:
+            stored_space = app.rag.legacy_store._stored_workspace_embedding_space(connection, workspace)
             document_spaces = {
                 row[0] for row in connection.execute(
                     "SELECT DISTINCT embedding_space FROM chunks WHERE workspace=? AND path LIKE 'doc:%'",
@@ -279,8 +279,8 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
         )
         assert incremental.get("success") is True, incremental
         assert incremental.get("error_code") != "embedding_space_rebuild_required"
-        with closing(app.rag._connect()) as connection:
-            assert app.rag._stored_workspace_embedding_space(connection, workspace) == stored_space
+        with closing(app.rag.legacy_store._connect()) as connection:
+            assert app.rag.legacy_store._stored_workspace_embedding_space(connection, workspace) == stored_space
 
         observed_revisions[0] = revision + "-conflict"
         conflicting = app.rag.ingest_document(
@@ -294,7 +294,7 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
         assert conflicting.get("degraded") is True, conflicting
         assert conflicting.get("embedded") is False, conflicting
         assert conflicting.get("fallback") == "embedding_route_identity_changed", conflicting
-        with closing(app.rag._connect()) as connection:
+        with closing(app.rag.legacy_store._connect()) as connection:
             stored_conflict = connection.execute(
                 "SELECT language,route_id FROM rag_documents WHERE workspace=? AND path=?",
                 (workspace, "doc:Conflicting revision"),
@@ -303,11 +303,11 @@ def test_desktop_rag_ingest_persists_auto_route_vectors_without_runtime_digest(t
                 "SELECT embedding,embedding_space FROM chunks WHERE workspace=? AND path=?",
                 (workspace, "doc:Conflicting revision"),
             ).fetchall()
-            assert app.rag._stored_workspace_embedding_space(connection, workspace) == stored_space
+            assert app.rag.legacy_store._stored_workspace_embedding_space(connection, workspace) == stored_space
         assert stored_conflict is not None
         assert stored_conflict[0] == "en"
-        assert stored_conflict[1] == app.rag._document_route_id(
-            app.rag._embedding_retrieval_route("document", language="en"),
+        assert stored_conflict[1] == app.rag.legacy_store._document_route_id(
+            app.rag.legacy_store._embedding_retrieval_route("document", language="en"),
         )
         assert conflict_chunks and all(not row[0] and not row[1] for row in conflict_chunks)
         assert len(calls) == 4 and all(query is False for _texts, query in calls)

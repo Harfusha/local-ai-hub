@@ -657,7 +657,10 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
             self.rag.bind_registry(self)
         self._write_actor.start()
         if bool(getattr(self.rag, "index_reset", False)):
-            self._invalidate_rag_sync_state()
+            if isinstance(self.rag,RAGWorkspaceRouter):
+                self._invalidate_rag_sync_state(legacy_only=True)
+            else:
+                self._invalidate_rag_sync_state()
         self._repair_registry()
         set_active_roots_provider = getattr(self.code_index, "set_active_roots_provider", None)
         if callable(set_active_roots_provider):

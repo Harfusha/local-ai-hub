@@ -17,6 +17,22 @@ class AppBundleMixin:
         agent_state_record_ids: list[str] | None = None,
         agent_state_contexts: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> bytes:
+        from .rag_workspace_router import RAGWorkspaceRouter,WorkspaceBundleError
+        router=getattr(self,"rag",None)
+        options={"agent_state_record_ids":agent_state_record_ids,"agent_state_contexts":agent_state_contexts}
+        if isinstance(router,RAGWorkspaceRouter) and (root or agent_state_record_ids is None):
+            canonical=str(Path(root).expanduser().resolve())
+            try:
+                with router.legacy_bundle_scope(canonical) as legacy:
+                    return self._export_legacy_bundle(root,rag=legacy,**options)
+            except WorkspaceBundleError as exc:
+                raise BundleValidationError(f"{exc.error_code}: {exc}") from exc
+        return self._export_legacy_bundle(root,rag=router,**options)
+
+    def _export_legacy_bundle(
+        self, root: str, *, rag: Any, agent_state_record_ids: list[str] | None,
+        agent_state_contexts: Mapping[str, Mapping[str, Any]] | None,
+    ) -> bytes:
         """Export portable precomputed project state into a bounded ZIP bundle."""
         import hashlib
         from contextlib import closing
@@ -128,7 +144,7 @@ class AppBundleMixin:
                 raise BundleValidationError(
                     f"repository root mismatch for agent memory record {record_data.get('record_id', '')}"
                 )
-        workspace = self.rag.workspace_id(storage_root)
+        workspace = rag.workspace_id(storage_root)
         tables: dict[str, list[dict[str, Any]]] = {}
 
         def checked(name: str, rows: Sequence[sqlite3.Row | dict[str, Any]]) -> list[dict[str, Any]]:
@@ -203,8 +219,8 @@ class AppBundleMixin:
                 tables["dependencies"] = checked("dependencies", scoped_rows(con, "SELECT * FROM dependencies WHERE root=?"))
                 tables["scripts"] = checked("scripts", scoped_rows(con, "SELECT * FROM scripts WHERE root=?"))
 
-        if self.rag is not None:
-            with closing(self.rag._connect()) as con:
+        if rag is not None:
+            with closing(rag._connect()) as con:
                 con.row_factory = sqlite3.Row
                 tables["rag_files"] = checked("rag_files", con.execute("SELECT * FROM files WHERE workspace=?", (workspace,)).fetchall())
                 tables["rag_chunks"] = checked("rag_chunks", con.execute("SELECT * FROM chunks WHERE workspace=?", (workspace,)).fetchall())
@@ -220,7 +236,7 @@ class AppBundleMixin:
                         (root_path, workspace, storage_root, root_path),
                     ).fetchall(),
                 )
-                chunker_version = self.rag._stored_workspace_chunker_version(con, workspace)
+                chunker_version = rag._stored_workspace_chunker_version(con, workspace)
                 tables["rag_workspace_metadata"] = (
                     [{"workspace": workspace, "chunker_version": chunker_version}]
                     if chunker_version is not None else []
@@ -268,7 +284,15 @@ class AppBundleMixin:
         return result
 
     def import_bundle(self, bundle_bytes: bytes, target_root: str | None = None) -> dict[str, Any]:
+        from contextlib import ExitStack
+        with ExitStack() as route_stack:
+            return self._import_legacy_bundle(bundle_bytes,target_root,route_stack=route_stack)
+
+    def _import_legacy_bundle(self, bundle_bytes: bytes, target_root: str | None, *, route_stack: Any) -> dict[str, Any]:
         """Validate and restore a project bundle without extracting archive paths."""
+        from .rag_workspace_router import RAGWorkspaceRouter,WorkspaceBundleError
+        router=getattr(self,"rag",None)
+        rag=router.legacy_store if isinstance(router,RAGWorkspaceRouter) else router
         import hashlib
         import hmac
         import os
@@ -647,7 +671,7 @@ class AppBundleMixin:
             return {"success": False, "error": "invalid RAG chunk embedding"}
 
         imported_embedding_space: str | None = None
-        if self.rag is not None:
+        if rag is not None:
             observed_spaces: set[str] = set()
             vector_spaces: set[str] = set()
             for row in tables.get("rag_chunks", []):
@@ -689,7 +713,7 @@ class AppBundleMixin:
         rag_document_fields = {"workspace", "path", "language", "route_id", "content_hash"}
         rag_owner_fields = {"workspace", "root", "path"}
         rag_workspace_metadata_fields = {"workspace", "chunker_version"}
-        if self.rag is not None and not {
+        if rag is not None and not {
             "rag_files", "rag_chunks", "rag_documents", "rag_project_file_owners",
         } <= set(tables):
             return {"success": False, "error": "bundle is missing required RAG tables"}
@@ -728,7 +752,7 @@ class AppBundleMixin:
                 or any(part in {"", ".", ".."} for part in parts)
             )
 
-        if self.rag is not None:
+        if rag is not None:
             files_by_path = {row["path"]: row for row in tables.get("rag_files", [])}
             if len({str(path).casefold() for path in files_by_path}) != len(files_by_path):
                 return {"success": False, "error": "colliding RAG paths; bundle import refused"}
@@ -746,7 +770,7 @@ class AppBundleMixin:
                 language, route_id = row["language"], row["route_id"]
                 if language is not None:
                     try:
-                        self.rag._document_language(language)
+                        rag._document_language(language)
                     except (AttributeError, ValueError):
                         return {"success": False, "error": "invalid RAG language provenance; bundle import refused"}
                 if route_id is not None and (
@@ -763,7 +787,7 @@ class AppBundleMixin:
                 language, route_id = row["language"], row["route_id"]
                 if language is not None:
                     try:
-                        self.rag._document_language(language)
+                        rag._document_language(language)
                     except (AttributeError, ValueError):
                         return {"success": False, "error": "invalid RAG document language provenance; bundle import refused"}
                 if route_id is not None and (
@@ -778,7 +802,7 @@ class AppBundleMixin:
                     return {"success": False, "error": "inconsistent RAG document provenance; bundle import refused"}
         orig_root = str(data.get("root", ""))
         source_workspace = str(data.get("workspace", ""))
-        if not orig_root or source_workspace != self.rag.workspace_id(orig_root):
+        if not orig_root or source_workspace != rag.workspace_id(orig_root):
             return {"success": False, "error": "bundle workspace does not match its source root"}
         if any(
             row["workspace"] != source_workspace
@@ -806,7 +830,13 @@ class AppBundleMixin:
         root_path = str(root_obj)
         portable_root = root_obj.as_posix()
         stored_root_spellings = (root_path, portable_root)
-        workspace = self.rag.workspace_id(root_path)
+        workspace = rag.workspace_id(root_path)
+        if isinstance(router,RAGWorkspaceRouter):
+            try:
+                rag=route_stack.enter_context(router.legacy_bundle_scope(root_path,write=True))
+            except WorkspaceBundleError as exc:
+                return {"success":False,"error_code":exc.error_code,"error":str(exc),
+                        "operation_not_started":True,"terminal":not exc.retryable,"retryable":exc.retryable}
         prepared_project_agent_records: list[MemoryRecord] = []
         if has_agent_records:
             prepared, error = prepare_agent_memory_records(
@@ -815,10 +845,10 @@ class AppBundleMixin:
             if error:
                 return {"success": False, "error": error}
             prepared_project_agent_records = prepared or []
-        if self.rag is not None:
+        if rag is not None:
             try:
-                self.rag._validate_existing_database(
-                    self.rag.db_path, self.rag.index_fingerprint
+                rag._validate_existing_database(
+                    rag.db_path, rag.index_fingerprint
                 )
             except (RuntimeError, sqlite3.DatabaseError) as exc:
                 return {
@@ -828,10 +858,10 @@ class AppBundleMixin:
             try:
                 # Refuse a foreign or ambiguous populated destination before
                 # any other import phase mutates project indexes.
-                self.rag.require_workspace_root(workspace=workspace, root=root_path)
+                rag.require_workspace_root(workspace=workspace, root=root_path)
                 if imported_embedding_space is not None:
-                    with closing(self.rag._connect()) as con:
-                        stored_space = self.rag._stored_workspace_embedding_space(con, workspace)
+                    with closing(rag._connect()) as con:
+                        stored_space = rag._stored_workspace_embedding_space(con, workspace)
                         has_unbound_vectors = con.execute(
                             """SELECT 1 FROM chunks WHERE workspace=? AND embedding IS NOT NULL
                                AND length(embedding)>0
@@ -1001,19 +1031,19 @@ class AppBundleMixin:
         else:
             mark_import_phase(manifest, "deterministic")
 
-        if self.rag is not None:
-            with capture_import_phase(manifest, "rag", phase_errors), self.rag._index_lock, closing(self.rag._connect()) as con, write_transaction(
+        if rag is not None:
+            with capture_import_phase(manifest, "rag", phase_errors), rag._index_lock, closing(rag._connect()) as con, write_transaction(
                 con, max_duration_seconds=5.0, rollback_label="bundle import"
             ):
-                root_key = self.rag._workspace_root_identity_key(workspace)
-                root_identity = self.rag._project_root_identity(root_path)
+                root_key = rag._workspace_root_identity_key(workspace)
+                root_identity = rag._project_root_identity(root_path)
                 existing_binding = con.execute(
                     "SELECT value FROM rag_meta WHERE key=?", (root_key,),
                 ).fetchone()
                 if existing_binding is not None and str(existing_binding[0]) != root_identity:
                     raise ValueError("RAG workspace is already bound to a different project root")
                 if existing_binding is None:
-                    if self.rag._workspace_has_rows(con, workspace):
+                    if rag._workspace_has_rows(con, workspace):
                         raise ValueError(
                             "populated RAG workspace has no repository binding; existing rows were preserved; "
                             "import was refused"
@@ -1031,7 +1061,7 @@ class AppBundleMixin:
                             (workspace,),
                         ).fetchall()
                     ]
-                    self.rag._delete_chunk_fts_paths(con, workspace, fts_paths)
+                    rag._delete_chunk_fts_paths(con, workspace, fts_paths)
                 con.execute("DELETE FROM chunks WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM files WHERE workspace=?", (workspace,))
                 con.execute("DELETE FROM rag_documents WHERE workspace=?", (workspace,))
@@ -1058,13 +1088,13 @@ class AppBundleMixin:
                             int(c.get("chunk_no", 0) or 0), str(c.get("text", "")),
                         ))
                 if has_fts:
-                    self.rag._insert_chunk_fts_rows(con, fts_rows)
-                embedding_space_key = self.rag._workspace_embedding_space_key(workspace)
+                    rag._insert_chunk_fts_rows(con, fts_rows)
+                embedding_space_key = rag._workspace_embedding_space_key(workspace)
                 if imported_embedding_space is not None:
-                    self.rag._store_workspace_embedding_space(con, workspace, imported_embedding_space)
+                    rag._store_workspace_embedding_space(con, workspace, imported_embedding_space)
                 else:
                     con.execute("DELETE FROM rag_meta WHERE key=?", (embedding_space_key,))
-                chunker_version_key = self.rag._workspace_chunker_version_key(workspace)
+                chunker_version_key = rag._workspace_chunker_version_key(workspace)
                 if imported_chunker_version is not None:
                     con.execute(
                         "INSERT OR REPLACE INTO rag_meta(key,value) VALUES(?,?)",
@@ -1083,7 +1113,7 @@ class AppBundleMixin:
                         "INSERT INTO project_file_owners(workspace,root,path) VALUES(?,?,?)",
                         (workspace, root_path, str(owner.get("path", ""))),
                     )
-                self.rag._bump_workspace_index_generation(con, workspace)
+                rag._bump_workspace_index_generation(con, workspace)
             if phase_errors:
                 return incomplete_result(manifest, phase_errors[0])
         else:

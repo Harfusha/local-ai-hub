@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import hashlib
+import pytest
 
 from local_ai_hub.rag_workspace_router import RAGWorkspaceRouter
 from test_managed_structural_index import prepared, rows, service
@@ -31,6 +32,9 @@ def test_selected_route_existing_search_status_and_incremental_only(prepared,tmp
     assert result['results'][0]['source_current_verified']
     assert router.revision(workspace=ws)==result['index_revision'] and router.revision(workspace=ws)!=initial
     assert router.store_for_workspace(ws_b) is legacy
+    router.require_workspace_root(workspace=ws,root=a.as_posix())
+    with pytest.raises(ValueError,match='root differs'):
+        router.prune_missing(str(b),ws,[])
     stats=router.workspace_stats([ws,ws_b]);assert stats[ws]['active_profile']=='structural_e5' and stats[ws_b]['chunks']==1
     listed,total=router.list_workspaces(20,0)
     assert len({row['workspace'] for row in listed})==len(listed)==total
@@ -88,3 +92,25 @@ def test_named_docset_and_unrequested_legacy_unchanged(prepared,tmp_path):
     assert router.list_workspaces(3,0)==legacy.list_workspaces(3,0)
     with closing(pre._connect()) as con:
         assert con.execute("SELECT 1 FROM sqlite_master WHERE name='structural_rag_routes'").fetchone() is None
+
+
+def test_legacy_fingerprint_reset_preserves_active_structural_registry(prepared,tmp_path):
+    a,b,store,svc,owner,legacy,pre,ws,request=setup_activation(prepared,tmp_path)
+    router=bind(pre,legacy);assert pre.commit_structural_rag_activation(str(a),request_id=request)['success']
+    old=snapshot(legacy.db_path.parent);other=rows(store,b,'chunks')
+    pre._rebalance_processing_slots=lambda con:None
+    with closing(pre._connect()) as con,con:
+        con.execute('ALTER TABLE projects ADD COLUMN retry_after REAL DEFAULT 0')
+        con.execute('CREATE TABLE hot_query_state(root TEXT)')
+        con.execute('CREATE TABLE task_capsules(root TEXT)')
+        for table in ('hot_query_state','task_capsules'):
+            con.executemany(f'INSERT INTO {table} VALUES(?)',[(str(a),),(str(b),)])
+        active_before=con.execute('SELECT path,rag_hash FROM file_refs WHERE root=? ORDER BY path',(str(a),)).fetchall()
+    pre._invalidate_rag_sync_state(legacy_only=True)
+    with closing(pre._connect()) as con:
+        assert con.execute('SELECT path,rag_hash FROM file_refs WHERE root=? ORDER BY path',(str(a),)).fetchall()==active_before
+        assert con.execute('SELECT rag_hash FROM file_refs WHERE root=?',(str(b),)).fetchone()[0] is None
+        for table in ('hot_query_state','task_capsules'):
+            assert [row[0] for row in con.execute(f'SELECT root FROM {table}')]==[str(a)]
+    assert router.route_profile(ws)=={'active_profile':'structural_e5','route_epoch':1}
+    assert snapshot(legacy.db_path.parent)==old and rows(store,b,'chunks')==other

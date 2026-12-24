@@ -472,18 +472,23 @@ class PreprocessStorageMixin:
             con.execute("UPDATE projects SET phase='serena_optional' WHERE phase='serena'")
             con.commit()
 
-    def _invalidate_rag_sync_state(self) -> None:
+    def _invalidate_rag_sync_state(self, *, legacy_only: bool=False) -> None:
         from . import preprocess as services_module
         try:
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
-                con.execute("UPDATE file_refs SET rag_hash=NULL")
-                con.execute("DELETE FROM hot_query_state")
-                con.execute("DELETE FROM task_capsules")
+                # A legacy embedding fingerprint reset must not erase the
+                # independent active E5 synchronization/receipts.
+                restriction=""
+                if legacy_only and con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone():
+                    restriction=" WHERE root NOT IN (SELECT root FROM structural_rag_routes WHERE active_profile<>'legacy')"
+                con.execute("UPDATE file_refs SET rag_hash=NULL"+restriction)
+                con.execute("DELETE FROM hot_query_state"+restriction)
+                con.execute("DELETE FROM task_capsules"+restriction)
                 con.execute(
                     """UPDATE projects SET phase='rag',
                        status=CASE WHEN paused=1 THEN 'paused' ELSE 'waiting' END,
-                       retry_after=0,next_check_at=0,updated_at=?""",
+                       retry_after=0,next_check_at=0,updated_at=?"""+restriction,
                     (now,),
                 )
                 self._rebalance_processing_slots(con)

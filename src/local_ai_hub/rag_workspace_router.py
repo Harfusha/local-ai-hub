@@ -1,7 +1,7 @@
 """One registry-selected RAG facade over the retained legacy and managed store."""
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing,contextmanager
 from dataclasses import dataclass
 import re
 import sqlite3
@@ -18,6 +18,13 @@ class WorkspaceRouteError(ValueError):
 
 class WorkspaceRouteChanged(WorkspaceRouteError):
     pass
+
+
+class WorkspaceBundleError(WorkspaceRouteError):
+    def __init__(self, code: str, message: str, *, retryable: bool=False):
+        super().__init__(message)
+        self.error_code=code
+        self.retryable=retryable
 
 
 @dataclass(frozen=True)
@@ -178,9 +185,11 @@ class RAGWorkspaceRouter:
 
     def require_workspace_root(self, *, workspace: str, root: str) -> None:
         route=self._route(workspace)
-        if route.profile=="structural_e5" and route.record["root"]!=root:
+        if route.profile=="structural_e5" and self._registry._root(root)!=route.record["root"]:
             raise ValueError("RAG selected structural root differs")
-        self._read(workspace,lambda store:store.require_workspace_root(workspace=workspace,root=root))
+        self._store(workspace,route).require_workspace_root(workspace=workspace,root=root)
+        if self._route(workspace).token!=route.token:
+            raise WorkspaceRouteChanged("RAG route changed during root check")
 
     def has_workspace_chunks(self, *, workspace: str) -> bool:
         return self._read(workspace,lambda store:store.has_workspace_chunks(workspace=workspace))
@@ -201,7 +210,13 @@ class RAGWorkspaceRouter:
         return self._read(workspace,lambda store:store.chunker_migration_paths(root,workspace=workspace,**options))
 
     def prune_missing(self, root: str, workspace: str, current_paths: list[str]) -> int:
-        return self._write(workspace,lambda store:store.prune_missing(root,workspace,current_paths))
+        def prune(store: RAGStore) -> int:
+            if store is not self.legacy_store:
+                if self.workspace_id(root)!=workspace:
+                    raise WorkspaceRouteError("RAG selected structural prune root differs")
+                store.require_workspace_root(workspace=workspace,root=root)
+            return store.prune_missing(root,workspace,current_paths)
+        return self._write(workspace,prune)
 
     def remove_paths(self, *, workspace: str, paths: list[str]) -> int:
         return self._write(workspace,lambda store:store.remove_paths(workspace=workspace,paths=paths))
@@ -264,6 +279,31 @@ class RAGWorkspaceRouter:
 
     def docset_search(self, name: str, **options: Any) -> dict[str,Any]:
         return self.legacy_store.docset_search(name,**options)
+
+    @contextmanager
+    def legacy_bundle_scope(self, root: str, *, write: bool=False):
+        """Existing bundle format is legacy-only, fenced for the whole operation."""
+        from .rag_index_wait import RAGIndexWait
+        if self._registry is None or self._registry._root(root)!=root:
+            raise WorkspaceBundleError("rag_bundle_route_unavailable","Bundle project route unavailable")
+        workspace=self.workspace_id(root)
+        lock=self._registry._project_step_lock(root)
+        waits=RAGIndexWait(None,self.legacy_store._index_wait_timeout_seconds)
+        with waits.workspace_lock(lock) as stopped:
+            if stopped is not None:
+                raise WorkspaceBundleError("rag_bundle_project_step_active","Bundle project step unavailable",retryable=True)
+            try:
+                route=self._route(workspace)
+                if route.profile!="legacy":
+                    raise WorkspaceBundleError("structural_bundle_unsupported","Structural E5 project bundles are not supported")
+                if write and route.record is not None and route.record.get("status") in {"pending","ready"}:
+                    raise WorkspaceBundleError("structural_staged_bundle_import_unsupported",
+                                               "Bundle import would replace the existing structural staging receipt")
+            except WorkspaceRouteError as exc:
+                if isinstance(exc,WorkspaceBundleError):
+                    raise
+                raise WorkspaceBundleError("rag_bundle_route_unavailable","Bundle project route unavailable") from exc
+            yield self.legacy_store
 
     def project_context(self, root: Any) -> Any:
         return self.legacy_store.project_context(root)
