@@ -137,3 +137,71 @@ def resident_model_snapshot(runtime: Any, *, deadline: float | None = None) -> d
         "loaded_model_details": models,
     }
 
+
+
+def resident_general_route(app: Any) -> dict[str, Any]:
+    """One bounded, read-only general-role observation, never load permission."""
+    import re
+    from .features import FeatureSet
+    from .monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+
+    config = app.config
+    model = config.get("models", {}).get("general")
+    enabled = FeatureSet(config).tasks
+    dispatch_supported = callable(getattr(getattr(app, "scheduler", None), "submit_resident_basalt", None))
+    route: dict[str, Any] = {
+        "version": 1, "role": "general",
+        "configured_model": None,
+        "text_model_tasks": enabled, "resident_only_dispatch": dispatch_supported,
+        "eligible": False, "reason": "general_model_missing", "model": None,
+    }
+    result = {"success": True, "role_projection": route}
+    if not isinstance(model, str) or not model:
+        return result
+    if not re.fullmatch(r"basalt:[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}", model):
+        route["reason"] = "general_not_basalt"
+        return result
+    route["configured_model"] = model
+    if not enabled:
+        route["reason"] = "text_model_tasks_disabled"
+        return result
+    if not dispatch_supported:
+        route["reason"] = "resident_dispatch_unavailable"
+        return result
+    owner = getattr(app.runtime, "fast", app.runtime)
+    router = getattr(owner, "basalt", None)
+    if router is None:
+        route["reason"] = "provider_unavailable"
+        return result
+    with resident_relevance_deadline_scope(MonotonicDeadline(.8)) as deadline:
+        try:
+            if not router.supports(model):
+                route["reason"] = "provider_unavailable"
+                return result
+            digest = router.model_digest(model)
+            if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+                route["reason"] = "identity_unverified"
+                return result
+            snapshot = router.inventory()
+            if deadline.is_expired:
+                route["reason"] = "deadline_exceeded"
+                return result
+            rows = snapshot.get("models")
+            if snapshot.get("complete") is not True or not isinstance(rows, list) or not rows:
+                route["reason"] = "resident_unavailable"
+                return result
+            row = rows[0]
+            if (len(rows) != 1 or not isinstance(row, dict)
+                    or row.get("name") != model or row.get("model") != model
+                    or row.get("backend") != "basalt-cuda" or row.get("status") != "loaded"
+                    or type(row.get("context_length")) is not int or row["context_length"] < 4096):
+                route["reason"] = "resident_mismatch"
+                return result
+            route.update(eligible=True, reason="resident_available", model={
+                "id": model, "backend": "basalt-cuda", "context_length": row["context_length"],
+                "installed": True, "owned_by": "basalt", "status": "loaded",
+                "identity_verified": True, "digest": digest,
+            })
+        except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+            route["reason"] = "deadline_exceeded" if deadline.is_expired else "resident_unavailable"
+    return result

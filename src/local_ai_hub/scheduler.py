@@ -343,6 +343,7 @@ class Job:
     gpu_capacity_lease: dict[str, Any] | None = None
     resident_basalt_context: int | None = None
     request_dependent_resident_relevance: bool = False
+    request_dependent_resident_general: bool = False
 
 
 class QueueFullError(RuntimeError):
@@ -1717,6 +1718,8 @@ class AffinityScheduler:
             task_strategy=task_strategy, resident_basalt_context=resident_basalt_context,
             request_dependent_resident_relevance=(background and resident_basalt_context is not None
                 and source == "context-relevance" and current_resident_relevance_deadline() is not None),
+            request_dependent_resident_general=(background and resident_basalt_context is not None
+                and source == "proxy:resident-general" and current_resident_relevance_deadline() is not None),
         )
         self._pending.append(job)
         if trace_observer is not None and trace_id:
@@ -3101,7 +3104,7 @@ class AffinityScheduler:
             # This exact warm-only dependency belongs to the current request,
             # unlike autonomous preprocessing. Foreground priority and the
             # resident-only admission/dispatch guards above and below remain.
-            return [job for job in ready if job.request_dependent_resident_relevance
+            return [job for job in ready if (job.request_dependent_resident_relevance or job.request_dependent_resident_general)
                     and not (job.cancel_event is not None and job.cancel_event.is_set())]
         return ready
 
@@ -3622,7 +3625,7 @@ class AffinityScheduler:
         elif not self.background_allowed(require_switch_idle=False):
             # The scoped request dependency may skip only idle grace, never
             # the real foreground/reservation or resident-identity barriers.
-            candidates = [job for job in candidates if job.request_dependent_resident_relevance
+            candidates = [job for job in candidates if (job.request_dependent_resident_relevance or job.request_dependent_resident_general)
                           and self._resident_basalt_idle_locked(job.model)
                           and (job.deadline is None or now < job.deadline)
                           and not (job.cancel_event is not None and job.cancel_event.is_set())]
@@ -4117,7 +4120,7 @@ class AffinityScheduler:
                     "error_code": "scheduler_caller_cancelled" if cancelled else "scheduler_caller_timeout",
                 }
             elif job.resident_basalt_context is not None and not (
-                    job.context.run(self._verify_resident_basalt_dispatch, job) if job.source == "context-relevance"
+                    job.context.run(self._verify_resident_basalt_dispatch, job) if (job.source == "context-relevance" or job.request_dependent_resident_general)
                     else self._verify_resident_basalt_dispatch(job)):
                 job.result = self._resident_basalt_unstarted()
             else:

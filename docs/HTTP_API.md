@@ -236,6 +236,29 @@ generation payload is forwarded; a changed digest returns HTTP 409, unknown
 identity HTTP 503. This identity check applies to name-only and digest-bound
 Ollama requests.
 
+Optional `GET /api/models/resident?role=general` is a narrow read-only Basalt
+projection, not a reservation or authorization to load a model. Its versioned
+`role_projection` exposes the configured general alias, text task capability,
+`resident_only_dispatch: true`, `eligible`, a fixed reason, and (only when
+qualified) the exact loaded `model` identity, provider, context and verified
+installed digest. It does not read the broad status/catalogue or start a model.
+An absent, mismatched, unavailable or timed-out observation is not permission
+to fall back to ordinary chat.
+
+For this opt-in route, `POST /api/chat` accepts
+`resident_only: {"role":"general","context_tokens":32768}` plus the exact
+configured alias and `expected_model_digest` from the projection. The request
+must be nonstreaming text-only JSON-format chat, `think:false`, no tools/images,
+no repository or alternate role, and a single-call execution budget of at most
+four seconds with zero retries, switches and auxiliary calls, up to 512 output
+tokens. The scheduler uses a bounded non-displacing resident-only lane, never
+loads or switches a model for this request, and revalidates the native owner,
+context, digest and resource admission before dispatch. Ordinary foreground and
+other pending work retain their priority; only this scoped request dependency
+can skip autonomous idle grace. The successful response carries
+`_lah_resident_only: true`; no cache or coalescing applies. Older Hubs without
+the versioned resident-only marker must not receive a warm-only advisory chat.
+
 `GET /api/desktop/resources` includes a compact `gpu_reservation` snapshot.
 That snapshot is read-only: it reports an expired reservation without reaping
 or deleting its state. Desktop polling may send

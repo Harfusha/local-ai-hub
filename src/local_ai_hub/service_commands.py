@@ -462,6 +462,55 @@ class ServiceCommandMixin:
         clean = dict(payload)
         clean.pop("_hub_timeout_seconds", None)
         clean.pop("execution_budget", None)
+        resident_request = "resident_only" in clean
+        resident_context = None
+        resident_deadline = None
+
+        def resident_rejected(reason: str = "resident_basalt_unavailable") -> dict[str, Any]:
+            return {"success": False, "error_code": reason, "error": "Resident general route unavailable",
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+
+        if resident_request:
+            from .features import FeatureSet
+            from .monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+            from .request_budget import current_execution_budget
+            scope = clean.pop("resident_only")
+            limits = payload.get("execution_budget")
+            messages = clean.get("messages")
+            opts = clean.get("options")
+            expected = clean.get("expected_model_digest")
+            if (endpoint != "/api/chat" or source != "proxy:/api/chat" or repository_root is not None
+                    or repository_evidence_ids is not None or model_route_requested or model_load
+                    or set(clean) - {"model", "messages", "stream", "think", "format", "options", "expected_model_digest"}
+                    or not isinstance(scope, dict) or set(scope) != {"role", "context_tokens"}
+                    or scope.get("role") != "general" or type(scope.get("context_tokens")) is not int
+                    or scope["context_tokens"] < 4096 or clean.get("model") != model
+                    or model != self.config.get("models", {}).get("general")
+                    or not re.fullmatch(r"basalt:[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}", model)
+                    or not FeatureSet(self.config).tasks or not isinstance(expected, str)
+                    or re.fullmatch(r"[a-f0-9]{64}", expected) is None
+                    or clean.get("think") is not False or clean.get("stream") is not False
+                    or not isinstance(clean.get("format"), dict) or not isinstance(messages, list) or not messages
+                    or any(not isinstance(m, dict) or set(m) != {"role", "content"}
+                           or m["role"] not in {"system", "user", "assistant"} or not isinstance(m["content"], str)
+                           for m in messages)
+                    or not isinstance(opts, dict) or set(opts) - {"num_predict", "temperature", "seed"}
+                    or type(opts.get("num_predict")) is not int or not 1 <= opts["num_predict"] <= 512
+                    or not isinstance(limits, dict) or type(limits.get("timeout_seconds")) not in (int, float)
+                    or not 0 < limits["timeout_seconds"] <= 4
+                    or any(type(limits.get(k)) is not int or limits[k] != v for k, v in
+                           (("max_model_calls", 1), ("max_retries", 0), ("max_model_switches", 0), ("max_auxiliary_calls", 0)))):
+                return resident_rejected("resident_general_scope_invalid")
+            resident_context = scope["context_tokens"]
+            budget = current_execution_budget()
+            resident_deadline = MonotonicDeadline.from_timeout(limits["timeout_seconds"])
+            if budget is not None:
+                resident_deadline.shorten_to(budget.deadline)
+            with resident_relevance_deadline_scope(resident_deadline):
+                owner = getattr(self.runtime, "fast", self.runtime)
+                if observed_basalt_context(owner, model) != resident_context or resident_deadline.is_expired:
+                    return resident_rejected()
+
         if endpoint in {"/api/chat", "/api/generate"} and "expected_model_digest" in clean:
             identity_check = getattr(self.runtime, "_recheck_expected_model_digest", None)
             if not callable(identity_check):
@@ -545,7 +594,8 @@ class ServiceCommandMixin:
             resident_ctx = (observed_resident_context(self.runtime, model, task_strategy="opencode")
                             if proxy_role == "opencode" and type(vram_free) is int
                             and 2048 <= vram_free < 8192 and not model_load else None)
-            fixed_basalt_ctx = observed_basalt_context(self.runtime, model) if not model_load else None
+            fixed_basalt_ctx = (resident_context if resident_request else
+                                observed_basalt_context(self.runtime, model) if not model_load else None)
             clean, proxy_profile = self.model_policy.apply_payload(
                 model, clean, role=proxy_role, input_tokens=input_tokens, output_tokens=output_tokens,
                 preserve_explicit_think=True,
@@ -556,6 +606,8 @@ class ServiceCommandMixin:
                 fixed_resident_context_tokens=fixed_basalt_ctx,
             )
             clean["model"] = model
+            if resident_request and (proxy_profile is None or not 0 < proxy_profile.num_ctx <= resident_context):
+                return resident_rejected("resident_context_mismatch")
             if model_load:
                 # The policy may add a thinking option. Loading has no generation.
                 clean.pop("think", None)
@@ -567,7 +619,7 @@ class ServiceCommandMixin:
                         "operation_not_started": True, "terminal": True, "retryable": False}
 
         cache_allowed = (endpoint in {"/api/generate", "/api/chat"} and not model_load
-                         and not clean.get("tools") and cancel_event is None
+                         and not resident_request and not clean.get("tools") and cancel_event is None
                          and payload.get("execution_budget") is None)
         sem_scope = None
         if cache_allowed and self.semantic_cache.enabled and len(semantic_query) >= 8:
@@ -593,7 +645,7 @@ class ServiceCommandMixin:
                 submit_kwargs["cancel_event"] = cancel_event
             dispatch_payload = clean
             cpu_route = getattr(self.runtime, "cpu_route_device_for_model", None)
-            if not model_load and endpoint in {"/api/generate", "/api/chat"} and callable(cpu_route) and cpu_route(model) == "none":
+            if not resident_request and not model_load and endpoint in {"/api/generate", "/api/chat"} and callable(cpu_route) and cpu_route(model) == "none":
                 from .backend_execution_identity import managed_cpu_execution_resource
 
                 options = dict(clean.get("options") or {})
@@ -631,9 +683,25 @@ class ServiceCommandMixin:
                 submit_kwargs["wait_timeout"] = remaining
 
             def execute() -> dict[str, Any]:
-                interruptible = getattr(self.runtime, "request_interruptible", None)
+                execution_runtime = self.runtime
+                if resident_request:
+                    owner = getattr(self.runtime, "fast", self.runtime)
+                    if (resident_deadline.is_expired or model != self.config.get("models", {}).get("general")
+                            or observed_basalt_context(owner, model) != resident_context):
+                        return resident_rejected()
+                    _, identity_error = identity_check(endpoint, dispatch_payload)
+                    if identity_error is not None:
+                        return identity_error
+                    # A tiered ordinary request performs a peer handoff even
+                    # when the target is resident. Dispatch only through the
+                    # already verified fast-owned native provider instead.
+                    execution_runtime = owner
+                call_timeout = min(request_timeout, resident_deadline.remaining_seconds) if resident_request else request_timeout
+                if call_timeout <= 0:
+                    return resident_rejected()
+                interruptible = getattr(execution_runtime, "request_interruptible", None)
                 attempt_callback = None if model_load else inference_attempt_callback(
-                    self.runtime, getattr(self, "telemetry", None), action=source, model=model,
+                    execution_runtime, getattr(self, "telemetry", None), action=source, model=model,
                 )
                 attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
                 from .request_budget import BudgetExceededError, current_execution_budget
@@ -657,10 +725,10 @@ class ServiceCommandMixin:
                     with generation_boundary(self.config, source, {"model": model, "model_override": True, "local_only": True}):
                         if cancel_event is not None and callable(interruptible):
                             response = interruptible(
-                                endpoint, dispatch_payload, cancel_event.is_set, timeout=request_timeout, **attempt_kwargs,
+                                endpoint, dispatch_payload, cancel_event.is_set, timeout=call_timeout, **attempt_kwargs,
                             )
                         else:
-                            response = self.runtime.request(endpoint, dispatch_payload, timeout=request_timeout,
+                            response = execution_runtime.request(endpoint, dispatch_payload, timeout=call_timeout,
                                 **({"should_stop": cancel_event.is_set} if cancel_event is not None else {}), **attempt_kwargs)
                     return response
                 finally:
@@ -672,10 +740,20 @@ class ServiceCommandMixin:
                             and not any(response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress")),
                         )
 
-            result = self.scheduler.submit(
-                model, source=source, execute=execute,
-                **submit_kwargs,
-            )
+            if resident_request:
+                with resident_relevance_deadline_scope(resident_deadline):
+                    remaining = resident_deadline.remaining_seconds
+                    if remaining <= 0:
+                        return resident_rejected()
+                    result = self.scheduler.submit_resident_basalt(
+                        model, source="proxy:resident-general", execute=execute,
+                        context_tokens=resident_context, wait_timeout=remaining, cancel_event=cancel_event,
+                    )
+            else:
+                result = self.scheduler.submit(
+                    model, source=source, execute=execute,
+                    **submit_kwargs,
+                )
             if any(result.get(key) for key in (
                 "outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response",
             )):
@@ -693,6 +771,8 @@ class ServiceCommandMixin:
         )
         result = copy.deepcopy(raw)
         result["_local_ai_cache"] = {"hit": hit, "coalesced": coalesced, "layer": "exact" if hit else "single-flight" if coalesced else "ollama"}
+        if resident_request:
+            result["_lah_resident_only"] = True
         if proxy_profile is not None:
             result["_local_ai_execution"] = proxy_profile.cache_scope()
 

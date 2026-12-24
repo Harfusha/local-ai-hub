@@ -264,3 +264,79 @@ def test_native_basalt_proxy_preserves_loaded_context_and_explicit_effort(tmp_pa
     assert sent["options"]["num_ctx"] == expected_context
     native = build_chat_payload("/api/chat",sent,"Qwen4-35B-A3B",context=32768,effort=sent["reasoning_effort"])
     assert native["reasoning_effort"] == expected_effort
+
+
+def test_resident_general_chat_warm_to_evicted_never_uses_ordinary_scheduler(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    alias = "basalt:fixture"
+    service.config["models"]["general"] = alias
+    service.config["features"] = {"tasks": True, "local_models": True}
+    service.config["_hardware"] = {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}}
+    service.config["basalt"] = {"enabled": True, "models": {alias: {"pack": "fixture.basalt"}}}
+    runtime._recheck_expected_model_digest = lambda endpoint, payload: (payload, None)
+    # GET projection was warm; actual scheduler residency is now unavailable.
+    monkeypatch.setattr("local_ai_hub.service_commands.observed_basalt_context", lambda *_: 32768)
+    ordinary = Mock(side_effect=AssertionError("resident-only request must never enter ordinary cold-capable queue"))
+    scheduler.submit = ordinary
+    resident = Mock(return_value={"success": False, "error_code": "resident_basalt_unavailable",
+                                  "operation_not_started": True, "request_not_sent": True,
+                                  "terminal": True, "retryable": False})
+    scheduler.submit_resident_basalt = resident
+    payload = {"model": alias, "messages": [{"role": "user", "content": PROMPT}],
+               "think": False, "stream": False, "format": {"type": "object"},
+               "options": {"num_predict": 64, "temperature": 0.1},
+               "expected_model_digest": "a" * 64,
+               "resident_only": {"role": "general", "context_tokens": 32768},
+               "execution_budget": {"timeout_seconds": 4, "max_model_calls": 1,
+                                    "max_retries": 0, "max_model_switches": 0, "max_auxiliary_calls": 0}}
+    result = service.proxy_request("/api/chat", payload, source="proxy:/api/chat")
+    assert result["operation_not_started"] and result["request_not_sent"]
+    assert result["error_code"] == "resident_basalt_unavailable"
+    ordinary.assert_not_called()
+    resident.assert_called_once()
+    assert not runtime.calls
+
+
+@pytest.mark.parametrize("context_changed", [False, True])
+@pytest.mark.parametrize("tiered", [False, True])
+def test_resident_general_chat_rechecks_context_before_provider(tmp_path, monkeypatch, context_changed, tiered):
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    alias = "basalt:fixture"
+    service.config["models"]["general"] = alias
+    service.config["features"] = {"tasks": True, "local_models": True}
+    service.config["_hardware"] = {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}}
+    service.config["basalt"] = {"enabled": True, "models": {alias: {"pack": "fixture.basalt"}}}
+    runtime._recheck_expected_model_digest = Mock(side_effect=lambda endpoint, payload: (payload, None))
+    if tiered:
+        service.runtime = SimpleNamespace(
+            fast=runtime, _recheck_expected_model_digest=runtime._recheck_expected_model_digest,
+            request=Mock(side_effect=AssertionError("tiered raw handoff forbidden")),
+        )
+    observed = iter([32768, 65536 if context_changed else 32768])
+    monkeypatch.setattr("local_ai_hub.service_commands.observed_basalt_context", lambda *_: next(observed))
+    scheduler.submit = Mock(side_effect=AssertionError("ordinary queue forbidden"))
+    scheduler.submit_resident_basalt = Mock(side_effect=lambda model, *, execute, **kwargs: execute())
+    payload = {"model": alias, "messages": [{"role": "user", "content": PROMPT}],
+               "think": False, "stream": False, "format": {"type": "object"},
+               "options": {"num_predict": 64, "temperature": 0.1},
+               "expected_model_digest": "a" * 64,
+               "resident_only": {"role": "general", "context_tokens": 32768},
+               "execution_budget": {"timeout_seconds": 4, "max_model_calls": 1,
+                                    "max_retries": 0, "max_model_switches": 0, "max_auxiliary_calls": 0}}
+    result = service.proxy_request("/api/chat", payload, source="proxy:/api/chat")
+    scheduler.submit.assert_not_called()
+    if tiered:
+        service.runtime.request.assert_not_called()
+    if context_changed:
+        assert result["error_code"] == "resident_basalt_unavailable"
+        assert not runtime.calls
+    else:
+        assert len(runtime.calls) == 1
+        assert "resident_only" not in runtime.calls[0]["payload"]
+        assert runtime.calls[0]["payload"]["expected_model_digest"] == "a"*64
+        assert runtime._recheck_expected_model_digest.call_count == 2
+        assert result["_local_ai_cache"]["hit"] is False
+        assert result["_lah_resident_only"] is True

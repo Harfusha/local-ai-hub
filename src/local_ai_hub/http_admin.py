@@ -578,7 +578,13 @@ class HTTPAdminMixin:
         if path == "/api/models/manage":
             self._send(200, self._handle_models_list())
         elif path == "/api/models/resident":
-            self._send(200, self._resident_model_snapshot(app.runtime))
+            if query.get("role") == ["general"]:
+                from .resident_model_projection import resident_general_route
+                self._send(200, resident_general_route(app))
+            elif "role" in query:
+                self._send(400, {"success": False, "error_code": "unsupported_resident_role"})
+            else:
+                self._send(200, self._resident_model_snapshot(app.runtime))
         elif path == "/api/security_audit":
             root = (query.get("root") or ["."])[0]
             limit = int((query.get("limit") or [50])[0])

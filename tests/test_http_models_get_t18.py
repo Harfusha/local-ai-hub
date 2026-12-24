@@ -401,3 +401,79 @@ def test_native_basalt_plan_projection_exposes_only_safe_estimates():
     row["native_plan"]["memory"]["context"] = 4096
     projected=HTTPAdminMixin._resident_model_snapshot(runtime)["loaded_model_details"][0]
     assert "native_plan_settings" not in projected
+
+
+def _resident_general_fixture(*, model="basalt:fixture", tasks=True, digest="a" * 64, inventory=None):
+    rows = [{"name": "basalt:fixture", "model": "basalt:fixture", "backend": "basalt-cuda",
+             "status": "loaded", "context_length": 32768, "served_model": "native-fixture"}]
+    router = SimpleNamespace(supports=Mock(return_value=True), model_digest=Mock(return_value=digest),
+                             inventory=Mock(return_value=inventory if inventory is not None else {"complete": True, "models": rows}),
+                             prepare=Mock(side_effect=AssertionError("read-only projection must not load")))
+    cfg = {"models": {"general": model}, "features": {"tasks": tasks, "local_models": True},
+           "ollama": {"enabled": False}, "llama_cpp": {"mode": "off"},
+           "_hardware": {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}},
+           "basalt": {"enabled": True, "models": {model: {"pack": "fixture.basalt"}}}}
+    runtime = SimpleNamespace(basalt=router, loaded_model_inventory=Mock(side_effect=AssertionError("do not query broad inventory")))
+    return SimpleNamespace(config=cfg, runtime=runtime, scheduler=SimpleNamespace(
+        submit_resident_basalt=Mock(side_effect=AssertionError("read-only projection must not dispatch")))), router
+
+
+def test_general_resident_projection_requires_exact_owned_warm_identity() -> None:
+    from local_ai_hub.resident_model_projection import resident_general_route
+    app, router = _resident_general_fixture()
+    result = resident_general_route(app)
+    route = result["role_projection"]
+    assert route["version"] == 1 and route["role"] == "general"
+    assert route["configured_model"] == "basalt:fixture" and route["text_model_tasks"] is True
+    assert route["eligible"] is True and route["reason"] == "resident_available"
+    assert route["resident_only_dispatch"] is True
+    assert route["model"] == {"id": "basalt:fixture", "backend": "basalt-cuda",
+                              "context_length": 32768, "installed": True, "owned_by": "basalt",
+                              "status": "loaded", "identity_verified": True, "digest": "a" * 64}
+    router.inventory.assert_called_once()
+    router.prepare.assert_not_called()
+    app.runtime.loaded_model_inventory.assert_not_called()
+
+
+def test_general_resident_projection_refuses_cold_mismatch_and_unverified_identity() -> None:
+    from local_ai_hub.resident_model_projection import resident_general_route
+    cases = [
+      (dict(inventory={"complete": True, "models": []}), "resident_unavailable"),
+      (dict(inventory={"complete": False, "models": []}), "resident_unavailable"),
+      (dict(inventory={"complete": True, "models": [{"name": "basalt:other", "model": "basalt:other",
+             "backend": "basalt-cuda", "status": "loaded", "context_length": 32768}]}), "resident_mismatch"),
+      (dict(digest=None), "identity_unverified"),
+      (dict(tasks=False), "text_model_tasks_disabled"),
+    ]
+    for kwargs, reason in cases:
+        app, router = _resident_general_fixture(**kwargs)
+        route = resident_general_route(app)["role_projection"]
+        assert route["eligible"] is False and route["reason"] == reason
+        assert route["model"] is None
+        router.prepare.assert_not_called()
+        app.runtime.loaded_model_inventory.assert_not_called()
+
+
+def test_optional_general_role_http_keeps_ordinary_inventory_contract(monkeypatch):
+    from local_ai_hub import http_server
+    app, _ = _resident_general_fixture()
+    monkeypatch.setattr(http_server, "APP", app)
+    ordinary = {"success": True, "loaded_models_available": True, "loaded_model_details": []}
+    handler = SimpleNamespace(_send=Mock(), _resident_model_snapshot=Mock(return_value=ordinary))
+    assert HTTPAdminMixin._handle_admin_get(handler, "/api/models/resident", {})
+    handler._send.assert_called_once_with(200, ordinary)
+    handler._send.reset_mock()
+    assert HTTPAdminMixin._handle_admin_get(handler, "/api/models/resident", {"role": ["general"]})
+    status, body = handler._send.call_args.args
+    assert status == 200 and body["role_projection"]["eligible"] is True
+    assert handler._resident_model_snapshot.call_count == 1
+
+
+def test_general_projection_does_not_advertise_missing_resident_dispatcher():
+    from local_ai_hub.resident_model_projection import resident_general_route
+    app, router = _resident_general_fixture()
+    app.scheduler = None
+    route = resident_general_route(app)["role_projection"]
+    assert route["resident_only_dispatch"] is False
+    assert route["eligible"] is False and route["reason"] == "resident_dispatch_unavailable"
+    router.inventory.assert_not_called()

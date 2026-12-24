@@ -342,7 +342,8 @@ def test_warm_relevance_scheduler_hint_fails_closed_on_lock_contention(scheduler
         thread.join(1)
 
 
-def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler):
+@pytest.mark.parametrize("source", ["context-relevance", "proxy:resident-general"])
+def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler, source):
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, ResidentRelevanceTimings, resident_relevance_deadline_scope, current_resident_relevance_deadline
     manager, runtime = scheduler
     original = runtime.inventory
@@ -354,7 +355,7 @@ def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler)
     deadline = MonotonicDeadline(3)
     timings = ResidentRelevanceTimings()
     with resident_relevance_deadline_scope(deadline, timings=timings):
-        result = manager.submit_resident_basalt(MODEL, source="context-relevance", context_tokens=4096,
+        result = manager.submit_resident_basalt(MODEL, source=source, context_tokens=4096,
             wait_timeout=3, execute=lambda: {"success": current_resident_relevance_deadline() is deadline})
     assert result["success"] is True, result
     assert seen.count(deadline) >= 2 and runtime.operations == []
@@ -364,20 +365,21 @@ def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler)
 
 
 @pytest.mark.parametrize("grace", [15.0, 30.0])
-def test_scoped_context_relevance_does_not_wait_for_autonomous_idle_grace(scheduler, grace):
+@pytest.mark.parametrize("source", ["context-relevance", "proxy:resident-general"])
+def test_scoped_context_relevance_does_not_wait_for_autonomous_idle_grace(scheduler, grace, source):
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
     manager, runtime = scheduler
     manager.background_idle_grace = grace
     manager._last_foreground_activity = time.monotonic()
     started = time.monotonic()
     with resident_relevance_deadline_scope(MonotonicDeadline(3)):
-        result = manager.submit_resident_basalt(MODEL, source="context-relevance", context_tokens=4096,
+        result = manager.submit_resident_basalt(MODEL, source=source, context_tokens=4096,
             wait_timeout=3, cancel_event=threading.Event(), execute=lambda: {"success": True})
     assert result["success"] is True and time.monotonic() - started < 1
     assert runtime.operations == []
 
 
-@pytest.mark.parametrize("source,scoped", [("context-relevance", False), ("preprocess:warm", False), ("preprocess:warm", True)])
+@pytest.mark.parametrize("source,scoped", [("context-relevance", False), ("proxy:resident-general", False), ("preprocess:warm", False), ("preprocess:warm", True)])
 def test_untrusted_or_autonomous_resident_work_keeps_grace(scheduler, source, scoped):
     from contextlib import nullcontext
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
