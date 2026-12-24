@@ -211,7 +211,9 @@ class BasaltRuntime:
         return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv, 'max-context': c.context,
                 'max-running': 1, 'ple-io': 'direct', 'resident-budget-gib': c.resident_budget_gib,
                 'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib,
-                'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off', 'stall-seconds': 120}
+                'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off',
+                # Native tokenizer settles the answer cap against actual template + context slack.
+                'fit-max-tokens': True, 'stall-seconds': 120}
 
     def _spawn(self, args: list[str], output: Any):
         return popen_managed(args, cwd=str(self.config.executable.parent.parent), env=self._environment(),

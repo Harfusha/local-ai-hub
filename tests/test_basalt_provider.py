@@ -140,3 +140,22 @@ def test_model_capability_metadata_never_promotes_configured_image_permission():
     assert provider.inventory()["complete"] is False
     text=BasaltProvider(BasaltRoute("text",BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native")),runtime=Fake())
     assert text.model_capability_metadata("text")["capabilities"] == ["completion"]
+
+
+@pytest.mark.parametrize("status", [400, 500, 503])
+def test_native_http_failure_exposes_only_numeric_status_no_body_or_retry(status):
+    from io import BytesIO
+    from urllib.error import HTTPError
+    class Failed(Fake):
+        @contextmanager
+        def open_stream(self, path, body, **kwargs):
+            kwargs["on_dispatch"](time.time())
+            raise HTTPError("http://127.0.0.1:18", status, "private reason", {}, BytesIO(b"private prompt data"))
+            yield
+    fake = Failed()
+    fake.start()
+    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"),Path("py"),Path("pack"),"native")),runtime=fake)
+    result=provider.request_stream("/api/generate", {"model":"logical","prompt":"test"}, deadline=time.monotonic()+1)
+    assert result["backend_status_code"] == status and result["error_code"] == f"basalt_http_{status}"
+    assert result["outcome_unknown"] and not result["request_not_sent"] and not result["retryable"]
+    assert "private" not in str(result) and "127.0.0.1" not in str(result)

@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from typing import Any, Callable
+from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
 from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt
@@ -209,6 +210,17 @@ class BasaltProvider:
                 return parse_chat_stream(response, model=self.route.logical_model, endpoint=endpoint,
                                          alias=self.route.native.alias, on_chunk=on_chunk,
                                          on_thinking=on_thinking, should_stop=should_stop)
+        except HTTPError as exc:
+            # Never include the native message/body/URL: it can contain prompt data.
+            status = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else None
+            try:
+                exc.close()
+            except OSError:
+                pass
+            return {"error": f"Basalt native HTTP {status}" if status is not None else "Basalt native HTTP failure",
+                    "error_code": f"basalt_http_{status}" if status is not None else "basalt_http_error",
+                    "backend_status_code": status, "request_not_sent": not sent,
+                    "outcome_unknown": sent, "retryable": False, "_lah_provider": PROVIDER}
         except Exception as exc:
             return {"error": f"Basalt native stream failed: {type(exc).__name__}", "request_not_sent": not sent,
                     "outcome_unknown": sent, "retryable": False, "_lah_provider": PROVIDER}

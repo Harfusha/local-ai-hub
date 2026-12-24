@@ -158,3 +158,9 @@ def test_resource_guard_prevents_native_load_if_reserve_missing():
         with pytest.raises(RuntimeError,match="system_physical_ram_reserve_low"):
             runtime._prepare_resource_guard()
         assert runtime.resource_guard_reason=="system_physical_ram_reserve_low"
+
+
+def test_native_config_fits_answer_to_actual_tokenized_remaining_context():
+    entry = BasaltRuntime(config())._entry()
+    assert entry["fit-max-tokens"] is True
+    assert entry["max-context"] == 32768
