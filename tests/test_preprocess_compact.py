@@ -445,3 +445,68 @@ def test_compact_evidence_range_keeps_exact_500_character_limit():
     expanded = _expand_compact_file_card({"purpose": intent, "business_rules": []}, lines)
     assert expanded["evidence"][0]["quote"] == "\n".join(lines.values())
     assert len(expanded["evidence"][0]["quote"]) == 500
+
+
+@pytest.mark.parametrize("variant", ["wide_keywords", "long_keyword", "long_test_path", "long_ast_symbol"])
+def test_full_production_validation_preserves_grounded_claim_when_parser_summary_exceeds_limits(variant):
+    from local_ai_hub.file_card_summary import build_file_card
+    from local_ai_hub.preprocess_cards import _has_grounded_purpose_claim
+
+    path = "fixture.py"
+    symbols = ["increment"]
+    dependencies = []
+    source = "def increment(value):\n    return value + 1"
+    is_test = False
+    if variant == "wide_keywords":
+        symbols += [f"fixture_metric_{i:02}" for i in range(23)]
+        dependencies = [f"fixture_library_{i:02}" for i in range(24)]
+        source += "\n" + "\n".join(f"import {name}" for name in dependencies)
+        source += "\n" + "\n".join(f"def {name}(value):\n    return value" for name in symbols[1:])
+    elif variant == "long_keyword":
+        symbols = ["calculate_" + "specialized_" * 8 + "value"]
+        source = f"def {symbols[0]}(value):\n    return value + 1"
+    elif variant == "long_test_path":
+        path = "tests/" + "/".join(["fixture_collection_with_many_descriptive_parts"] * 4) + "/test_increment.py"
+        is_test = True
+    else:
+        symbols = ["calculate_" + "specialized_" * 17 + "value"]
+        source = f"def {symbols[0]}(value):\n    return value + 1"
+
+    parser_card = build_file_card(path, "python", is_test, {}, symbols, dependencies, {})["card"]
+    parser_card["epistemic_class"] = "deterministic_fact"
+    source_lines = _compact_source_lines("\n".join(f"{i}: {line}" for i, line in enumerate(source.splitlines(), 1)))
+    claim = {"text": "Increases the supplied number by one", "start_line": 1, "end_line": 2}
+    expanded = _expand_compact_file_card({"purpose": claim, "business_rules": []}, source_lines)
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    assert prep._valid_enriched_file_card(expanded)
+    grounded = prep._ground_card_data(expanded, path, source, parser_card)
+    assert _has_grounded_purpose_claim(grounded, source)
+    assert prep._valid_grounded_file_card(grounded)
+    assert grounded["purpose"] == claim["text"] and grounded["epistemic_class"] == "llm_draft"
+    assert grounded["evidence"][0]["quote"] == "\n".join(source.splitlines()[:2])
+    if variant == "long_ast_symbol":
+        assert grounded["ast_symbol_chunks"][0]["name"] == symbols[0]
+        assert symbols[0] not in grounded["symbols"]
+        assert parser_card["symbols"] == symbols
+    elif variant == "long_test_path":
+        assert grounded["tests"] == [] and parser_card["tests"] == [path]
+    elif variant == "long_keyword":
+        assert symbols[0] in grounded["symbols"] and grounded["keywords"] == []
+    else:
+        assert len(grounded["keywords"]) <= 32
+        assert all(value in parser_card["keywords"] for value in grounded["keywords"])
+
+
+def test_grounded_card_bounds_legacy_parser_arrays_without_mutating_underlying_facts():
+    from local_ai_hub.preprocess_cards import _has_grounded_purpose_claim
+
+    source = "def increment(value):\n    return value + 1"
+    expanded = _expand_compact_file_card({"purpose": {"text": "Adds one to the input number", "start_line": 1, "end_line": 2},
+                                          "business_rules": []}, _compact_source_lines("1: def increment(value):\n2:     return value + 1"))
+    legacy = {"epistemic_class": "deterministic_fact", "keywords": ["Alpha", "alpha", "same same same same"] + [f"key_{i:02}" for i in range(40)]}
+    prep = ProjectPreprocessor.__new__(ProjectPreprocessor)
+    assert prep._valid_enriched_file_card(expanded)
+    grounded = prep._ground_card_data(expanded, "fixture.py", source, legacy)
+    assert prep._valid_grounded_file_card(grounded) and _has_grounded_purpose_claim(grounded, source)
+    assert grounded["keywords"] == ["Alpha"] + [f"key_{i:02}" for i in range(31)]
+    assert len(legacy["keywords"]) == 43

@@ -96,3 +96,11 @@ def test_deterministic_engine_file_card_keeps_fact_and_code_index_enrichment(tmp
     assert result["deterministic"] is True
     assert result["card"]["symbols"] == ["search_index"]
     assert "json" in result["card"]["dependencies"]
+
+
+def test_file_card_summary_keyword_limit_applies_across_all_fact_groups():
+    symbols = [f"symbol_{i:02}" for i in range(24)]
+    dependencies = [f"module_{i:02}" for i in range(24)]
+    result = build_file_card("fixture.py", "python", False, {"route": ["/api/extra"]}, symbols, dependencies, {})
+    assert result["card"]["keywords"] == symbols + dependencies[:6]
+    assert result["card"]["symbols"] == symbols and result["card"]["dependencies"] == dependencies

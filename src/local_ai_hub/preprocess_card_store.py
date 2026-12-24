@@ -593,6 +593,27 @@ class PreprocessCardStoreMixin:
                 data = enrich_card_with_ast_symbols(data, chunks)
         except Exception:
             pass
+
+        # The model card passed its own schema before this host-side merge.
+        # Adding parser facts or AST names must not make an otherwise grounded
+        # draft fail the persisted card schema. Keep exact representable values
+        # only; the full names and paths remain in the source/facts/AST indexes.
+        from .ollama import RepetitionWatchdog
+        for field in ("symbols", "dependencies", "side_effects", "risks", "tests", "keywords"):
+            rule = services_module.CARD_SCHEMA["properties"][field]
+            values = []
+            seen = set()
+            for value in data[field]:
+                if (not isinstance(value, str) or not value.strip()
+                        or len(value) > rule["items"]["maxLength"]
+                        or value.casefold() in seen
+                        or RepetitionWatchdog(max_repeat=3).push(value)):
+                    continue
+                values.append(value)
+                seen.add(value.casefold())
+                if len(values) >= rule["maxItems"]:
+                    break
+            data[field] = values
         return data
 
     def _store_file_card(self, root: str, item: sqlite3.Row, card_key: str, data: dict[str, Any], model: str,

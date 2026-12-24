@@ -48,7 +48,11 @@ def build_file_card(
     keywords = []
     call_names = [str(x.get("name", "")) for x in ci.get("references", [])[:20]] if isinstance(ci, dict) else []
     for group in (symbols, dependencies, call_names, kinds.get("route", []), kinds.get("env", []), kinds.get("config", []), kinds.get("service", []), kinds.get("terraform_resource", []), kinds.get("proto_service", [])):
+        if len(keywords) >= 30:
+            break
         for item in group:
+            if len(keywords) >= 30:
+                break
             for token in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", str(item)):
                 low = token.lower()
                 if low not in keywords:
