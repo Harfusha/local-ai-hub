@@ -150,6 +150,24 @@ def validate_config(data: dict[str, Any]) -> None:
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
+    basalt = data.get("basalt", {})
+    if isinstance(basalt, dict):
+        from .basalt_profiles import experimental_mini, valid_prefill_chunk
+        entries = basalt.get("models")
+        if isinstance(entries, dict) and entries:
+            if "prefill_chunk_tokens" in basalt:
+                raise ConfigError("basalt.prefill_chunk_tokens must be explicit per model")
+            prefill_routes = [(name, entry.get("prefill_chunk_tokens"),
+                               entry.get("context_tokens", basalt.get("context_tokens", 32768)))
+                              for name, entry in entries.items() if isinstance(entry, dict)
+                              and "prefill_chunk_tokens" in entry]
+        else:
+            prefill_routes = [(basalt.get("model"), basalt.get("prefill_chunk_tokens"),
+                               basalt.get("context_tokens", 32768))] if "prefill_chunk_tokens" in basalt else []
+        for name, chunk, context in prefill_routes:
+            if not valid_prefill_chunk(chunk, context) or (experimental_mini(name) and chunk is not None):
+                raise ConfigError("Basalt prefill_chunk_tokens must be a positive integer within the exact stable model context")
+
     preprocessing = data.get("preprocessing", {})
     if not isinstance(preprocessing, dict):
         raise ConfigError("[preprocessing] must be a TOML table")

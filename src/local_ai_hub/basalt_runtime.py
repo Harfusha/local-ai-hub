@@ -25,7 +25,7 @@ from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
 from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceTelemetryError, sample_resources
 from .basalt_transport import native_chat_request_id
-from .basalt_profiles import MINICPM_PROFILE, mini_native_ready
+from .basalt_profiles import MINICPM_PROFILE, mini_native_ready, valid_prefill_chunk
 
 MIB = 1024**2
 GIB = 1024**3
@@ -49,6 +49,7 @@ class BasaltConfig:
     cuda_dll_dir: Path | None = None
     vision: bool = False
     native_profile: str = "stable"
+    prefill_chunk_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,7 @@ class BasaltReadiness:
     health: dict[str, Any]
     model: dict[str, Any]
     load_seconds: float
+    prefill_chunk_tokens: int | None = None
 
 
 def native_image_metadata(health: Any, model: Any) -> bool:
@@ -289,8 +291,10 @@ class BasaltRuntime:
             raise ValueError('Invalid Basalt pack or alias')
         if c.cuda_dll_dir is not None and (not c.cuda_dll_dir.is_absolute() or not c.cuda_dll_dir.is_dir()):
             raise ValueError('Invalid Basalt CUDA directory')
+        if not valid_prefill_chunk(c.prefill_chunk_tokens, c.context):
+            raise ValueError('Invalid Basalt prefill chunk')
         if c.native_profile == MINICPM_PROFILE:
-            if (c.context != 32768 or c.kv != 'fp16' or c.spec != 8 or c.vision
+            if (c.prefill_chunk_tokens is not None or c.context != 32768 or c.kv != 'fp16' or c.spec != 8 or c.vision
                     or c.resident_budget_gib is not None or c.gpu_index != 0
                     or c.ram_cap_bytes > 10_000_000_000 or c.vram_cap_bytes > 12 * GIB
                     or c.ram_reserve_mib < 6144 or c.vram_reserve_mib != 2048
@@ -339,6 +343,7 @@ class BasaltRuntime:
                 'resident-budget-gib': c.resident_budget_gib,
                 'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib,
                 'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off',
+                **({'prefill': c.prefill_chunk_tokens} if c.prefill_chunk_tokens is not None else {}),
                 # Native tokenizer settles the answer cap against actual template + context slack.
                 'fit-max-tokens': True, 'stall-seconds': 120}
 
@@ -357,7 +362,7 @@ class BasaltRuntime:
         e = self._entry()
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
         flags = ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib',
-                 'vram-reserve-mib', 'prompt-cache', 'spec', 'suffix-draft')
+                 'vram-reserve-mib', 'prompt-cache', 'spec', 'suffix-draft', 'prefill')
         for name in (name for name in flags if name in e):
             args += ['--' + name, str(e[name])]
         args += ['--gpu-plan']
@@ -386,6 +391,30 @@ class BasaltRuntime:
         if self.config.native_profile == MINICPM_PROFILE and (plan.get('arch') != 'minicpm5' or plan.get('spec') != 8):
             raise RuntimeError('Basalt native readiness identity mismatch')
         return plan
+
+    def _verify_native_prefill(self) -> None:
+        """Check explicit chunk reached the exact owned engine once, before readiness."""
+        chunk = self.config.prefill_chunk_tokens
+        if chunk is None:
+            return
+        if self._process is None or self._process_created_at is None or not self._owns_listener():
+            raise RuntimeError('Basalt native prefill ownership unavailable')
+        root = psutil.Process(self._process.pid)
+        candidates = []
+        for child in root.children(recursive=True):
+            try:
+                args = child.cmdline()
+                if (child.is_running() and child.create_time() >= self._process_created_at
+                        and self._same_path(child.exe(), self.config.executable)
+                        and '--serve' in args and '--model' in args):
+                    if (not self._same_path(self._flag_path(args, '--model'), self.config.pack)
+                            or self._flag_path(args, '--prefill') != str(chunk)):
+                        raise RuntimeError('Basalt native prefill or pack mismatch')
+                    candidates.append(child.pid)
+            except psutil.NoSuchProcess:
+                continue
+        if len(candidates) != 1 or not self._owns_listener():
+            raise RuntimeError('Basalt native prefill identity unverified')
 
     def _capture_process_identity(self) -> None:
         if self._process is None or self._process.poll() is not None:
@@ -620,9 +649,11 @@ class BasaltRuntime:
                                     raise RuntimeError('Basalt native readiness identity mismatch')
                                 if self.config.vision and not native_image_metadata(health, data[0]):
                                     raise RuntimeError('Basalt native image capability unverified')
+                                self._verify_native_prefill()
                                 self._check_resource_guard()
                                 self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
-                                                              self.config.context, plan, health, data[0], time.monotonic()-started)
+                                                              self.config.context, plan, health, data[0], time.monotonic()-started,
+                                                              self.config.prefill_chunk_tokens)
                                 return self._ready
                         except HTTPError as exc:
                             if exc.code != 503:

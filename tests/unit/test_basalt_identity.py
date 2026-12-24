@@ -108,3 +108,20 @@ def test_provider_identity_receipt_is_live_and_stat_bound(tmp_path):
     exe.write_bytes(b'changed-engine')
     assert router.model_digest('basalt:test') is None
     assert router.execution_identity('basalt:test') is None
+
+def test_explicit_prefill_identity_is_observed_and_default_hash_unchanged(tmp_path):
+    from dataclasses import replace
+    from local_ai_hub.basalt_runtime import BasaltConfig
+    p = pack(tmp_path/'model.basalt'); exe = tmp_path/'basalt.exe'; exe.write_bytes(b'engine')
+    proof = prepare_basalt_identity_receipt(p, exe, runtime_version='0.11.0')
+    cfg = BasaltConfig(exe, Path('python'), p, 'fixture')
+    route = SimpleNamespace(logical_model='basalt:test', native=cfg)
+    original = observe_basalt_identity(route, ready(cfg, 'gemma4'), proof)
+    assert 'prefill_chunk_tokens' not in original['provider_settings']
+    route.native = replace(cfg, prefill_chunk_tokens=4096)
+    actual = ready(route.native, 'gemma4')
+    assert observe_basalt_identity(route, actual, proof) is None
+    actual.prefill_chunk_tokens = 4096
+    configured = observe_basalt_identity(route, actual, proof)
+    assert configured['provider_settings']['prefill_chunk_tokens'] == 4096
+    assert configured['provider_settings_hash'] != original['provider_settings_hash']

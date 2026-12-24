@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any
 
-from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid
+from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 
 _TEXT_ROLES = ("fast_code", "heavy_code", "reasoning", "general", "background_code",
                "draft_code", "opencode", "vision", "compression_fallback", "context_relevance_model")
@@ -22,6 +22,8 @@ def configured_basalt_routes(config: Mapping[str, Any]) -> dict[str, dict[str, A
         entries = {logical: {}} if isinstance(logical, str) else {}
     if not isinstance(entries, Mapping):
         return {}
+    if settings.get("models") and "prefill_chunk_tokens" in common:
+        return {}  # Model-local override must not leak across routes.
     result: dict[str, dict[str, Any]] = {}
     for logical, override in entries.items():
         if (not isinstance(logical, str) or not logical.strip() or logical != logical.strip()
@@ -29,6 +31,8 @@ def configured_basalt_routes(config: Mapping[str, Any]) -> dict[str, dict[str, A
                 or override.get("enabled", True) is False or override.get("model", logical) != logical):
             continue
         route = {**common, **override, "model": logical}
+        if not valid_prefill_chunk(route.get("prefill_chunk_tokens"), route.get("context_tokens", 32768)):
+            continue
         if experimental_mini(logical):
             # Native profile is intentionally per-model, never inherited from a
             # common Qwen route. Explicit override fields must agree with it.

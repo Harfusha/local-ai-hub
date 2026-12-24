@@ -84,3 +84,24 @@ in the [historical distribution snapshot](history/2026-12-01-model-distribution.
 They describe earlier evaluations and do not choose today's default profile or
 validate a new installation. Check the distributed model's own license and model
 card when redistributing an artifact.
+
+### Basalt explicit native prompt chunk (AdamPC)
+
+The exact Qwen4 35B-A3B STQ3 pack on AdamPC passed isolated 131,072- and
+262,144-token native context settings with NVFP4 KV, spec 8, resident budget
+3 GiB, and explicit native `--prefill 4096`. The measured long prompts were
+81,150 and 208,415 native tokens, respectively; all four/five expected facts
+were recovered. The latter completed in 38.353 s, 248.4 decode tokens/s and
+8.95 GB peak owned RSS. This is placement and synthetic long-context evidence,
+not general quality qualification or a live default change.
+
+An explicit model entry under `[basalt.models."<logical-id>"]` may declare
+`prefill_chunk_tokens = 4096` with its exact `context_tokens` setting (131072
+or 262144 for the above measured route). It is serialized into both native
+planning and serving configuration, checked against the owned engine process
+before readiness, then included in execution identity. Leave the key absent
+for native automatic chunking. Do not set it as a shared multi-model option;
+MiniCPM's experimental profile remains unchanged. The configured backend
+context and operator model-execution tier limits are separate: each must allow
+the desired request and actual native admission is still required. Other models
+and hardware profiles are not qualified by these observations.

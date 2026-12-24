@@ -296,3 +296,41 @@ def test_preparation_resource_admission_reports_reserve_failure_without_launch()
             runtime.start(timeout=10)
         spawn.assert_not_called()
         assert runtime.ready is None and runtime._temp is None
+
+def test_explicit_prefill_passes_same_native_plan_and_launch_entry(tmp_path):
+    import json
+    from dataclasses import replace
+    from types import SimpleNamespace
+    runtime = BasaltRuntime(replace(config(), prefill_chunk_tokens=4096))
+    args_seen = []
+    def fake_spawn(args, output):
+        args_seen.extend(args)
+        output.write(json.dumps(plan()).encode())
+        return SimpleNamespace(poll=lambda: 0, returncode=0)
+    with patch.object(runtime, '_spawn', side_effect=fake_spawn), patch(
+            'local_ai_hub.basalt_runtime.psutil.virtual_memory', return_value=SimpleNamespace(available=20*GIB)):
+        verified = runtime._plan(tmp_path, time.monotonic()+1, None)
+    assert args_seen.count('--prefill') == 1 and args_seen[args_seen.index('--prefill')+1] == '4096'
+    assert runtime._entry(verified)['prefill'] == runtime._entry()['prefill'] == 4096
+    assert 'prefill' not in BasaltRuntime(config())._entry()
+
+
+@pytest.mark.parametrize('observed', ['exact', 'wrong', 'missing', 'foreign', 'multiple'])
+def test_explicit_prefill_requires_exact_owned_engine_child(observed):
+    from dataclasses import replace
+    runtime = BasaltRuntime(replace(config(), prefill_chunk_tokens=4096))
+    runtime._process = Mock(pid=77, poll=lambda: None)
+    runtime._process_created_at = 100.0
+    root = Mock(pid=77)
+    child = Mock(pid=88, create_time=lambda: 101.0, is_running=lambda: True,
+                 exe=lambda: str(runtime.config.executable))
+    args = [str(runtime.config.executable), '--serve', '--model', str(runtime.config.pack)]
+    if observed != 'missing': args += ['--prefill', '2048' if observed == 'wrong' else '4096']
+    if observed == 'foreign': args[3] = 'foreign.basalt'
+    child.cmdline.return_value = args
+    root.children.return_value = [child, child] if observed == 'multiple' else [child]
+    with patch.object(runtime, '_owns_listener', return_value=True), patch('local_ai_hub.basalt_runtime.psutil.Process', return_value=root):
+        if observed == 'exact': runtime._verify_native_prefill()
+        else:
+            with pytest.raises((RuntimeError, ValueError), match='prefill|argument'):
+                runtime._verify_native_prefill()

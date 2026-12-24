@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
 from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt, valid_minicpm_identity_proof
-from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid
+from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid, valid_prefill_chunk
 from .basalt_routes import configured_basalt_routes
 from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, parse_chat_stream
 from .hardware import detect_hardware
@@ -58,6 +58,9 @@ class BasaltRoute:
         context = settings.get("context_tokens", 32768)
         if type(context) is not int or context < 4096:
             raise ValueError("Invalid managed Basalt context")
+        prefill = settings.get("prefill_chunk_tokens")
+        if not valid_prefill_chunk(prefill, context):
+            raise ValueError("Invalid managed Basalt prefill chunk")
         kv = settings.get("kv", "fp16" if mini else "int8")
         if not isinstance(kv, str) or kv not in {"fp16", "fp8", "int8", "nvfp4", "k8v4", "k8v5", "f32"}:
             raise ValueError("Invalid managed Basalt KV mode")
@@ -69,7 +72,8 @@ class BasaltRoute:
                               ram_reserve_mib=settings.get("ram_reserve_mib", 6144),
                               vram_reserve_mib=settings.get("vram_reserve_mib", 2048),
                               cuda_dll_dir=Path(settings["cuda_dll_dir"]) if settings.get("cuda_dll_dir") else None,
-                              vision=settings.get("allow_images") is True, native_profile=MINICPM_PROFILE if mini else "stable")
+                              vision=settings.get("allow_images") is True, native_profile=MINICPM_PROFILE if mini else "stable",
+                              prefill_chunk_tokens=prefill)
         proof = settings.get("identity_proof")
         proof_path = Path(proof) if isinstance(proof, str) and proof else None
         if proof_path is not None and not proof_path.is_absolute():
@@ -292,6 +296,8 @@ class BasaltProviderRouter:
             return cls([BasaltProvider(route)]) if route else None
         if not isinstance(models, dict):
             raise ValueError("Basalt models must be a mapping")
+        if "prefill_chunk_tokens" in settings:
+            raise ValueError("Basalt prefill chunk must be explicit per model")
         common = {key: value for key, value in settings.items() if key != "models"}
         routes: list[BasaltProvider] = []
         for logical, model_settings in models.items():

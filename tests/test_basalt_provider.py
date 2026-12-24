@@ -204,3 +204,51 @@ def test_warm_relevance_inventory_health_uses_remaining_deadline():
     fake.request_json = health
     with resident_relevance_deadline_scope(MonotonicDeadline(0.5)):
         assert provider.inventory()["complete"] is True
+
+def test_prefill_chunk_is_explicit_model_local_and_type_checked(tmp_path, monkeypatch):
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    from local_ai_hub.basalt_routes import configured_basalt_routes
+    monkeypatch.setattr('local_ai_hub.basalt_provider.detect_hardware', lambda *a, **k: {'basalt': {'compatible': True, 'candidate': {'pack':'fixture'}}})
+    exe, py, p1, p2 = [tmp_path/name for name in ('exe','py','one.basalt','two.basalt')]
+    for p in (exe,py,p1,p2): p.write_bytes(b'fixture')
+    common = {'enabled':True,'executable':str(exe),'python':str(py),'context_tokens':32768}
+    models = {'long':{'pack':str(p1),'alias':'long','context_tokens':131072,'prefill_chunk_tokens':4096},
+              'other':{'pack':str(p2),'alias':'other'}}
+    cfg = {'basalt':{**common,'models':models}}
+    router = BasaltProviderRouter.from_config(cfg)
+    assert router.route_for_model('long').native.prefill_chunk_tokens == 4096
+    assert router.route_for_model('other').native.prefill_chunk_tokens is None
+    assert configured_basalt_routes(cfg)['long']['prefill_chunk_tokens'] == 4096
+    assert 'prefill_chunk_tokens' not in configured_basalt_routes(cfg)['other']
+    for invalid in (False, 0, -1, 4096.0, '4096', 131073):
+        models['long']['prefill_chunk_tokens'] = invalid
+        assert 'long' not in configured_basalt_routes(cfg)
+        with pytest.raises(ValueError, match='prefill chunk'):
+            BasaltProviderRouter.from_config(cfg)
+    models['long']['prefill_chunk_tokens'] = 4096
+    cfg['basalt']['prefill_chunk_tokens'] = 4096
+    assert configured_basalt_routes(cfg) == {}
+    with pytest.raises(ValueError, match='explicit per model'):
+        BasaltProviderRouter.from_config(cfg)
+    legacy = {'basalt':{**common, 'model':'long',**models['long']}}
+    assert BasaltProviderRouter.from_config(legacy).route_for_model('long').native.prefill_chunk_tokens == 4096
+
+
+def test_prefill_chunk_config_validation_and_toml_roundtrip(tmp_path):
+    from local_ai_hub.config import ConfigError, validate_config, save_runtime_overrides
+    import tomllib
+    cfg = {"local_ai_hub":{"config_schema_version":1}, "basalt":{"models":{
+        "basalt:qwen35":{"context_tokens":262144,"prefill_chunk_tokens":4096}}}}
+    validate_config(cfg)
+    target = save_runtime_overrides(tmp_path/"config.toml", cfg)
+    persisted = tomllib.loads(target.read_text(encoding="utf-8"))
+    assert persisted["basalt"]["models"]["basalt:qwen35"]["prefill_chunk_tokens"] == 4096
+    validate_config(persisted)
+    for invalid in (False, 0, 262145, "4096"):
+        cfg["basalt"]["models"]["basalt:qwen35"]["prefill_chunk_tokens"] = invalid
+        with pytest.raises(ConfigError, match="prefill_chunk_tokens"):
+            validate_config(cfg)
+    cfg["basalt"]["models"]["basalt:qwen35"]["prefill_chunk_tokens"] = 4096
+    cfg["basalt"]["prefill_chunk_tokens"] = 4096
+    with pytest.raises(ConfigError, match="explicit per model"):
+        validate_config(cfg)

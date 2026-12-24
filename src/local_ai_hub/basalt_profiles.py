@@ -19,12 +19,17 @@ def experimental_mini(model: str) -> bool:
     return model == MINICPM_MODEL
 
 
+def valid_prefill_chunk(value, context) -> bool:
+    """An omitted value retains native auto; explicit chunks are model-local positive integers."""
+    return value is None or (type(value) is int and type(context) is int and 0 < value <= context)
+
+
 def mini_route_valid(route) -> bool:
     """Explicit opt-in exact proven 32k profile; 64k is not qualified yet."""
     return (route.get("model") == MINICPM_MODEL and route.get("native_profile") == MINICPM_PROFILE
             and route.get("context_tokens", 32768) == 32768 and route.get("kv", "fp16") == "fp16"
             and route.get("spec", 8) == 8 and route.get("placement_mode", "automatic") == "automatic"
-            and route.get("suffix_draft", 0) == 0
+            and route.get("suffix_draft", 0) == 0 and route.get("prefill_chunk_tokens") is None
             and route.get("allow_tools", False) is False and route.get("allow_images", False) is False
             and route.get("resident_budget_gib") is None
             and type(route.get("ram_cap_bytes", 10_000_000_000)) is int

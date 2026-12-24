@@ -312,6 +312,9 @@ def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any
                   "resident_budget_gib":cfg.resident_budget_gib,"ram_cap_bytes":cfg.ram_cap_bytes,
                   "vram_cap_bytes":cfg.vram_cap_bytes,"ram_reserve_mib":cfg.ram_reserve_mib,
                   "vram_reserve_mib":cfg.vram_reserve_mib,"vision":cfg.vision}
+        if cfg.prefill_chunk_tokens is not None:
+            if getattr(ready, "prefill_chunk_tokens", None) != cfg.prefill_chunk_tokens: return None
+            settings["prefill_chunk_tokens"] = cfg.prefill_chunk_tokens
         if native_profile == MINICPM_PROFILE:
             if not mini_native_ready(health, model): return None
             settings.update(native_profile=native_profile, placement_mode="automatic", suffix_draft=0,
