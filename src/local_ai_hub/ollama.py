@@ -411,22 +411,42 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 if isinstance(result, dict):
                     return result
         if not bool(self.config.get("ollama", {}).get("enabled", False)):
+            basalt = getattr(self, "basalt", None)
+            basalt_rows = basalt.listing() if basalt is not None else []
+            llama_off = str(self.config.get("llama_cpp", {}).get("mode", "auto")).lower() == "off"
             if endpoint == "/api/version":
                 router = getattr(self, "llama_cpp", None)
-                return {"version": self._llama_version_label()} if router is not None and router.is_online() else {"error": "llama.cpp router unavailable"}
+                if not llama_off and router is not None and router.is_online():
+                    return {"version": self._llama_version_label()}
+                if basalt_rows:
+                    # Provisioned availability permits scheduler-driven first load;
+                    # don't describe an unloaded candidate as a running model.
+                    inventory = basalt.inventory()
+                    return {"version": "Basalt native provider", "provider": "basalt-cuda",
+                            "resident_inventory_complete": inventory.get("complete") is True,
+                            "model_loaded": bool(inventory.get("models")) if inventory.get("complete") is True else None}
+                return {"error": "No configured native runtime available"}
             if endpoint == "/api/tags":
-                models = self._online_llama_cpp_models()
-                if models is None:
+                models = [] if llama_off else self._online_llama_cpp_models()
+                if models is None and not basalt_rows:
                     return {"error": "llama.cpp router unavailable"}
-                return {"models": [{"name": model} for model in models]}
+                legacy_names = set(models or [])
+                return {"models": [{"name": model} for model in (models or [])] +
+                        [row for row in basalt_rows if row["name"] not in legacy_names],
+                        "complete": models is not None}
             if endpoint == "/api/ps":
                 try:
-                    rows = self.llama_cpp.loaded_model_details()
+                    rows = [] if llama_off else self.llama_cpp.loaded_model_details()
                 except Exception:
                     return {"error": "llama.cpp model inventory unavailable"}
+                if basalt is not None:
+                    snapshot = basalt.inventory()
+                    if snapshot.get("complete") is not True:
+                        return {"error": "Basalt resident inventory unavailable"}
+                    rows = [*rows, *snapshot.get("models", [])]
                 return {"models": [
                     {"name": row["name"], "model": row["name"],
-                     "context_length": row.get("context_length"),
+                     "backend": row.get("backend"), "context_length": row.get("context_length"),
                      "size": row.get("size_bytes"), "size_vram": row.get("vram_bytes"),
                      "details": {"quantization_level": row.get("quantization")}}
                     for row in rows
@@ -2002,7 +2022,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         result = self.request("/api/tags", timeout=1.0)
         if "error" not in result and "models" in result:
             raw_rows = result.get("models", [])
-            inventory_complete = isinstance(raw_rows, list) and all(
+            inventory_complete = result.get("complete", True) is True and isinstance(raw_rows, list) and all(
                 isinstance(row, dict) and isinstance(row.get("name"), str) and bool(row["name"].strip())
                 for row in raw_rows
             )

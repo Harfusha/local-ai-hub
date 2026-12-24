@@ -53,3 +53,35 @@ def test_tiered_sidecar_keeps_one_basalt_owner():
     assert runtime._runtime_for_model("basalt:qwen4", "smart") == ("fast", runtime.fast, runtime.smart)
     assert runtime._smart_config()["basalt"]["enabled"] is False
     assert runtime.config["basalt"]["enabled"] is True
+
+
+def test_basalt_only_provisioned_listing_is_not_loaded_or_qualified():
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": False}, "llama_cpp": {"mode": "off"}}
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.llama_cpp = None
+    runtime.basalt = SimpleNamespace(
+        listing=lambda: [{"name": "basalt:qwen4", "backend": "basalt-cuda", "pack_size_bytes": 123,
+                          "context_length": 32768, "qualification": "unverified", "digest": None}],
+        inventory=lambda: {"complete": True, "models": []},
+    )
+    assert runtime.request("/api/version")["model_loaded"] is False
+    assert runtime.request("/api/ps") == {"models": []}
+    assert runtime.installed_models() == ["basalt:qwen4"]
+    listing = runtime.model_listing_inventory()
+    assert listing["complete"] is True
+    assert listing["models"][0]["backend"] == "basalt-cuda"
+    assert listing["models"][0]["qualification"] == "unverified"
+    assert listing["models"][0]["digest"] is None
+
+
+def test_basalt_listing_preserves_legacy_inventory_failure():
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config = {"ollama": {"enabled": False}, "llama_cpp": {"mode": "on"}}
+    runtime._meta_cache = {}
+    runtime._meta_cache_at = {}
+    runtime.llama_cpp = SimpleNamespace(is_online=lambda: False)
+    runtime.basalt = SimpleNamespace(listing=lambda: [{"name": "basalt:qwen4", "backend": "basalt-cuda", "pack_size_bytes": 123, "context_length": 32768}], inventory=lambda: {"complete": True,"models": []})
+    assert runtime.installed_models() == ["basalt:qwen4"]
+    assert runtime.model_listing_inventory()["complete"] is False
