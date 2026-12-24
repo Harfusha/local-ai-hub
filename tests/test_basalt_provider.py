@@ -109,10 +109,12 @@ def test_router_config_legacy_and_multiple_pack_inheritance(tmp_path, monkeypatc
     for p in (exe, py, p1, p2): p.write_bytes(b"fixture")
     common = {"enabled": True, "executable": str(exe), "python": str(py), "context_tokens": 32768, "ram_cap_bytes": 10240}
     config = {"basalt": {**common, "models": {"fast": {"pack": str(p1), "alias": "a"},
-                       "max": {"pack": str(p2), "alias": "b", "context_tokens": 65536}}}}
+                       "max": {"pack": str(p2), "alias": "b", "context_tokens": 65536, "kv": "fp8"}}}}
     router = BasaltProviderRouter.from_config(config)
     assert router.route_for_model("fast").native.context == 32768
     assert router.route_for_model("max").native.context == 65536
+    assert router.route_for_model("fast").native.kv == "int8"
+    assert router.route_for_model("max").native.kv == "fp8"
     assert router.route_for_model("max").native.ram_cap_bytes == 10240
     assert router.inventory() == {"complete": True, "models": []}
     legacy = {"basalt": {**common, "model": "old", "pack": str(p1), "alias": "a"}}

@@ -51,8 +51,11 @@ class BasaltRoute:
         context = settings.get("context_tokens", 32768)
         if type(context) is not int or context < 4096:
             raise ValueError("Invalid managed Basalt context")
+        kv = settings.get("kv", "int8")
+        if not isinstance(kv, str) or kv not in {"fp16", "fp8", "int8", "nvfp4", "k8v4", "k8v5", "f32"}:
+            raise ValueError("Invalid managed Basalt KV mode")
         native = BasaltConfig(executable=path("executable"), python=path("python"), pack=path("pack"),
-                              alias=alias, gpu_index=0, context=context, spec=settings.get("spec", 8),
+                              alias=alias, gpu_index=0, context=context, kv=kv, spec=settings.get("spec", 8),
                               resident_budget_gib=settings.get("resident_budget_gib", 6),
                               ram_cap_bytes=settings.get("ram_cap_bytes", 10_000_000_000),
                               vram_cap_bytes=settings.get("vram_cap_bytes", 13 * 1024**3),

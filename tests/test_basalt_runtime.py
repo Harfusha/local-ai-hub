@@ -164,3 +164,43 @@ def test_native_config_fits_answer_to_actual_tokenized_remaining_context():
     entry = BasaltRuntime(config())._entry()
     assert entry["fit-max-tokens"] is True
     assert entry["max-context"] == 32768
+
+
+@pytest.mark.parametrize("architecture,kv,ple_mode,vision", [
+    ("qwen4exp", "int8", "direct", False), ("gemma4", "fp8", "", True),
+    ("gemma4", "fp16", "", False),
+])
+def test_native_plan_replays_only_reported_ple_and_explicit_vision(tmp_path, architecture, kv, ple_mode, vision):
+    import json
+    from dataclasses import replace
+    from types import SimpleNamespace
+    native = plan()
+    native.update(arch=architecture, kv={"supported": ["fp16", kv]})
+    native["memory"]["kv"] = kv
+    native["memory"]["host"]["ple_mode"] = ple_mode
+    runtime = BasaltRuntime(replace(config(), kv=kv, vision=vision))
+    args_seen = []
+    def fake_spawn(args, output):
+        args_seen.extend(args)
+        output.write(json.dumps(native).encode())
+        return SimpleNamespace(poll=lambda: 0, returncode=0)
+    with patch.object(runtime, "_spawn", side_effect=fake_spawn), patch(
+            "local_ai_hub.basalt_runtime.psutil.virtual_memory", return_value=SimpleNamespace(available=20*GIB)):
+        verified = runtime._plan(tmp_path, time.monotonic()+1, None)
+    assert "--ple-io" not in args_seen
+    assert args_seen[args_seen.index("--kv")+1] == kv
+    if vision:
+        assert args_seen[args_seen.index("--vision")+1] == "dynamic"
+    else:
+        assert "--vision" not in args_seen
+    entry = runtime._entry(verified)
+    assert entry["kv"] == kv and entry["vision"] == ("dynamic" if vision else "off")
+    assert entry.get("ple-io") == (ple_mode or None)
+    assert "ple-io" not in runtime._entry()
+
+
+def test_native_plan_rejects_kv_not_in_advertised_supported_modes():
+    native = plan()
+    native.update(arch="gemma4", kv={"supported": ["fp16", "fp8"]})
+    with pytest.raises(RuntimeError, match="KV mode unsupported"):
+        validate_plan(native, config(), 20*GIB)

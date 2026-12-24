@@ -87,6 +87,11 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
             raise RuntimeError('Basalt plan device/context mismatch')
         if not isinstance(plan['model'], str) or not plan['model'] or not isinstance(plan['arch'], str) or not plan['arch']:
             raise RuntimeError('Basalt model identity missing')
+        advertised_kv = plan.get('kv')
+        if isinstance(advertised_kv, dict) and 'supported' in advertised_kv:
+            supported = advertised_kv['supported']
+            if not isinstance(supported, list) or cfg.kv not in supported:
+                raise RuntimeError('Basalt native KV mode unsupported')
         used = _nonnegative(card, 'used'); free = _nonnegative(card, 'free')
         if used > cfg.vram_cap_bytes or free - used < cfg.vram_reserve_mib * MIB:
             raise RuntimeError('Basalt VRAM budget/reserve exceeded')
@@ -206,10 +211,16 @@ class BasaltRuntime:
         env.update(CUDA_VISIBLE_DEVICES=str(self.config.gpu_index), HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1')
         return env
 
-    def _entry(self) -> dict[str, Any]:
+    def _entry(self, plan: dict[str, Any] | None = None) -> dict[str, Any]:
         c = self.config
+        # PLE is an architecture-specific n-gram/Engram setting. The initial
+        # native plan uses its model's default (Qwen4 direct); only replay a
+        # mode that the successful native plan actually reported.
+        host = plan.get('memory', {}).get('host', {}) if isinstance(plan, dict) else {}
+        ple_mode = host.get('ple_mode') if isinstance(host, dict) else None
         return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv, 'max-context': c.context,
-                'max-running': 1, 'ple-io': 'direct', 'resident-budget-gib': c.resident_budget_gib,
+                'max-running': 1, **({'ple-io': ple_mode} if ple_mode in ('direct', 'ram') else {}),
+                'resident-budget-gib': c.resident_budget_gib,
                 'ram-reserve-mib': c.ram_reserve_mib, 'vram-reserve-mib': c.vram_reserve_mib,
                 'prompt-cache': 0, 'spec': c.spec, 'vision': 'dynamic' if c.vision else 'off',
                 # Native tokenizer settles the answer cap against actual template + context slack.
@@ -229,11 +240,11 @@ class BasaltRuntime:
     def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
         e = self._entry()
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
-        for name in ('kv', 'max-context', 'max-running', 'ple-io', 'resident-budget-gib', 'ram-reserve-mib', 'vram-reserve-mib', 'prompt-cache', 'spec'):
+        for name in ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib', 'vram-reserve-mib', 'prompt-cache', 'spec'):
             args += ['--' + name, str(e[name])]
         args += ['--gpu-plan']
         if self.config.vision:
-            args += ['--vision']
+            args += ['--vision', e['vision']]
         log = directory / 'plan.txt'
         with log.open('wb') as output:
             self._process = self._spawn(args, output)
@@ -397,7 +408,7 @@ class BasaltRuntime:
                 self._key = secrets.token_urlsafe(32)
                 key_file = directory / 'api-key'; key_file.write_text(self._key, encoding='utf-8')
                 config_file = directory / 'config.json'
-                config_file.write_text(json.dumps({'version': 2, 'models': [self._entry()], 'server': {
+                config_file.write_text(json.dumps({'version': 2, 'models': [self._entry(plan)], 'server': {
                     'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
