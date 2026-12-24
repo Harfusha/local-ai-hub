@@ -262,3 +262,45 @@ def test_smart_model_advice_does_not_escalate_direct_workflow(tmp_path):
     ) == "smart"
     assert route["model"] == "smart-model"
     assert route["complexity"] == "fast"
+
+
+def test_real_proxy_advisory_requires_verified_evidence_and_never_forwards_it(tmp_path):
+    service = _direct_proxy_service()
+    service.router = SimpleNamespace(
+        classify=lambda *_args: {"task_type": "code", "complexity": "fast"},
+        model_for_role=lambda role: {"fast_code": "general-model", "heavy_code": "smart-model"}[role],
+    )
+    service._resolve_local_task_project = lambda *_args: (None, None, None, None)
+    service._available_laya_model_route_options = lambda *_a, **_kw: {"fast", "smart"}
+    service.laya_advisory_available = lambda: True
+    canonical = str(tmp_path.resolve())
+    service.evidence_store = SimpleNamespace(get_many=lambda ids, **_kwargs: [
+        {"success": item == "ev-verified", "evidence_id": item, "root": canonical, "stale": item != "ev-verified"}
+        for item in ids])
+    calls = []
+    service.evaluate_laya_advisory = lambda operation, **_kw: calls.append(operation) or "smart"
+    result = service.proxy_request("/api/chat", {"messages": [{"role": "user", "content": "Explain repository module"}]},
+                                   source="proxy:opencode", repository_root=canonical, repository_evidence_ids=["ev-verified"])
+    assert calls[0]["decision"]["evidence_ids"] == ["ev-verified"]
+    assert service.scheduled_models[-1] == "smart-model"
+    assert "evidence_ids" not in result["payload"] and "root" not in result["payload"]
+    for evidence in (None, ["ev-stale"]):
+        service.proxy_request("/api/chat", {"messages": [{"role": "user", "content": "Explain repository module"}]},
+                              source="proxy:opencode", repository_root=canonical, repository_evidence_ids=evidence)
+        assert service.scheduled_models[-1] == "general-model"
+    assert len(calls) == 1
+    service.proxy_request("/api/chat", {"messages": [{"role": "user", "content": "Explain repository module"}], "model": "operator-model"},
+                          source="proxy:opencode", repository_root=canonical, repository_evidence_ids=["ev-verified"])
+    assert service.scheduled_models[-1] == "operator-model" and len(calls) == 1
+
+
+def test_openai_auto_allows_only_explicit_verified_evidence_metadata(tmp_path):
+    from local_ai_hub.opencode_gateway import to_ollama_chat
+    request = {"model": "auto", "root": str(tmp_path.resolve()), "evidence_ids": ["ev-verified"],
+               "messages": [{"role": "user", "content": "Explain repository module"}]}
+    forwarded, _ = to_ollama_chat(request, {"general-model"}, auto_model="general-model")
+    assert "evidence_ids" not in forwarded and "root" not in forwarded
+    with pytest.raises(ValueError):
+        to_ollama_chat({**request, "evidence_ids": ["ev-verified", "ev-verified"]}, {"general-model"}, auto_model="general-model")
+    with pytest.raises(ValueError):
+        to_ollama_chat({**request, "model": "general-model"}, {"general-model"})

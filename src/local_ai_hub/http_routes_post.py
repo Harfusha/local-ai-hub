@@ -451,6 +451,8 @@ class HTTPPostRoutesMixin:
                 return app.services.proxy_request(
                     "/api/chat", request, source="proxy:opencode",
                     repository_root=repository_root,
+                    **({"repository_evidence_ids": chat_payload["evidence_ids"]}
+                       if auto_model_route and "evidence_ids" in chat_payload else {}),
                     model_route_requested=auto_model_route,
                     cancel_event=cancel_event,
                 )
@@ -1746,8 +1748,19 @@ class HTTPPostRoutesMixin:
                     if not self._bind_repository_root_payload(payload):
                         return
                     repository_root = payload.pop("root")
+                evidence = None
+                if "evidence_ids" in payload:
+                    from .opencode_gateway import validate_repository_evidence_ids
+                    try:
+                        if not repository_root:
+                            raise ValueError("repository evidence_ids require an authorized root")
+                        evidence = validate_repository_evidence_ids(payload.pop("evidence_ids"))
+                    except ValueError as exc:
+                        self._send(400, {"success": False, "error": str(exc), "terminal": True, "retryable": False})
+                        return
                 result = services_module.APP.services.proxy_request(
                     path, payload, source=f"proxy:{path}", repository_root=repository_root,
+                    **({"repository_evidence_ids": evidence} if evidence is not None else {}),
                 )
                 identity_status = {
                     "model_identity_invalid": 400,

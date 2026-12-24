@@ -106,6 +106,17 @@ def normalize_opencode_model_id(model: Any) -> Any:
     return model
 
 
+def validate_repository_evidence_ids(value: Any) -> list[str]:
+    """Optional typed context metadata; never infer identifiers from chat text."""
+    import re
+    if (not isinstance(value, list) or not 1 <= len(value) <= 64
+            or any(not isinstance(item, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", item)
+                   for item in value)
+            or len(set(value)) != len(value)):
+        raise ValueError("invalid repository evidence_ids")
+    return list(value)
+
+
 def to_ollama_chat(
     request: Any,
     allowed_models: set[str] | frozenset[str],
@@ -117,7 +128,7 @@ def to_ollama_chat(
         raise ValueError("invalid or unsupported chat request fields")
     model = normalize_opencode_model_id(request.get("model"))
     is_auto = model == "auto"
-    allowed_keys = _REQUEST_KEYS | ({"root"} if is_auto else set())
+    allowed_keys = _REQUEST_KEYS | ({"root", "evidence_ids"} if is_auto else set())
     if set(request) - allowed_keys:
         raise ValueError("invalid or unsupported chat request fields")
     if is_auto:
@@ -125,7 +136,10 @@ def to_ollama_chat(
         if (not isinstance(root, str) or not root or "\0" in root
                 or len(root.encode("utf-8")) > 4096 or not os.path.isabs(root)):
             raise ValueError("auto model routing requires an absolute repository root")
-        # The project root is provider-routing metadata and must not reach Ollama.
+        if "evidence_ids" in request:
+            validate_repository_evidence_ids(request["evidence_ids"])
+        # The project root and evidence IDs are provider-routing metadata,
+        # not prompt content; never forward them to the model.
         model = auto_model
     if not isinstance(model, str) or model not in allowed_models:
         raise ValueError("model is not an installed, configured local OpenCode model")

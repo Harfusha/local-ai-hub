@@ -445,6 +445,7 @@ class ServiceCommandMixin:
         source: str,
         diagnostic_timeout_seconds: float | None = None,
         repository_root: str | None = None,
+        repository_evidence_ids: list[str] | None = None,
         model_route_requested: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
@@ -517,8 +518,12 @@ class ServiceCommandMixin:
                     )
                     route.setdefault("model", model)
                     project_context, _, _, _ = self._resolve_local_task_project(repository_root)
+                    laya_args = {"root": repository_root}
+                    if repository_evidence_ids is not None:
+                        from .opencode_gateway import validate_repository_evidence_ids
+                        laya_args["evidence_ids"] = validate_repository_evidence_ids(repository_evidence_ids)
                     laya_route = self._request_laya_model_route(
-                        {"root": repository_root},
+                        laya_args,
                         route,
                         semantic_query[:4096],
                         request_context,
