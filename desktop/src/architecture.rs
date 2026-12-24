@@ -81,8 +81,12 @@ fn same_scope(graph: &Value, roots: &[String]) -> bool {
         && nodes.len() == roots.len()
         && actual == roots.iter().map(String::as_str).collect()
 }
+fn route_paths_verified(graph: &Value) -> bool {
+    graph["coverage"]["route_semantics"] == "literal_path_only"
+}
 fn complete(graph: &Value) -> bool {
-    graph["coverage"]["scope"] == "recorded_deterministic_index"
+    route_paths_verified(graph)
+        && graph["coverage"]["scope"] == "recorded_deterministic_index"
         && graph["coverage"]["read_complete"] == true
         && graph["coverage"]["observation_complete"] == true
 }
@@ -214,7 +218,7 @@ impl Desktop {
         let allowed = self.architecture_allowed();
         let state = &mut self.architecture;
         ui.heading(tr(locale, VIEW, "Vazby mezi projekty"));
-        ui.label(tr(locale, "Compare recorded package names and route literals. Links are undirected observations, not proof of dependencies or communication.", "Porovnání evidovaných názvů balíčků a tras. Vazby jsou nesměrová pozorování, nikoli důkaz závislostí nebo komunikace."));
+        ui.label(tr(locale, "Compare recorded package names and route paths. Links are undirected observations, not proof of dependencies or communication. A shared path is not necessarily the same HTTP operation.", "Porovnání evidovaných názvů balíčků a cest tras. Vazby jsou nesměrová pozorování, nikoli důkaz závislostí nebo komunikace. Stejná cesta nemusí označovat stejnou HTTP operaci."));
         let idle = state.running.is_none() && allowed;
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -346,8 +350,12 @@ impl Desktop {
             ));
             ui.label(format!(
                 "{}: {}",
-                tr(locale, "Shared route literals", "Společné trasy"),
-                count(locale, &graph["shared_routes"])
+                tr(locale, "Shared route paths", "Společné cesty tras"),
+                if route_paths_verified(graph) {
+                    count(locale, &graph["shared_routes"])
+                } else {
+                    tr(locale, "Unknown", "Neznámé").into()
+                }
             ));
         });
         ui.label(if complete(graph) {
@@ -363,14 +371,25 @@ impl Desktop {
                 "Neúplné nebo neznámé pokrytí. Chybějící pozorování nejsou důkazem neexistence.",
             )
         });
+        let routes_verified = route_paths_verified(graph);
+        if !routes_verified {
+            ui.weak(tr(
+                locale,
+                "This Hub has not confirmed literal route semantics. Route connections are hidden.",
+                "Hub nepotvrdil význam cest tras. Vazby tras jsou skryté.",
+            ));
+        }
         let roots: Vec<_> = state.selected.iter().collect();
-        let edges = rows(graph, "edges");
+        let edges: Vec<_> = rows(graph, "edges")
+            .iter()
+            .filter(|edge| routes_verified || edge["type"] != "shared_route")
+            .collect();
         let examples: BTreeMap<_, _> = rows(graph, "evidence")
             .iter()
             .map(|row| {
                 (
                     (txt(&row["root"]), txt(&row["type"]), txt(&row["label"])),
-                    &row["path"],
+                    row,
                 )
             })
             .collect();
@@ -399,7 +418,7 @@ impl Desktop {
                 center + egui::vec2(a.cos(), a.sin()) * radius
             };
             let painter = ui.painter_at(rect);
-            for edge in edges {
+            for edge in &edges {
                 if let (Some(a), Some(b)) = (
                     roots.iter().position(|r| r.as_str() == txt(&edge["from"])),
                     roots.iter().position(|r| r.as_str() == txt(&edge["to"])),
@@ -482,6 +501,10 @@ impl Desktop {
                         ("routes", tr(locale, "Routes", "Trasy")),
                         ("entrypoints", tr(locale, "Entry points", "Vstupní body")),
                     ] {
+                        if field == "routes" && !routes_verified {
+                            ui.label(format!("{}: {}", label, tr(locale, "Unknown", "Neznámé")));
+                            continue;
+                        }
                         let item = &entry["collections"][field];
                         let suffix = match item["truncated"].as_bool() {
                             Some(true) => tr(locale, " · capped", " · limit"),
@@ -497,6 +520,20 @@ impl Desktop {
                         ));
                     }
                 });
+                if routes_verified {
+                    let routes = &entry["collections"]["routes"];
+                    ui.weak(format!(
+                        "{}: {} · {}: {}",
+                        tr(locale, "Legacy path labels", "Starší záznamy cest"),
+                        count(locale, &routes["legacy_path_fallback_labels"]),
+                        tr(
+                            locale,
+                            "Invalid route rows ignored",
+                            "Vynechané neplatné řádky tras"
+                        ),
+                        count(locale, &routes["ignored_invalid_rows"])
+                    ));
+                }
                 for error in rows(entry, "errors") {
                     ui.colored_label(
                         ui.visuals().error_fg_color,
@@ -548,7 +585,7 @@ impl Desktop {
             let kind = if edge["type"] == "shared_package" {
                 tr(locale, "Shared package", "Společný balíček")
             } else if edge["type"] == "shared_route" {
-                tr(locale, "Shared route", "Společná trasa")
+                tr(locale, "Shared route path", "Společná cesta trasy")
             } else {
                 tr(locale, "Unknown type", "Neznámý typ")
             };
@@ -574,12 +611,29 @@ impl Desktop {
                         ui.label(format!(
                             "{}: {}",
                             name(root),
-                            example.map(|path| safe(path)).unwrap_or_else(|| tr(
-                                locale,
-                                "Example unavailable",
-                                "Doklad nedostupný"
-                            )
-                            .into())
+                            example
+                                .map(|row| {
+                                    let path = safe(&row["path"]);
+                                    if edge["type"] == "shared_route" {
+                                        let method = row["method"]
+                                            .as_str()
+                                            .filter(|m| !m.is_empty())
+                                            .map(|_| safe(&row["method"]))
+                                            .unwrap_or_else(|| {
+                                                tr(locale, "Method unknown", "Metoda neznámá")
+                                                    .into()
+                                            });
+                                        format!("{} · {}", path, method)
+                                    } else {
+                                        path
+                                    }
+                                })
+                                .unwrap_or_else(|| tr(
+                                    locale,
+                                    "Example unavailable",
+                                    "Doklad nedostupný"
+                                )
+                                .into())
                         ));
                     }
                 }
@@ -633,6 +687,9 @@ mod tests {
         assert!(same_scope(&graph, &roots));
         assert!(!complete(&graph));
         graph["coverage"] = json!({"scope":"recorded_deterministic_index","read_complete":true,"observation_complete":false});
+        assert!(!route_paths_verified(&graph));
+        graph["coverage"]["route_semantics"] = "literal_path_only".into();
+        assert!(route_paths_verified(&graph));
         assert!(!complete(&graph));
         graph["coverage"]["observation_complete"] = true.into();
         assert!(complete(&graph));

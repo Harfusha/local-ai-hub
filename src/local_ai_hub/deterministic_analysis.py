@@ -299,9 +299,25 @@ class DeterministicAnalysisMixin:
         route_map: dict[str, list[str]] = defaultdict(list)
         coverage: dict[str, dict[str, Any]] = {}
         examples: dict[str, dict[str, dict[str, str]]] = {}
+        route_methods: dict[str, dict[str, str]] = {}
+        # Source facts store the literal in name and the HTTP method in value.
+        # Some older rows have no name and a literal in value; never mistake a bare method for a path.
+        route_literal = ("CASE WHEN trim(name)<>'' THEN name "
+                         "WHEN trim(name)='' AND substr(value,1,1)='/' AND value=trim(value) "
+                         "AND instr(value,char(10))=0 AND instr(value,char(13))=0 AND instr(value,char(9))=0 THEN value END")
+        route_query = f"""WITH route_rows AS (
+            SELECT {route_literal} AS literal, path,
+                   CASE WHEN trim(name)<>'' AND trim(value)<>'' THEN value END AS method,
+                   CASE WHEN trim(name)='' THEN 1 ELSE 0 END AS legacy
+            FROM facts WHERE root=? AND kind='route'
+        ), ranked AS (
+            SELECT literal,path,method,MAX(legacy) OVER (PARTITION BY literal) AS has_legacy,
+                   ROW_NUMBER() OVER (PARTITION BY literal ORDER BY path, method IS NULL, method) AS ordinal
+            FROM route_rows WHERE literal IS NOT NULL
+        ) SELECT literal,path,method,has_legacy FROM ranked WHERE ordinal=1 ORDER BY literal LIMIT ?"""
         collections = (
             ("packages", "SELECT name, MIN(source) FROM dependencies WHERE root=? GROUP BY name ORDER BY name LIMIT ?", 500),
-            ("routes", "SELECT value, MIN(path) FROM facts WHERE root=? AND kind='route' GROUP BY value ORDER BY value LIMIT ?", 200),
+            ("routes", route_query, 200),
             ("entrypoints", "SELECT DISTINCT value FROM facts WHERE root=? AND kind='entrypoint_file' ORDER BY value LIMIT ?", 20),
         )
         unique_roots: list[tuple[str, str]] = []
@@ -314,6 +330,7 @@ class DeterministicAnalysisMixin:
             unique_roots.append((raw_root, root))
             nodes[raw_root] = {"root": raw_root, "packages": [], "routes": [], "entrypoints": []}
             examples[raw_root] = {"packages": {}, "routes": {}}
+            route_methods[raw_root] = {}
             coverage[raw_root] = {
                 "root": raw_root, "read_state": "unavailable", "read_complete": False,
                 "index_state": "unknown", "indexed_file_rows": None, "manifest_scan_recorded": None,
@@ -321,6 +338,7 @@ class DeterministicAnalysisMixin:
                 "collections": {field: {"limit": limit, "returned": None, "truncated": None}
                                 for field, _, limit in collections},
             }
+            coverage[raw_root]["collections"]["routes"].update({"ignored_invalid_rows": None, "legacy_path_fallback_labels": None})
 
         snapshot_started = False
         snapshot_error: dict[str, str] | None = None
@@ -355,12 +373,20 @@ class DeterministicAnalysisMixin:
                                 break
                             try:
                                 rows = con.execute(query, (root, limit + 1)).fetchall()
+                                if field == "routes":
+                                    invalid_routes = int(con.execute(
+                                        f"SELECT COUNT(*) FROM facts WHERE root=? AND kind='route' AND ({route_literal}) IS NULL", (root,)
+                                    ).fetchone()[0])
                             except (OSError, sqlite3.Error) as exc:
                                 receipt["errors"].append({"stage": field, "error_class": type(exc).__name__})
                                 continue
                             retained = rows[:limit]
                             nodes[raw_root][field] = [str(row[0]) for row in retained]
                             receipt["collections"][field].update({"returned": len(retained), "truncated": len(rows) > limit})
+                            if field == "routes":
+                                receipt["collections"][field].update({"ignored_invalid_rows": invalid_routes,
+                                    "legacy_path_fallback_labels": sum(bool(row[3]) for row in retained)})
+                                route_methods[raw_root] = {str(row[0]): str(row[2]) for row in retained if row[1] and row[2]}
                             if field in examples[raw_root]:
                                 # MIN(path/source) is a real stored path for that exact label, not a guessed line or version.
                                 examples[raw_root][field] = {str(row[0]): str(row[1]) for row in retained if row[1]}
@@ -376,6 +402,8 @@ class DeterministicAnalysisMixin:
             receipt["read_state"] = "observed" if metadata_read and observed == len(collections) and not receipt["errors"] else (
                 "partial" if metadata_read or observed else "unavailable"
             )
+            if receipt["collections"]["routes"]["ignored_invalid_rows"]:
+                receipt["read_state"] = "partial"
             receipt["read_complete"] = receipt["read_state"] == "observed" and all(
                 item["truncated"] is False for item in receipt["collections"].values()
             )
@@ -422,7 +450,8 @@ class DeterministicAnalysisMixin:
         shared_packages = {name for name, participants in package_map.items() if len(participants) >= 2}
         shared_routes = {value for value, participants in route_map.items() if len(participants) >= 2}
         evidence = [
-            {"root": raw_root, "type": kind, "label": label, "path": path}
+            {"root": raw_root, "type": kind, "label": label, "path": path,
+             **({"method": route_methods[raw_root][label]} if kind == "shared_route" and label in route_methods[raw_root] else {})}
             for raw_root, _ in unique_roots
             for field, kind, matches in (("packages", "shared_package", shared_packages),
                                          ("routes", "shared_route", shared_routes))
@@ -441,6 +470,7 @@ class DeterministicAnalysisMixin:
             "evidence": evidence,
             "coverage": {
                 "scope": "recorded_deterministic_index", "source_current": None,
+                "route_semantics": "literal_path_only",
                 "snapshot_started": snapshot_started, "read_complete": read_complete,
                 "observation_complete": read_complete and all(
                     receipt["index_state"] == "recorded" for receipt in coverage.values()

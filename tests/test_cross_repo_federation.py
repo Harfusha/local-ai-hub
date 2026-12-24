@@ -214,3 +214,48 @@ def test_cross_project_graph_reads_all_roots_in_one_snapshot(tmp_path: Path, mon
     monkeypatch.setattr(engine, "_connect", original_connect)
     second = engine.cross_project_graph([a, b])
     assert second["shared_routes"] == 1 and second["coverage"]["source_current"] is None
+
+
+def test_cross_project_graph_uses_actual_parser_route_names_not_http_methods(tmp_path: Path):
+    engine = DeterministicEngine({"server": {"state_dir": str(tmp_path / "state")}}, repo_tools=None)
+    a, b = [tmp_path / name for name in ("a", "b")]
+    for root in (a, b):
+        root.mkdir()
+        (root / "api.py").write_text(
+            "from fastapi import FastAPI\napp = FastAPI()\n"
+            + f"@app.get('/only-{root.name}')\ndef private(): return {{}}\n",
+            encoding="utf-8",
+        )
+        assert engine.update_file(str(root), "api.py")["success"] is True
+        assert engine.refresh_manifests(str(root))["success"] is True
+    roots = [str(a.resolve()), str(b.resolve())]
+    distinct = engine.cross_project_graph(roots)
+    assert distinct["shared_routes"] == 0 and not distinct["edges"]
+    for root, method in ((a, "get"), (b, "post")):
+        with (root / "api.py").open("a", encoding="utf-8") as source:
+            source.write(f"@app.{method}('/shared')\ndef shared(): return {{}}\n")
+        assert engine.update_file(str(root), "api.py")["success"] is True
+    (b / "z.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n@app.get('/shared')\ndef duplicate(): return {}\n", encoding="utf-8")
+    assert engine.update_file(str(b), "z.py")["success"] is True
+    graph = engine.cross_project_graph(roots)
+    assert graph["shared_routes"] == 1
+    assert graph["nodes"][0]["routes"] == ["/only-a", "/shared"]
+    assert graph["nodes"][1]["routes"] == ["/only-b", "/shared"]
+    assert [edge["label"] for edge in graph["edges"] if edge["type"] == "shared_route"] == ["/shared"]
+    assert {row["root"]: (row["path"], row["method"]) for row in graph["evidence"] if row["type"] == "shared_route"} == {
+        roots[0]: ("api.py", "GET"), roots[1]: ("api.py", "POST")}
+    assert graph["coverage"]["observation_complete"] is True
+    assert graph["coverage"]["route_semantics"] == "literal_path_only"
+    with engine._lock, closing(engine._connect()) as con:
+        con.executemany("INSERT INTO facts(root,path,kind,name,value,line) VALUES (?, 'legacy.py', 'route', '', ?, 1)",
+                        [(root, value) for root in roots for value in ("/legacy-shared", "GET", "")])
+        con.commit()
+    graph = engine.cross_project_graph(roots)
+    assert graph["shared_routes"] == 2
+    assert all("GET" not in node["routes"] and "" not in node["routes"] for node in graph["nodes"])
+    assert not graph["coverage"]["observation_complete"]
+    for item in graph["coverage"]["roots"]:
+        assert item["collections"]["routes"]["legacy_path_fallback_labels"] == 1
+        assert item["collections"]["routes"]["ignored_invalid_rows"] == 2
+    legacy = [row for row in graph["evidence"] if row["label"] == "/legacy-shared"]
+    assert len(legacy) == 2 and all("method" not in row for row in legacy)
