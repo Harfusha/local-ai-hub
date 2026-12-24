@@ -803,9 +803,23 @@ def load_config(
                 from .hardware import PROFILE_OVERRIDES, profile_overrides
 
                 if requested_profile in PROFILE_OVERRIDES:
-                    features = profile_overrides(requested_profile, detected).get("features", {})
+                    profile = profile_overrides(requested_profile, detected)
+                    features = profile.get("features", {})
                     if isinstance(features, dict):
-                        defaults = deep_merge(defaults, {"features": features})
+                        hardware_overlay["features"] = features
+                    if requested_profile in {"cpu", "integrated"}:
+                        # Auxiliary-only profiles have no default text generation
+                        # role, independent of physical discovery. Leaving the
+                        # shipped workstation role names here advertised assist
+                        # and other semantic actions that the full probe disables.
+                        # Do not pick a provider/model from deferred inventory;
+                        # apply only these static role defaults. User/runtime
+                        # selections still override them below, just as on probe.
+                        hardware_overlay["models"] = PROFILE_OVERRIDES[requested_profile]["models"]
+                        advisory = profile.get("ollama_subagents")
+                        if isinstance(advisory, dict):
+                            hardware_overlay["ollama_subagents"] = advisory
+                    defaults = deep_merge(defaults, hardware_overlay)
         else:
             from .hardware import detect_hardware, profile_overrides
             detected = detect_hardware(requested_profile)

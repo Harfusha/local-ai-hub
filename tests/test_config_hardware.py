@@ -118,6 +118,51 @@ def test_transport_config_applies_only_explicit_profile_feature_gates(tmp_path: 
     assert features.capability_status()["search_summaries"]["available"] is True
 
 
+@pytest.mark.parametrize("profile", ("cpu", "integrated"))
+@pytest.mark.parametrize("explicit_model", (False, True))
+def test_auxiliary_only_profiles_publish_same_deferred_and_full_task_surface(tmp_path, monkeypatch, profile, explicit_model):
+    from local_ai_hub import hardware
+    from local_ai_hub.features import FeatureSet
+
+    calls = []
+    detected = {"profile": profile, "platform": "win32", "arch": "AMD64",
+                "gpus": [{"vendor": "intel", "integrated": True, "vram_mb": 0}] if profile == "integrated" else [],
+                "ram": {"total_gb": 32}, "npus": []}
+
+    def detect(requested):
+        calls.append(requested)
+        return dict(detected)
+
+    monkeypatch.setattr(hardware, "detect_hardware", detect)
+    path = tmp_path / "manual.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version = 1\n'
+        f'[server]\nstate_dir = "{(tmp_path / "state").as_posix()}"\n'
+        f'[hardware]\nprofile = "{profile}"\nauto_tune = true\n'
+        + ('[models]\ngeneral = "explicit:test"\n[ollama]\nenabled = true\n' if explicit_model else ''),
+        encoding="utf-8",
+    )
+    deferred = load_mcp_config(path)
+    assert calls == []
+    full = load_config(path, include_capability_evidence=False)
+    assert calls == [profile]
+    roles = tuple(PROFILE_OVERRIDES[profile]["models"])
+    for key in roles:
+        assert deferred["models"][key] == full["models"][key] == ("explicit:test" if key == "general" and explicit_model else "")
+    for cfg in (deferred, full):
+        features = FeatureSet(cfg)
+        assert features.tasks is explicit_model
+        assert features.operation_enabled("local_ai_task", "assist") is explicit_model
+        assert features.operation_enabled("local_ai_task", "status")
+        assert features.operation_enabled("local_ai_task", "cancel")
+        assert features.preprocessing and features.laya_enabled and features.reranking_enabled
+        assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+        assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
+        assert cfg["ollama_subagents"]["enabled"] is False
+        assert not any(item["model"] for item in cfg["ollama_subagents"]["profiles"].values())
+    assert FeatureSet(deferred).supported_task_actions() == FeatureSet(full).supported_task_actions()
+
+
 def test_mcp_host_snapshot_is_deferred_then_taken_once_when_reranker_evidence_appears(tmp_path: Path, monkeypatch):
     import json
     import local_ai_hub.model_capability_matrix as matrix
