@@ -357,6 +357,37 @@ def test_laya_typed_retrieval_advisory_changes_active_hybrid_context(
     assert context_calls == [expected_internal]
 
 
+@pytest.mark.parametrize("fallback", [True, False])
+def test_laya_pipeline_records_only_observed_retrieval_backend(tmp_path, fallback):
+    p = _pipeline(tmp_path, {"success": True, "text": "synthetic answer", "model": "fast"})
+    s = p.services
+    p.config["laya"] = {"enabled": True}
+    s.router = SimpleNamespace(classify=lambda *_: {"task_type": "fast_code", "complexity": "fast",
+        "complexity_score": 1, "semantic_required": True})
+    s.deterministic = SimpleNamespace()
+    s.deterministic_query = lambda *_: {"success": True, "direct_answer": False, "requires_synthesis": True,
+        "intent": "question", "evidence": [{"evidence_id": "synthetic-ev"}], "confidence": .4}
+    s.repo_impact = lambda *_: {"success": True, "changed_files": [], "risk": {"score": 0, "level": "low"}}
+    s._available_laya_model_route_options = lambda *_: {"fast", "smart"}
+    s.rag = SimpleNamespace()
+    s.evaluate_laya_advisory = lambda op, **kw: {"model_route": "smart", "retrieval_strategy": "dense_rag"}.get(op["decision"]["category"])
+    events, calls, planned = [], [], []
+    s.telemetry = SimpleNamespace(record_snapshot=lambda n, v: events.append((n, v)))
+    p.planner.plan = lambda route, *_: (planned.append(dict(route)) or {"explorer": True, "worker": False, "critic": False})
+    def retrieve(root, task, **kwargs):
+        calls.append(kwargs.get("laya_retrieval_strategy"))
+        return {"success": True, "root": root, "context": "synthetic fact", "evidence": [{"evidence_id": "synthetic-ev"}],
+            **({"context_source": "deterministic-fast-fallback", "degraded": True, "fallback_from": "adaptive-hybrid"}
+               if fallback else {"semantic_used": True, "context_source": "adaptive-hybrid", "retrieval": {
+                    "backend_states": {"rag": "used", "serena": "degraded"}, "fallbacks": [{"backend": "serena", "fallback": "lexical"}]}})}
+    s._hybrid_context = retrieve
+    result = p.solve_repo({"root": str(tmp_path), "task": "synthetic find route"})
+    relevant = [v for n,v in events if n == "laya_advisory_usage" and v["category"] == "retrieval_strategy"]
+    assert result["success"] is True and calls == ["semantic_hnsw"]
+    assert [v["outcome"] for v in relevant] == ["declined" if fallback else "applied"]
+    assert planned[-1].get("laya_retrieval_strategy") == (None if fallback else "dense_rag")
+
+
 def test_laya_taskless_pipeline_skips_unused_delegation_advice(tmp_path):
     pipeline = _pipeline(tmp_path, {"success": True, "text": "answer", "model": "fast"})
     pipeline.config["laya"] = {"enabled": True}

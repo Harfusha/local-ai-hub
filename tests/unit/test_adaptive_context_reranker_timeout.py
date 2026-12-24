@@ -173,3 +173,23 @@ def test_hybrid_context_checks_workspace_binding_before_revision_or_cache(tmp_pa
     assert services.rag.authorizations == [("attacker-workspace", str(tmp_path.resolve()))]
     services._repo_cached.assert_not_called()
     assert result.get("context") != "cached cross-root context"
+
+
+def test_adaptive_rag_lexical_fallback_is_not_observed_laya_dense_route(tmp_path, monkeypatch):
+    from local_ai_hub.laya_usage import laya_retrieval_backend_observed
+    class Backend(_RagBackend):
+        def search(self, *args, **kwargs):
+            return {**super().search(*args, **kwargs), "retrieval_mode": "lexical_fallback", "degraded": True}
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {"features": {"rag": True}, "rag": {"use_reranker": False}}
+    services.learner = services.deterministic = services.code_index = services.evidence_store = None
+    services.external_tools = services.reranker = None
+    services.rag = Backend("cpu")
+    monkeypatch.setitem(services_module._CONTEXT_BACKEND_POOLS, "rag", _DeadlinePool(services.rag))
+    monkeypatch.setattr(services_module, "wait", _wait_for_completed_futures)
+    result = services._hybrid_context_uncached(str(tmp_path), "synthetic query", workspace="workspace", max_tokens=512, quality_first=True)
+    assert result["success"] is True
+    assert result["retrieval"]["backend_states"]["rag"] == "degraded"
+    assert result["semantic_used"] is False
+    assert any(item.get("path") == "rag-deadline.md" and item.get("semantic") is False for item in result["evidence"])
+    assert not laya_retrieval_backend_observed(result, "semantic_hnsw")

@@ -2133,7 +2133,7 @@ def test_adaptive_applied_laya_records_verified_paired_evidence_not_gold(tmp_pat
         calls.append(kwargs.get("laya_retrieval_strategy"))
         return {"success": True, "root": root, "query": query, "context": content,
                 "evidence": [{"evidence_id": eid, "path": "source.py", "text": content}], "estimated_tokens": 9,
-                "cache_hit": False}
+                "cache_hit": False, "retrieval": {"backend_states": {"lexical": "used"}, "fallbacks": []}}
     services._hybrid_context = retrieve
     result = services.adaptive_context_pack(_request(task_id="", session_id="", phase=""), mode="adaptive")
     assert result["success"] is True
@@ -2156,3 +2156,58 @@ def test_adaptive_applied_laya_records_verified_paired_evidence_not_gold(tmp_pat
     services._hybrid_context = stale_after_choice
     services.adaptive_context_pack(_request(task_id="", session_id="", phase=""), mode="adaptive")
     assert not [name for name, _ in measurements if name == "laya_verified_retrieval_receipt"]
+
+
+@pytest.mark.parametrize("backend_state", ["used", "skipped", "degraded", None, "explicit_fallback", "fast_fallback", "no_semantic_evidence"])
+def test_adaptive_laya_keeps_baseline_without_observed_selected_backend(tmp_path, backend_state):
+    import hashlib
+    from types import SimpleNamespace
+    from local_ai_hub.evidence import EvidenceStore
+    from local_ai_hub.process_utils import canonical_root
+    services = _guarded_services(_Guard())
+    root = canonical_root(str(_TEST_ROOT))
+    file = _TEST_ROOT / "source.py"
+    content = "def fixture(): return 42\n"
+    file.write_text(content, encoding="utf-8")
+    store = EvidenceStore(tmp_path / "observed-evidence")
+    eid = store.put(root, {"path": "source.py", "text": content.strip(), "start_line": 1, "end_line": 1,
+                           "file_sha256": hashlib.sha256(file.read_bytes()).hexdigest()})
+    services.evidence_store = store
+    services.config["laya"] = {"enabled": True}
+    services.rag = SimpleNamespace()
+    services.laya_advisory_available = lambda: True
+    services.laya_decision_evaluator = lambda *a, **kw: {"success": True, "decision": {
+        "decision_id": "laya_" + "a" * 32, "mode": "advisory", "status": "success",
+        "suggestion": "dense_rag", "category": "retrieval_strategy"}}
+    events, calls = [], []
+    services.telemetry = SimpleNamespace(record_snapshot=lambda n, v: events.append((n,v)))
+    def retrieve(_root, query, **kwargs):
+        strategy = kwargs.get("laya_retrieval_strategy")
+        calls.append(strategy)
+        base = {"success": True, "root": root, "query": query, "context": "baseline fact", "evidence": [
+            {"evidence_id": eid, "path": "source.py", "text": content}], "estimated_tokens": 9, "cache_hit": False}
+        if strategy is None:
+            return base
+        actual = {**base, "context": "rerun fact", "semantic_used": True, "degraded": True,
+                  "retrieval": {"backend_states": {"rag": backend_state, "serena": "degraded"},
+                                "fallbacks": [{"backend": "serena", "fallback": "lexical"}]}}
+        if backend_state == "explicit_fallback":
+            actual["retrieval"] = {"backend_states": {"rag": "used"}, "fallbacks": [{"backend": "rag", "fallback": "lexical"}]}
+        if backend_state == "fast_fallback":
+            actual.update(context_source="deterministic-fast-fallback", degraded=True, fallback_from="adaptive-hybrid")
+        if backend_state == "no_semantic_evidence":
+            actual["retrieval"] = {"backend_states": {"rag": "used"}, "fallbacks": []}
+            actual["semantic_used"] = False
+        return actual
+    services._hybrid_context = retrieve
+    result = services.adaptive_context_pack(_request(task_id="", session_id="", phase=""), mode="adaptive")
+    valid = backend_state == "used"
+    assert result["success"] is True and calls == [None, "semantic_hnsw"]
+    assert result["context"] == ("rerun fact" if valid else "baseline fact")
+    assert result.get("laya_retrieval_strategy") == ("dense_rag" if valid else None)
+    events_for_route = [v for n,v in events if n == "laya_advisory_usage" and v["category"] == "retrieval_strategy"]
+    assert [v["outcome"] for v in events_for_route] == ["suggested", "applied" if valid else "declined"]
+    receipts = [v for n,v in events if n == "laya_verified_retrieval_receipt"]
+    assert len(receipts) == int(valid)
+    if valid:
+        assert receipts[0]["applied_degraded"] is True and receipts[0]["gold_eligible"] is False

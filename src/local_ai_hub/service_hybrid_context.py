@@ -235,7 +235,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         base = {"success": False, "context": "", "evidence": []}
     else:
         base = dict(base)
-    from .laya_usage import record_laya_usage
+    from .laya_usage import laya_retrieval_backend_observed, record_laya_usage
     laya_retrieval_choice = None
     laya_retrieval_fallback = None
     laya_cfg = getattr(self, "config", {}).get("laya", {})
@@ -339,7 +339,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                                 laya_retrieval_strategy=internal_strategy,
                             )
                             rerun_seconds = time.monotonic() - rerun_started
-                            if isinstance(rerun, dict) and rerun.get("success") is True:
+                            if laya_retrieval_backend_observed(rerun, internal_strategy):
                                 from .laya_usage import record_verified_retrieval_receipt
                                 record_verified_retrieval_receipt(
                                     self, observation, root=root_value, request_identity=context_cache_identity,
@@ -1843,6 +1843,13 @@ def _hybrid_context_uncached(
         from .token_router import strip_boilerplate
         if isinstance(rr, dict) and rr.get("success") and isinstance(rr.get("results"), list):
             raw_results = rr["results"]
+            # A successful lexical-only recovery is useful context, but not
+            # evidence that a Laya dense retrieval choice actually executed.
+            rag_lexical_fallback = (rr.get("retrieval_mode") == "lexical_fallback"
+                                    or rr.get("result_source") == "lexical_fallback")
+            if rag_lexical_fallback:
+                backend_states["rag"] = "degraded"
+                retrieval_warnings.append("rag returned lexical fallback")
             if isinstance(rr.get("truncated"), bool):
                 semantic_backend_truncated = rr["truncated"]
             raw_backend_coverage = rr.get("coverage")
@@ -1907,10 +1914,10 @@ def _hybrid_context_uncached(
                 context += rendered
                 remaining -= len(rendered)
                 per_path[path] = per_path.get(path, 0) + 1
-                semantic_used = True
+                semantic_used = not rag_lexical_fallback
                 rag_evidence = {
                     "evidence_id": str(item.get("evidence_id") or "rag-" + stable_hash({"root": str(root_path), "path": path, "chunk_no": chunk_no, "content_hash": item.get("content_hash"), "revision": item.get("revision")})[:24]),
-                    "path": path, "chunk_no": chunk_no, "semantic": True,
+                    "path": path, "chunk_no": chunk_no, "semantic": not rag_lexical_fallback,
                     "revision": str(item.get("revision") or item.get("repository_revision") or item.get("content_hash") or "")[:200],
                     "content_hash": item.get("content_hash"),
                 }

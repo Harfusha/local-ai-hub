@@ -461,7 +461,7 @@ class LocalAgentPipeline:
             item.get("evidence_id") for item in (deterministic_evidence if isinstance(deterministic_evidence, (list, tuple)) else ())
             if isinstance(item, dict) and isinstance(item.get("evidence_id"), str) and item.get("evidence_id")
         ][:64]
-        from .laya_usage import record_laya_usage
+        from .laya_usage import laya_retrieval_backend_observed, record_laya_usage
         available_routes = getattr(self.services, "_available_laya_model_route_options", None)
         evaluate_laya = getattr(self.services, "evaluate_laya_advisory", None)
         if (
@@ -681,13 +681,15 @@ class LocalAgentPipeline:
                 root, task, workspace=args.get("workspace"), max_tokens=budget,
                 quality_first=True, laya_retrieval_strategy=laya_retrieval_strategy,
             )
-            if isinstance(packed, dict): packed["context_source"] = "hybrid"
+            if isinstance(packed, dict):
+                packed.setdefault("context_source", "hybrid")
             if laya_retrieval_strategy is not None:
-                if isinstance(packed, dict) and packed.get("success") is True:
-                    record_laya_usage(self.services, "retrieval_strategy",
-                                      "accepted_unchanged" if laya_retrieval_strategy == "hybrid" else "applied",
-                                      "same_as_baseline" if laya_retrieval_strategy == "hybrid" else "selected_retrieval")
+                if laya_retrieval_strategy == "hybrid" and isinstance(packed, dict) and packed.get("success") is True:
+                    record_laya_usage(self.services, "retrieval_strategy", "accepted_unchanged", "same_as_baseline")
+                elif laya_retrieval_backend_observed(packed, laya_retrieval_strategy):
+                    record_laya_usage(self.services, "retrieval_strategy", "applied", "selected_retrieval")
                 else:
+                    route.pop("laya_retrieval_strategy", None)
                     record_laya_usage(self.services, "retrieval_strategy", "declined", "retrieval_failed")
         progress["repo_context"] = {
             "root": packed.get("root", root), "evidence": packed.get("evidence", []),

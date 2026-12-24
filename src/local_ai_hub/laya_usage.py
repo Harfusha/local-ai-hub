@@ -46,6 +46,29 @@ def summarize_laya_usage(rows: list[tuple[Any, ...]]) -> dict[str, Any]:
             "reason_counts": reasons, "truncated": len(rows) > 1000}
 
 
+def laya_retrieval_backend_observed(pack: Any, strategy: str) -> bool:
+    """An advisory was applied only when its chosen backend actually ran.
+
+    This is execution evidence, not proof that relevance or quality improved.
+    Other unavailable backends need not erase a genuinely observed selection.
+    """
+    backend = {"ast_symbol": "code_index", "lexical_bm25": "lexical", "semantic_hnsw": "rag"}.get(strategy)
+    if (backend is None or not isinstance(pack, dict) or pack.get("success") is not True
+            or not isinstance(pack.get("context"), str) or not pack["context"].strip()
+            or not isinstance(pack.get("evidence"), list) or not pack["evidence"]
+            or pack.get("fallback_from") or pack.get("context_source") == "deterministic-fast-fallback"):
+        return False
+    retrieval = pack.get("retrieval")
+    if not isinstance(retrieval, dict):
+        return False
+    states, fallbacks = retrieval.get("backend_states"), retrieval.get("fallbacks")
+    if not isinstance(states, dict) or states.get(backend) != "used" or not isinstance(fallbacks, list):
+        return False
+    if any(not isinstance(item, dict) or item.get("backend") == backend for item in fallbacks):
+        return False
+    return backend != "rag" or pack.get("semantic_used") is True
+
+
 def bind_laya_observation(destination: dict[str, str], result: Any, category: str, suggestion: str) -> None:
     """Keep only opaque identity from a freshly executed, validated advisory."""
     import re
