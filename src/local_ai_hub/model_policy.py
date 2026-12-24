@@ -264,7 +264,7 @@ class ModelExecutionPolicy:
     @staticmethod
     def _supports_thinking(model: str) -> bool:
         low = _clean_str(model).lower()
-        return any(family in low for family in ("qwen3", "deepseek-r1", "deepseek-v3", "gpt-oss", "minicpm5", "gemma4", "gemma-4"))
+        return any(family in low for family in ("qwen3", "qwen4", "deepseek-r1", "deepseek-v3", "gpt-oss", "minicpm5", "gemma4", "gemma-4"))
 
     @staticmethod
     def _model_context_limit(model: str) -> int | None:
@@ -568,6 +568,12 @@ class ModelExecutionPolicy:
             # GPT-OSS supports low/medium/high; high is its strongest native effort.
             native_effort = "high" if profile.reasoning_effort == "max" else profile.reasoning_effort
             clean["think"] = (native_effort if profile.think and "gpt-oss" in model.lower() else profile.think)
+        # Preserve the resolved native effort across the scheduler/transport boundary.
+        # In particular, short classifications may lower a Fast effort to Low.
+        if profile.think and clean.get("think") is True and "reasoning_effort" not in clean:
+            from .basalt_routes import configured_basalt_model_ids
+            if model in configured_basalt_model_ids(self.config):
+                clean["reasoning_effort"] = profile.reasoning_effort
         # Apply to semantic generation only, never raw completions or trained preprocessing.
         has_generation = bool(clean.get("prompt") or clean.get("messages"))
         if has_generation and not background and role != "complete_code" and clean.get("raw") is not True:

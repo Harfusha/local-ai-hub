@@ -148,3 +148,31 @@ def test_caveman_model_overrides_apply_to_final_backend_payload():
         for role in ("worker", "opencode", "planner"):
             payload, _ = policy.apply_payload(model, {"prompt": "Keep the exact schema.", "system": "Return JSON."}, role=role)
             assert ("Caveman style" in payload["system"]) is enabled
+
+
+def test_basalt_qwen4_native_effort_matches_selected_task_strategy():
+    from local_ai_hub.basalt_transport import build_chat_payload
+    name = "basalt:qwen4-35b-a3b"
+    policy = ModelExecutionPolicy({
+        "models": {"general": name, "fast_code": name, "heavy_code": name, "opencode": name},
+        "basalt": {"enabled": True, "model": name, "pack": "fixture.basalt",
+                   "alias": "Qwen4-35B-A3B", "executable": "basalt.exe",
+                   "python": "python.exe", "context_tokens": 32768},
+        "model_execution": {"fast": {"reasoning_effort": "medium"},
+                            "smart": {"reasoning_effort": "high"},
+                            "opencode": {"reasoning_effort": "max"}},
+    })
+    for role, expected in (("fast", "medium"), ("smart", "high"), ("opencode", "max"), ("classify", "low")):
+        payload, profile = policy.apply_payload(name, {"model": name, "prompt": "Classify this."},
+                                                role=role, input_tokens=100, output_tokens=128,
+                                                host_memory_free_mb=8192)
+        assert profile.think is True
+        assert profile.reasoning_effort == expected
+        assert payload["think"] is True and payload["reasoning_effort"] == expected
+        native = build_chat_payload("/api/generate", payload, "Qwen4-35B-A3B", context=32768,
+                                    effort=payload["reasoning_effort"])
+        assert native["reasoning_effort"] == expected
+    payload, profile = policy.apply_payload(name, {"model": name, "prompt": "Extract.", "think": False},
+                                            role="smart", host_memory_free_mb=8192)
+    assert profile.think is False and payload["think"] is False
+    assert build_chat_payload("/api/generate", payload, "Qwen4-35B-A3B", context=32768)["reasoning_effort"] == "none"
