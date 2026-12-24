@@ -157,7 +157,11 @@ class PreprocessCardStoreMixin:
     def _file_card_pipeline_version(self) -> str:
         from . import preprocess as services_module
         graph = self._role_graph()
+        from .preprocess_contract import COMPACT_FILE_CARD_PROMPT_VERSION, COMPACT_FILE_CARD_OUTPUT_SCHEMA_ID
         return services_module.stable_hash({
+            **({"compact_prompt_version": COMPACT_FILE_CARD_PROMPT_VERSION,
+                "compact_schema_id": COMPACT_FILE_CARD_OUTPUT_SCHEMA_ID}
+               if self.cfg.get("compact_semantic", False) else {}),
             "analyzer": services_module.PREPROCESS_ANALYZER_VERSION,
             "prompt_version": services_module.FILE_CARD_PROMPT_VERSION,
             "schema": services_module.FILE_CARD_GENERATION_SCHEMA,

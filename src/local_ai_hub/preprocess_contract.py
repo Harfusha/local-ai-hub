@@ -26,3 +26,30 @@ FILE_CARD_SYSTEM = (
     "Never repeat a word or an array item to fill a field. Prefer one short supported item per field. "
     "Return exactly one JSON object matching the supplied schema. No markdown or prose."
 )
+
+# Optional compact model contract; canonical persisted cards remain unchanged.
+COMPACT_FILE_CARD_PROMPT_VERSION = "file-card-compact-v1"
+COMPACT_FILE_CARD_OUTPUT_SCHEMA_ID = "preprocess.file-card.compact.v1"
+COMPACT_FILE_CARD_SYSTEM = (
+    "Summarize what CURRENT SOURCE actually does, not its name or signature. "
+    "Return a short purpose and the first/last numbered source lines supporting it. "
+    "List only explicit business rules or invariants with their separate supporting line ranges. "
+    "Optionally describe one short contiguous process flow only if every step and transition is explicit. "
+    "Omit uncertain claims and dynamic behavior; do not copy source code or invent facts. "
+    "Return only the JSON object. The host resolves evidence and preserves parser facts."
+)
+
+
+def compact_file_card_schema(flow_schema):
+    span = {"start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}
+    claim = {"type": "object", "additionalProperties": False,
+             "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 500}, **span},
+             "required": ["text", "start_line", "end_line"]}
+    flow = {"type": "object", "additionalProperties": False,
+            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 500}, **span,
+                           "flow": flow_schema},
+            "required": ["text", "start_line", "end_line", "flow"]}
+    return {"type": "object", "additionalProperties": False,
+            "properties": {"purpose": claim, "business_rules": {"type": "array", "maxItems": 12, "items": claim},
+                           "process_flow": flow},
+            "required": ["purpose", "business_rules"]}

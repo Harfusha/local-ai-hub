@@ -6,7 +6,7 @@ import re
 
 from .cache import _completed_cache_result
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
-from .preprocess_contract import FILE_CARD_SYSTEM
+from .preprocess_contract import FILE_CARD_SYSTEM, COMPACT_FILE_CARD_SYSTEM, compact_file_card_schema
 from .telemetry_attempts import inference_attempt_callback
 from .execution_admission import generation_boundary, measured_usage, model_input_tokens
 from .model_policy import preprocessing_generation_route, resource_device_for_model
@@ -30,6 +30,74 @@ def _normalize_generated_card(data: Any) -> Any:
                 value.strip() if isinstance(value, str) else value
                 for value in values if not isinstance(value, str) or value.strip()
             ]
+    return result
+
+
+def _compact_source_lines(source: str) -> dict[int, str]:
+    """Resolve only complete lines of the exact numbered file_slice."""
+    rendered = source.splitlines()
+    # file_slice truncates by characters; the last preceding line may be partial.
+    if rendered and rendered[-1] == "[…slice truncated…]":
+        rendered = rendered[:-2]
+    lines = {}
+    for line in rendered:
+        match = re.fullmatch(r"(\d+): (.*)", line)
+        if not match:
+            return {}
+        number = int(match.group(1))
+        if lines and number != next(reversed(lines)) + 1:
+            return {}
+        lines[number] = match.group(2)
+    return lines
+
+
+def _expand_compact_file_card(data: Any, source_lines: dict[int, str]) -> dict[str, Any] | None:
+    """Map model line IDs to exact source quotes; all interpretations stay drafts."""
+    if not isinstance(data, dict) or set(data) - {"purpose", "business_rules", "process_flow"}:
+        return None
+    raw_source = "\n".join(source_lines.values())
+
+    def claim(value: Any, field: str, *, flow: bool = False) -> dict[str, str] | None:
+        if not isinstance(value, dict) or set(value) != ({"text", "start_line", "end_line", "flow"} if flow else {"text", "start_line", "end_line"}):
+            return None
+        text, start, end = value["text"], value["start_line"], value["end_line"]
+        if (not isinstance(text, str) or not text.strip() or len(text) > 500 or text.strip() in raw_source
+                or type(start) is not int or type(end) is not int or start < 1 or end < start or end - start >= 500
+                or any(n not in source_lines for n in range(start, end + 1))):
+            return None
+        from .ollama import RepetitionWatchdog
+        if RepetitionWatchdog(max_repeat=3).push(text):
+            return None
+        quote = "\n".join(source_lines[n] for n in range(start, end + 1))
+        if not quote.strip() or len(quote) > 500:
+            return None
+        return {"field": field, "value": text.strip(), "quote": quote}
+
+    purpose = claim(data.get("purpose"), "purpose")
+    if purpose is None:
+        return None
+    result = {"purpose": purpose["value"], "evidence": [purpose],
+              **{name: [] for name in ("symbols", "dependencies", "side_effects", "risks", "tests", "keywords", "business_rules")}}
+    rules = data.get("business_rules")
+    if not isinstance(rules, list):
+        return None
+    for value in rules[:12]:
+        grounded = claim(value, "business_rules")
+        if grounded and grounded["value"] not in result["business_rules"]:
+            result["business_rules"].append(grounded["value"])
+            result["evidence"].append(grounded)
+    candidate = data.get("process_flow")
+    grounded_flow = claim(candidate, "process_flow", flow=True)
+    if grounded_flow:
+        from .repo_plan.schema_validation import RepoPlanError
+        from .repo_knowledge_graph import validate_process_flow
+        try:
+            validate_process_flow(candidate["flow"])
+        except RepoPlanError:
+            pass
+        else:
+            result["process_flow"] = candidate["flow"]
+            result["evidence"].append(grounded_flow)
     return result
 
 
@@ -1938,15 +2006,22 @@ class PreprocessCardsMixin:
                                    if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
                 prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
 
+            compact = bool(self.cfg.get("compact_semantic", False))
+            if compact:
+                # The parser baseline remains authoritative at the host; do not
+                # spend model tokens reproducing it. Preserve numbered source.
+                prompt_text = f"FILE: {item['path']}\n\nCURRENT SOURCE (authority):\n{file_text}"
             pending_tasks.append({
                 "prompt": prompt_text,
+                "_compact_semantic": compact,
                 # Keep the source separate from optional hints, which may themselves
                 # contain strings resembling prompt delimiters.
                 "_file_card_path": str(item["path"]),
                 "_file_card_source": file_text,
                 "model": item_model,
-                "system": FILE_CARD_SYSTEM,
-                "schema": services_module.FILE_CARD_GENERATION_SCHEMA,
+                "system": COMPACT_FILE_CARD_SYSTEM if compact else FILE_CARD_SYSTEM,
+                "schema": (compact_file_card_schema(services_module.CARD_SCHEMA["properties"]["process_flow"])
+                           if compact else services_module.FILE_CARD_GENERATION_SCHEMA),
                 "max_tokens": int(self.cfg.get("file_card_output_tokens", 3072)),
                 "temperature": 0.2,
                 "source": "preprocess:file-card",
@@ -2064,7 +2139,7 @@ class PreprocessCardsMixin:
                     retry_after_seconds=exc.retry_after_seconds,
                 )
 
-        def invalid_scheduled_card(result: dict[str, services_module.Any], model: str) -> bool:
+        def invalid_scheduled_card(result: dict[str, services_module.Any], model: str, task: dict[str, Any]) -> bool:
             backend_repeat_limit = any(
                 "prediction aborted, token repeat limit reached" in str(result.get(key) or "").casefold()
                 for key in ("error", "error_message", "message")
@@ -2094,7 +2169,10 @@ class PreprocessCardsMixin:
             if repetition_loop or model_circuit_open or safe_vram_fallback:
                 return True
             if result.get("success") is True:
-                return not self._valid_enriched_file_card(_normalize_generated_card(result.get("data")))
+                data = result.get("data")
+                if task.get("_compact_semantic"):
+                    data = _expand_compact_file_card(data, _compact_source_lines(str(task["_file_card_source"])))
+                return not self._valid_enriched_file_card(_normalize_generated_card(data))
             return result.get("error_code") == "invalid_preprocess_json"
 
         resilience = self.config.get("resilience", {})
@@ -2116,7 +2194,7 @@ class PreprocessCardsMixin:
                     continue
                 if model_pause_remaining(candidate) > 0:
                     continue
-                if not remaining or not invalid_scheduled_card(generated, str(generated.get("model") or "")):
+                if not remaining or not invalid_scheduled_card(generated, str(generated.get("model") or ""), task):
                     break
                 attempted.add(candidate)
                 remaining -= 1
@@ -2458,9 +2536,11 @@ class PreprocessCardsMixin:
                     with self._stats_lock:
                         self._stats["file_card_failures"] = self._stats.get("file_card_failures", 0) + 1
                 continue
-            generated = {**generated, "data": _normalize_generated_card(generated.get("data"))}
+            compact = bool(claimed_tasks[index].get("_compact_semantic"))
+            if not compact:
+                generated = {**generated, "data": _normalize_generated_card(generated.get("data"))}
             generated_model = str(generated.get("model") or "")
-            if generated_model not in accepted_models or not self._valid_enriched_file_card(generated.get("data")):
+            if generated_model not in accepted_models or (not compact and not self._valid_enriched_file_card(generated.get("data"))):
                 recorded = self._finish_file_card_enrichment(
                     claim, success=False, error="model card failed schema or model validation",
                 )
@@ -2477,6 +2557,16 @@ class PreprocessCardsMixin:
                                                   error="source changed during enrichment")
                 continue
             latest_source = str(latest.get("text") or "")
+            if compact:
+                source_lines = _compact_source_lines(latest_source)
+                expanded = _expand_compact_file_card(generated.get("data"), source_lines)
+                if not self._valid_enriched_file_card(expanded):
+                    self._finish_file_card_enrichment(
+                        claim, success=False, error="compact card failed source line or schema validation",
+                    )
+                    continue
+                generated = {**generated, "data": expanded}
+                latest_source = "\n".join(source_lines.values())
             grounded_data = self._ground_card_data(
                 self._generated_card_data(generated),
                 str(item["path"]),
