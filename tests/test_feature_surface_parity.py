@@ -277,7 +277,7 @@ def test_http_context_docs_match_guarded_warning_and_degraded_fields():
 
 
 @pytest.mark.parametrize("profile,vram", [("cpu",0),("integrated",0),("low",3072),("low",5120),
-    ("balanced",8192),("medium",12288),("high",16384),("max",24576)])
+    ("low",5662),("low",5663),("balanced",8192),("medium",12288),("high",16384),("max",24576)])
 def test_fresh_profile_does_not_advertise_unmapped_native_roles(profile, vram, tmp_path, monkeypatch):
     from local_ai_hub.config import load_config
     path = tmp_path / "config.toml"
@@ -297,7 +297,11 @@ def test_fresh_profile_does_not_advertise_unmapped_native_roles(profile, vram, t
     assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
     assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
     assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
-    assert cfg["preprocessing"]["model"] == ("gemma4:e2b-it-qat-q4_0" if profile in {"cpu","integrated"} else "qwen3.5:4b-q4_K_M")
+    cpu_preprocessing = profile in {"cpu", "integrated"} or (profile == "low" and vram < 5663)
+    assert cfg["preprocessing"]["model"] == ("gemma4:e2b-it-qat-q4_0" if cpu_preprocessing else "qwen3.5:4b-q4_K_M")
+    if profile == "low":
+        assert cfg["background_gpu"]["enabled"] is not cpu_preprocessing
+        assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
 
 
 def test_native_route_identity_and_explicit_vision_capability():

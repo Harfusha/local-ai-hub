@@ -1346,7 +1346,8 @@ class LlamaCppRoutingTests(unittest.TestCase):
         for name in ("cpu", "integrated", "low", "balanced", "medium", "high", "max"):
             with self.subTest(profile=name):
                 profile = profile_overrides(name, {"gpus": [], "ram": {"total_gb": 32}})
-                simple = "qwen3.5:4b-q4_K_M" if name == "integrated" else "qwen3.5:2b-q4_K_M"
+                # CPU/iGPU and Low without a suitable discrete GPU are auxiliary-only.
+                simple = "" if name in {"cpu", "integrated", "low"} else "qwen3.5:2b-q4_K_M"
                 for key in ("background_code", "fast_code", "general"):
                     self.assertEqual(profile["models"][key], simple)
                 for key in ("heavy_code", "reasoning", "opencode", "vision"):
