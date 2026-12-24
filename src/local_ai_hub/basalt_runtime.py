@@ -21,6 +21,7 @@ import psutil
 
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
+from .basalt_resource_guard import ResourceGuard, sample_resources
 
 MIB = 1024**2
 GIB = 1024**3
@@ -110,10 +111,74 @@ class BasaltRuntime:
         self._port = None
         self._ready: BasaltReadiness | None = None
         self._lock = threading.RLock()
+        self._guard_state_lock = threading.Lock()
+        self._guard_stop: threading.Event | None = None
+        self._guard_failed = threading.Event()
+        self._guard_reason: str | None = None
+        self._resource_guard: ResourceGuard | None = None
 
     @property
     def ready(self) -> BasaltReadiness | None:
-        return self._ready if self._process is not None and self._process.poll() is None else None
+        return self._ready if (not self._guard_failed.is_set() and self._process is not None
+                               and self._process.poll() is None) else None
+
+    @property
+    def resource_guard_reason(self) -> str | None:
+        return self._guard_reason
+
+    def _prepare_resource_guard(self) -> ResourceGuard:
+        cfg = self.config
+        baseline = sample_resources(cfg.gpu_index)
+        guard = ResourceGuard(baseline, ram_cap_bytes=cfg.ram_cap_bytes, vram_cap_bytes=cfg.vram_cap_bytes,
+                              ram_reserve_bytes=cfg.ram_reserve_mib * MIB,
+                              vram_reserve_bytes=cfg.vram_reserve_mib * MIB)
+        reason = guard.violation(baseline)
+        if reason:
+            self._guard_reason = reason
+            raise RuntimeError(f'Basalt resource admission: {reason}')
+        with self._guard_state_lock:
+            self._guard_failed.clear()
+            self._guard_reason = None
+            self._resource_guard = guard
+        return guard
+
+    def _start_resource_guard(self, guard: ResourceGuard) -> None:
+        process = self._process
+        created = self._process_created_at
+        if process is None or created is None:
+            raise RuntimeError('Basalt resource guard requires an owned process')
+        stop = threading.Event()
+        with self._guard_state_lock:
+            self._guard_stop = stop
+        owner = (process.pid, created)
+
+        def watch() -> None:
+            while not stop.is_set() and process.poll() is None:
+                reason = guard.check(owner)
+                with self._guard_state_lock:
+                    if stop.is_set() or self._guard_stop is not stop:
+                        return
+                    if reason:
+                        self._guard_reason = reason
+                        self._guard_failed.set()
+                if reason:
+                    # Only stop this exact owned generation, even if a different
+                    # model starts while this monitor is finishing.
+                    with self._lock:
+                        if self._guard_stop is stop and self._process is process:
+                            try:
+                                self.close()
+                            except RuntimeError:
+                                # Keep the owned handle fenced for later cleanup.
+                                pass
+                    return
+                stop.wait(1.0)
+
+        threading.Thread(target=watch, name='lah-basalt-resource-guard', daemon=True).start()
+
+    def _check_resource_guard(self) -> None:
+        if self._guard_failed.is_set():
+            raise RuntimeError(f'Basalt resource guard: {self._guard_reason or "unknown"}')
 
     @property
     def base_url(self) -> str:
@@ -270,6 +335,9 @@ class BasaltRuntime:
     def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None):
         if path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
             raise ValueError('Unsupported Basalt endpoint')
+        self._check_resource_guard()
+        original_stop = should_stop
+        should_stop = lambda: self._guard_failed.is_set() or bool(original_stop and original_stop())
         url = self.base_url + path
         key = self._key
         if key is None or not self._owns_listener():
@@ -278,6 +346,7 @@ class BasaltRuntime:
 
         def before_send(target: str, peer: Any) -> None:
             nonlocal sent
+            self._check_resource_guard()
             if sent or target != url or tuple(peer[:2]) != ('127.0.0.1', self._port) or not self._owns_listener():
                 raise RuntimeError('Basalt route identity changed')
             sent = True
@@ -320,6 +389,7 @@ class BasaltRuntime:
             try:
                 plan = self._plan(directory, min(deadline, started + 90), cancelled)
                 self._check(deadline, cancelled)
+                guard = self._prepare_resource_guard()
                 with socket.socket() as sock:
                     sock.bind(('127.0.0.1', 0)); self._port = sock.getsockname()[1]
                 self._key = secrets.token_urlsafe(32)
@@ -330,7 +400,9 @@ class BasaltRuntime:
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
                 self._capture_process_identity()
+                self._start_resource_guard(guard)
                 while self._process.poll() is None:
+                    self._check_resource_guard()
                     self._check(deadline, cancelled)
                     if self._owns_listener():
                         try:
@@ -348,6 +420,7 @@ class BasaltRuntime:
                                     raise RuntimeError('Basalt native readiness identity mismatch')
                                 if self.config.vision and not native_image_metadata(health, data[0]):
                                     raise RuntimeError('Basalt native image capability unverified')
+                                self._check_resource_guard()
                                 self._ready = BasaltReadiness(self.config.alias, plan['model'], plan['arch'], self.config.gpu_index,
                                                               self.config.context, plan, health, data[0], time.monotonic()-started)
                                 return self._ready
@@ -364,6 +437,10 @@ class BasaltRuntime:
 
     def close(self) -> None:
         with self._lock:
+            with self._guard_state_lock:
+                if self._guard_stop is not None:
+                    self._guard_stop.set()
+                self._guard_stop = None
             self._ready = None
             process = self._process
             if process is not None and process.poll() is None:

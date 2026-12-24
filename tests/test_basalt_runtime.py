@@ -101,7 +101,7 @@ def test_start_requires_native_health_and_model_identity(tmp_path):
     runtime=BasaltRuntime(config());process=Mock(pid=321);process.poll.return_value=None
     health={'service':'basalt','model':'native-model','loaded':True,'api_key':True,'max_context':32768}
     model={'id':'native-model','owned_by':'basalt','status':{'value':'loaded'},'context_length':32768,'basalt':{'gpu_ids':[0],'kv':'int8'}}
-    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_capture_process_identity'), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
+    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_capture_process_identity'), patch.object(runtime,'_prepare_resource_guard'), patch.object(runtime,'_start_resource_guard'), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
         ready=runtime.start(timeout=10)
         assert ready.native_model=='native-pack' and ready.architecture=='qwen4exp'
         assert runtime.ready is ready
@@ -124,7 +124,7 @@ def test_vision_start_requires_both_native_image_fields(images,modalities,passes
     runtime=BasaltRuntime(replace(config(),vision=True));process=Mock(pid=321);process.poll.return_value=None
     health={"service":"basalt","model":"native-model","loaded":True,"api_key":True,"max_context":32768,"images":images}
     model={"id":"native-model","owned_by":"basalt","status":{"value":"loaded"},"context_length":32768,"basalt":{"gpu_ids":[0],"kv":"int8"},"architecture":{"input_modalities":modalities}}
-    with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch.object(runtime,"_spawn",return_value=process), patch.object(runtime,"_capture_process_identity"), patch.object(runtime,"_owns_listener",return_value=True), patch.object(runtime,"request_json",side_effect=[health,{"data":[model]}]), patch("local_ai_hub.basalt_runtime.terminate_tree",return_value=True):
+    with patch.object(runtime,"_validate_config"), patch.object(runtime,"_plan",return_value=plan()), patch.object(runtime,"_spawn",return_value=process), patch.object(runtime,"_capture_process_identity"), patch.object(runtime,"_prepare_resource_guard"), patch.object(runtime,"_start_resource_guard"), patch.object(runtime,"_owns_listener",return_value=True), patch.object(runtime,"request_json",side_effect=[health,{"data":[model]}]), patch("local_ai_hub.basalt_runtime.terminate_tree",return_value=True):
         if passes:
             assert runtime.start(timeout=10).health["images"] is True
             runtime.close()
@@ -132,3 +132,29 @@ def test_vision_start_requires_both_native_image_fields(images,modalities,passes
             with pytest.raises(RuntimeError,match="image capability unverified"):
                 runtime.start(timeout=10)
         assert runtime.ready is None
+
+
+def test_owned_resource_guard_violation_only_closes_owned_handle():
+    runtime=BasaltRuntime(config())
+    process=Mock(pid=77);process.poll.return_value=None
+    runtime._process=process;runtime._process_created_at=100.0
+    guard=Mock();guard.check.return_value="owned_ram_cap_exceeded"
+    with patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True) as kill:
+        runtime._start_resource_guard(guard)
+        until=time.monotonic()+2
+        while runtime._process is not None and time.monotonic()<until:
+            time.sleep(.01)
+        assert runtime._process is None and runtime.resource_guard_reason=="owned_ram_cap_exceeded"
+        assert runtime.ready is None
+        kill.assert_called_once_with(77,process_handle=process,grace_seconds=3)
+        guard.check.assert_called_once_with((77,100.0))
+
+
+def test_resource_guard_prevents_native_load_if_reserve_missing():
+    from local_ai_hub.basalt_resource_guard import ResourceSample
+    runtime=BasaltRuntime(config())
+    baseline=ResourceSample(0,"GPU-test",1*GIB,15*GIB,16*GIB,0,2*GIB,20*GIB,time.monotonic())
+    with patch('local_ai_hub.basalt_runtime.sample_resources',return_value=baseline):
+        with pytest.raises(RuntimeError,match="system_physical_ram_reserve_low"):
+            runtime._prepare_resource_guard()
+        assert runtime.resource_guard_reason=="system_physical_ram_reserve_low"
