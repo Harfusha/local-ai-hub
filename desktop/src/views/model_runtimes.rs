@@ -512,17 +512,33 @@ fn runtime_card(
     });
 }
 
-fn measured_vram_percent(snapshot: &Value) -> Option<f32> {
+// The unavailable backend snapshot uses zero placeholders. Shared-pool capacity
+// also must not be paired with raw dedicated-aperture usage fields.
+fn observed_memory_fields(snapshot: &Value) -> Option<(&Value, &Value, &Value, &Value)> {
     let data = &snapshot["vram_balancer"];
     if data["available"] != true
         || !matches!(
             source_signal(Some(snapshot), "vram_balancer"),
             Signal::Observed | Signal::Healthy | Signal::Enabled
         )
+        || measured(&data["vram_total_mb"]).is_none_or(|total| total <= 0.0)
     {
         return None;
     }
-    measured(&data["vram_used_pct"])
+    let fields = match data["policy_measurement_basis"].as_str() {
+        Some("dedicated_observed") => (
+            &data["vram_used_mb"], &data["vram_available_mb"], &data["vram_used_pct"],
+        ),
+        Some("shared_unified_observed") => (
+            &Value::Null, &Value::Null, &Value::Null,
+        ),
+        _ => return None,
+    };
+    Some((fields.0, &data["vram_total_mb"], fields.1, fields.2))
+}
+
+fn measured_vram_percent(snapshot: &Value) -> Option<f32> {
+    measured(observed_memory_fields(snapshot)?.3)
         .filter(|value| *value <= 100.0)
         .map(|value| value as f32)
 }
@@ -559,24 +575,27 @@ fn vram_card(ui: &mut egui::Ui, locale: crate::settings::Locale, snapshot: &Valu
                     "A current GPU memory measurement is unavailable.",
                 ));
             }
+            let (used, total, available, _) = observed_memory_fields(snapshot)
+                .filter(|_| online)
+                .unwrap_or((&Value::Null, &Value::Null, &Value::Null, &Value::Null));
             ui.horizontal_wrapped(|ui| {
                 field(
                     ui,
                     locale,
                     "Reported used",
-                    number(locale, &data["vram_used_mb"], "MB"),
+                    number(locale, used, "MB"),
                 );
                 field(
                     ui,
                     locale,
                     "Reported total",
-                    number(locale, &data["vram_total_mb"], "MB"),
+                    number(locale, total, "MB"),
                 );
                 field(
                     ui,
                     locale,
                     "Reported available",
-                    number(locale, &data["vram_available_mb"], "MB"),
+                    number(locale, available, "MB"),
                 );
             });
             ui.separator();

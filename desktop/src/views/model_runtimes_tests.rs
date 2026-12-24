@@ -19,7 +19,7 @@ fn fixture() -> Value {
             "available": true, "telemetry_stale": false, "gpu_name": "Example accelerator",
             "vram_used_pct": 25.0, "vram_used_mb": 4096, "vram_total_mb": 16384,
             "vram_available_mb": 12288, "pressure_level": "nominal", "policy_headroom_mb": 11000,
-            "policy_measurement_basis": "dedicated_vram", "dynamic_context_tokens": 32768,
+            "policy_measurement_basis": "dedicated_observed", "dynamic_context_tokens": 32768,
             "throttle_background": false, "speculative_inference": {"recommended": true, "runtime_active": false, "draft_model":"draft-example", "target_model":"target-example", "recommendation_reason":"pressure_recommends_speculation"}
         },
         "autotune": {"enabled": true, "min_samples": 2, "persistence_enabled": true,
@@ -180,6 +180,29 @@ fn memory_gauge_requires_current_valid_measurements_and_never_uses_policy_pressu
     }
     let mut snapshot = fixture();
     snapshot["snapshot_stale"] = json!(true);
+    assert_eq!(measured_vram_percent(&snapshot), None);
+}
+
+#[test]
+fn memory_amounts_hide_unavailable_sentinels_and_do_not_mix_shared_pool_with_aperture() {
+    let mut snapshot = fixture();
+    let data = &mut snapshot["vram_balancer"];
+    data["vram_used_mb"] = json!(0);
+    data["vram_used_pct"] = json!(0);
+    let (used, total, available, _) = observed_memory_fields(&snapshot).unwrap();
+    assert_eq!((used, total, available), (&json!(0), &json!(16384), &json!(12288)));
+    assert_eq!(measured_vram_percent(&snapshot), Some(0.0));
+    snapshot["vram_balancer"]["policy_measurement_basis"] = json!("shared_unified_observed");
+    let (used, total, available, _) = observed_memory_fields(&snapshot).unwrap();
+    assert!(used.is_null() && available.is_null());
+    assert_eq!(*total, json!(16384));
+    assert_eq!(measured_vram_percent(&snapshot), None);
+    for basis in ["inventory_only", "unmeasured", "unknown"] {
+        snapshot["vram_balancer"]["policy_measurement_basis"] = json!(basis);
+        assert!(observed_memory_fields(&snapshot).is_none());
+    }
+    snapshot["vram_balancer"] = json!({"available":false,"vram_used_mb":0,"vram_total_mb":0,"vram_available_mb":0,"vram_used_pct":0});
+    assert!(observed_memory_fields(&snapshot).is_none());
     assert_eq!(measured_vram_percent(&snapshot), None);
 }
 
