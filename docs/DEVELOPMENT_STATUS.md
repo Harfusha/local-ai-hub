@@ -42,3 +42,6 @@ Related authoritative design pages: [hardware defaults](HARDWARE_MODEL_DEFAULTS.
 ### 03:06 CET combined live proof
 
 - Source `203dad41` explicit Basalt native warm context and effort, `1c720744` shared authoritative status/resident projection, both published on master. Live managed restart succeeded; actual `/api/chat` cold 14.0185 s exact 10 and warm 0.5533 s exact 7, HTTP200 basalt-cuda, actual managed context/max 32768, think=true, xhigh, prompt budget 30464. Both status and resident endpoints show actual Basalt. Native payload converter verified separately; no wire intercept. Caveman off and OpenCode default unchanged. Full managed direct-xhigh then preparation-high benchmark underway; not the partial 8k track. Native desktop Rust build remains separate.
+
+
+- 2026-12-24 03:08 CET: source `c88fc65e`: Managed full-context track 2/2 exact at 207–210 tok/s then hub-count upstream HTTP500 stopped; source enables documented native fit-max-tokens true (exact rendered token/slack clamp) and sanitized numeric upstream status, 56 targeted checks. Prior HTTP500 still unconfirmed; exact failed-case physical retest underway.
