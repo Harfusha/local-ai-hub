@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable, Iterable
 
 from .llama_cpp import LlamaCppRouter
+from .basalt_profiles import MINICPM_PROFILE
 
 PROVIDER = "basalt-cuda"
 logger = logging.getLogger(__name__)
@@ -64,10 +65,21 @@ class _ThinkingRepeat:
 
 def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
                        context: int, effort: str | None = None,
-                       allow_tools: bool = False, allow_images: bool = False) -> dict[str, Any]:
+                       allow_tools: bool = False, allow_images: bool = False, native_profile: str = "stable") -> dict[str, Any]:
     """Convert only capabilities explicitly admitted for the selected pack."""
     if endpoint not in {"/api/chat", "/api/generate"} or payload.get("raw"):
         raise ValueError("Basalt chat route does not admit raw completion")
+    mini = native_profile == MINICPM_PROFILE
+    if mini:
+        allow_tools = allow_images = False
+        if (payload.get("format") not in (None, "") or payload.get("response_format") is not None
+                or payload.get("tools") or "tool_choice" in payload or payload.get("images")
+                or payload.get("thinking_budget_tokens") is not None):
+            raise ValueError("Experimental MiniCPM admits only plain text and boolean thinking")
+        if payload.get("think") is not None and type(payload["think"]) is not bool:
+            raise ValueError("Experimental MiniCPM reasoning is boolean, not numeric effort")
+    elif native_profile != "stable":
+        raise ValueError("Unknown Basalt native profile")
     options = payload.get("options") or {}
     if not isinstance(options, dict) or type(context) is not int or context <= 0:
         raise ValueError("Invalid native context contract")
@@ -122,6 +134,14 @@ def build_chat_payload(endpoint: str, payload: dict[str, Any], alias: str, *,
         raise ValueError("Tool calls not qualified for Basalt")
     if "repeat_penalty" in out:
         out["repetition_penalty"] = out.pop("repeat_penalty")
+    if mini:
+        requested = payload.get("reasoning_effort")
+        if any(value not in (None, "none") for value in (requested, effort, out.get("reasoning_effort"))):
+            raise ValueError("Experimental MiniCPM reasoning is boolean, not numeric effort")
+        thinking = payload.get("think") is not False and requested != "none" and effort != "none"
+        out.pop("reasoning_effort", None)
+        out.update(enable_thinking=thinking, reasoning_budget_tokens=-1 if thinking else 0)
+        return out
     # Native Qwen4 aliases medium to high and max to xhigh; preserve requested
     # effort instead of inventing a smaller reasoning-token cap.
     effort = "none" if payload.get("think") is False else effort or out.get("reasoning_effort")

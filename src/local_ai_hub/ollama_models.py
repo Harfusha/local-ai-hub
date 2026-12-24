@@ -350,6 +350,10 @@ class OllamaModelsMixin:
         """
         basalt = getattr(self, "basalt", None)
         basalt_target = basalt is not None and basalt.supports(model)
+        from .basalt_profiles import experimental_mini
+        if experimental_mini(model) and not basalt_target:
+            raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_experimental_route_unavailable",
+                                                       "operation_not_started": True})
         required_device = required_inference_device()
         if basalt_target and (cpu_only or execution_admission is not None or required_device is not None):
             raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "basalt_gpu_only", "operation_not_started": True})
@@ -437,6 +441,13 @@ class OllamaModelsMixin:
 
         check()
         selected = basalt.supports(model)
+        if selected:
+            from .basalt_profiles import experimental_mini
+            if experimental_mini(model):
+                if task_strategy not in {"fast", "generic", None}:
+                    reject("basalt_experimental_role_unsupported")
+                if not basalt.native_admission_valid(model):
+                    reject("basalt_experimental_identity_missing")
         if selected and not callable(post_unload_admission):
             reject("basalt_post_unload_admission_required")
         try:

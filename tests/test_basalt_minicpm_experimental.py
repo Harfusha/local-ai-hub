@@ -1,0 +1,269 @@
+import hashlib
+import json
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+import struct
+import time
+from types import SimpleNamespace
+
+import pytest
+from local_ai_hub import basalt_identity as ident
+from local_ai_hub.basalt_profiles import MINICPM_MODEL, MINICPM_PROFILE, MINICPM_REVISION, MINICPM_QUANTIZATION
+from local_ai_hub.basalt_provider import BasaltRoute, BasaltProvider, BasaltProviderRouter
+from local_ai_hub.basalt_routes import configured_basalt_routes, qualified_basalt_role_models
+from local_ai_hub.basalt_runtime import BasaltConfig, BasaltRuntime, GIB, MIB, validate_plan
+from local_ai_hub.basalt_transport import build_chat_payload
+from local_ai_hub.model_policy import ModelExecutionPolicy
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+@pytest.fixture
+def pinned_mini(tmp_path, monkeypatch):
+    # Deliberately tiny synthetic pack and renderer. Production pins remain
+    # exact; only this fixture substitutes their verified identities.
+    root = tmp_path / 'fork'
+    exe = root / 'bin' / 'basalt.exe'
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b'engine')
+    py = tmp_path / 'python.exe'
+    py.write_bytes(b'python')
+    cuda = tmp_path / 'cuda' / 'bin'
+    (cuda / 'x64').mkdir(parents=True)
+    for dll in ('cublas64_13.dll', 'cublasLt64_13.dll', 'cudart64_13.dll'):
+        (cuda / 'x64' / dll).write_bytes(b'dll')
+    source = {'serve/models/minicpm5.py': b'encoder', 'serve/server.py': b'server',
+              'pyproject.toml': b'project', 'uv.lock': b'lock'}
+    for path, data in source.items():
+        p = root / path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+    pack = tmp_path / 'model.basalt'
+    data = {'meta': json.dumps({'gguf_kv': {'general.architecture': 'minicpm5', 'tokenizer.ggml.pre': 'minicpm5'}}).encode(),
+            'tokenizer/vocab.json': b'{"a":1}', 'tokenizer/chat_template.jinja': b'{{ fixture }}'}
+    with pack.open('wb') as f:
+        table = []
+        for idx, (name, raw) in enumerate(data.items()):
+            offset = (idx + 1) * (2 << 20)
+            f.seek(offset)
+            f.write(raw)
+            table.append(struct.pack('<64sQQ32sB15s', name.encode(), offset, len(raw), hashlib.sha256(raw).digest(), 0, b'\0'*15))
+        end = f.tell()
+        f.seek(0)
+        f.write(struct.pack('<8sIIQBB6s32s', b'BASALTMF', 2, len(table), end, 0, 0, b'\0'*6, b'\0'*32) + b''.join(table))
+    pins = dict(MINICPM_PACK_SHA=digest(pack.read_bytes()), MINICPM_ENGINE_SHA=digest(exe.read_bytes()),
+                MINICPM_META_SHA=digest(data['meta']), MINICPM_TEMPLATE_SHA=digest(data['tokenizer/chat_template.jinja']),
+                MINICPM_RENDERER_COUNT=len(source), MINICPM_RENDERER_SHA=ident._hash({k:digest(v) for k,v in source.items()}))
+    for name,value in pins.items():
+        monkeypatch.setattr(ident, name, value)
+    proof = ident.prepare_basalt_identity_receipt(pack, exe, runtime_version=MINICPM_REVISION, native_profile=MINICPM_PROFILE)
+    receipt = tmp_path / 'proof.json'
+    receipt.write_text(json.dumps(proof), encoding='utf-8')
+    cfg = BasaltConfig(exe, py, pack, 'mini', context=32768, kv='fp16', spec=8, resident_budget_gib=None,
+                       cuda_dll_dir=cuda, vram_cap_bytes=12*GIB, native_profile=MINICPM_PROFILE)
+    return cfg, proof, receipt
+
+
+def test_exact_experimental_identity_is_bound_to_source_and_not_stable(pinned_mini, monkeypatch):
+    cfg, proof, receipt = pinned_mini
+    assert proof['metadata']['quantization'] == MINICPM_QUANTIZATION
+    assert proof['template_digest'] != proof['metadata']['embedded_template_digest']
+    assert ident.valid_minicpm_identity_proof(cfg, proof)
+    with pytest.raises(ValueError, match='effective chat template'):
+        ident.prepare_basalt_identity_receipt(cfg.pack, cfg.executable, runtime_version='0.11.0')
+    with pytest.raises(ValueError, match='revision'):
+        ident.prepare_basalt_identity_receipt(cfg.pack, cfg.executable, runtime_version='0.11.0', native_profile=MINICPM_PROFILE)
+    assert not ident.valid_minicpm_identity_proof(cfg, {**proof, 'runtime_version': '0.11.0'})
+    assert not ident.valid_minicpm_identity_proof(cfg, {**proof, 'template_digest': '0'*64})
+    monkeypatch.setattr(ident, 'verify_basalt_file', lambda *a, **k: pytest.fail('hot artifact hash'))
+    root = cfg.executable.parent.parent
+    extra = root/'serve'/'extra.py'
+    extra.write_text('unexpected')
+    assert not ident.valid_minicpm_identity_proof(cfg, proof)
+    extra.unlink()
+    assert ident.valid_minicpm_identity_proof(cfg, proof)
+    (root/'serve'/'models'/'minicpm5.py').write_text('changed')
+    assert not ident.valid_minicpm_identity_proof(cfg, proof)
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=SimpleNamespace(ready=None))
+    with pytest.raises(ValueError, match='identity proof invalid'):
+        provider.prepare(MINICPM_MODEL, deadline=time.monotonic()+1, should_stop=None,
+                         admit=lambda: pytest.fail('stale fork must be rejected before load'))
+
+
+def config(cfg, receipt):
+    return {'basalt': {'enabled': True, 'python': str(cfg.python), 'kv': 'nvfp4', 'context_tokens': 131072,
+            'allow_tools': True, 'allow_images': True, 'resident_budget_gib': 5, 'vram_cap_bytes': 13*GIB,
+            'models': {'basalt:qwen': {'pack': str(cfg.pack), 'alias':'qwen', 'executable':str(cfg.executable)},
+                       MINICPM_MODEL: {'native_profile': MINICPM_PROFILE, 'pack': str(cfg.pack), 'alias': cfg.alias,
+                           'executable': str(cfg.executable), 'cuda_dll_dir': str(cfg.cuda_dll_dir), 'identity_proof':str(receipt)}}}}
+
+
+def test_explicit_mini_route_does_not_inherit_stable_settings_or_promote_specialists(pinned_mini, monkeypatch):
+    cfg, proof, receipt = pinned_mini
+    settings = config(cfg, receipt)
+    monkeypatch.setattr('local_ai_hub.basalt_provider.detect_hardware', lambda *a, **k: {'basalt': {'compatible': True, 'candidate': True}})
+    routes = configured_basalt_routes(settings)
+    assert routes[MINICPM_MODEL]['resident_budget_gib'] is None
+    assert routes[MINICPM_MODEL]['context_tokens'] == 32768 and routes[MINICPM_MODEL]['kv'] == 'fp16'
+    assert not routes[MINICPM_MODEL]['allow_tools'] and not routes[MINICPM_MODEL]['allow_images']
+    assert routes['basalt:qwen']['kv'] == 'nvfp4' and routes['basalt:qwen']['resident_budget_gib'] == 5
+    router = BasaltProviderRouter.from_config(settings)
+    assert router.route_for_model(MINICPM_MODEL).native == cfg
+    assert router.native_admission_valid(MINICPM_MODEL)
+    assert router.route_for_model('basalt:qwen').native.context == 131072
+    roles = {role: MINICPM_MODEL for role in ('fast_code','general','heavy_code','vision','opencode','reasoning','background_code')}
+    assert qualified_basalt_role_models(settings, requested_roles=roles, physically_qualified_ids=[]) == {}
+    assert qualified_basalt_role_models(settings, requested_roles=roles, physically_qualified_ids=[MINICPM_MODEL]) == {'fast_code':MINICPM_MODEL}
+    for key, value in [('context_tokens',65536),('kv','int8'),('allow_tools',True),('allow_images',True),
+                       ('native_profile','stable'),('placement_mode','ram-only'),('resident_budget_gib',3),('suffix_draft',8)]:
+        entry = settings['basalt']['models'][MINICPM_MODEL]
+        old = entry.get(key)
+        entry[key] = value
+        assert MINICPM_MODEL not in configured_basalt_routes(settings)
+        with pytest.raises(ValueError, match='experimental'):
+            BasaltProviderRouter.from_config(settings)
+        if old is None: del entry[key]
+        else: entry[key] = old
+
+
+def test_exact_mini_native_flags_and_full_host_budget(pinned_mini):
+    cfg, _, _ = pinned_mini
+    rt = BasaltRuntime(cfg)
+    rt._validate_config()
+    assert rt._entry() == {'model': str(cfg.pack), 'alias': cfg.alias, 'gpu': 0, 'kv': 'fp16', 'max-context': 32768,
+                          'ram-reserve-mib': 6144, 'vram-reserve-mib': 2560, 'prompt-cache': 0, 'spec': 8,
+                          'stall-seconds': 120, 'suffix-draft': 0}
+    env = rt._environment()
+    assert env['PYTHONPATH'] == str(cfg.executable.parent.parent) and env['CUDA_PATH'] == str(cfg.cuda_dll_dir.parent)
+    plan = {'model':'native','arch':'minicpm5','spec':8,'cards':[{'visible':0,'smi':0}],
+            'memory': {'verdict':'fits','context':32768,'kv':'fp16','cards':[{'device':0, 'used':11*GIB,'free':15*GIB}],
+                       'host': {'expert_bytes':0,'pinned':500*MIB,'pageable':50*MIB,'ple':0,'available':20*GIB}}}
+    validate_plan(plan,cfg,20*GIB)
+    plan['memory']['host']['expert_bytes'] = 10*GIB
+    with pytest.raises(RuntimeError,match='RAM budget'):
+        validate_plan(plan,cfg,20*GIB)
+    with pytest.raises(ValueError,match='Unqualified'):
+        BasaltRuntime(replace(cfg, resident_budget_gib=3))._validate_config()
+
+
+@pytest.mark.parametrize('bad',[{'format':'json'},{'response_format':{'type':'json_object'}},{'tools':[{}]},
+                                {'images':['YQ==']},{'think':'high'},{'reasoning_effort':'high'},
+                                {'thinking_budget_tokens':128},{'options':{'num_ctx':65536}}])
+def test_mini_plain_text_only_no_numeric_reasoning(bad):
+    with pytest.raises(ValueError):
+        build_chat_payload('/api/generate',{'prompt':'x',**bad},'mini',context=32768,native_profile=MINICPM_PROFILE,
+                           allow_tools=True,allow_images=True)
+
+
+def test_mini_managed_policy_and_provider_transport(pinned_mini):
+    cfg, _, receipt = pinned_mini
+    settings = config(cfg, receipt)
+    settings['model_policy'] = {'fast': {'reasoning_effort':'high','thinking_budget_tokens':128}}
+    policy = ModelExecutionPolicy(settings)
+    assert policy._configured_runtime_context_limit(MINICPM_MODEL) == 32768
+    payload, profile = policy.apply_payload(MINICPM_MODEL,{'prompt':'fixture'}, task_strategy='fast', vram_free_mb=16000,
+                                              host_memory_free_mb=20000, fixed_resident_context_tokens=32768)
+    assert payload['think'] is True and profile.think and profile.reasoning_effort == 'auto'
+    assert 'reasoning_effort' not in payload and 'thinking_budget_tokens' not in payload
+    calls = []
+    class Native:
+        ready = SimpleNamespace(alias=cfg.alias, context=32768)
+        @contextmanager
+        def open_stream(self, path, body, **kwargs):
+            calls.append(body)
+            kwargs['on_dispatch'](time.monotonic())
+            yield ['data: '+json.dumps({'model':cfg.alias,'choices':[{'delta':{'content':'ok'},'finish_reason':'stop'}]}),
+                   'data: '+json.dumps({'model':cfg.alias,'choices':[],'usage':{'prompt_tokens':3,'completion_tokens':1}}),
+                   'data: [DONE]']
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL,cfg,identity_proof=receipt),runtime=Native())
+    request = {**payload,'model':MINICPM_MODEL}
+    result=provider.request_stream('/api/generate',request,deadline=time.monotonic()+1)
+    assert result['done'] and result['response']=='ok'
+    assert calls[0]['enable_thinking'] is True and calls[0]['reasoning_budget_tokens']==-1 and 'reasoning_effort' not in calls[0]
+    result=provider.request_stream('/api/generate',{**request,'think':False},deadline=time.monotonic()+1)
+    assert result['done'] and calls[1]['enable_thinking'] is False and calls[1]['reasoning_budget_tokens']==0
+    assert provider.request_stream('/api/generate',{**request,'reasoning_effort':'high'},deadline=time.monotonic()+1)['request_not_sent']
+    assert len(calls)==2
+
+
+def test_mini_native_readiness_exact_and_effective_identity(pinned_mini):
+    cfg, proof, _ = pinned_mini
+    ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
+        native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
+        model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
+               'basalt':{'gpu_ids':[0],'kv':cfg.kv},'architecture':{'input_modalities':['text'],'output_modalities':['text']},
+               'reasoning':{'supported_efforts':['none'],'default_effort':None}},
+        plan={'arch':'minicpm5','model':'fixture','spec':cfg.spec,'memory':{'context':cfg.context,'kv':cfg.kv},
+              'cards':[{'smi':cfg.gpu_index,'name':'fixture GPU'}]})
+    route = BasaltRoute(MINICPM_MODEL,cfg)
+    observed = ident.observe_basalt_identity(route,ready,proof)
+    assert observed['identity_verified'] and not observed['physical_qualification']
+    assert observed['provider_settings']['placement_mode']=='automatic'
+    assert observed['provider_settings']['thinking_mode']=='boolean'
+    assert observed['provider_settings']['suffix_draft']==0
+    assert ident.observe_basalt_identity(BasaltRoute(MINICPM_MODEL,replace(cfg,native_profile='stable')),ready,proof) is None
+    ready.model['reasoning']['supported_efforts'] = ['low','high']
+    assert ident.observe_basalt_identity(route,ready,proof) is None
+
+
+def test_mini_native_dry_uses_exact_automatic_flags(pinned_mini, monkeypatch, tmp_path):
+    cfg, _, _ = pinned_mini
+    rt = BasaltRuntime(cfg)
+    calls=[]
+    plan={'model':'native','arch':'minicpm5','spec':8,'cards':[{'visible':0,'smi':0}],
+          'memory': {'verdict':'fits','context':32768,'kv':'fp16','cards':[{'device':0,'used':11*GIB,'free':15*GIB}],
+                     'host': {'expert_bytes':0,'pinned':500*MIB,'pageable':50*MIB,'ple':0,'available':20*GIB}}}
+    def spawn(args, output):
+        calls.append(args)
+        output.write((json.dumps(plan)+'\n').encode())
+        return SimpleNamespace(poll=lambda: 0, returncode=0)
+    monkeypatch.setattr(rt,'_spawn',spawn)
+    monkeypatch.setattr('local_ai_hub.basalt_runtime.psutil.virtual_memory',lambda:SimpleNamespace(available=20*GIB))
+    assert rt._plan(tmp_path,time.monotonic()+1,None)==plan
+    assert calls == [[str(cfg.executable),'--model',str(cfg.pack),'--serve','--gpu','0','--kv','fp16','--max-context','32768',
+                      '--ram-reserve-mib','6144','--vram-reserve-mib','2560','--prompt-cache','0','--spec','8','--suffix-draft','0','--gpu-plan']]
+
+
+def test_complex_transport_and_preparation_are_denied_before_unload():
+    from local_ai_hub.ollama import OllamaRuntime
+    from local_ai_hub.execution_admission import generation_boundary
+    from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config={'_execution_manifest':{},'ollama':{'enabled':False},'llama_cpp':{}}
+    runtime.timeout=20
+    runtime.llama_cpp=None
+    runtime.model_policy=ModelExecutionPolicy({})
+    runtime.basalt=SimpleNamespace(supports=lambda model:model==MINICPM_MODEL,
+        ready_for_model=lambda model:True,
+        inventory=lambda:pytest.fail('unsupported strategy must not unload'),
+        request_stream=lambda *a,**k:pytest.fail('unsupported strategy must not dispatch'),
+        native_admission_valid=lambda model:False)
+    with pytest.raises(ModelPreparationAdmissionRejected,match='basalt_experimental_role_unsupported'):
+        runtime._prepare_model_with_basalt(MINICPM_MODEL,unload_others=True,post_unload_admission=None,should_stop=None,
+                                           deadline=None,cpu_only=False,task_strategy='smart')
+    with pytest.raises(ModelPreparationAdmissionRejected,match='basalt_experimental_identity_missing'):
+        runtime._prepare_model_with_basalt(MINICPM_MODEL,unload_others=True,post_unload_admission=None,should_stop=None,
+                                           deadline=None,cpu_only=False,task_strategy='fast')
+    payload={'model':MINICPM_MODEL,'prompt':'text','options':{'num_ctx':4096,'num_predict':128}}
+    with generation_boundary(runtime.config,'local',{'local_only':True,'advisory_model':MINICPM_MODEL}):
+        result=runtime._request_stream_impl('/api/generate',payload,None,task_strategy='smart')
+    assert result['request_not_sent'] and not result['retryable']
+
+
+def test_exact_experimental_id_never_falls_through_to_other_providers():
+    from local_ai_hub.ollama import OllamaRuntime
+    from local_ai_hub.ollama_models import ModelPreparationAdmissionRejected
+    runtime = object.__new__(OllamaRuntime)
+    runtime.config={}
+    runtime.timeout=20
+    runtime.basalt=None
+    runtime.llama_cpp=None
+    with pytest.raises(ModelPreparationAdmissionRejected,match='basalt_experimental_route_unavailable'):
+        runtime.prepare_model(MINICPM_MODEL)
+    payload={'model':MINICPM_MODEL,'prompt':'fixture'}
+    assert runtime._request_stream_impl('/api/generate',payload,None)['request_not_sent']
+    runtime.basalt=SimpleNamespace(supports=lambda model:True)
+    assert runtime._request_stream_impl('/api/generate',payload,None,force_ollama=True)['request_not_sent']

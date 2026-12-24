@@ -1167,6 +1167,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     "_lah_provider": "llama.cpp-cpu",
                 }
         basalt = getattr(self, "basalt", None)
+        from .basalt_profiles import experimental_mini
+        if (isinstance(payload, dict) and experimental_mini(str(payload.get("model", "")))
+                and (force_ollama or basalt is None or not basalt.supports(str(payload["model"])))):
+            return {"error": "Experimental MiniCPM native route unavailable", "request_not_sent": True,
+                    "retryable": False, "_lah_provider": "basalt-cuda"}
         if (not force_ollama and isinstance(payload, dict) and basalt is not None
                 and basalt.supports(str(payload.get("model", "")))):
             from .basalt_transport import PROVIDER
@@ -1174,12 +1179,15 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             rejection = admit_transport(self, endpoint, payload, provider=PROVIDER, device_kind="gpu")
             if rejection is not None:
                 return rejection
+            if experimental_mini(str(payload.get("model", ""))) and task_strategy not in {"fast", "generic", None}:
+                return {"error": "Experimental MiniCPM is admitted only for simple text requests",
+                        "request_not_sent": True, "retryable": False, "_lah_provider": PROVIDER}
             if claim_work_model_first_attempt() is False:
                 return {"error": "work model-call budget exhausted", "terminal": True,
                         "retryable": False, "_lah_provider": PROVIDER}
             dispatches: list[float] = []
             effort = payload.get("reasoning_effort")
-            if effort is None and payload.get("think") is True:
+            if effort is None and payload.get("think") is True and not experimental_mini(str(payload["model"])):
                 profile = self.model_policy.profile(str(payload["model"]), task_strategy=task_strategy)
                 effort = profile.reasoning_effort
             result = basalt.request_stream(endpoint, payload, deadline=request_deadline,

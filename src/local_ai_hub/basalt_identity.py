@@ -18,6 +18,10 @@ import struct
 import time
 from typing import Any, Callable
 
+from .basalt_profiles import (MINICPM_PROFILE, MINICPM_REVISION, MINICPM_PACK_SHA, MINICPM_ENGINE_SHA,
+                              MINICPM_META_SHA, MINICPM_TEMPLATE_SHA, MINICPM_RENDERER_SHA,
+                              MINICPM_RENDERER_COUNT, MINICPM_QUANTIZATION, mini_native_ready)
+
 _HEADER_BYTES = 64 << 10
 _ALIGN = 2 << 20
 _HEADER = struct.Struct("<8sIIQBB6s32s")
@@ -151,7 +155,11 @@ def read_basalt_pack_metadata(path: Path | str) -> dict[str, Any]:
         quantization=None
         if isinstance(stq,dict) and isinstance(stq.get("format"),str) and type(stq.get("avg_bpw")) in (int,float) and math.isfinite(stq["avg_bpw"]):
             quantization=f"Basalt STQ:{stq['format']}:avg_bpw={stq['avg_bpw']}"
-        protocol=kv.get("tokenizer.chat_protocol") or ("qwen4" if kv.get("tokenizer.ggml.pre")=="qwen4" else None)
+        protocol=kv.get("tokenizer.chat_protocol") or (
+            kv.get("tokenizer.ggml.pre") if kv.get("tokenizer.ggml.pre") in {"qwen4", "minicpm5"} else None)
+        if (kv["general.architecture"] == protocol == "minicpm5" and stq is None
+                and meta_sha == MINICPM_META_SHA and template_sha == MINICPM_TEMPLATE_SHA):
+            quantization=MINICPM_QUANTIZATION
         if _stat_key(os.fstat(handle.fileno()))!=opened or _path_identity(path)!=before:
             raise ValueError("Basalt pack changed during section read")
         return {"file_identity":before,"meta_sha256":meta_sha,"architecture":kv["general.architecture"],
@@ -159,13 +167,65 @@ def read_basalt_pack_metadata(path: Path | str) -> dict[str, Any]:
                 "embedded_template_digest":template_sha,"quantization":quantization}
 
 
+def _mini_renderer_names(root: Path) -> list[str]:
+    # The pinned fork has Python and template/static resources in serve/. Exact
+    # membership matters: a new importable file must not bypass renderer identity.
+    paths = [root / "serve"] + [p for p in (root / "serve").rglob("*") if "__pycache__" not in p.parts]
+    if any(p.is_symlink() or getattr(p, "is_junction", lambda: False)() for p in paths):
+        raise ValueError("MiniCPM fork renderer cannot contain symlinks or junctions")
+    files = [p for p in paths if p.is_file()]
+    files += [root / "pyproject.toml", root / "uv.lock"]
+    if len(files) != MINICPM_RENDERER_COUNT or any(p.is_symlink() or p.stat().st_size > 8 << 20 for p in files):
+        raise ValueError("MiniCPM fork renderer tree mismatch")
+    return sorted(p.relative_to(root).as_posix() for p in files)
+
+
+def _mini_renderer_digest(names: list[str], renderer: list[dict[str, Any]], embedded: str) -> str:
+    source_digest = _hash({name: r["sha256"] for name, r in zip(names, renderer, strict=True)})
+    if source_digest != MINICPM_RENDERER_SHA or embedded != MINICPM_TEMPLATE_SHA:
+        raise ValueError("MiniCPM fork renderer digest mismatch")
+    return _hash({"source": source_digest, "embedded": embedded, "profile": MINICPM_PROFILE})
+
+
+def valid_minicpm_identity_proof(cfg: Any, proof: Any) -> bool:
+    """Stat-only prelaunch and dispatch fence specific to the pinned experimental fork."""
+    try:
+        if (proof.get("schema") != "basalt-execution-proof/1" or proof.get("native_profile") != MINICPM_PROFILE
+                or proof.get("runtime_version") != MINICPM_REVISION
+                or proof["pack"]["sha256"] != MINICPM_PACK_SHA or proof["engine"]["sha256"] != MINICPM_ENGINE_SHA
+                or not valid_basalt_file_receipt(cfg.pack, proof["pack"])
+                or not valid_basalt_file_receipt(cfg.executable, proof["engine"])):
+            return False
+        metadata = proof["metadata"]
+        if (metadata["file_identity"] != proof["pack"]["file_identity"]
+                or metadata["meta_sha256"] != MINICPM_META_SHA or metadata["architecture"] != "minicpm5"
+                or metadata["chat_protocol"] != "minicpm5" or metadata["quantization"] != MINICPM_QUANTIZATION
+                or proof["template_source"] != "native_minicpm5_encoder_source_bundle"):
+            return False
+        root = Path(cfg.executable).resolve().parent.parent
+        names = _mini_renderer_names(root)
+        renderer = proof["renderer"]
+        return (len(renderer) == len(names)
+                and all(valid_basalt_file_receipt(root / name,r) for name,r in zip(names,renderer,strict=True))
+                and proof["template_digest"] == _mini_renderer_digest(names, renderer, metadata["embedded_template_digest"]))
+    except (AttributeError, OSError, TypeError, ValueError, KeyError):
+        return False
+
+
 def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *, runtime_version: str,
                                     pack_receipt: Any = None, engine_receipt: Any = None,
                                     expected_pack_sha256: str | None = None, deadline: float | None = None,
-                                    should_stop: Callable[[],bool] | None = None) -> dict[str, Any]:
+                                    should_stop: Callable[[],bool] | None = None,
+                                    native_profile: str = "stable") -> dict[str, Any]:
     """Explicit qualification binding actual file digests to real tokenizer/template bytes."""
     if not isinstance(runtime_version,str) or not runtime_version.strip():
         raise ValueError("Known Basalt runtime version required")
+    if native_profile == MINICPM_PROFILE:
+        if runtime_version != MINICPM_REVISION or expected_pack_sha256 not in (None, MINICPM_PACK_SHA):
+            raise ValueError("MiniCPM fork revision or pack mismatch")
+        expected_pack_sha256 = MINICPM_PACK_SHA
+    elif native_profile != "stable":
+        raise ValueError("Unknown Basalt native profile")
     if not valid_basalt_file_receipt(pack,pack_receipt):
         pack_receipt=verify_basalt_file(pack,expected_sha256=expected_pack_sha256,deadline=deadline,should_stop=should_stop)
     elif expected_pack_sha256 is not None and pack_receipt["sha256"]!=expected_pack_sha256:
@@ -176,7 +236,18 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
     if metadata["file_identity"]!=pack_receipt["file_identity"]:
         raise ValueError("Basalt pack changed between hash and section read")
     renderer=[]
-    if metadata["chat_protocol"]=="qwen4":
+    if native_profile == MINICPM_PROFILE:
+        if (engine_receipt["sha256"] != MINICPM_ENGINE_SHA or metadata["quantization"] != MINICPM_QUANTIZATION
+                or metadata["architecture"] != "minicpm5" or metadata["chat_protocol"] != "minicpm5"):
+            raise ValueError("Exact MiniCPM native pack/engine required")
+        root = Path(executable).resolve().parent.parent
+        names = _mini_renderer_names(root)
+        renderer = [verify_basalt_file(root / name, deadline=deadline, should_stop=should_stop) for name in names]
+        if _mini_renderer_names(root) != names or not all(valid_basalt_file_receipt(root / name,r) for name,r in zip(names,renderer,strict=True)):
+            raise ValueError("MiniCPM fork renderer changed during qualification")
+        template_digest = _mini_renderer_digest(names, renderer, metadata["embedded_template_digest"])
+        template_source = "native_minicpm5_encoder_source_bundle"
+    elif metadata["chat_protocol"]=="qwen4":
         # Qwen4's v0.11 dialect ignores the embedded template; actual Python encoder is the template.
         runtime_root=Path(executable).resolve().parent.parent
         for name in _QWEN4_ENCODER_FILES:
@@ -196,7 +267,8 @@ def prepare_basalt_identity_receipt(pack: Path | str, executable: Path | str, *,
         raise ValueError("Basalt artifact changed during qualification")
     return {"schema":"basalt-execution-proof/1","pack":pack_receipt,"engine":engine_receipt,
             "metadata":metadata,"renderer":renderer,"template_digest":template_digest,
-            "template_source":template_source,"runtime_version":runtime_version}
+            "template_source":template_source,"runtime_version":runtime_version,
+            **({"native_profile": native_profile} if native_profile != "stable" else {})}
 
 
 def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any] | None:
@@ -213,7 +285,12 @@ def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any
         if not all(isinstance(d,str) and _SHA.fullmatch(d) for d in (metadata["tokenizer_digest"],proof["template_digest"])):
             return None
         renderer=proof.get("renderer",[])
-        if proof.get("template_source")=="native_qwen4_encoder_source_bundle":
+        native_profile = getattr(cfg, "native_profile", "stable")
+        if native_profile == MINICPM_PROFILE:
+            if not valid_minicpm_identity_proof(cfg, proof): return None
+        elif proof.get("native_profile", "stable") != "stable":
+            return None
+        elif proof.get("template_source")=="native_qwen4_encoder_source_bundle":
             if len(renderer)!=len(_QWEN4_ENCODER_FILES): return None
             root=Path(cfg.executable).resolve().parent.parent
             if not all(valid_basalt_file_receipt(root/name,r) for name,r in zip(_QWEN4_ENCODER_FILES,renderer,strict=True)):
@@ -235,6 +312,10 @@ def observe_basalt_identity(route: Any, ready: Any, proof: Any) -> dict[str, Any
                   "resident_budget_gib":cfg.resident_budget_gib,"ram_cap_bytes":cfg.ram_cap_bytes,
                   "vram_cap_bytes":cfg.vram_cap_bytes,"ram_reserve_mib":cfg.ram_reserve_mib,
                   "vram_reserve_mib":cfg.vram_reserve_mib,"vision":cfg.vision}
+        if native_profile == MINICPM_PROFILE:
+            if not mini_native_ready(health, model): return None
+            settings.update(native_profile=native_profile, placement_mode="automatic", suffix_draft=0,
+                            native_vram_reserve_mib=2560, thinking_mode="boolean")
         return {"model":route.logical_model,"model_digest":proof["pack"]["sha256"],"provider":"basalt-cuda",
                 "quantization":metadata["quantization"],"tokenizer_digest":metadata["tokenizer_digest"],
                 "template_digest":proof["template_digest"],"template_source":proof["template_source"],

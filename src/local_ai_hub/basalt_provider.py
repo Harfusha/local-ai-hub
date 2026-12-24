@@ -12,7 +12,9 @@ from typing import Any, Callable
 from urllib.error import HTTPError
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
-from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt
+from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt, valid_minicpm_identity_proof
+from .basalt_profiles import MINICPM_PROFILE, experimental_mini, mini_route_valid
+from .basalt_routes import configured_basalt_routes
 from .basalt_transport import PROVIDER, build_chat_payload, native_chat_request_id, parse_chat_stream
 from .hardware import detect_hardware
 
@@ -50,25 +52,30 @@ class BasaltRoute:
         alias = settings.get("alias")
         if not isinstance(logical, str) or not logical.strip() or not isinstance(alias, str) or not alias.strip():
             raise ValueError("Basalt logical and native model identities are required")
+        mini = experimental_mini(logical)
+        if mini and not mini_route_valid(settings) or not mini and settings.get("native_profile", "stable") != "stable":
+            raise ValueError("Invalid experimental Basalt route")
         context = settings.get("context_tokens", 32768)
         if type(context) is not int or context < 4096:
             raise ValueError("Invalid managed Basalt context")
-        kv = settings.get("kv", "int8")
+        kv = settings.get("kv", "fp16" if mini else "int8")
         if not isinstance(kv, str) or kv not in {"fp16", "fp8", "int8", "nvfp4", "k8v4", "k8v5", "f32"}:
             raise ValueError("Invalid managed Basalt KV mode")
         native = BasaltConfig(executable=path("executable"), python=path("python"), pack=path("pack"),
                               alias=alias, gpu_index=0, context=context, kv=kv, spec=settings.get("spec", 8),
-                              resident_budget_gib=settings.get("resident_budget_gib", 6),
+                              resident_budget_gib=None if mini else settings.get("resident_budget_gib", 6),
                               ram_cap_bytes=settings.get("ram_cap_bytes", 10_000_000_000),
-                              vram_cap_bytes=settings.get("vram_cap_bytes", 13 * 1024**3),
+                              vram_cap_bytes=settings.get("vram_cap_bytes", (12 if mini else 13) * 1024**3),
                               ram_reserve_mib=settings.get("ram_reserve_mib", 6144),
                               vram_reserve_mib=settings.get("vram_reserve_mib", 2048),
                               cuda_dll_dir=Path(settings["cuda_dll_dir"]) if settings.get("cuda_dll_dir") else None,
-                              vision=settings.get("allow_images") is True)
+                              vision=settings.get("allow_images") is True, native_profile=MINICPM_PROFILE if mini else "stable")
         proof = settings.get("identity_proof")
         proof_path = Path(proof) if isinstance(proof, str) and proof else None
         if proof_path is not None and not proof_path.is_absolute():
             raise ValueError("Basalt identity proof must be a local absolute path")
+        if mini and (proof_path is None or not proof_path.is_file()):
+            raise ValueError("Experimental MiniCPM native identity proof required")
         return cls(logical.strip(), native, settings.get("allow_tools") is True, native.vision, proof_path)
 
 
@@ -93,9 +100,14 @@ class BasaltProvider:
                     or not valid_basalt_file_receipt(self.route.native.pack, proof.get("pack"))
                     or not valid_basalt_file_receipt(self.route.native.executable, proof.get("engine"))):
                 return None
+            if self.route.native.native_profile == MINICPM_PROFILE and not valid_minicpm_identity_proof(self.route.native, proof):
+                return None
             return proof
         except (OSError, ValueError, TypeError):
             return None
+
+    def native_admission_valid(self) -> bool:
+        return self.route.native.native_profile != MINICPM_PROFILE or self._identity_proof() is not None
 
     def model_digest(self, model: str) -> str | None:
         if not self.supports(model):
@@ -125,6 +137,8 @@ class BasaltProvider:
                 admit: Callable[[], dict[str, Any]]) -> None:
         if not self.supports(model):
             raise ValueError("Basalt model identity mismatch")
+        if not self.native_admission_valid():
+            raise ValueError("Experimental MiniCPM native identity proof invalid")
         if self.runtime.ready is not None:
             return
         if should_stop and should_stop():
@@ -178,6 +192,8 @@ class BasaltProvider:
         """Ollama-shaped metadata; configured image permission is not qualification."""
         if not self.supports(model):
             return None
+        if not self.native_admission_valid():
+            return {"model": model, "capabilities": [], "capabilities_complete": False, "_lah_provider": PROVIDER}
         if not self.route.allow_images:
             return {"model": model, "capabilities": ["completion"], "capabilities_complete": True,
                     "details": {"architecture": {"input_modalities": ["text"]}}, "_lah_provider": PROVIDER}
@@ -206,10 +222,14 @@ class BasaltProvider:
         if not self.supports(str(payload.get("model", ""))) or self.runtime.ready is None:
             return {"error": "Basalt model is not scheduler-resident", "request_not_sent": True,
                     "retryable": False, "_lah_provider": PROVIDER}
+        if not self.native_admission_valid():
+            return {"error": "Experimental MiniCPM native identity proof invalid", "request_not_sent": True,
+                    "retryable": False, "_lah_provider": PROVIDER}
         try:
             body = build_chat_payload(endpoint, payload, self.route.native.alias,
                                       context=self.route.native.context, effort=effort,
-                                      allow_tools=self.route.allow_tools, allow_images=self._native_images_ready())
+                                      allow_tools=self.route.allow_tools, allow_images=self._native_images_ready(),
+                                      native_profile=self.route.native.native_profile)
         except ValueError as exc:
             return {"error": str(exc), "request_not_sent": True, "retryable": False, "_lah_provider": PROVIDER}
         sent = False
@@ -224,11 +244,16 @@ class BasaltProvider:
                 request_id = native_chat_request_id(response)
                 make_control = getattr(self.runtime, "answer_now_for", None)
                 answer_now = (make_control(response, request_id, deadline=deadline, should_stop=should_stop)
-                              if request_id and callable(make_control) else None)
-                return parse_chat_stream(response, model=self.route.logical_model, endpoint=endpoint,
+                              if request_id and callable(make_control) and self.route.native.native_profile != MINICPM_PROFILE else None)
+                result = parse_chat_stream(response, model=self.route.logical_model, endpoint=endpoint,
                                          alias=self.route.native.alias, on_chunk=on_chunk,
                                          on_thinking=on_thinking, should_stop=should_stop,
                                          request_id=request_id, answer_now=answer_now)
+                if (self.route.native.native_profile == MINICPM_PROFILE and
+                        isinstance(result.get("message"), dict) and result["message"].get("tool_calls")):
+                    return {"error": "Experimental MiniCPM returned an unqualified tool call", "request_not_sent": False,
+                            "retryable": False, "_lah_provider": PROVIDER}
+                return result
         except HTTPError as exc:
             # Never include the native message/body/URL: it can contain prompt data.
             status = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else None
@@ -261,6 +286,8 @@ class BasaltProviderRouter:
             return None
         models = settings.get("models")
         if models is None or models == {}:
+            if experimental_mini(settings.get("model")):
+                raise ValueError("Experimental MiniCPM must be an explicit per-model route")
             route = BasaltRoute.from_config(config)
             return cls([BasaltProvider(route)]) if route else None
         if not isinstance(models, dict):
@@ -275,6 +302,10 @@ class BasaltProviderRouter:
             if "model" in model_settings and model_settings["model"] != logical:
                 raise ValueError("Basalt model mapping identity mismatch")
             merged = {**common, **model_settings, "model": logical}
+            if experimental_mini(logical):
+                merged = configured_basalt_routes(config).get(logical)
+                if merged is None:
+                    raise ValueError("Invalid experimental MiniCPM route")
             route = BasaltRoute.from_config({**config, "basalt": merged})
             if route is None:
                 return None  # Incompatible hardware: never partially enable routes.
@@ -318,6 +349,10 @@ class BasaltProviderRouter:
             return {"complete": True, "models": rows}
         finally:
             self._lock.release()
+
+    def native_admission_valid(self, model: str) -> bool:
+        provider = self.provider_for_model(model)
+        return provider is not None and provider.native_admission_valid()
 
     def ready_for_model(self, model: str) -> bool:
         snapshot = self.inventory()
@@ -391,7 +426,8 @@ class BasaltProviderRouter:
             output.append({"name": model, "model": model, "served_model": route.native.alias,
                            "backend": PROVIDER, "digest": provider.model_digest(model), "qualification": "unverified",
                            "pack_size_bytes": size, "context_length": route.native.context,
-                           "allow_tools": route.allow_tools, "allow_images": route.allow_images})
+                           "allow_tools": route.allow_tools, "allow_images": route.allow_images,
+                           **({"native_profile": MINICPM_PROFILE} if route.native.native_profile == MINICPM_PROFILE else {})})
         return output
 
     def close(self) -> None:

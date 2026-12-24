@@ -302,6 +302,11 @@ class ModelExecutionPolicy:
         basalt_cfg = self.config.get("basalt", {})
         if isinstance(basalt_cfg, Mapping) and basalt_cfg.get("enabled") is True:
             target = _clean_str(model).strip()
+            from .basalt_profiles import experimental_mini
+            if experimental_mini(target):
+                from .basalt_routes import configured_basalt_routes
+                mini_route = configured_basalt_routes(self.config).get(target)
+                return mini_route.get("context_tokens", 32768) if mini_route else None
             routes = basalt_cfg.get("models", {})
             entry = routes.get(target) if isinstance(routes, Mapping) else None
             if isinstance(entry, Mapping) or basalt_cfg.get("model") == target:
@@ -481,6 +486,10 @@ class ModelExecutionPolicy:
         ):
             think = False
         think = bool(think and self._supports_thinking(model))
+        from .basalt_profiles import experimental_mini
+        mini = experimental_mini(model) and self._configured_runtime_context_limit(model) == 32768
+        if mini:
+            think = force_think is not False and requested_reasoning_effort != "none"
 
         configured_prompt_cap = _safe_int(
             cfg.get("max_prompt_tokens", target - reserve),
@@ -491,7 +500,7 @@ class ModelExecutionPolicy:
         return ExecutionProfile(
             tier, target, max_ctx, parallel, think, prompt_budget,
             pre_resource_target, tuple(dict.fromkeys(adjustment_reasons)), safe_vram, safe_context_factor,
-            effort if effort in {"low", "medium", "high", "xhigh", "max"}
+            ("auto" if think else "none") if mini else effort if effort in {"low", "medium", "high", "xhigh", "max"}
             and (think or (requested_reasoning_effort is None and force_think is not False))
             else ("medium" if think else "none"),
         )
@@ -535,7 +544,9 @@ class ModelExecutionPolicy:
         requested_ctx = _safe_optional_nonnegative_int(options.get("num_ctx"))
         explicit_think = clean.get("think") if "think" in clean else None
         from .basalt_routes import configured_basalt_model_ids
+        from .basalt_profiles import experimental_mini
         is_basalt = model in configured_basalt_model_ids(self.config)
+        mini = is_basalt and experimental_mini(model)
         explicit_effort = clean.get("reasoning_effort") if is_basalt else None
         if not isinstance(explicit_effort, str):
             explicit_effort = None
@@ -628,7 +639,12 @@ class ModelExecutionPolicy:
             clean["think"] = (native_effort if profile.think and "gpt-oss" in model.lower() else profile.think)
         # Preserve the resolved native effort across the scheduler/transport boundary.
         # In particular, short classifications may lower a Fast effort to Low.
-        if is_basalt and self._supports_thinking(model):
+        if mini:
+            # Native MiniCPM has a binary think switch. Do not synthesize Qwen
+            # numeric effort or budget; an explicit unsupported request remains
+            # visible to the transport's refusal rather than being rewritten.
+            clean["think"] = (False if explicit_effort == "none" else explicit_think if explicit_think is not None else True)
+        elif is_basalt and self._supports_thinking(model):
             if clean.get("think") is False or explicit_effort == "none":
                 clean["think"] = False
                 clean["reasoning_effort"] = "none"
@@ -642,7 +658,7 @@ class ModelExecutionPolicy:
             tier_config = self._tier_cfg(profile.tier)
             configured_effort = tier_config.get("reasoning_effort")
             thinking_budget = tier_config.get("thinking_budget_tokens")
-            if profile.think and type(thinking_budget) is int and thinking_budget >= 0 and explicit_think is not False:
+            if not mini and profile.think and type(thinking_budget) is int and thinking_budget >= 0 and explicit_think is not False:
                 clean["thinking_budget_tokens"] = thinking_budget
             effort_text = {
                 "low": "Use brief, focused reasoning; avoid unnecessary exploration.",

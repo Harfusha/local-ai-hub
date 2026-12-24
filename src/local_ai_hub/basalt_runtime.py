@@ -25,6 +25,7 @@ from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
 from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceTelemetryError, sample_resources
 from .basalt_transport import native_chat_request_id
+from .basalt_profiles import MINICPM_PROFILE, mini_native_ready
 
 MIB = 1024**2
 GIB = 1024**3
@@ -40,13 +41,14 @@ class BasaltConfig:
     context: int = 32768
     kv: str = "int8"
     spec: int = 0
-    resident_budget_gib: int = 6
+    resident_budget_gib: int | None = 6
     ram_cap_bytes: int = 10_000_000_000
     vram_cap_bytes: int = 13 * GIB
     ram_reserve_mib: int = 6144
     vram_reserve_mib: int = 2048
     cuda_dll_dir: Path | None = None
     vision: bool = False
+    native_profile: str = "stable"
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,9 @@ def validate_plan(plan: dict[str, Any], cfg: BasaltConfig, physical_available: i
         if used > cfg.vram_cap_bytes or free - used < cfg.vram_reserve_mib * MIB:
             raise RuntimeError('Basalt VRAM budget/reserve exceeded')
         # expert_bytes is full complement, not actual resident RAM; cap only that term.
-        ram = min(_nonnegative(host, 'expert_bytes'), cfg.resident_budget_gib * GIB)
+        ram = _nonnegative(host, 'expert_bytes')
+        if cfg.resident_budget_gib is not None:
+            ram = min(ram, cfg.resident_budget_gib * GIB)
         ram += sum(_nonnegative(host, key) for key in ('pinned', 'ple', 'pageable'))
         available = min(physical_available, _nonnegative(host, 'available'))
         if ram > cfg.ram_cap_bytes or available - ram < cfg.ram_reserve_mib * MIB:
@@ -285,7 +289,17 @@ class BasaltRuntime:
             raise ValueError('Invalid Basalt pack or alias')
         if c.cuda_dll_dir is not None and (not c.cuda_dll_dir.is_absolute() or not c.cuda_dll_dir.is_dir()):
             raise ValueError('Invalid Basalt CUDA directory')
-        if (c.gpu_index < 0 or c.context <= 0 or c.spec < 0 or c.resident_budget_gib <= 0
+        if c.native_profile == MINICPM_PROFILE:
+            if (c.context != 32768 or c.kv != 'fp16' or c.spec != 8 or c.vision
+                    or c.resident_budget_gib is not None or c.gpu_index != 0
+                    or c.ram_cap_bytes > 10_000_000_000 or c.vram_cap_bytes > 12 * GIB
+                    or c.ram_reserve_mib < 6144 or c.vram_reserve_mib != 2048
+                    or c.cuda_dll_dir is None or not all((c.cuda_dll_dir / 'x64' / dll).is_file()
+                        for dll in ('cublas64_13.dll', 'cublasLt64_13.dll', 'cudart64_13.dll'))):
+                raise ValueError('Unqualified experimental MiniCPM native settings')
+        elif c.native_profile != 'stable' or type(c.resident_budget_gib) is not int or c.resident_budget_gib <= 0:
+            raise ValueError('Invalid Basalt native profile or resident budget')
+        if (c.gpu_index < 0 or c.context <= 0 or c.spec < 0
                 or min(c.ram_cap_bytes, c.vram_cap_bytes, c.ram_reserve_mib, c.vram_reserve_mib) <= 0):
             raise ValueError('Invalid Basalt resource settings')
 
@@ -293,11 +307,28 @@ class BasaltRuntime:
         env = {k: v for k, v in os.environ.items() if not re.search(r'(TOKEN|API_KEY|HF_HOME|HUGGING_FACE_HUB_TOKEN)', k, re.I)}
         if self.config.cuda_dll_dir:
             env['PATH'] = str(self.config.cuda_dll_dir) + os.pathsep + env.get('PATH', '')
+        if self.config.native_profile == MINICPM_PROFILE:
+            # Exact portable CUDA bin/x64 layout; don't import a different
+            # installed Basalt Python package or a stale cached bytecode file.
+            root = self.config.executable.resolve().parent.parent
+            cuda = self.config.cuda_dll_dir
+            env['PATH'] = str(cuda / 'x64') + os.pathsep + env['PATH']
+            env['CUDA_PATH'] = str(cuda.parent)
+            env['PYTHONPATH'] = str(root)
+            env['PYTHONNOUSERSITE'] = '1'
+            if self._temp is not None:
+                env['PYTHONPYCACHEPREFIX'] = str(Path(self._temp.name) / 'pycache')
+            env['PYTHONDONTWRITEBYTECODE'] = '1'
         env.update(CUDA_VISIBLE_DEVICES=str(self.config.gpu_index), HF_HUB_OFFLINE='1', HF_HUB_DISABLE_TELEMETRY='1')
         return env
 
     def _entry(self, plan: dict[str, Any] | None = None) -> dict[str, Any]:
         c = self.config
+        if c.native_profile == MINICPM_PROFILE:
+            return {'model': str(c.pack), 'alias': c.alias, 'gpu': 0, 'kv': c.kv,
+                    'max-context': c.context, 'ram-reserve-mib': c.ram_reserve_mib,
+                    'vram-reserve-mib': 2560, 'prompt-cache': 0, 'spec': c.spec,
+                    'stall-seconds': 120, 'suffix-draft': 0}
         # PLE is an architecture-specific n-gram/Engram setting. The initial
         # native plan uses its model's default (Qwen4 direct); only replay a
         # mode that the successful native plan actually reported.
@@ -325,7 +356,9 @@ class BasaltRuntime:
     def _plan(self, directory: Path, deadline: float, cancelled: Callable[[], bool] | None) -> dict[str, Any]:
         e = self._entry()
         args = [str(self.config.executable), '--model', e['model'], '--serve', '--gpu', '0']
-        for name in ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib', 'vram-reserve-mib', 'prompt-cache', 'spec'):
+        flags = ('kv', 'max-context', 'max-running', 'resident-budget-gib', 'ram-reserve-mib',
+                 'vram-reserve-mib', 'prompt-cache', 'spec', 'suffix-draft')
+        for name in (name for name in flags if name in e):
             args += ['--' + name, str(e[name])]
         args += ['--gpu-plan']
         if self.config.vision:
@@ -350,6 +383,8 @@ class BasaltRuntime:
         if plan is None:
             raise RuntimeError('Basalt native memory plan absent')
         validate_plan(plan, self.config, psutil.virtual_memory().available)
+        if self.config.native_profile == MINICPM_PROFILE and (plan.get('arch') != 'minicpm5' or plan.get('spec') != 8):
+            raise RuntimeError('Basalt native readiness identity mismatch')
         return plan
 
     def _capture_process_identity(self) -> None:
@@ -580,6 +615,8 @@ class BasaltRuntime:
                                         or data[0].get('context_length') != self.config.context
                                         or data[0].get('basalt', {}).get('gpu_ids') != [0]
                                         or data[0].get('basalt', {}).get('kv') != self.config.kv):
+                                    raise RuntimeError('Basalt native readiness identity mismatch')
+                                if self.config.native_profile == MINICPM_PROFILE and not mini_native_ready(health, data[0]):
                                     raise RuntimeError('Basalt native readiness identity mismatch')
                                 if self.config.vision and not native_image_metadata(health, data[0]):
                                     raise RuntimeError('Basalt native image capability unverified')
