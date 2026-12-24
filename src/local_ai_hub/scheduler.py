@@ -1056,9 +1056,12 @@ class AffinityScheduler:
 
     def _wait_for_pending_gpu_sample(
         self, resource: dict[str, Any], max_wait: float, *, cancel_event: threading.Event | None = None,
+        refresh_stale: bool = False,
     ) -> dict[str, Any]:
-        """Join an existing probe outside the scheduler lock, within the caller budget."""
-        if resource.get("telemetry_error") != "sample_pending" or max_wait <= 0:
+        """Join a probe outside the scheduler lock; resident dispatch may request one fresh probe."""
+        pending = resource.get("telemetry_error") == "sample_pending"
+        stale = refresh_stale and _gpu_telemetry_freshness_reason(resource) == "vram_telemetry_stale"
+        if (not pending and not stale) or max_wait <= 0 or (cancel_event is not None and cancel_event.is_set()):
             return resource
         status = getattr(getattr(self.runtime, "vram_balancer", None), "status", None)
         if callable(status):
@@ -1538,7 +1541,7 @@ class AffinityScheduler:
         # Only structured admission enums and numeric capacity, never errors,
         # prompts, native paths, request IDs, or reservation identities.
         fields = {key: metadata[key] for key in ("pressure_level", "host_resource_pressure_level",
-            "vram_admission", "vram_estimate_source", "resident_dispatch_reason", "native_dispatch_reason", "budget_reason") if isinstance(metadata.get(key), str)}
+            "vram_admission", "vram_estimate_source", "resident_dispatch_reason", "native_dispatch_reason", "budget_reason", "dispatch_gpu_refresh") if isinstance(metadata.get(key), str)}
         fields.update({key: metadata[key] for key in ("operation_not_started", "request_not_sent") if type(metadata.get(key)) is bool})
         fields.update({key: metadata[key] for key in ("vram_available_bytes", "vram_budget_bytes",
             "vram_incremental_required_bytes", "dispatch_vram_free_bytes", "dispatch_ram_free_bytes",
@@ -3983,6 +3986,24 @@ class AffinityScheduler:
             reason = "resident_context_unavailable"
         elif job.admission.get("vram_estimate_source") == "resident_basalt":
             resource = self._resource_status()
+            if (resource.get("telemetry_error") == "sample_pending"
+                    or _gpu_telemetry_freshness_reason(resource) == "vram_telemetry_stale"):
+                # Queue admission and dispatch can straddle a normal asynchronous
+                # telemetry refresh. Join/start one bounded real sample outside
+                # the scheduler lock, not a bypass of freshness or capacity.
+                max_wait = _FOREGROUND_GPU_SAMPLE_WAIT_SECONDS
+                if job.deadline is not None:
+                    max_wait = min(max_wait, job.deadline - time.monotonic())
+                if job.queue_deadline is not None:
+                    max_wait = min(max_wait, job.queue_deadline - time.monotonic())
+                resource = self._wait_for_pending_gpu_sample(resource, max_wait,
+                    cancel_event=job.cancel_event, refresh_stale=True)
+                details["dispatch_gpu_refresh"] = ("fresh" if _gpu_telemetry_freshness_reason(resource) is None
+                                                   and _gpu_capacity_bytes(resource) is not None else "unavailable")
+                # The exact native endpoint/context must still exist after the wait.
+                context = self._resident_basalt_context(job.model)
+                if context is None or context < job.resident_basalt_context:
+                    reason = "resident_context_unavailable"
             capacity = _gpu_capacity_bytes(resource)
             if capacity is not None:
                 details["dispatch_vram_free_bytes"] = capacity[1]
@@ -3990,7 +4011,9 @@ class AffinityScheduler:
                                    ("host_commit_available_bytes", "dispatch_commit_free_bytes")):
                 if type(resource.get(source)) is int:
                     details[target] = resource[source]
-            if _gpu_telemetry_freshness_reason(resource) is not None:
+            if reason:
+                pass
+            elif _gpu_telemetry_freshness_reason(resource) is not None:
                 reason = _gpu_telemetry_freshness_reason(resource)
             elif capacity is None:
                 reason = "vram_telemetry_unavailable"

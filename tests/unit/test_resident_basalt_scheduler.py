@@ -259,3 +259,62 @@ def test_resident_native_guard_loss_after_queue_never_sends_prompt(scheduler):
     proof = manager.status()["resident_basalt_last_admission"]
     assert proof["resident_dispatch_reason"] == "native_guard_capacity_unavailable"
     assert proof["dispatch_vram_free_bytes"] == 20 * 1024**3
+
+
+@pytest.mark.parametrize("mode, expected", [("pending", True), ("stale", True), ("timeout", False),
+    ("foreground", False), ("cancel", False), ("identity", False), ("floor", False)])
+def test_resident_dispatch_joins_one_refresh_outside_scheduler_lock(scheduler, monkeypatch, mode, expected):
+    from local_ai_hub.scheduler import SchedulerCancelledError
+    manager, runtime = scheduler
+    refreshed = []
+    stop = threading.Event()
+    foreign = Job(id=9999, model="foreground", source="user", priority=9, execute=lambda: {"success": True})
+    foreign.capacity_retry_at = time.monotonic() + 10
+    original = runtime.resource_status
+    def stale_resource():
+        data = original()
+        if runtime.inventory_reads > 1:
+            data.update(telemetry_stale=True, sample_age_seconds=6)
+            if mode != "stale":
+                data["telemetry_error"] = "sample_pending"
+        return data
+    def refresh(*, force, max_wait_seconds):
+        assert force is True and 0 < max_wait_seconds <= 1.5
+        assert not manager._cond._is_owned(), "GPU telemetry must not block other scheduler admissions"
+        refreshed.append(True)
+        if mode == "timeout":
+            return {**original(), "telemetry_stale": True, "sample_age_seconds": 6,
+                    "telemetry_error": "sample_wait_timeout", "telemetry_wait_timed_out": True}
+        if mode == "foreground":
+            with manager._cond:
+                manager._pending.append(foreign)
+        if mode == "cancel":
+            stop.set()
+        if mode == "identity":
+            runtime.basalt.inventory = lambda: {"complete": True, "models": []}
+        if mode == "floor":
+            provider = runtime.basalt.provider_for_model(MODEL)
+            runtime.basalt.provider_for_model = lambda _model: SimpleNamespace(supports=provider.supports,
+                runtime=SimpleNamespace(resident_capacity_available=lambda _context: False))
+        return original()
+    runtime.vram_balancer = SimpleNamespace(status=refresh)
+    monkeypatch.setattr(manager, "_resource_status", stale_resource)
+    executes = []
+    try:
+        result = manager.submit_resident_basalt(MODEL, source="preprocess:file-card", context_tokens=4096,
+            wait_timeout=2, cancel_event=stop, execute=lambda: executes.append(True) or {"success": True})
+    except SchedulerCancelledError:
+        assert mode == "cancel"
+        result = {"success": False}
+    finally:
+        with manager._cond:
+            if foreign in manager._pending:
+                manager._pending.remove(foreign)
+    assert bool(result.get("success")) is expected, result
+    assert bool(executes) is expected and refreshed == [True] and runtime.operations == []
+    if mode == "timeout":
+        proof = manager.status()["resident_basalt_last_admission"]
+        assert proof["resident_dispatch_reason"] == "vram_telemetry_stale" and proof["dispatch_gpu_refresh"] == "unavailable"
+    if mode == "pending":
+        proof = manager.status()["resident_basalt_last_admission"]
+        assert proof["resident_dispatch_reason"] == "dispatch_verified" and proof["dispatch_gpu_refresh"] == "fresh"
