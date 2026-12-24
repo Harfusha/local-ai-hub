@@ -5052,7 +5052,12 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
             and llama.get("managed_with_ollama") is True and cfg.get("ollama", {}).get("enabled") is True):
         native = set(managed_model_names(llama))
         models = [model for model in models if model not in native]
-    return models
+    # Basalt pack identities are provisioned by their own native path. Only
+    # explicit distinct provider IDs are excluded; overlapping unnamespaced
+    # legacy names may still be intentional Ollama fallbacks.
+    from local_ai_hub.basalt_routes import configured_basalt_model_ids
+    basalt_ids = configured_basalt_model_ids(cfg, distinct_only=True)
+    return [model for model in models if model not in basalt_ids]
 
 
 def configured_ollama_models(cfg: dict[str, Any]) -> list[str]:
