@@ -24,6 +24,15 @@ Updated 2026-12-24. This is the current human-readable handoff, not a second tas
 | Laya | Independent 20-case CPU paired: base7/20, trained10/20; typed pilot 109 train/24 val/45 holdout +12 policy-only. Typed auto evidence `96e1cb02`, usage `8ae8620d`, grouped training `433ebade`, purpose slices `908a5408`, actual objective retrieval outcome `dde204e4` (93 focused tests). | Extend actual observable signed/verified outcome capture, no pseudo production labels. Measure assignment/use and both model variants before retraining. |
 | Desktop and installer | Current native source exposes actual hardware capability state; runtime model inventory and error handling improved. Published source baseline `2c4cddfc`; subsequent Basalt and reranker changes source-only at this checkpoint. NTB existing 8.2.1 update repaired SYCL backend setup and service startup (official installer); active stock preprocessing config readback. | Complete actual NTB preprocessing smoke, stock reranker transfer/replacement, old model cleanup; verify AdamPC current new preprocessing runtime. Native full UI workflow / screenshots and all missing HTTP parity details remain open. |
 
+### Desktop observability follow-through (source only)
+
+- `da5b1144`: GPU summary and tray distinguish adapter inventory, shared memory and measured dedicated VRAM; inventory-only/explicitly unavailable samples no longer appear as live usage.
+- `713931cd`: endpoint traffic and latency rankings include observed calls/valid measurements only, never unused or unmeasured inventory as filler.
+- `500ccc12`: endpoint traffic and inspector disclose valid unknown-outcome counts alongside known-outcome success, including all-unknown results; CZ/EN copy is explicit.
+- `93c1e0f8`: trace-page sorting distinguishes reported state and finite nonnegative duration from missing values, with unknown entries after known ones and a deterministic latest tie-break; page scope remains explicit.
+
+These four committed source slices include focused regression fixtures. Integrated Rust build/tests, native desktop rendering/tray and actual installed telemetry verification on the combined revision remain pending; do not treat source fixtures or prior native builds as proof of this revision. No live installation or rollout in this checkpoint.
+
 ## Execution order
 
 - CPU-only candidate comparison complete; Gemma4 E2B selected (32/35 grounded, 9/12 safe, 36.09 tok/s, 132.93 s, 2.9 GiB RSS). Source profile/managed registry 47ef715c and explicit GGUF memory estimator 1bc0c95f published; actual NTB iGPU and live replacement pending AC. Physical measurements must not overlap competing model loads, hashing, or GPU benchmarks. Current downloads are serialized: remaining preprocessing candidates → smaller reranker candidates → Basalt STQ4/Gemma packs. Resume unfinished stages without repeating completed ones. Stop truly stalled/ultra-slow cases, preserve partial results and report why.
