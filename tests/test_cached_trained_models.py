@@ -93,3 +93,144 @@ def test_reranker_finds_cached_trained_model(tmp_path, monkeypatch):
     monkeypatch.setattr(trained_models, "resolve_runtime_trained_model", resolve)
     assert model._local_snapshot_for_model() == tmp_path
     assert calls == [((model.model_name, "", ""), {"allow_download": False})]
+
+@pytest.fixture
+def pinned_stock_bge(tmp_path, monkeypatch):
+    import hashlib
+    from local_ai_hub import reranker_contracts as contract
+
+    payload = b"synthetic pinned stock BGE weights"
+    digest = hashlib.sha256(payload).hexdigest()
+    root = tmp_path / "models--BAAI--bge-reranker-v2-m3" / "snapshots" / contract.BGE_REVISION
+    root.mkdir(parents=True)
+    (root / "model.safetensors").write_bytes(payload)
+    for name in ("config.json", "tokenizer.json", "tokenizer_config.json", "sentencepiece.bpe.model", "special_tokens_map.json"):
+        (root / name).write_bytes(b"{}")
+    calls = []
+
+    def snapshot_download(**kwargs):
+        calls.append(kwargs)
+        return str(root)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+    monkeypatch.setattr(contract, "BGE_WEIGHT_SHA256", digest)
+    monkeypatch.setattr(contract, "_BGE_WEIGHT_BYTES", len(payload))
+    return root, payload, digest, calls
+
+
+def test_stock_bge_shared_admission_estimates_without_rehash(pinned_stock_bge, monkeypatch, tmp_path):
+    from local_ai_hub import gpu_sharing, reranker_contracts as contract, reranker as runtime
+
+    root, payload, digest, calls = pinned_stock_bge
+    cfg = {"server": {"state_dir": str(tmp_path / "state")}, "models": {
+        "reranker": contract.BGE_RERANKER, "reranker_revision": contract.BGE_REVISION,
+        "reranker_sha256": digest, "reranker_backend": "torch", "reranker_device": "cuda:0",
+        "allow_hf_downloads": False}}
+    rr = runtime.Reranker(cfg)
+    verified = []
+    real_verify = trained_models.verify_hash_manifest
+
+    def observe_verify(*args, **kwargs):
+        verified.append((args, kwargs))
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(trained_models, "verify_hash_manifest", observe_verify)
+    monkeypatch.setattr("local_ai_hub.opencode_priority.opencode_has_priority", lambda: True)
+    admissions = []
+    monkeypatch.setattr(gpu_sharing, "claim_shared_capacity",
+                        lambda store, size, cfg, kind, **kw: admissions.append(size) or ("test", "generation"))
+    monkeypatch.setattr(rr, "_candidate_specs", lambda: [("torch", "cuda:0")])
+    monkeypatch.setattr(rr, "_resident_cuda_storage", lambda: (len(payload), 1.0))
+    assert rr._claim_gpu_reservation() == ("test", "generation")
+    assert rr._claim_gpu_reservation() == ("test", "generation")
+    assert admissions == [gpu_sharing.estimate_weight_budget(len(payload))] * 2
+    assert verified == [] and len(calls) == 2
+    assert all(c == {"repo_id": contract.BGE_RERANKER, "revision": contract.BGE_REVISION,
+                     "local_files_only": True} for c in calls)
+
+    # Real load path must still perform full hash verification before handing
+    # the exact local snapshot to the physical model factory.
+    class WouldLoad(BaseException):
+        pass
+    load_attempts = []
+    def no_native(*args, **kwargs):
+        load_attempts.append(True)
+        raise WouldLoad()
+    monkeypatch.setattr(runtime, "load_model", no_native)
+    with pytest.raises(WouldLoad):
+        rr._load_candidate(0)
+    assert len(verified) == 1 and len(load_attempts) == 1
+    # Same-size mutation is NOT an integrity claim at capacity estimate.
+    # It must be rejected when an owned physical load tries to verify it.
+    (root / "model.safetensors").write_bytes(b"X" * len(payload))
+    assert rr._claim_gpu_reservation() == ("test", "generation")
+    assert len(verified) == 1
+    assert rr._load_candidate(0) is False
+    assert len(verified) == 2 and len(load_attempts) == 1
+    assert "SHA-256 mismatch" in rr._load_error
+
+
+def test_stock_bge_advisory_estimate_rejects_missing_changed_ambiguous_path(pinned_stock_bge, monkeypatch):
+    from local_ai_hub import reranker_contracts as contract
+
+    root, payload, _, _ = pinned_stock_bge
+    weight = root / "model.safetensors"
+    assert contract.local_bge_weight_bytes() == len(payload)
+    weight.write_bytes(payload[:2])
+    assert contract.local_bge_weight_bytes() is None
+    weight.write_bytes(payload)
+    extra = root / "alternate.safetensors"
+    extra.write_bytes(b"unknown")
+    assert contract.local_bge_weight_bytes() is None
+    extra.unlink()
+    weight.unlink()
+    assert contract.local_bge_weight_bytes() is None
+    weight.write_bytes(payload)
+    wrong = root.parent / ("0" * 40)
+    wrong.mkdir()
+    (wrong / weight.name).write_bytes(payload)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=lambda **_: str(wrong)))
+    assert contract.local_bge_weight_bytes() is None
+
+
+def test_stock_bge_estimate_rejects_foreign_symlink_but_accepts_exact_hf_blob(pinned_stock_bge):
+    from local_ai_hub import reranker_contracts as contract
+
+    root, payload, digest, _ = pinned_stock_bge
+    weight = root / "model.safetensors"
+    foreign = root / "elsewhere"
+    foreign.write_bytes(payload)
+    weight.unlink()
+    try:
+        weight.symlink_to(foreign)
+    except OSError:
+        pytest.skip("symlink privilege unavailable")
+    assert contract.local_bge_weight_bytes() is None
+    weight.unlink()
+    blobs = root.parent.parent / "blobs"
+    blobs.mkdir()
+    blob = blobs / digest
+    blob.write_bytes(payload)
+    weight.symlink_to(blob)
+    assert contract.local_bge_weight_bytes() == len(payload)
+    blob.unlink()
+    blob.symlink_to(foreign)
+    assert contract.local_bge_weight_bytes() is None
+
+def test_stock_bge_estimate_fails_closed_for_reparse_metadata(pinned_stock_bge, monkeypatch):
+    import os
+    from local_ai_hub import reranker_contracts as contract
+
+    root, payload, _, _ = pinned_stock_bge
+    real_lstat = os.lstat
+    unsafe = root / "model.safetensors"
+
+    def reparse_lstat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if str(path) == str(unsafe):
+            return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400,
+                                   st_size=info.st_size, st_dev=info.st_dev,
+                                   st_ino=info.st_ino, st_mtime_ns=info.st_mtime_ns)
+        return info
+    monkeypatch.setattr(os, "lstat", reparse_lstat)
+    assert contract.local_bge_weight_bytes() is None

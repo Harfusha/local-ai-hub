@@ -1180,7 +1180,14 @@ class Reranker:
         if opencode_has_priority():
             from .gpu_sharing import claim_shared_capacity, estimate_weight_budget, local_weight_bytes
 
-            weight_bytes = local_weight_bytes(self._local_snapshot_for_model())
+            from .reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256, local_bge_weight_bytes
+
+            models = self.config.get("models", {})
+            if (getattr(self, "model_name", None) == BGE_RERANKER and isinstance(models, dict)
+                    and models.get("reranker_revision") == BGE_REVISION and models.get("reranker_sha256") == BGE_WEIGHT_SHA256):
+                weight_bytes = local_bge_weight_bytes()
+            else:
+                weight_bytes = local_weight_bytes(self._local_snapshot_for_model())
             requested = estimate_weight_budget(weight_bytes)
             resident, since = self._resident_cuda_storage()
             return claim_shared_capacity(store, requested, self.config, "reranker",
