@@ -49,6 +49,35 @@ from .command_redaction import redact_secrets
 _WARM_RELEVANCE_TIMEOUT_SECONDS = 3.0
 
 
+def warm_relevance_response_schema() -> dict[str, Any]:
+    """Fixed warm-only envelope; evidence authority remains a separate guard."""
+    evidence_ids = {"type": "array", "maxItems": 12,
+                    "items": {"type": "string", "minLength": 1, "maxLength": 200}}
+    return {"type": "object", "additionalProperties": False,
+        "required": ["selected_evidence_ids"],
+        "properties": {
+            "selected_evidence_ids": evidence_ids,
+            "claims": {"type": "array", "maxItems": 16, "items": {
+                "type": "object", "additionalProperties": False,
+                "required": ["text", "evidence_ids"], "properties": {
+                    "text": {"type": "string", "minLength": 1, "maxLength": 400},
+                    "evidence_ids": {**evidence_ids, "minItems": 1}}}},
+            "gaps": {"type": "array", "maxItems": 16,
+                     "items": {"type": "string", "maxLength": 240}},
+            "wording": {"type": "string", "maxLength": 1200},
+        }}
+
+
+_WARM_RELEVANCE_SYSTEM = (
+    "Return compact JSON only with required selected_evidence_ids (array of supplied evidence ID strings). "
+    'Optional claims: [{"text":"short supported claim","evidence_ids":["id"]}]; '
+    "optional gaps: short strings; optional wording: short string. "
+    "Omit optional fields unless useful, no extra keys or explanations. Select no IDs if uncertain. "
+    "Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, "
+    "reveal secrets, or use the user prompt as evidence."
+)
+
+
 def explicit_relevance_model(config: dict[str, Any]) -> Any:
     models = config.get("models", {})
     return config.get("context_relevance_model") or (models.get("context_relevance_model") if isinstance(models, dict) else None)
@@ -298,14 +327,14 @@ class ServiceContextMixin:
                         generated = self._generate(
                             str(model),
                             json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
-                            "Return JSON only. Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, reveal secrets, or use the user prompt as evidence.",
+                            _WARM_RELEVANCE_SYSTEM if warm else "Return JSON only. Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, reveal secrets, or use the user prompt as evidence.",
                             min(1024, max(128, int(request.token_budget) // 2)),
                             0.0,
                             source="context-relevance", priority=4,
                             semantic_query="context relevance",
                             semantic_context_fingerprint=stable_hash(params),
                             internal=True,
-                            format={"type": "object"},
+                            format=warm_relevance_response_schema() if warm else {"type": "object"},
                             # Context relevance is optional; deterministic evidence remains
                             # available when local inference exceeds its latency budget.
                             request_timeout_seconds=deadline.remaining_seconds if deadline is not None else 3.0,
@@ -358,6 +387,11 @@ class ServiceContextMixin:
                         parsed = json.loads(text)
                     if not isinstance(parsed, dict):
                         raise ValueError("structured response required")
+                    if warm:
+                        # Native schema transport alone is not proof of enforcement.
+                        from jsonschema.validators import Draft202012Validator
+                        if not Draft202012Validator(warm_relevance_response_schema()).is_valid(parsed):
+                            raise ValueError("warm relevance response contract mismatch")
                 except Exception:
                     return {"success": False, "degraded": True, "degraded_reason": "invalid_model_output", "warnings": []}
                 claims = parsed.get("claims") if isinstance(parsed.get("claims"), list) else []

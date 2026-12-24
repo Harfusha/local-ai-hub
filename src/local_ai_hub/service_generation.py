@@ -4,7 +4,7 @@ from .trace_context import current as current_trace_context, observer
 from .monotonic_deadline import (DeadlineExceededError, current_deadline, current_resident_relevance_deadline,
                                  resident_relevance_stage, record_resident_relevance_reason)
 from .basalt_routes import configured_basalt_model_ids
-from .service_context import explicit_relevance_model
+from .service_context import explicit_relevance_model, warm_relevance_response_schema
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
 from .execution_admission import (advisory_text_generation, generation_boundary,
                                  measured_usage, model_input_tokens, request_budgeted)
@@ -140,7 +140,7 @@ class ServiceGenerationMixin:
         relevance_deadline = current_resident_relevance_deadline() if warm_relevance else None
         if warm_relevance:
             if (not resident_basalt_only or not internal or allow_model_fallback or use_cache
-                    or format != {"type": "object"} or raw or stop is not None or project_settings is not None
+                    or format != warm_relevance_response_schema() or raw or stop is not None or project_settings is not None
                     or relevance_deadline is None or cancel_event is None
                     or type(request_timeout_seconds) not in (int, float)
                     or not 0 < request_timeout_seconds <= 3):

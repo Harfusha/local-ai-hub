@@ -636,3 +636,58 @@ def test_warm_relevance_stage_exact_elapsed_and_ongoing_counters(monkeypatch):
     assert completed["total_ms"] == 375 and completed["max_ms"] == 250
     assert completed["first_start_ms"] == 0 and completed["last_finish_ms"] == 375
     assert ongoing["completed"] == 0
+
+
+def test_warm_relevance_contract_is_explicit_private_and_native_schema_shaped():
+    from local_ai_hub.basalt_transport import build_chat_payload
+    service, call = _warm_relevance_service()
+    captured = {}
+    def generate(_model, prompt, system, max_tokens, temperature, **kwargs):
+        captured.update(prompt=prompt, system=system, max_tokens=max_tokens, temperature=temperature, **kwargs)
+        return {"success": True, "text": '{"selected_evidence_ids": []}'}
+    service._generate = generate
+    result = call()
+    assert result["success"] is True
+    schema = captured["format"]
+    assert schema["required"] == ["selected_evidence_ids"]
+    assert set(schema["properties"]) == {"selected_evidence_ids", "claims", "gaps", "wording"}
+    assert schema["properties"]["claims"]["items"]["required"] == ["text", "evidence_ids"]
+    assert schema["additionalProperties"] is False
+    assert 'selected_evidence_ids' in captured["system"] and 'evidence_ids' in captured["system"]
+    assert 'inspect code' not in captured["prompt"] + captured["system"]
+    assert captured["max_tokens"] == 256 and captured["temperature"] == 0.0
+    assert 'retrieval_intent' not in captured["prompt"] + captured["system"]
+    native = build_chat_payload('/api/generate', {"prompt": captured["prompt"], "system": captured["system"],
+        "format": schema, "options": {"num_predict": 256, "num_ctx": 8192}, "think": False}, 'fixture', context=32768)
+    assert native["response_format"]["json_schema"]["schema"] == schema
+    assert native["max_tokens"] == 256 and native["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("invalid", [
+    '{"selected_evidence":["evidence-1"]}',
+    '{"selected_evidence_ids":"evidence-1"}',
+    '{"selected_evidence_ids":[],"claims":[{"summary":"wrong key","evidence_ids":["evidence-1"]}]}',
+    '{"selected_evidence_ids":[],"claims":[{"text":"missing IDs"}]}',
+    '{"selected_evidence_ids":[],"gaps":[{"description":"wrong type"}]}',
+    '{"selected_evidence_ids":[],"wording":true}',
+    '{"selected_evidence_ids":[],"unsupported_extra":true}',
+])
+def test_warm_relevance_malformed_contract_never_reports_empty_success(invalid):
+    service, call = _warm_relevance_service()
+    service._generate = lambda *_a, **_kw: {"success": True, "text": invalid}
+    result = call()
+    assert result["success"] is False and result["degraded_reason"] == "invalid_model_output"
+
+
+def test_warm_relevance_contract_still_requires_authoritative_guard():
+    service, call = _warm_relevance_service()
+    seen = []
+    def guard(_evidence, claims, _request):
+        seen.extend(claims)
+        return {"authoritative_evidence_ids": ["evidence-1"], "claims": [claims[0]]}
+    service.consistency_guard.postprocess_model_claims = guard
+    service._generate = lambda *_a, **_kw: {"success": True, "text": '{"selected_evidence_ids":["evidence-1","invented"],"claims":[{"text":"supported","evidence_ids":["evidence-1"]}],"gaps":["unknown"],"wording":"brief"}'}
+    result=call()
+    assert result["success"] is True and result["selected_evidence_ids"] == ["evidence-1"]
+    assert result["claims"] == seen == [{"text": "supported", "evidence_ids": ["evidence-1"]}]
+    assert result["gaps"] == ["unknown"] and result["wording"] == "brief"
