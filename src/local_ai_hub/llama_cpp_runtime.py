@@ -740,7 +740,9 @@ class LlamaCppManagedRuntime:
             if context_length < 0 or isinstance(raw_context, bool) or (isinstance(raw_context, float) and not raw_context.is_integer()):
                 raise ValueError(f"Invalid llama.cpp context_length for {logical}")
             alias_contexts[alias] = context_length
-            load_on_startup = alias == default_alias and self.llama_config.get("managed_with_ollama") is not True
+            # Isolated workers load only after their own fresh device capacity admission.
+            isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu))
+            load_on_startup = alias == default_alias and self.llama_config.get("managed_with_ollama") is not True and not isolated
             sections.extend([f"[{alias}]", f"model = {path_value}", f'alias = "{alias}"', f"load-on-startup = {'true' if load_on_startup else 'false'}"])
             if mmproj_path is not None:
                 sections.append(f"mmproj = {str(mmproj_path).replace(chr(92), '/')}")
@@ -1336,7 +1338,8 @@ class LlamaCppManagedRuntime:
                 for row in rows if isinstance(rows, list) else []:
                     if isinstance(row, dict) and row.get("id") == default_alias:
                         status = row.get("status", {})
-                        if (self.llama_config.get("managed_with_ollama") is True and isinstance(status, dict)
+                        isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu))
+                        if ((self.llama_config.get("managed_with_ollama") is True or isolated) and isinstance(status, dict)
                                 and not status.get("failed") and str(status.get("value", "")).lower() == "unloaded"):
                             return True
                         if isinstance(status, dict) and str(status.get("value", "")).lower() == "loaded":

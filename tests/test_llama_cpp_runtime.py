@@ -1022,6 +1022,24 @@ class LlamaCppRuntimeTests(unittest.TestCase):
             with patch("local_ai_hub.llama_cpp_runtime.urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(data)):
                 self.assertTrue(runtime._ready("http://127.0.0.1:12438", 1, SimpleNamespace(poll=lambda: None)))
 
+    def test_isolated_preprocessing_router_ready_without_loading_weights(self):
+        for lane in ("cuda", "igpu", "cpu"):
+            with self.subTest(lane=lane), tempfile.TemporaryDirectory() as temp:
+                runtime = LlamaCppManagedRuntime({
+                    "server": {"state_dir": temp},
+                    "_preprocessing_" + lane: {"model_dir": temp, "name": "Intel Arc"},
+                    "llama_cpp": {"mode": "on", "backend": "cuda" if lane == "cuda" else "auto",
+                                  "managed_model_sha256": "a" * 64, "managed_model_logical": "candidate",
+                                  "models": {"candidate": {"url": "http://127.0.0.1:12441", "served_model": "hub-prep-test"}}},
+                })
+                runtime._write_preset(device={"cuda": "CUDA0", "igpu": "SYCL0", "cpu": "none"}[lane])
+                preset = (runtime.runtime_dir / "hub.models.ini").read_text(encoding="utf-8")
+                self.assertIn("[hub-prep-test]", preset)
+                self.assertNotIn("load-on-startup = true", preset)
+                data = b'{"data":[{"id":"hub-prep-test","status":{"value":"unloaded"}}]}'
+                with patch("local_ai_hub.llama_cpp_runtime.urlopen", side_effect=lambda *a, **k: io.BytesIO(data)):
+                    self.assertTrue(runtime._ready("http://127.0.0.1:12441", 1, SimpleNamespace(poll=lambda: None)))
+
     def test_managed_start_does_not_spawn_after_cancellation_during_provision(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({"server": {"state_dir": temp}, "llama_cpp": {"mode": "on"}})
