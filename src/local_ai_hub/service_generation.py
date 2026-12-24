@@ -129,11 +129,13 @@ class ServiceGenerationMixin:
                                     or any(type(value) is not str or not 1 <= len(value) <= 256 for value in stop))):
             raise ValueError("raw must be boolean and stop must contain at most 16 bounded strings")
         selected_relevance = explicit_relevance_model(self.config) if source == "context-relevance" else None
-        configured_basalt_relevance = (isinstance(selected_relevance, str)
-                                      and selected_relevance in configured_basalt_model_ids(self.config))
-        if configured_basalt_relevance and model != selected_relevance:
-            return self.scheduler._resident_basalt_unstarted()
+        basalt_ids = configured_basalt_model_ids(self.config) if source == "context-relevance" else frozenset()
+        basalt_relevance = (source == "context-relevance" and isinstance(model, str)
+                            and (model in basalt_ids or model.startswith("basalt:")))
+        configured_basalt_relevance = (isinstance(selected_relevance, str) and selected_relevance in basalt_ids)
         warm_relevance = configured_basalt_relevance and model == selected_relevance
+        if (configured_basalt_relevance or basalt_relevance) and not warm_relevance:
+            return self.scheduler._resident_basalt_unstarted()
         relevance_deadline = current_resident_relevance_deadline() if warm_relevance else None
         if warm_relevance:
             if (not resident_basalt_only or not internal or allow_model_fallback or use_cache

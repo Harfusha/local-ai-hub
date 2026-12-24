@@ -1623,3 +1623,17 @@ def test_opt_in_relevance_uses_only_exact_bounded_resident_lane(tmp_path, mode):
         assert runtime.calls[0]["payload"]["think"] is False
     else:
         assert result["success"] is False and not runtime.calls
+
+
+@pytest.mark.parametrize("model", ["basalt:fixture", "basalt:unknown", "legacy-alias"])
+def test_implicit_basalt_relevance_direct_generation_never_admits(tmp_path, model):
+    from local_ai_hub.scheduler import AffinityScheduler
+    service, runtime, scheduler = _service(tmp_path)
+    service.config["models"] = {"fast_code": model}
+    service.config["basalt"] = {"enabled": True, "models": {
+        "basalt:fixture": {"pack": "fixture", "alias": "fixture", "executable": "fixture", "python": "fixture"},
+        "legacy-alias": {"pack": "fixture", "alias": "fixture", "executable": "fixture", "python": "fixture"}}}
+    scheduler._resident_basalt_unstarted = AffinityScheduler._resident_basalt_unstarted
+    result = service._generate(model, PROMPT, SYSTEM, 64, 0.0, source="context-relevance", priority=4)
+    assert result["request_not_sent"] and result["operation_not_started"]
+    assert not runtime.calls and not scheduler.calls

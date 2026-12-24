@@ -570,3 +570,12 @@ def test_warm_relevance_undefined_alias_does_not_send():
     service.config["context_relevance_model"] = "basalt:wrong"
     service._generate = lambda *_a, **_kw: pytest.fail("unknown alias cannot dispatch")
     assert call()["degraded_reason"] == "model_unavailable"
+
+
+@pytest.mark.parametrize("fallback", ["fast_code", "general"])
+@pytest.mark.parametrize("configured", [True, False])
+def test_implicit_basalt_relevance_never_cold_loads(fallback, configured):
+    service, call = _warm_relevance_service()
+    service.config["models"] = {fallback: "basalt:fixture" if configured else "basalt:unknown"}
+    service._generate = lambda *_a, **_kw: pytest.fail("implicit or unconfigured Basalt cannot dispatch")
+    assert call()["degraded_reason"] == "model_unavailable"

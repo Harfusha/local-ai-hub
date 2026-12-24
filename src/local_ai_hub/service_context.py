@@ -249,8 +249,9 @@ class ServiceContextMixin:
             model = selected or models.get("fast_code") or models.get("general")
             if not isinstance(model, str) or not model.strip():
                 return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": []}
-            warm = (selected == model and model in configured_basalt_model_ids(getattr(self, "config", {})))
-            if selected == model and model.startswith("basalt:") and not warm:
+            configured_basalt = model in configured_basalt_model_ids(getattr(self, "config", {}))
+            warm = selected == model and configured_basalt
+            if (configured_basalt or model.startswith("basalt:")) and not warm:
                 return _relevance_degraded("model_unavailable")
             params = {
                 "repository_revision": str(revision)[:200],
