@@ -50,14 +50,29 @@ def test_constructor_does_not_spawn_and_close_only_owned_handle():
         kill.assert_called_once_with(123,process_handle=process,grace_seconds=3)
 
 
-def test_ownership_checks_listener_pid_and_loopback():
+def test_ownership_checks_listener_pid_and_loopback(tmp_path):
     runtime=BasaltRuntime(config());runtime._port=32123
     runtime._process=Mock(pid=77);runtime._process.poll.return_value=None
+    runtime._process_created_at=100.0
+    runtime._temp=Mock(name='owned-dir');runtime._temp.name=str(tmp_path)
+    root=Mock(pid=77);root.create_time.return_value=100.0;root.exe.return_value=str(runtime.config.executable)
+    root.is_running.return_value=True
+    root.cmdline.return_value=[str(runtime.config.executable),'serve','--config',str(tmp_path/'config.json'),'--api-key-file',str(tmp_path/'api-key')]
+    child=Mock(pid=88);child.create_time.return_value=101.0;child.is_running.return_value=True;child.parent.return_value=root
+    child.cmdline.return_value=[str(runtime.config.python),'-m','serve.server','--engine-bin',str(runtime.config.executable),'--config',str(tmp_path/'config.json'),'--api-key-file',str(tmp_path/'api-key')]
+    foreign=Mock(pid=89);foreign.create_time.return_value=101.0;foreign.is_running.return_value=True;foreign.parent.return_value=None
+    foreign.cmdline.return_value=child.cmdline.return_value
     connection=Mock(status='LISTEN',pid=77);connection.laddr.ip='127.0.0.1';connection.laddr.port=32123
-    with patch('local_ai_hub.basalt_runtime.psutil.net_connections',return_value=[connection]):
+    with patch('local_ai_hub.basalt_runtime.psutil.net_connections',return_value=[connection]), patch('local_ai_hub.basalt_runtime.psutil.Process',side_effect=lambda pid:{77:root,88:child,89:foreign}[pid]):
         assert runtime._owns_listener()
-        connection.pid=88;assert not runtime._owns_listener()
-        connection.pid=77;connection.laddr.ip='0.0.0.0';assert not runtime._owns_listener()
+        connection.pid=88;assert runtime._owns_listener()
+        connection.pid=89;assert not runtime._owns_listener()
+        connection.pid=88;connection.laddr.ip='0.0.0.0';assert not runtime._owns_listener()
+        connection.laddr.ip='127.0.0.1'
+        correct=child.cmdline.return_value
+        child.cmdline.return_value=correct[:-1]+[str(tmp_path/'foreign-key')];assert not runtime._owns_listener()
+        child.cmdline.return_value=correct
+        root.create_time.return_value=500.0;assert not runtime._owns_listener()
 
 
 def test_no_stream_before_ready_and_no_actual_request():
@@ -86,7 +101,7 @@ def test_start_requires_native_health_and_model_identity(tmp_path):
     runtime=BasaltRuntime(config());process=Mock(pid=321);process.poll.return_value=None
     health={'service':'basalt','model':'native-model','loaded':True,'api_key':True,'max_context':32768}
     model={'id':'native-model','owned_by':'basalt','status':{'value':'loaded'},'context_length':32768,'basalt':{'gpu_ids':[0],'kv':'int8'}}
-    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
+    with patch.object(runtime,'_validate_config'), patch.object(runtime,'_plan',return_value=plan()), patch.object(runtime,'_spawn',return_value=process), patch.object(runtime,'_capture_process_identity'), patch.object(runtime,'_owns_listener',return_value=True), patch.object(runtime,'request_json',side_effect=[health,{'data':[model]}]), patch('local_ai_hub.basalt_runtime.terminate_tree',return_value=True):
         ready=runtime.start(timeout=10)
         assert ready.native_model=='native-pack' and ready.architecture=='qwen4exp'
         assert runtime.ready is ready

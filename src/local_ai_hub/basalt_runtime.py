@@ -95,6 +95,7 @@ class BasaltRuntime:
     def __init__(self, config: BasaltConfig):
         self.config = config
         self._process = None
+        self._process_created_at: float | None = None
         self._temp = None
         self._key = None
         self._port = None
@@ -179,6 +180,69 @@ class BasaltRuntime:
         validate_plan(plan, self.config, psutil.virtual_memory().available)
         return plan
 
+    def _capture_process_identity(self) -> None:
+        if self._process is None or self._process.poll() is not None:
+            raise RuntimeError('Basalt launcher exited before identity capture')
+        owner = psutil.Process(self._process.pid)
+        self._process_created_at = owner.create_time()
+
+    @staticmethod
+    def _same_path(actual: str, expected: Path) -> bool:
+        return os.path.normcase(os.path.abspath(actual)) == os.path.normcase(os.path.abspath(expected))
+
+    @staticmethod
+    def _flag_path(args: list[str], flag: str) -> str:
+        if args.count(flag) != 1:
+            raise ValueError('Missing or ambiguous native launch argument')
+        index = args.index(flag)
+        if index + 1 >= len(args):
+            raise ValueError('Missing native launch argument value')
+        return args[index + 1]
+
+    def _owned_listener_pid(self, pid: int) -> bool:
+        """Basalt v0.11 starts its Python HTTP server as an owned descendant.
+
+        Check an unbroken, creation-time-bounded ancestry to our retained process
+        handle and the exact private server invocation, never a process name or
+        live port by itself. A venv redirector can have a base-Python exe while
+        argv[0] remains the configured venv executable.
+        """
+        if self._process is None or self._process_created_at is None or self._temp is None:
+            return False
+        root = psutil.Process(self._process.pid)
+        if root.create_time() != self._process_created_at or not self._same_path(root.exe(), self.config.executable):
+            return False
+        target = psutil.Process(pid)
+        created = target.create_time()
+        if created < self._process_created_at or not target.is_running():
+            return False
+        args = target.cmdline()
+        directory = Path(self._temp.name)
+        if not (self._same_path(self._flag_path(args, '--config'), directory / 'config.json')
+                and self._same_path(self._flag_path(args, '--api-key-file'), directory / 'api-key')):
+            return False
+        if pid == root.pid:
+            return created == self._process_created_at and 'serve' in args
+        if not args or not self._same_path(args[0], self.config.python):
+            return False
+        if '-m' not in args or args.index('-m') + 1 >= len(args) or args[args.index('-m') + 1] != 'serve.server':
+            return False
+        if not self._same_path(self._flag_path(args, '--engine-bin'), self.config.executable):
+            return False
+        seen = {pid}
+        child = target
+        for _ in range(32):
+            parent = child.parent()
+            if parent is None or parent.pid in seen or parent.create_time() > child.create_time():
+                return False
+            if parent.pid == root.pid:
+                return (parent.create_time() == self._process_created_at
+                        and target.is_running() and target.create_time() == created
+                        and self._process.poll() is None)
+            seen.add(parent.pid)
+            child = parent
+        return False
+
     def _owns_listener(self) -> bool:
         process = self._process
         if process is None or process.poll() is not None:
@@ -186,8 +250,11 @@ class BasaltRuntime:
         try:
             listeners = [c for c in psutil.net_connections(kind='tcp') if c.status == psutil.CONN_LISTEN
                          and c.laddr and c.laddr.port == self._port]
-            return bool(listeners) and all(c.pid == process.pid and c.laddr.ip == '127.0.0.1' for c in listeners)
-        except (psutil.Error, OSError):
+            if not listeners or any(c.laddr.ip != '127.0.0.1' or type(c.pid) is not int for c in listeners):
+                return False
+            pids = {c.pid for c in listeners}
+            return len(pids) == 1 and self._owned_listener_pid(next(iter(pids)))
+        except (psutil.Error, OSError, ValueError, IndexError, TypeError):
             return False
 
     @contextmanager
@@ -253,6 +320,7 @@ class BasaltRuntime:
                     'host': '127.0.0.1', 'port': self._port, 'health-loading': 503}}), encoding='utf-8')
                 self._process = self._spawn([str(self.config.executable), 'serve', '--config', str(config_file),
                                              '--python', str(self.config.python), '--api-key-file', str(key_file)], subprocess.DEVNULL)
+                self._capture_process_identity()
                 while self._process.poll() is None:
                     self._check(deadline, cancelled)
                     if self._owns_listener():
@@ -291,6 +359,7 @@ class BasaltRuntime:
                 if not terminate_tree(process.pid, process_handle=process, grace_seconds=3):
                     raise RuntimeError('Basalt owned process could not be stopped')
             self._process = None
+            self._process_created_at = None
             self._key = None; self._port = None
             if self._temp is not None:
                 self._temp.cleanup(); self._temp = None
