@@ -947,6 +947,52 @@ fn overview_distinguishes_resident_models_from_recorded_inference() {
 }
 
 #[test]
+fn cached_snapshot_note_reports_age_at_retrieval_not_a_running_clock() {
+    let cached = json!({"snapshot_cached":true,"status_age_ms":1250});
+    assert_eq!(cached_snapshot_note(settings::Locale::English, Some(&cached)).as_deref(),
+               Some("Cached snapshot · 1250 ms old when retrieved"));
+    assert_eq!(cached_snapshot_note(settings::Locale::Czech, Some(&cached)).as_deref(),
+               Some("Snímek z mezipaměti · při načtení starý 1250 ms"));
+    for age in [Value::Null, json!(-1), json!("0")] {
+        let cached = json!({"snapshot_cached":true,"status_age_ms":age});
+        assert_eq!(cached_snapshot_note(settings::Locale::English, Some(&cached)).as_deref(),
+                   Some("Cached snapshot · age at retrieval unavailable"));
+    }
+    for snapshot in [json!({"status_age_ms":0}), json!({"snapshot_cached":true,"snapshot_warming":true})] {
+        assert_eq!(cached_snapshot_note(settings::Locale::English, Some(&snapshot)), None);
+    }
+    assert_eq!(cached_snapshot_note(settings::Locale::English, None), None);
+    assert_eq!(translations::text(settings::Locale::Czech, "No work in last report"),
+               "V posledním hlášení žádná práce");
+}
+
+#[test]
+fn overview_cached_and_stale_zero_counts_are_last_report_not_current_idle() {
+    let mut empty = observed();
+    empty["observability"]["active_request_count"] = json!(0);
+    empty["observability"]["active_requests"] = json!([]);
+    empty["scheduler"]["inflight"] = json!(0);
+    empty["scheduler"]["inflight_jobs"] = json!([]);
+    empty["scheduler"]["pending_jobs_total"] = json!(0);
+    empty["scheduler"]["pending_jobs"] = json!([]);
+    let mut cached = empty.clone();
+    cached["snapshot_cached"] = json!(true);
+    cached["status_age_ms"] = json!(1250);
+    let mut stale = empty.clone();
+    stale["snapshot_stale"] = json!(true);
+    for (snapshot, expected_note) in [(cached, Some("Cached snapshot · 1250 ms old when retrieved")), (stale, None)] {
+        let mut desktop = app(snapshot);
+        let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
+        let text = labels(&output);
+        assert!(text.contains(&"No work in last report"));
+        assert!(!text.contains(&"No current work reported"));
+        if let Some(note) = expected_note {
+            assert!(text.contains(&note));
+        }
+    }
+}
+
+#[test]
 fn overview_distinguishes_an_empty_queue_from_unavailable_work_data() {
     let mut empty = observed();
     empty["observability"]["active_request_count"] = json!(0);

@@ -1414,6 +1414,9 @@ impl Desktop {
             if snapshot.is_some_and(|value| value["snapshot_stale"] == true || value["snapshot_warming"] == true) {
                 ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "These observations are stale or warming. Refresh before acting on them."));
             }
+            if let Some(note) = global::cached_snapshot_note(self.locale, snapshot) {
+                ui.small(egui::RichText::new(note).color(theme::muted(ui)));
+            }
             home_live_charts(ui, self.locale, &self.live_telemetry_samples, self.auto_probe);
             ui.horizontal_wrapped(|ui| {
                 if theme::quiet_button(ui, translations::text(self.locale, "Performance & health")).clicked() {

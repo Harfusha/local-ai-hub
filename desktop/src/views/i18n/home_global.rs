@@ -1,4 +1,7 @@
 const CATALOG: &[(&str, &str)] = &[
+    ("Cached snapshot · {} ms old when retrieved", "Snímek z mezipaměti · při načtení starý {} ms"),
+    ("Cached snapshot · age at retrieval unavailable", "Snímek z mezipaměti · stáří při načtení není dostupné"),
+    ("No work in last report", "V posledním hlášení žádná práce"),
     ("Endpoint counts are loading.", "Počty endpointů se načítají."),
     ("Endpoint summary was not included in this snapshot.", "Souhrn endpointů není součástí tohoto přehledu."),
     ("Endpoint counts could not be loaded.", "Počty endpointů se nepodařilo načíst."),

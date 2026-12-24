@@ -285,6 +285,18 @@ fn savings_measurement_summary(locale: settings::Locale, measured: Option<&Value
     }
 }
 
+pub(super) fn cached_snapshot_note(locale: settings::Locale, snapshot: Option<&Value>) -> Option<String> {
+    let snapshot = snapshot?;
+    if snapshot["snapshot_cached"] != true || snapshot["snapshot_warming"] == true {
+        return None;
+    }
+    let t = |label| translations::text(locale, label);
+    Some(match snapshot["status_age_ms"].as_u64() {
+        Some(age) => t("Cached snapshot · {} ms old when retrieved").replace("{}", &age.to_string()),
+        None => t("Cached snapshot · age at retrieval unavailable").to_owned(),
+    })
+}
+
 pub(super) fn measured_summary(observability: Option<&Value>) -> Option<&Value> {
     observability.filter(|source| {
         source["enabled"] != false
@@ -1026,6 +1038,11 @@ pub(super) fn current_work(
             || value["dependency_status"]["telemetry.summary"]["stale"] == true
             || value["dependency_status"]["scheduler"]["stale"] == true
     });
+    let source_stale = observability.is_some_and(|v| v["stale"] == true || v["summary_cache_stale"] == true)
+        || scheduler.is_some_and(|v| v["stale"] == true);
+    let last_reported = snapshot_stale || source_stale || snapshot.is_some_and(|value| {
+        value["snapshot_cached"] == true || value["hub_online"] == false
+    });
     if let Some(obs) = observability {
         source_available = true;
         let requests = obs["active_requests"]
@@ -1157,7 +1174,12 @@ pub(super) fn current_work(
     if api_reports_zero && scheduler_reports_zero {
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(t("Current work"), 19.0));
-            theme::badge(ui, t("No current work reported"), theme::status_color(ui, Some(true)));
+            let (label, color) = if last_reported {
+                (t("No work in last report"), theme::muted(ui))
+            } else {
+                (t("No current work reported"), theme::status_color(ui, Some(true)))
+            };
+            theme::badge(ui, label, color);
         });
     } else {
     theme::feature_heading(ui, t("Current work"));
@@ -1251,10 +1273,7 @@ pub(super) fn current_work(
             t("Scheduler state not reported."),
         );
     }
-    if snapshot_stale
-        || observability.is_some_and(|v| v["stale"] == true || v["summary_cache_stale"] == true)
-        || scheduler.is_some_and(|v| v["stale"] == true)
-    {
+    if snapshot_stale || source_stale {
         ui.colored_label(
             ui.visuals().warn_fg_color,
             t("Last reported · Current work may have changed."),
@@ -3165,6 +3184,9 @@ impl Desktop {
             } else {
                 ui.colored_label(ui.visuals().warn_fg_color, note);
             }
+        }
+        if let Some(note) = cached_snapshot_note(self.locale, snapshot) {
+            ui.small(egui::RichText::new(note).color(theme::muted(ui)));
         }
         match panel {
             HomePanel::Live => {
