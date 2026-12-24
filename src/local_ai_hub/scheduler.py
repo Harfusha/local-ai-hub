@@ -1077,11 +1077,20 @@ class AffinityScheduler:
                 return refreshed
         return resource
 
+    def _resident_basalt_capacity_available(self, model: str, context_tokens: int) -> bool:
+        owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+        try:
+            provider = owner.basalt.provider_for_model(model)
+            return bool(provider is not None and provider.supports(model)
+                        and provider.runtime.resident_capacity_available(context_tokens))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+
     def _admission(
         self, *, background: bool, model: str | None = None,
         cpu_memory_estimate: Mapping[str, Any] | None = None, wait_for_sample: bool = True,
         resource: dict[str, Any] | None = None, request_context_tokens: int | None = None,
-        task_strategy: str | None = None,
+        task_strategy: str | None = None, resident_basalt_context: int | None = None,
     ) -> dict[str, Any]:
         resource = self._resource_status() if resource is None else resource
         if not background and wait_for_sample:
@@ -1214,6 +1223,18 @@ class AffinityScheduler:
             and bool(getattr(self, "unload_others", False))
             and self._supports_post_unload_admission(model or "", task_strategy=task_strategy)
         )
+        verified_warm = bool(
+            resident_basalt_context is not None and background and not cpu_route
+            and vram_fields and not shared_capacity_enforced and active_key == model_key
+            and self._resident_basalt_idle_locked(model or "")
+            and host_pressure in {"nominal", "moderate"} and _fresh_host_memory_headroom(resource)
+            and pressure in {"nominal", "moderate", "high"}
+            and self._resident_basalt_capacity_available(model or "", resident_basalt_context)
+        )
+        if resident_basalt_context is not None and not verified_warm:
+            return {"state": "rejected", "reason": "battery_saver" if (resource.get("battery_saver") is True or is_battery_saver_active(resource)) else "resource_pressure",
+                    "pressure_level": pressure, "queue_age_ms": 0, "retryable": True, **vram_fields,
+                    "vram_admission": "rejected", "vram_estimate_source": "unknown"}
         estimates = getattr(self, "_model_vram_bytes", {})
         incremental_required: int | None = None
         admission_budget: int | None = None
@@ -1264,6 +1285,9 @@ class AffinityScheduler:
             ):
                 incremental_required = 0
                 vram_estimate_source = "resident"
+            if verified_warm:
+                incremental_required = 0
+                vram_estimate_source = "resident_basalt"
             vram_fields["vram_admission_budget_bytes"] = admission_budget
             if incremental_required is None and short_context:
                 return {
@@ -1295,7 +1319,7 @@ class AffinityScheduler:
             or battery_saver
         )
         battery_rejected = background and battery_saver
-        pressure_rejected = background and throttled and pressure in {"high", "critical"}
+        pressure_rejected = background and throttled and pressure in {"high", "critical"} and not verified_warm
         budget_rejected = bool(vram_fields) and (
             vram_admission_state == "rejected"
             or (
@@ -1608,6 +1632,7 @@ class AffinityScheduler:
                          request_context_tokens=request_context_tokens, task_strategy=task_strategy,
                          wait_for_sample=False,
                          **({"resource": stale_resource} if stale_resource is not None else {}),
+                         **({"resident_basalt_context": resident_basalt_context} if resident_basalt_context is not None else {}),
                      ))
         # Admission can take time. Recheck before displacing any queued work.
         check_caller()
@@ -3946,6 +3971,16 @@ class AffinityScheduler:
 
     def _verify_resident_basalt_dispatch(self, job: Job) -> bool:
         context = self._resident_basalt_context(job.model)
+        if job.admission.get("vram_estimate_source") == "resident_basalt":
+            resource = self._resource_status()
+            if (_gpu_telemetry_freshness_reason(resource) is not None
+                    or _gpu_capacity_bytes(resource) is None
+                    or not _fresh_host_memory_headroom(resource)
+                    or _host_resource_pressure_level(resource) not in {"nominal", "moderate"}
+                    or resource.get("pressure_level") not in {"nominal", "moderate", "high"}
+                    or resource.get("battery_saver") is True or is_battery_saver_active(resource)
+                    or not self._resident_basalt_capacity_available(job.model, job.resident_basalt_context)):
+                return False
         with self._cond:
             return bool(context is not None and context >= job.resident_basalt_context
                         and self._resident_basalt_idle_locked(job.model, dispatched=True)

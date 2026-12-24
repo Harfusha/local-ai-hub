@@ -204,3 +204,32 @@ def test_native_plan_rejects_kv_not_in_advertised_supported_modes():
     native.update(arch="gemma4", kv={"supported": ["fp16", "fp8"]})
     with pytest.raises(RuntimeError, match="KV mode unsupported"):
         validate_plan(native, config(), 20*GIB)
+
+
+def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
+    from dataclasses import replace
+    from threading import Event
+    from types import SimpleNamespace
+    from local_ai_hub.basalt_resource_guard import ResourceGuard, ResourceSample
+    runtime = BasaltRuntime(config())
+    baseline = ResourceSample(0, "gpu", 500*MIB, 15803*MIB, 16303*MIB, 0, 20*GIB, 20*GIB, time.monotonic()-1)
+    guard = ResourceGuard(baseline, ram_cap_bytes=10*GIB, vram_cap_bytes=16*GIB,
+                          ram_reserve_bytes=6*GIB, vram_reserve_bytes=2*GIB)
+    sample = replace(baseline, vram_used_bytes=13792*MIB, vram_free_bytes=2204*MIB,
+                     owned_rss_bytes=7*GIB, physical_available_bytes=10*GIB,
+                     commit_available_bytes=15*GIB, sampled_at=time.monotonic())
+    runtime._process = Mock(pid=123); runtime._process.poll.return_value = None
+    runtime._process_created_at = 1.0; runtime._guard_stop = Event()
+    runtime._ready = SimpleNamespace(context=32768)
+    runtime._resource_guard = guard
+    assert not runtime.resident_capacity_available(4096)  # cold baseline
+    guard.last_sample = sample
+    assert runtime.resident_capacity_available(4096)
+    assert not runtime.resident_capacity_available(65536)
+    for changes in (dict(vram_free_bytes=2047*MIB), dict(physical_available_bytes=6*GIB-1),
+                    dict(commit_available_bytes=6*GIB-1), dict(owned_rss_bytes=10*GIB+1),
+                    dict(gpu_uuid="foreign"), dict(sampled_at=time.monotonic()-4)):
+        guard.last_sample = replace(sample, **changes)
+        assert not runtime.resident_capacity_available(4096), changes
+    guard.last_sample = sample; guard.last_error = "telemetry unavailable"
+    assert not runtime.resident_capacity_available(4096)

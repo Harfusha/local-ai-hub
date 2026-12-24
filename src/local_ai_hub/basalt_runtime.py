@@ -131,6 +131,26 @@ class BasaltRuntime:
     def resource_guard_reason(self) -> str | None:
         return self._guard_reason
 
+    def resident_capacity_available(self, context_tokens: int) -> bool:
+        """Use only a recent measurement from the exact running owned guard.
+
+        The guard samples continuously; never treat its telemetry grace or cold
+        baseline as admission proof, and never run NVIDIA queries under the scheduler lock.
+        """
+        ready = self.ready
+        guard = self._resource_guard
+        if (ready is None or ready.context < context_tokens or guard is None
+                or self._guard_stop is None or self._process_created_at is None
+                or guard.last_error is not None):
+            return False
+        sample = guard.last_sample
+        return bool(sample.sampled_at > guard.baseline.sampled_at
+                    and 0 <= time.monotonic() - sample.sampled_at <= 3.0
+                    and (os.name != "nt" or sample.commit_available_bytes is not None)
+                    and guard.violation(sample) is None
+                    and self.ready is ready and self._resource_guard is guard
+                    and guard.last_error is None)
+
     def _prepare_resource_guard(self) -> ResourceGuard:
         cfg = self.config
         baseline = sample_resources(cfg.gpu_index)

@@ -16,7 +16,9 @@ class Runtime:
         self.operations = []
         self.inventory_reads = 0
         self.changed_after_read = False
-        self.basalt = SimpleNamespace(supports=lambda model: model == MODEL, inventory=self.inventory)
+        self.basalt = SimpleNamespace(supports=lambda model: model == MODEL, inventory=self.inventory,
+            provider_for_model=lambda model: SimpleNamespace(supports=lambda key: key == MODEL,
+                runtime=SimpleNamespace(resident_capacity_available=lambda context: context <= 32768)))
 
     def inventory(self):
         self.inventory_reads += 1
@@ -25,7 +27,9 @@ class Runtime:
                                                   "context_length": 32768, "status": "loaded"}]}
 
     def resource_status(self, **kwargs):
-        return fresh_gpu_resource()
+        return fresh_gpu_resource(host_ram_total_bytes=32*1024**3, host_ram_available_bytes=20*1024**3,
+            host_ram_sample_timestamp=time.time(), host_commit_available_bytes=20*1024**3,
+            host_commit_sample_timestamp=time.time(), host_commit_sample_state="available")
 
     def loaded_model_details(self, **kwargs):
         return []
@@ -205,3 +209,50 @@ def test_resident_native_queue_rejection_records_exact_admission_reason(schedule
     assert diagnostic["reason"] == "resource_pressure" and diagnostic["state"] == "rejected"
     assert diagnostic["pressure_level"] == "high" and diagnostic["vram_available_bytes"] == 2204 * 1024**2
     assert runtime.operations == []
+
+
+def test_resident_native_high_occupancy_admits_zero_increment(scheduler, monkeypatch):
+    manager, runtime = scheduler
+    native = SimpleNamespace(resident_capacity_available=lambda context: context <= 32768)
+    runtime.basalt.provider_for_model = lambda model: SimpleNamespace(supports=lambda key: key == MODEL, runtime=native)
+    def resources(**changes):
+        now = time.time()
+        return fresh_gpu_resource(**{**dict(pressure_level="high", throttle_background=True,
+            vram_total_mb=16303, vram_available_mb=2204, host_ram_total_bytes=32*1024**3,
+            host_ram_available_bytes=10*1024**3, host_ram_sample_timestamp=now,
+            host_commit_available_bytes=15*1024**3, host_commit_sample_timestamp=now,
+            host_commit_sample_state="available"), **changes})
+    monkeypatch.setattr(manager, "_resource_status", resources)
+    # Ordinary background remains throttled regardless of the native resident.
+    assert manager._admission(background=True, model=MODEL)["state"] == "rejected"
+    with manager._cond:
+        admission = manager._admission(background=True, model=MODEL, resident_basalt_context=4096)
+    assert admission["vram_estimate_source"] == "resident_basalt"
+    assert admission["vram_incremental_required_bytes"] == 0
+    result = manager.submit_resident_basalt(MODEL, source="preprocess:file-card", context_tokens=4096,
+        wait_timeout=2, execute=lambda: {"success": True, "response": "card"})
+    assert result["success"] is True, result
+    assert runtime.operations == []
+    for overrides in ({"battery_saver": True}, {"pressure_level": "critical"},
+                      {"host_ram_available_bytes": 1024**3}, {"telemetry_stale": True},
+                      {"host_ram_sample_timestamp": 0}, {"host_commit_sample_timestamp": 0}):
+        with manager._cond:
+            rejected = manager._admission(background=True, model=MODEL, resource=resources(**overrides),
+                                          resident_basalt_context=4096)
+        assert rejected["state"] == "rejected", (overrides, rejected)
+    native.resident_capacity_available = lambda context: False
+    assert manager._admission(background=True, model=MODEL, resident_basalt_context=4096)["state"] == "rejected"
+
+
+def test_resident_native_guard_loss_after_queue_never_sends_prompt(scheduler):
+    manager, runtime = scheduler
+    checks = []
+    def capacity(context):
+        checks.append(context)
+        return len(checks) == 1
+    runtime.basalt.provider_for_model = lambda model: SimpleNamespace(supports=lambda key: key == MODEL,
+        runtime=SimpleNamespace(resident_capacity_available=capacity))
+    result = manager.submit_resident_basalt(MODEL, source="preprocess:file-card", context_tokens=4096,
+        wait_timeout=2, execute=lambda: pytest.fail("expired capacity proof must not send prompt"))
+    assert result["operation_not_started"] and result["request_not_sent"]
+    assert checks == [4096, 4096] and runtime.operations == []
