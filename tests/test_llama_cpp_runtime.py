@@ -1345,6 +1345,23 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Managed Vulkan"):
                     runtime.provision()
 
+    def test_isolated_preprocessing_reuses_exact_runtime_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = LlamaCppManagedRuntime({"server": {"state_dir": temp}})
+            foreground = runtime.runtime_dir
+            foreground.mkdir(parents=True)
+            source = foreground / "runtime.zip"
+            source.write_bytes(b"verified archive")
+            runtime.runtime_dir = foreground.with_name(foreground.name + "-preprocessing")
+            runtime.runtime_dir.mkdir()
+            destination = runtime.runtime_dir / source.name
+            self.assertFalse(runtime._reuse_verified_runtime_archive(destination, "0" * 64))
+            self.assertFalse(destination.exists())
+            self.assertTrue(runtime._reuse_verified_runtime_archive(
+                destination, hashlib.sha256(source.read_bytes()).hexdigest()))
+            self.assertEqual(source.read_bytes(), destination.read_bytes())
+            self.assertNotEqual(source.parent, destination.parent)
+
     def test_explicit_cuda_provision_installs_both_verified_archives_in_separate_directory(self):
         with tempfile.TemporaryDirectory() as temp:
             runtime = LlamaCppManagedRuntime({

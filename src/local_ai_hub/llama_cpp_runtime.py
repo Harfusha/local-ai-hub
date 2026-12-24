@@ -414,6 +414,26 @@ class LlamaCppManagedRuntime:
                     shutil.copyfileobj(source, output, length=1024 * 1024)
                 target.chmod(item.mode & 0o777)
 
+    def _reuse_verified_runtime_archive(self, archive: Path, digest: str) -> bool:
+        """Reuse the exact foreground archive for an isolated worker, without sharing presets."""
+        worker_name = self.runtime_dir.name
+        suffix = next((value for value in ("-preprocessing-cpu", "-preprocessing")
+                       if worker_name.endswith(value)), None)
+        if suffix is None:
+            return False
+        sibling = self.runtime_dir.with_name(worker_name[:-len(suffix)])
+        source = sibling / archive.name
+        if sibling.is_symlink() or source.is_symlink() or not source.is_file():
+            return False
+        if self._sha256(source) != digest:
+            return False
+        try:
+            os.link(source, archive)
+        except OSError:
+            # Mounted cross-device locations may not support hard links.
+            shutil.copy2(source, archive)
+        return True
+
     def provision(self) -> Path:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
@@ -460,7 +480,8 @@ class LlamaCppManagedRuntime:
                     archive = self.runtime_dir / asset
                     if not archive.exists() or self._sha256(archive) != digest:
                         archive.unlink(missing_ok=True)
-                        self._download(f"https://github.com/ggml-org/llama.cpp/releases/download/{version}/{asset}", archive, digest, MAX_RUNTIME_BYTES, timeout=60)
+                        if not self._reuse_verified_runtime_archive(archive, digest):
+                            self._download(f"https://github.com/ggml-org/llama.cpp/releases/download/{version}/{asset}", archive, digest, MAX_RUNTIME_BYTES, timeout=60)
                     self._extract(archive, stage, kind)
                 extracted = self._find_server(stage)
                 if extracted is None:
