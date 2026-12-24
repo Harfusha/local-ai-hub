@@ -10,7 +10,7 @@ import stat
 from typing import Any
 
 from .cache import stable_hash
-from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
+from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, e5_cuda_precision_contract
 from .rag_storage import RAGStorageMixin, rag_index_fingerprint
 from .rag import RAGStore
 from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
@@ -49,10 +49,12 @@ def _shadow_identity(config: dict[str, Any]) -> dict[str, Any]:
              or (backend == "openvino" and re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]+)?", device)))
     if not known:
         raise ValueError("E5 structural shadow requires a concrete backend and device")
+    precision = e5_cuda_precision_contract(config)
     return {"protocol": STRUCTURAL_CONTEXT_PROTOCOL, "model": _E5_MODEL,
             "revision": _E5_REVISION, "digest": expected_digest, "backend": backend,
             "device": device, "dimension": 384, "normalized": True,
-            "max_seq_length": min(configured_max, 512)}
+            "max_seq_length": min(configured_max, 512),
+            **({"precision_contract": precision} if precision is not None else {})}
 
 
 def _unlinked(info: Any) -> bool:

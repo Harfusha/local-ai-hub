@@ -141,3 +141,17 @@ def test_schema_initialization_failure_rolls_back_all_new_index_tables(tmp_path,
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as con:
         assert not con.execute("SELECT 1 FROM sqlite_master WHERE name IN ('chunks','rag_meta','rag_structural_spans')").fetchall()
     assert snapshot(tmp_path)==before and legacy.db_path.exists()
+
+
+
+def test_cuda_precision_variant_does_not_reinterpret_existing_manual_or_openvino_space(tmp_path):
+    from local_ai_hub.embedding_contracts import _E5_CUDA_PRECISION
+    from local_ai_hub.rag_structural_store import _shadow_identity
+    old=config(tmp_path,embedding_backend="sentence-transformers",embedding_device="cuda:0")
+    scoped=config(tmp_path,embedding_backend="sentence-transformers",embedding_device="cuda:0",embedding_precision_contract=_E5_CUDA_PRECISION,allow_hf_downloads=False)
+    scoped['cpu_retrieval']={'embedding_max_seq_length':512,'embedding_trust_remote_code':False}
+    assert 'precision_contract' not in _shadow_identity(old) and 'precision_contract' not in _shadow_identity(config(tmp_path))
+    assert _shadow_identity(scoped)['precision_contract']==_E5_CUDA_PRECISION
+    assert StructuralE5ShadowStore.shadow_directory(old)!=StructuralE5ShadowStore.shadow_directory(scoped)
+    scoped['models']['embedding_device']='cpu'
+    with pytest.raises(ValueError,match="CUDA precision contract"):_shadow_identity(scoped)

@@ -22,7 +22,10 @@ from pathlib import Path
 from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, TieredCache, stable_hash
-from .embedding_contracts import _E5_MODEL, _E5_REVISION, local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot
+from .embedding_contracts import (
+    _E5_MODEL, _E5_REVISION, e5_cuda_precision_contract, local_e5_weight_bytes,
+    local_e5_tokenizer as _local_e5_tokenizer, verified_local_e5_snapshot,
+)
 from .priority_gate import CooperativePriorityGate
 from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
@@ -804,6 +807,8 @@ class EmbeddingModel:
             "normalized": self._embedding_normalized(identity),
             "configured_dimension": self._configured_embedding_dimension(),
         }
+        if precision := self._embedding_precision_protocol(identity):
+            parts["precision_contract"] = precision
         if instance_epoch is not None:
             parts["instance_epoch"] = instance_epoch
         return stable_hash(parts)
@@ -903,6 +908,8 @@ class EmbeddingModel:
         protocol = self._embedding_input_protocol(identity)
         if protocol is not None:
             space["input_protocol"] = protocol
+        if precision := self._embedding_precision_protocol(identity):
+            space["precision_contract"] = precision
         if sequence_buckets_enabled(self.config, provider, remainder.partition(":")[0], role="embedding"):
             # Opt-in research must not silently reuse the full-shape index until
             # cross-shape numerical equivalence has been qualified.
@@ -944,6 +951,7 @@ class EmbeddingModel:
                 "dimension": self._configured_embedding_dimension(),
                 "normalized": self._embedding_normalized(identity),
                 **({"input_protocol": protocol} if (protocol := self._embedding_input_protocol(identity)) else {}),
+                **({"precision_contract": precision} if (precision := self._embedding_precision_protocol(identity)) else {}),
                 "query": query,
                 "texts": [str(text).replace("\r\n", "\n") for text in texts],
             }
@@ -1014,11 +1022,16 @@ class EmbeddingModel:
             models = self.config.get("models", {})
             configured_revision = models.get("embedding_revision")
             resolved_model_name = self.model_name
+            precision = e5_cuda_precision_contract(self.config)
+            if precision is not None and (backend != "sentence-transformers" or str(device).casefold() != str(self.device).casefold()):
+                raise ValueError("managed CUDA E5 cannot select another device")
             verified_e5 = None
             expected_snapshot_digest = getattr(self._execution_local, "qualified_pin_digest", None)
             qualified_deadline = getattr(self._execution_local, "qualified_pin_deadline", None)
             qualified_cancel_event = getattr(self._execution_local, "qualified_cancel_event", None)
             if expected_snapshot_digest is not None:
+                if precision is not None:
+                    raise ValueError("managed CUDA E5 uses its exact verified source, not a different qualified snapshot")
                 if self.trust_remote_code or backend not in {"sentence-transformers", "openvino"}:
                     raise RuntimeError("qualified snapshots require trusted in-process SentenceTransformers")
                 source_path = Path(self.model_name)
@@ -1059,7 +1072,7 @@ class EmbeddingModel:
                                     and not backend.startswith("onnx-")),
                 ))
                 configured_revision = None
-            if (snapshot_pin is None and backend == "openvino" and self.model_name == _E5_MODEL
+            if (snapshot_pin is None and (backend == "openvino" or precision is not None) and self.model_name == _E5_MODEL
                     and configured_revision == _E5_REVISION and models.get("allow_hf_downloads") is not True):
                 try:
                     verified_e5 = verified_local_e5_snapshot(check=lambda: check_auxiliary_budget("local E5 source identity"))
@@ -1148,11 +1161,26 @@ class EmbeddingModel:
                     _check_qualified_work(qualified_deadline, qualified_cancel_event)
                 if uses_torch_cuda(backend, device):
                     from .owned_model import OwnedNLPModel
+                    if precision is not None and verified_e5 is None:
+                        raise RuntimeError("managed CUDA E5 source identity unavailable")
+                    owned_options = ({"cuda_precision_contract": precision, "source_current": verified_e5.still_matches}
+                                     if precision is not None else {})
                     model = OwnedNLPModel("embedding", resolved_model_name, kwargs,
                         max_length=self.max_seq_length,
                         allow_downloads=(resolved_model_name == self.model_name
-                                         and self.config.get("models", {}).get("allow_hf_downloads") is True))
-                    loaded_model_name = self.model_name if snapshot_pin is not None else model.model_name
+                                         and self.config.get("models", {}).get("allow_hf_downloads") is True),
+                        **owned_options)
+                    if precision is not None:
+                        observed_revision = self._resolved_model_revision(model)
+                        if (getattr(model, "cuda_precision_contract", None) != precision
+                                or getattr(model, "cuda_device", None) != str(device).lower()
+                                or (observed_revision is not None and observed_revision != _E5_REVISION)
+                                or not verified_e5.still_matches()):
+                            model.close()
+                            raise AuxiliaryAdmissionError({"success": False, "error": "Verified E5 CUDA receipt or source changed",
+                                "error_code": "embedding_model_identity_invalid", "terminal": True,
+                                "retryable": False, "operation_not_started": True})
+                    loaded_model_name = self.model_name if snapshot_pin is not None or verified_e5 is not None else model.model_name
                     return model
                 try:
                     model, export_cache_path, loaded_from_export_cache = _load_openvino_or_source(self.model_name, kwargs)
@@ -1550,6 +1578,8 @@ class EmbeddingModel:
                 except (ImportError, OSError, RuntimeError, ValueError):
                     return denied("embedding_snapshot_unavailable")
                 weight = local_weight_bytes(snapshot)
+            elif e5_cuda_precision_contract(self.config) is not None:
+                weight = local_e5_weight_bytes()
             else:
                 weight = local_weight_bytes(cached_snapshot(self.model_name))
             claim = claim_shared_capacity(store, estimate_weight_budget(weight), self.config, "embedding")
@@ -1692,6 +1722,14 @@ class EmbeddingModel:
                 local.ollama_gpu_fenced = True
         return None
 
+    def _embedding_precision_protocol(self, identity: str | None) -> str | None:
+        precision = e5_cuda_precision_contract(self.config)
+        if precision is not None and identity in {
+                f"sentence-transformers:{self.device}:{self.model_name}",
+                f"configured:sentence-transformers:{self.device}:{self.model_name}"}:
+            return precision
+        return None
+
     def _embedding_input_protocol(self, identity: str) -> str | None:
         """Version the documented retrieval prompts for the exact E5 checkpoint.
 
@@ -1775,6 +1813,8 @@ class EmbeddingModel:
                 **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {}),
             }}
             identity = f"{backend}:{device}:{model_name}"
+            if precision := self._embedding_precision_protocol(identity):
+                payload["options"]["precision_contract"] = precision
             provenance = self._model_provenance(identity)
             execution = auxiliary_identity(
                 model_digest=provenance.get("digest") or provenance.get("revision"),
@@ -2667,6 +2707,7 @@ class EmbeddingModel:
             "normalized": self._embedding_normalized(response_cache_identity),
             "model_digest": model_digest,
             "model_revision": model_revision,
+            **({"embedding_precision_contract": precision} if (precision := self._embedding_precision_protocol(response_cache_identity)) else {}),
             "degraded": backend_fallback,
             "fallback": used_backend if backend_fallback else None,
             "embeddings": vectors,

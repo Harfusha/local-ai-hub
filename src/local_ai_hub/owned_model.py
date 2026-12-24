@@ -247,7 +247,8 @@ class _ModelProcess:
 class OwnedNLPModel:
     owned_process = True
 
-    def __init__(self, kind, model_name, kwargs, *, max_length, allow_downloads=False):
+    def __init__(self, kind, model_name, kwargs, *, max_length, allow_downloads=False,
+                 cuda_precision_contract=None, source_current=None):
         if kind not in ("embedding", "reranker"):
             raise ValueError("unsupported owned model kind")
         source = str(Path(__file__).resolve().parent.parent)
@@ -256,6 +257,12 @@ class OwnedNLPModel:
         self._env = _model_worker_environment(kwargs)
         self._spec = {"operation": "load", "kind": kind, "model_name": model_name,
                       "kwargs": dict(kwargs), "max_length": max_length, "allow_downloads": allow_downloads is True}
+        self._source_current = source_current
+        if cuda_precision_contract is not None:
+            from .embedding_contracts import _E5_CUDA_PRECISION
+            if cuda_precision_contract != _E5_CUDA_PRECISION or not callable(source_current):
+                raise ValueError("verified E5 CUDA source contract required")
+            self._spec["cuda_precision_contract"] = cuda_precision_contract
         self._worker_lock = threading.RLock()
         self._idle_timer = None
         self._generation = 0
@@ -272,12 +279,22 @@ class OwnedNLPModel:
         self.default_prompt_name = metadata.get("default_prompt_name")
         self.config = SimpleNamespace(_commit_hash=metadata.get("revision"))
         self.max_seq_length = metadata.get("max_seq_length", max_length)
+        self.cuda_precision_contract = metadata.get("cuda_precision_contract")
+        self.cuda_device = metadata.get("cuda_device")
 
     def _start_worker(self):
+        precision = self._spec.get("cuda_precision_contract")
+        if precision is not None and self._source_current() is not True:
+            raise RuntimeError("verified E5 source changed before CUDA load")
         transport = _ModelProcess(self._argv, env=self._env)
         try:
             metadata = transport.request(self._spec, timeout=120)
             resident_bytes = metadata.pop('resident_cuda_bytes', 0)
+            if precision is not None and (metadata.get("cuda_precision_contract") != precision
+                    or metadata.get("cuda_device") != self._spec["kwargs"]["device"]
+                    or metadata.get("model_name") != self._spec["model_name"]
+                    or metadata.get("max_seq_length") != 512 or self._source_current() is not True):
+                raise RuntimeError("E5 CUDA physical receipt or verified source changed")
             if hasattr(self, "_metadata") and metadata != self._metadata:
                 raise RuntimeError("reloaded model identity changed")
         except BaseException:
@@ -413,6 +430,24 @@ def _load(spec):
         raise ValueError("unsupported model kind")
     constructor = SentenceTransformer if kind == "embedding" else CrossEncoder
     kwargs, name = dict(spec["kwargs"]), spec["model_name"]
+    precision = spec.get("cuda_precision_contract")
+    if precision is not None:
+        from .embedding_contracts import _E5_CUDA_PRECISION, _E5_REVISION
+        import torch
+
+        path = Path(name)
+        device = kwargs.get("device")
+        if (precision != _E5_CUDA_PRECISION or kind != "embedding" or not path.is_absolute()
+                or path.name != _E5_REVISION or path.parent.name != "snapshots"
+                or path.parent.parent.name != "models--intfloat--multilingual-e5-small"
+                or not isinstance(device, str) or re.fullmatch(r"cuda:(?:0|[1-9][0-9]{0,2})", device) is None
+                or spec.get("allow_downloads") is not False or kwargs.get("trust_remote_code") is not False
+                or spec.get("max_length") != 512 or kwargs.get("model_kwargs")):
+            raise ValueError("explicit verified CUDA E5 checkpoint required")
+        torch.set_float32_matmul_precision("highest")
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.backends.cudnn.allow_tf32 = False
+        kwargs["model_kwargs"] = {"dtype": torch.float32}
 
     def construct(model_name, options):
         try:
@@ -498,8 +533,21 @@ def _load(spec):
             or len(json.dumps(prompts, ensure_ascii=False).encode("utf-8")) > 65536
             or (default_prompt is not None and (not isinstance(default_prompt, str) or default_prompt not in prompts))):
         raise ValueError("model prompt metadata exceeds its bounded contract")
-    return model, {"model_name": name, "max_seq_length": getattr(model, "max_seq_length", spec["max_length"]),
-                   "revision": revision, "prompts": prompts, "default_prompt_name": default_prompt}
+    receipt = {"model_name": name, "max_seq_length": getattr(model, "max_seq_length", spec["max_length"]),
+               "revision": revision, "prompts": prompts, "default_prompt_name": default_prompt}
+    if precision is not None:
+        model.eval()
+        count = 0
+        for parameter in model.parameters():
+            if str(parameter.device).casefold() != device or parameter.dtype != torch.float32:
+                raise RuntimeError("E5 CUDA parameter device or FP32 precision mismatch")
+            count += 1
+        if (count == 0 or model.get_sentence_embedding_dimension() != 384 or model.max_seq_length != 512
+                or torch.get_float32_matmul_precision() != "highest"
+                or torch.backends.cuda.matmul.allow_tf32 or torch.backends.cudnn.allow_tf32):
+            raise RuntimeError("E5 CUDA physical precision or embedding contract invalid")
+        receipt.update(cuda_precision_contract=precision, cuda_device=device)
+    return model, receipt
 
 
 def worker_main():

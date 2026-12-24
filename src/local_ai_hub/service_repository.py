@@ -398,7 +398,9 @@ class ServiceRepositoryMixin:
         if _selected_embedder is not None and texts and isinstance(result, dict) and result.get("success") is True:
             models = owner.config["models"]
             digest = result.get("model_digest")
-            if (result.get("model") != models["embedding"] or result.get("model_revision") != models["embedding_revision"]
+            precision = models.get("embedding_precision_contract")
+            if (result.get("embedding_precision_contract") != precision
+                    or result.get("model") != models["embedding"] or result.get("model_revision") != models["embedding_revision"]
                     or not isinstance(digest, str) or digest.removeprefix("sha256:").lower() != models["embedding_digest"]
                     or str(result.get("backend", "")).casefold() != models["embedding_backend"].casefold()
                     or str(result.get("device", "")).casefold() != models["embedding_device"].casefold()

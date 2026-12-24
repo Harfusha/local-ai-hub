@@ -161,3 +161,69 @@ def test_source_changed_during_loader_is_never_persisted(tmp_path,monkeypatch):
     with pytest.raises(AuxiliaryAdmissionError) as error:
         model._load_candidate(0)
     assert error.value.result()["error_code"]=="embedding_model_identity_invalid" and model._model is None
+
+
+
+def _cuda_cfg(tmp_path,hashes):
+    return {"server":{"state_dir":str(tmp_path/"state")},"models":{"embedding":contracts._E5_MODEL,
+        "embedding_revision":contracts._E5_REVISION,"embedding_digest":hashes["model.safetensors"][1],
+        "embedding_backend":"sentence-transformers","embedding_device":"cuda:0","embedding_dimension":384,
+        "embedding_normalized":True,"allow_hf_downloads":False,"embedding_precision_contract":contracts._E5_CUDA_PRECISION},
+        "cpu_retrieval":{"embedding_max_seq_length":512,"embedding_trust_remote_code":False},"cache":{"embeddings":False}}
+
+
+def test_exact_cuda_loader_uses_verified_absolute_source_and_logical_prefix_space(tmp_path,monkeypatch):
+    root,hashes,calls=_cached_fixture(tmp_path,monkeypatch)
+    from local_ai_hub import owned_model
+    loaded=[]
+    class Worker:
+        model_name=str(root)
+        max_seq_length=512
+        config=types.SimpleNamespace(_commit_hash=None)
+        prompts={"query":"incorrect default"};default_prompt_name="query"
+        cuda_precision_contract=contracts._E5_CUDA_PRECISION;cuda_device="cuda:0"
+        def __init__(self,kind,name,kwargs,**options):
+            loaded.append((kind,name,kwargs,options));assert options["source_current"]() is True
+        def close(self):pass
+    monkeypatch.setattr(owned_model,"OwnedNLPModel",Worker)
+    monkeypatch.setattr(module,"load_model",lambda *_a,**kw:kw["factory"]())
+    model=EmbeddingModel(_cuda_cfg(tmp_path,hashes))
+    assert contracts.local_e5_weight_bytes()==hashes["model.safetensors"][0]
+    assert model._load_candidate(0) is True
+    assert len(loaded)==1 and loaded[0][1]==str(root)
+    assert loaded[0][2]=={"device":"cuda:0","trust_remote_code":False}
+    assert loaded[0][3]["cuda_precision_contract"]==contracts._E5_CUDA_PRECISION and loaded[0][3]["allow_downloads"] is False
+    assert model._loaded_model_name==contracts._E5_MODEL and model._embedding_prompt(query=True)=="query: " and model._embedding_prompt(query=False)=="passage: "
+    identity="sentence-transformers:cuda:0:"+contracts._E5_MODEL
+    assert model._model_provenance(identity)=={"revision":contracts._E5_REVISION,"digest":hashes["model.safetensors"][1]}
+    exact=model.embedding_space_id(identity,dimension=384)
+    original=_cuda_cfg(tmp_path,hashes);original["models"].pop("embedding_precision_contract")
+    old=EmbeddingModel(original);old._record_model_provenance(identity,revision=contracts._E5_REVISION,digest=hashes["model.safetensors"][1])
+    assert old.embedding_space_id(identity,dimension=384)!=exact
+    assert model._embedding_cache_key(identity,True,"probe",dimension=384)!=old._embedding_cache_key(identity,True,"probe",dimension=384)
+    # The owned worker's idle restart uses the original verified source observation.
+    (root/"modules.json").write_bytes(b"new source")
+    assert loaded[0][3]["source_current"]() is False
+    assert len(calls)==2
+
+
+def test_exact_cuda_source_or_physical_receipt_failure_never_falls_back(tmp_path,monkeypatch):
+    root,hashes,calls=_cached_fixture(tmp_path,monkeypatch)
+    from local_ai_hub import owned_model
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
+    monkeypatch.setattr(module,"load_model",lambda *_a,**kw:kw["factory"]())
+    calls_worker=[]
+    class WrongWorker:
+        model_name=str(root);cuda_precision_contract=contracts._E5_CUDA_PRECISION;cuda_device="cuda:1"
+        config=types.SimpleNamespace(_commit_hash=None)
+        def __init__(self,*_a,**_kw):calls_worker.append("start")
+        def close(self):calls_worker.append("close")
+    monkeypatch.setattr(owned_model,"OwnedNLPModel",WrongWorker)
+    model=EmbeddingModel(_cuda_cfg(tmp_path,hashes))
+    with pytest.raises(AuxiliaryAdmissionError) as err:model._ensure_st_model()
+    assert err.value.result()["error_code"]=="embedding_model_identity_invalid" and model._model is None
+    assert calls_worker==["start","close"]
+    (root/"model.safetensors").unlink()
+    another=EmbeddingModel(_cuda_cfg(tmp_path,hashes))
+    with pytest.raises(AuxiliaryAdmissionError):another._ensure_st_model()
+    assert calls_worker==["start","close"] and another._model is None

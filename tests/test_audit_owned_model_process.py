@@ -379,3 +379,60 @@ def test_owned_model_rejects_request_after_close():
     process.close()
     with pytest.raises(RuntimeError, match="model process is closed"):
         process.request({"operation": "load"}, timeout=1)
+
+
+
+@pytest.mark.parametrize("bad",[None,"device","dtype","tf32","dimension"])
+def test_managed_e5_worker_verifies_actual_cuda_precision(tmp_path,monkeypatch,bad):
+    from types import SimpleNamespace
+    from local_ai_hub.owned_model import _load
+    from local_ai_hub.embedding_contracts import _E5_REVISION,_E5_CUDA_PRECISION
+    root=tmp_path/"models--intfloat--multilingual-e5-small"/"snapshots"/_E5_REVISION
+    root.mkdir(parents=True)
+    torch=SimpleNamespace(float32=object(),backends=SimpleNamespace(cuda=SimpleNamespace(matmul=SimpleNamespace(allow_tf32=True)),cudnn=SimpleNamespace(allow_tf32=True)))
+    mode=[];torch.set_float32_matmul_precision=mode.append;torch.get_float32_matmul_precision=lambda:mode[-1]
+    monkeypatch.setitem(sys.modules,"torch",torch)
+    class Model:
+        max_seq_length=512;prompts={};default_prompt_name=None
+        config=SimpleNamespace(_commit_hash=None)
+        def __init__(self,name,**kwargs):
+            assert name==str(root) and kwargs=={"local_files_only":True,"device":"cuda:0","trust_remote_code":False,"model_kwargs":{"dtype":torch.float32}}
+            assert mode==["highest"] and not torch.backends.cuda.matmul.allow_tf32 and not torch.backends.cudnn.allow_tf32
+            if bad=="tf32":torch.backends.cuda.matmul.allow_tf32=True
+        def eval(self):return self
+        def parameters(self):return [SimpleNamespace(device="cuda:1" if bad=="device" else "cuda:0",dtype=object() if bad=="dtype" else torch.float32)]
+        def get_sentence_embedding_dimension(self):return 768 if bad=="dimension" else 384
+    monkeypatch.setitem(sys.modules,"sentence_transformers",SimpleNamespace(SentenceTransformer=Model,CrossEncoder=Model))
+    spec={"kind":"embedding","model_name":str(root),"kwargs":{"device":"cuda:0","trust_remote_code":False},
+          "max_length":512,"allow_downloads":False,"cuda_precision_contract":_E5_CUDA_PRECISION}
+    if bad:
+        with pytest.raises(RuntimeError,match="E5 CUDA"): _load(spec)
+    else:
+        _,receipt=_load(spec)
+        assert receipt["cuda_precision_contract"]==_E5_CUDA_PRECISION and receipt["cuda_device"]=="cuda:0"
+
+
+def test_managed_e5_worker_rechecks_source_before_idle_reload_and_after_load(tmp_path,monkeypatch):
+    from local_ai_hub import owned_model
+    from local_ai_hub.embedding_contracts import _E5_CUDA_PRECISION
+    from types import SimpleNamespace
+    path=str(tmp_path/"source");starts=[];source=[True];mutate=[False]
+    class Transport:
+        def __init__(self,*a,**kw):self.closed=False;starts.append(self)
+        def request(self,spec,timeout):
+            if mutate[0]:source[0]=False
+            return {"model_name":path,"max_seq_length":512,"revision":None,"prompts":{},"default_prompt_name":None,
+                    "cuda_precision_contract":_E5_CUDA_PRECISION,"cuda_device":"cuda:0"}
+        def close(self):self.closed=True
+    monkeypatch.setattr(owned_model,"_ModelProcess",Transport)
+    monkeypatch.setattr(owned_model.OwnedNLPModel,"_schedule_idle",lambda self:None)
+    worker=owned_model.OwnedNLPModel("embedding",path,{"device":"cuda:0"},max_length=512,
+        cuda_precision_contract=_E5_CUDA_PRECISION,source_current=lambda:source[0])
+    with worker._worker_lock:worker._stop_worker()
+    source[0]=False
+    with pytest.raises(RuntimeError,match="before CUDA load"):worker._start_worker()
+    assert len(starts)==1 and starts[0].closed
+    source[0]=True;mutate[0]=True
+    with pytest.raises(RuntimeError,match="physical receipt or verified source changed"):worker._start_worker()
+    assert len(starts)==2 and starts[1].closed and worker._transport is None
+    worker.close()

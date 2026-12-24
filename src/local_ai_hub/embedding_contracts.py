@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import stat
 import threading
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from typing import Any
 
 _E5_MODEL = "intfloat/multilingual-e5-small"
 _E5_REVISION = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+_E5_CUDA_PRECISION = "e5-torch-cuda-fp32-no-tf32-v1"
 _E5_TOKENIZER_LOCK = threading.Lock()
 _E5_TOKENIZER_HASHES = {
     "config.json": "69137736cab8b8903a07fe8afaafdda25aac55415a12a55d1bffa9f581abf959",
@@ -85,8 +87,29 @@ class VerifiedE5Snapshot:
             return False
 
 
-def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
-    """Resolve and verify the exact cached nine-file model once per owned load."""
+def e5_cuda_precision_contract(config: dict[str, Any]) -> str | None:
+    """Only the explicitly selected managed CUDA route gets this space marker."""
+    models = config.get("models", {})
+    if not isinstance(models, dict):
+        return None
+    marker = models.get("embedding_precision_contract")
+    if marker is None:
+        return None
+    if (marker != _E5_CUDA_PRECISION or models.get("embedding") != _E5_MODEL
+            or models.get("embedding_revision") != _E5_REVISION
+            or models.get("embedding_digest") != _E5_SOURCE_FILES["model.safetensors"][1]
+            or models.get("embedding_backend") != "sentence-transformers"
+            or not isinstance(models.get("embedding_device"), str)
+            or re.fullmatch(r"cuda:(?:0|[1-9][0-9]{0,2})", models["embedding_device"]) is None
+            or models.get("embedding_dimension") != 384 or models.get("embedding_normalized") is not True
+            or models.get("allow_hf_downloads") is not False
+            or config.get("cpu_retrieval", {}).get("embedding_max_seq_length") != 512
+            or config.get("cpu_retrieval", {}).get("embedding_trust_remote_code") is not False):
+        raise ValueError("invalid managed E5 CUDA precision contract")
+    return marker
+
+
+def _local_e5_snapshot_path() -> tuple[Path, Path]:
     from huggingface_hub import snapshot_download
 
     snapshot = Path(snapshot_download(repo_id=_E5_MODEL, revision=_E5_REVISION, local_files_only=True))
@@ -97,6 +120,23 @@ def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
     root = snapshot.resolve(strict=True)
     if repository.name != "models--intfloat--multilingual-e5-small" or root != repository / "snapshots" / _E5_REVISION:
         raise ValueError("unexpected E5 snapshot directory")
+    return root, repository
+
+
+def local_e5_weight_bytes() -> int | None:
+    """Pre-admission size estimate for this exact revision, not refs/main."""
+    try:
+        root, repository = _local_e5_snapshot_path()
+        _, observed = _source_observation(root / "model.safetensors", repository)
+        size = _E5_SOURCE_FILES["model.safetensors"][0]
+        return size if observed[2] == size else None
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
+def verified_local_e5_snapshot(*, check=None) -> VerifiedE5Snapshot:
+    """Resolve and verify the exact cached nine-file model once per owned load."""
+    root, repository = _local_e5_snapshot_path()
     _check_e5_source_layout(root, repository)
     observations = []
     for name, (size, expected) in sorted(_E5_SOURCE_FILES.items()):

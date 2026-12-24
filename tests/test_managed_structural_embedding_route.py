@@ -189,9 +189,33 @@ def test_status_transition_and_shutdown_retry_do_not_claim_two_residents(service
 
 
 def test_unverified_tensor_backend_cannot_silently_admit(service):
-    with pytest.raises(ValueError,match="verified offline"):
-        service.structural_e5_embedding(backend="sentence-transformers",device="cuda:0")
+    for backend,device in [("sentence-transformers","cuda"),("sentence-transformers","cpu"),("sentence-transformers","cuda:00"),("torch","cuda:0")]:
+        with pytest.raises(ValueError,match="verified offline"):
+            service.structural_e5_embedding(backend=backend,device=device)
     assert "structural_e5" not in service.embedding_route_status()
+
+
+def test_exact_cuda_selected_requires_precision_receipt_and_same_owner_gate(service):
+    legacy=service.embeddings
+    assert service.embed(["legacy"])["success"]
+    e5=service.structural_e5_embedding(backend="sentence-transformers",device="cuda:0")
+    precision=embedding_contracts._E5_CUDA_PRECISION
+    assert e5.config["models"]["embedding_precision_contract"]==precision
+    assert e5.config["models"]["allow_hf_downloads"] is False and e5.config["cpu_retrieval"]["embedding_max_seq_length"]==512
+    assert "embedding_precision_contract" not in legacy.config["models"]
+    assert service.structural_e5_embedding(backend="sentence-transformers",device="CUDA:0") is e5
+    with pytest.raises(ValueError):
+        service.structural_e5_embedding(backend="openvino",device="NPU.0")
+    failed=service.embed(["no precision proof"],_selected_embedder=e5)
+    assert failed["error_code"]=="embedding_route_identity_mismatch" and "embeddings" not in failed
+    assert legacy._model is None and e5._model is not None
+    e5.override={"embedding_precision_contract":precision}
+    assert service.embed(["qualified"],query=True,_selected_embedder=e5)["success"] is True
+    e5.override={"embedding_precision_contract":precision,"device":"cuda:1"}
+    assert service.embed(["foreign device"],_selected_embedder=e5)["error_code"]=="embedding_route_identity_mismatch"
+    assert service.embed(["return to legacy"])["success"] and e5._model is None and legacy._model is not None
+    e5.config["models"]["embedding_precision_contract"]="unverified"
+    assert service.embed(["bad"],_selected_embedder=e5)["error_code"]=="embedding_route_unowned"
 
 
 def test_app_status_and_existing_shutdown_phase_cover_optional_route(service,monkeypatch):

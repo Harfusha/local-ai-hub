@@ -246,17 +246,15 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def structural_e5_embedding(self, *, backend: str, device: str) -> Any:
         """Create one explicitly selected host route, never a project-local encoder."""
-        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
+        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, _E5_CUDA_PRECISION
         from .embeddings import EmbeddingModel
 
         if not isinstance(backend, str) or not isinstance(device, str):
             raise ValueError("explicit structural embedding backend/device required")
         backend, device = backend.casefold(), device.casefold()
-        # The existing loader currently verifies all nine pinned E5 source
-        # files only for the offline OpenVINO route. Other backends require
-        # that same artifact proof before managed structural admission.
-        if backend != "openvino" or not re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]+)?", device):
-            raise ValueError("verified offline OpenVINO structural embedding route required")
+        cuda = backend == "sentence-transformers" and re.fullmatch(r"cuda:(?:0|[1-9][0-9]{0,2})", device) is not None
+        if not cuda and (backend != "openvino" or not re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]+)?", device)):
+            raise ValueError("verified offline OpenVINO or explicit CUDA structural embedding route required")
         with self._embedding_route_lock:
             if self._embedding_routes_closed:
                 raise RuntimeError("embedding routes closed")
@@ -278,6 +276,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 raise ValueError("embedding features disabled")
             models = {**self.config.get("models", {})}
             models.pop("embedding_sha256", None)
+            models.pop("embedding_precision_contract", None)
+            if cuda:
+                models["embedding_precision_contract"] = _E5_CUDA_PRECISION
             models.update(embedding=_E5_MODEL, embedding_revision=_E5_REVISION,
                           embedding_digest=_E5_SOURCE_FILES["model.safetensors"][1],
                           embedding_backend=backend, embedding_device=device,
@@ -303,7 +304,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             return owner
 
     def _structural_embedding_route_matches(self, owner: Any) -> bool:
-        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
+        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES, _E5_CUDA_PRECISION, e5_cuda_precision_contract
 
         try:
             models = owner.config["models"]
@@ -320,6 +321,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                     and models.get("allow_hf_downloads") is False
                     and owner.config["cpu_retrieval"].get("embedding_max_seq_length") == 512
                     and owner.config["openvino"].get("cpu_fallback") is False
+                    and e5_cuda_precision_contract(owner.config) == (_E5_CUDA_PRECISION if route[0] == "sentence-transformers" else None)
                     and Path(owner.config["server"]["state_dir"]).resolve() == Path(self.config["server"]["state_dir"]).resolve())
         except (AttributeError, KeyError, TypeError, ValueError, OSError):
             return False
