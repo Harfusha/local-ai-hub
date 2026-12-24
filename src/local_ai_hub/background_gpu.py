@@ -517,6 +517,37 @@ class IdleGPUWorker:
             return []
         return [{**row, "name": model, "model": model}]
 
+    def _native_file_card_context(self, model: str, runtime: Any, config: dict[str, Any]) -> tuple[bool, int | None]:
+        """The isolated native route may reuse, but never invent, its actual loaded context."""
+        if runtime is not self.runtime or config is not self._bg_config:
+            return False, None
+        try:
+            device = runtime.qualified_preprocessing_device()
+            if not isinstance(device, str) or not (
+                    (config.get("_preprocessing_cuda") and device == "CUDA0")
+                    or (config.get("_preprocessing_igpu") and device.startswith("SYCL"))):
+                return False, None
+            rows = self._verified_background_model_details(model)
+        except (OSError, RuntimeError, TypeError, ValueError, TimeoutError, AttributeError):
+            return False, None
+        if len(rows) != 1:
+            return False, None
+        row = rows[0]
+        context = row.get("context_length")
+        memory = row.get("runner_memory_effective")
+        if (row.get("runner_memory_effective_state") == "observed"
+                and row.get("placement_observed") is True and isinstance(memory, dict)
+                and type(context) is int and context == memory.get("context_length")):
+            return (True, context) if context >= 4096 else (False, None)
+        return True, None
+
+    @staticmethod
+    def _native_context_deferred() -> dict[str, Any]:
+        return {"success": False, "preempted": True, "operation_not_started": True,
+                "request_not_sent": True, "retryable": True, "retry_after_seconds": 300,
+                "error_code": "native_preprocessing_context_unavailable",
+                "error": "Exact native background model context is not currently verified."}
+
     def _acquire_session(self, requested_model: str | None = None) -> bool:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
@@ -1056,16 +1087,42 @@ class IdleGPUWorker:
         if schema is not None:
             fixed_input_tokens += estimate_tokens(json.dumps(schema, ensure_ascii=False, separators=(",", ":")))
         max_tokens = max(32, int(task.get("max_tokens", 320)))
-        profile_hint = policy.profile(
-            model,
-            role="background",
-            task_strategy="background",
-            input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
-            output_tokens=max_tokens,
-            background=True,
-        )
+        native_file_card = bool(preprocessing and preemptible and task.get("source") == "preprocess:file-card"
+                                and (config.get("_preprocessing_cuda") or config.get("_preprocessing_igpu")))
+        resident_context = None
+        if native_file_card:
+            identity_verified, resident_context = self._native_file_card_context(model, runtime, config)
+            if not identity_verified:
+                return self._native_context_deferred()
+        role = "file-card" if native_file_card else "background"
+        resource_device = "cpu" if not preemptible else resource_device_for_model(runtime, model)
+        balancer = getattr(runtime, "vram_balancer", None)
+        context_budget_factor = 1.0
+        if balancer is not None:
+            try:
+                context_budget_factor = 0.5 if balancer.status().get("battery_saver") is True else 1.0
+            except Exception:
+                pass
+        try:
+            profile_hint = policy.profile(
+                model,
+                role=role,
+                task_strategy="background",
+                input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
+                output_tokens=max_tokens,
+                background=True,
+                **({"fixed_resident_context_tokens": resident_context, "resource_device": resource_device,
+                    "context_budget_factor": context_budget_factor} if native_file_card else {}),
+            )
+        except ValueError as exc:
+            if (native_file_card and resident_context is None
+                    and str(exc) == "context cannot fit requested output, reserve and prompt"):
+                return self._native_context_deferred()
+            raise
         prompt_budget = profile_hint.prompt_budget_tokens - fixed_input_tokens
         if prompt_budget < 64:
+            if native_file_card and resident_context is None:
+                return self._native_context_deferred()
             return {"success": False, "operation_not_started": True, "incomplete": True,
                     "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
                     "error": "Background system prompt and schema exceed the admitted context."}
@@ -1090,15 +1147,11 @@ class IdleGPUWorker:
                     source_excerpt = excerpt.truncated
                     prepared = fit_text(prefix + excerpt.text, prompt_budget)
         if prepared.truncated:
+            if native_file_card and resident_context is None:
+                return self._native_context_deferred()
             return {"success": False, "incomplete": True, "error": "background input exceeds its admitted context",
-                    "error_code": "context_budget_exceeded", "terminal": True, "retryable": False}
-        balancer = getattr(runtime, "vram_balancer", None)
-        context_budget_factor = 1.0
-        if balancer is not None:
-            try:
-                context_budget_factor = 0.5 if balancer.status().get("battery_saver") is True else 1.0
-            except Exception:
-                pass
+                    "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
+                    **({"operation_not_started": True, "request_not_sent": True} if native_file_card else {})}
         payload, profile = policy.apply_payload(
             model,
             {
@@ -1111,16 +1164,19 @@ class IdleGPUWorker:
                 "keep_alive": config.get("ollama", {}).get("keep_alive", "10m"),
                     "options": {"num_predict": max_tokens, "temperature": float(task.get("temperature", 0.2))},
             },
-            role="background",
+            role=role,
             task_strategy="background",
             input_tokens=prepared.estimated_tokens + fixed_input_tokens,
             output_tokens=max_tokens,
             background=True,
             context_budget_factor=context_budget_factor,
             preserve_explicit_think=preprocessing,
-            resource_device=("cpu" if not preemptible else resource_device_for_model(runtime, model)),
+            resource_device=resource_device,
+            **({"fixed_resident_context_tokens": resident_context} if native_file_card else {}),
         )
         if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
+            if native_file_card and resident_context is None:
+                return self._native_context_deferred()
             return {"success": False, "error": "selected context cannot fit the prepared prompt and system input"}
         if not preemptible:
             payload.setdefault("options", {}).update(num_gpu=0, num_thread=getattr(self, "_cpu_threads", 1))
@@ -1158,6 +1214,10 @@ class IdleGPUWorker:
         if hold is not None and hold.active():
             from .background_admission_hold import background_hold_deferred
             return background_hold_deferred()
+        if native_file_card:
+            verified_now, context_now = self._native_file_card_context(model, runtime, config)
+            if not verified_now or context_now != resident_context:
+                return self._native_context_deferred()
         from .request_budget import BudgetExceededError, current_execution_budget
         budget = current_execution_budget()
         ticket = budget.reserve(model, prepared.estimated_tokens + fixed_input_tokens + 32, max_tokens) if budget is not None else None

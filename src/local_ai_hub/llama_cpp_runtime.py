@@ -1108,7 +1108,9 @@ class LlamaCppManagedRuntime:
         return commit_available < model_bytes + 4 * 1024**3
 
     def _runner_memory_reporting_needed(self) -> bool:
-        """Enable runner allocation telemetry for routes with explicit MoE placement."""
+        """Enable runner allocation telemetry for MoE placement or native CUDA file-card context."""
+        if getattr(self, "_preprocessing_cuda", None) is not None and self.cuda_selected:
+            return True
         models = self.llama_config.get("models", {})
         if not isinstance(models, dict):
             return False

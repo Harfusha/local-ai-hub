@@ -1932,6 +1932,23 @@ class LlamaCppRuntimeTests(unittest.TestCase):
                 Path("llama-server.exe"), 12438, "none", frozenset({"--models-memory-margin"}),
             ))
 
+    def test_isolated_cuda_preprocessing_enables_existing_runner_memory_reporting(self):
+        from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+        with tempfile.TemporaryDirectory() as temp:
+            cfg = {"server": {"state_dir": temp}, "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+                "qwen4": {"context_length": 65536},
+            }}}
+            ordinary = LlamaCppManagedRuntime(cfg)
+            isolated = LlamaCppManagedRuntime({**cfg, "_preprocessing_cuda": {"model_dir": temp}})
+            supported = frozenset({"--models-memory-margin"})
+            for runtime, device, caps, wanted in ((isolated, "CUDA0", supported, True),
+                    (isolated, "CUDA0", frozenset(), False), (isolated, "none", supported, False),
+                    (ordinary, "CUDA0", supported, False)):
+                args = runtime._router_start_args(Path("llama-server.exe"), 12441, device, caps)
+                self.assertEqual("--models-memory-margin" in args, wanted)
+                if wanted:
+                    self.assertEqual(args[-2:], ["--models-memory-margin", "1"])
+
     def test_fixed_moe_profile_enables_runner_memory_reporting_when_supported(self):
         from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
 

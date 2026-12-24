@@ -401,6 +401,12 @@ class ModelExecutionPolicy:
             # This exact native context is already allocated. Fit within the
             # configured background role maximum; never request a new cache.
             target = max(target, min(max_ctx, fixed_resident_context_tokens))
+        # No measured context from an isolated native card route is not permission
+        # to use a large configured context. Keep small work within the existing
+        # policy, capped at 8K, until the runner reports actual capacity.
+        if (background and role_l == "file-card" and fixed_resident_context_tokens is None
+                and (self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu"))):
+            target = min(target, 8192)
         pre_resource_target = target
         adjustment_reasons: list[str] = []
 
@@ -533,6 +539,10 @@ class ModelExecutionPolicy:
             explicit_effort = None
         cpu_only = _clean_str(resource_device).strip().lower() in {"cpu", "none"}
         safe_vram = None if cpu_only else _safe_optional_nonnegative_int(vram_free_mb)
+        # Only the isolated background worker supplies a freshly verified native
+        # file-card residency bound. Other roles retain their existing policy.
+        isolated_native_card = bool(background and role == "file-card"
+                                    and (self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu")))
         profile = self.profile(
             model,
             role=role,
@@ -546,7 +556,7 @@ class ModelExecutionPolicy:
             context_budget_factor=context_budget_factor,
             resource_device=resource_device,
             resident_context_tokens=resident_context_tokens,
-            fixed_resident_context_tokens=fixed_resident_context_tokens if is_basalt else None,
+            fixed_resident_context_tokens=fixed_resident_context_tokens if is_basalt or isolated_native_card else None,
             requested_reasoning_effort=explicit_effort,
         )
         llama_options = self.config.get("llama_cpp", {})

@@ -762,3 +762,82 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
         assert row["served_model"] == alias
         assert row["endpoint_url"] == endpoint and row["status"] == "loaded"
         assert row["backend"] == ("llama.cpp-cuda" if cuda else "llama.cpp-sycl")
+
+
+@pytest.mark.parametrize("scenario,actual_ctx,lines,expected_ctx,expected_code", [
+    ("loaded", 32768, 200, 32768, None),
+    ("loaded", 65536, 200, 65536, None),
+    ("loaded", 8192, 200, None, "context_budget_exceeded"),
+    ("loaded", 8192, 5, 8192, None),
+    ("loaded", 32768, 1200, None, "context_budget_exceeded"),
+    ("unknown_context", None, 200, None, "native_preprocessing_context_unavailable"),
+    ("unknown_context", None, 5, 8192, None),
+    ("unknown_large_default", None, 200, None, "native_preprocessing_context_unavailable"),
+    ("unknown_large_default", None, 5, 8192, None),
+    ("unknown_battery", None, 5, None, "native_preprocessing_context_unavailable"),
+    ("changed_context", 65536, 200, None, "native_preprocessing_context_unavailable"),
+    ("changed_device", 65536, 200, None, "native_preprocessing_context_unavailable"),
+    ("wrong_alias", 65536, 5, None, "native_preprocessing_context_unavailable"),
+    ("missing", 65536, 5, None, "native_preprocessing_context_unavailable"),
+    ("ambiguous", 65536, 5, None, "native_preprocessing_context_unavailable"),
+    ("wrong_endpoint", 65536, 5, None, "native_preprocessing_context_unavailable"),
+    ("wrong_backend", 65536, 5, None, "native_preprocessing_context_unavailable"),
+    ("changed", 65536, 200, None, "native_preprocessing_context_unavailable"),
+    ("module", 65536, 5, 8192, None),
+])
+def test_native_file_card_context_uses_only_exact_observed_residency(monkeypatch, scenario, actual_ctx, lines, expected_ctx, expected_code):
+    from contextlib import nullcontext
+    from local_ai_hub.background_gpu import _native_preprocessing_alias
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    model = "qwen3.5:4b-q4_K_M"
+    alias = _native_preprocessing_alias(model)
+    endpoint = "http://127.0.0.1:12441"
+    cfg = {"_preprocessing_cuda": {"name": "fixture"}, "llama_cpp": {"mode": "on", "backend": "cuda", "models": {
+        model: {"url": endpoint, "served_model": alias, "context_length": 65536},
+    }}, "model_execution": {"background": {"context_tokens": 65536, "large_context_tokens": 65536,
+        "max_context_tokens": 65536, "background_context_tokens": 8192, "context_reserve_tokens": 2048,
+        "max_prompt_tokens": 61440}}, "server": {"state_dir": "unused"}}
+    calls=[]; reads=[]
+    def inventory(**kwargs):
+        assert kwargs["force_refresh"] is True
+        reads.append(True)
+        row={"name":alias,"model":alias,"served_model":alias,"endpoint_url":endpoint,"status":"loaded",
+             "backend":"llama.cpp-cuda","context_length":actual_ctx,"runner_memory_effective_state":"observed",
+             "runner_memory_effective":{"context_length":actual_ctx},"placement_observed":True}
+        if scenario.startswith("unknown"):
+            row.update(context_length=None,runner_memory_effective_state="unknown",runner_memory_effective=None,placement_observed=False)
+        if scenario=="changed_context" and len(reads)>1:
+            row.update(context_length=32768,runner_memory_effective={"context_length":32768})
+        if scenario=="wrong_alias" or (scenario=="changed" and len(reads)>1): row["served_model"]="wrong"
+        if scenario=="wrong_endpoint":row["endpoint_url"]="http://127.0.0.1:12442"
+        if scenario=="wrong_backend":row["backend"]="llama.cpp-sycl"
+        return {"complete":True,"models":[] if scenario=="missing" else [row,row] if scenario=="ambiguous" else [row]}
+    def request(endpoint,payload,*args,**kwargs):
+        calls.append(payload);return {"done":True,"response":"{}"}
+    if scenario=="unknown_large_default":cfg["model_execution"]["background"]["background_context_tokens"]=32768
+    worker=IdleGPUWorker.__new__(IdleGPUWorker);worker.config=worker._bg_config=cfg;worker.model=model
+    worker.policy=ModelExecutionPolicy(cfg);worker.runtime=SimpleNamespace(
+        qualified_preprocessing_device=lambda:None if scenario=="changed_device" and reads else "CUDA0",
+        cpu_route_device_for_model=lambda _:"CUDA0",llama_cpp=SimpleNamespace(loaded_model_inventory=inventory),request_interruptible=request)
+    if scenario=="unknown_battery":worker.runtime.vram_balancer=SimpleNamespace(status=lambda:{"battery_saver":True})
+    worker.supports_preprocessing_model=lambda _:True;worker._foreground_requested=lambda:False;worker.request_timeout=75
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission",lambda:None)
+    monkeypatch.setattr("local_ai_hub.operational_mode.load_operational_mode",lambda _:SimpleNamespace(mode="active",degraded=False))
+    monkeypatch.setattr("local_ai_hub.execution_admission.generation_boundary",lambda *a,**k:nullcontext())
+    source="\n".join(f"{i}: " + "fixture source line " * 6 for i in range(lines))
+    task={"model":model,"source":"preprocess:module" if scenario=="module" else "preprocess:file-card","_compact_semantic":True,
+          "prompt":"FILE: fixture.py\n\nCURRENT SOURCE (authority):\n"+source,"system":"Use complete lines only.","schema":{"type":"object"},"max_tokens":3072}
+    result=worker._generate_one_admitted(task,preprocessing=True)
+    if expected_code:
+        assert result["success"] is False and result["error_code"]==expected_code and not calls
+        if expected_code=="native_preprocessing_context_unavailable":
+            from local_ai_hub.preprocess import ProjectPreprocessor
+            assert result["retryable"] is True and result["operation_not_started"] is True
+            assert ProjectPreprocessor._file_card_deferral_delay(result)==300
+        else:
+            assert result["terminal"] is True and result["retryable"] is False
+            assert result["operation_not_started"] is True and result["request_not_sent"] is True
+    else:
+        assert result["success"] is True and len(calls)==1
+        assert calls[0]["options"]["num_ctx"]==expected_ctx and calls[0]["prompt"]==task["prompt"]
+    if scenario=="module":assert not reads
