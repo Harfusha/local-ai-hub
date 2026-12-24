@@ -789,6 +789,7 @@ impl Desktop {
         self.receive();
         self.receive_inventory_prefetch();
         self.start_requested_projects_inventory(ctx);
+        self.poll_global_tasks(ctx);
         self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
@@ -1331,6 +1332,12 @@ impl Desktop {
                         }
                         inspector::render_record_body(ui, self.locale, record, &detail);
                     });
+                return;
+            }
+            if self.current() == "Tasks" && self.repo.trim().is_empty() {
+                egui::ScrollArea::vertical().id_salt("global_tasks_content").show(ui, |ui| {
+                    self.render_global_tasks(ui, ctx);
+                });
                 return;
             }
             let compact_selected_trace = self.uses_compact_trace_toolbar(ctx);

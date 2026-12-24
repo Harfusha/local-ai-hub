@@ -5,6 +5,7 @@ mod contracts;
 mod drafts;
 mod execution;
 mod feedback;
+mod global_tasks;
 mod history;
 mod i18n;
 mod inspector;
@@ -1032,6 +1033,7 @@ struct Desktop {
     view_id: u64,
     view_cache: VecDeque<(u64, String, CachedView)>,
     inventory_prefetch: inventory_prefetch::State,
+    global_tasks: global_tasks::State,
     inventory_loaded_at: Option<Instant>,
     evicted_views: VecDeque<(u64, String)>,
     operation_views: BTreeMap<u64, u64>,
@@ -1325,6 +1327,7 @@ impl Desktop {
             view_id: 0,
             view_cache: VecDeque::new(),
             inventory_prefetch: inventory_prefetch::State::default(),
+            global_tasks: global_tasks::State::default(),
             inventory_loaded_at: None,
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
@@ -2744,6 +2747,7 @@ impl Desktop {
         self.shell.open_plan_editor = false;
         self.view_cache.clear();
         self.inventory_prefetch.reset_scope();
+        self.global_tasks.sync(None);
         self.evicted_views.clear();
         self.drafts = drafts::State::default();
         self.shell.drafts_open = false;
@@ -3287,6 +3291,10 @@ impl Desktop {
             return;
         }
         let view = self.current();
+        if view == "Tasks" && self.repo.trim().is_empty() {
+            self.refresh_global_tasks(ctx);
+            return;
+        }
         if view == "Agent event stream" && self.stream_id.trim().is_empty() {
             self.status =
                 translations::text(self.locale, "Enter a task stream to load its events.").into();
