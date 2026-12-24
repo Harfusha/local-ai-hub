@@ -633,8 +633,13 @@ class AppRuntimeMixin:
                         raise RuntimeError(f"{component_name} cleanup was not confirmed")
             elif name in {"embeddings", "reranker"}:
                 component = getattr(self, name, None)
-                callback = getattr(component, "close", None)
-                result = callback(timeout_seconds=remaining) if callable(callback) else None
+                services = getattr(self, "services", None)
+                if (name == "embeddings" and getattr(services, "_embedding_route_lock", None) is not None
+                        and callable(getattr(type(services), "close_embedding_routes", None))):
+                    result = services.close_embedding_routes(timeout_seconds=remaining)
+                else:
+                    callback = getattr(component, "close", None)
+                    result = callback(timeout_seconds=remaining) if callable(callback) else None
             elif name == "logging":
                 result = shutdown_logging()
             else:

@@ -69,6 +69,14 @@ LocalAIApp = None
 
 
 class AppStatusMixin:
+    def _embedding_runtime_status(self) -> dict[str, Any]:
+        services = getattr(self, "services", None)
+        if (getattr(services, "_embedding_route_lock", None) is not None
+                and callable(getattr(type(services), "embedding_route_status", None))):
+            return services.embedding_route_status()
+        embeddings = getattr(self, "embeddings", None)
+        return embeddings.status() if embeddings is not None else {}
+
     def _agent_state_summary(self) -> dict[str, Any]:
         state = getattr(self, "agent_state", None)
         if state is None:
@@ -321,8 +329,7 @@ class AppStatusMixin:
                     "request journal is unavailable" if recovery.get("journal_available") is False
                     else "request journal status is unavailable"))
                 diagnostic["reason_code"] = recovery.get("journal_unavailable_code")
-            embeddings_obj = getattr(self, "embeddings", None)
-            embeddings, _ = read("embeddings", embeddings_obj.status if embeddings_obj else lambda: {}, {})
+            embeddings, _ = read("embeddings", self._embedding_runtime_status, {})
             reranker_obj = getattr(self, "reranker", None)
             reranker, _ = read("reranker", reranker_obj.status if reranker_obj else lambda: {}, {})
             async_jobs_obj = getattr(self, "async_jobs", None)
@@ -643,7 +650,7 @@ class AppStatusMixin:
                 "autotune": (self.tuner.stats, {}),
                 "circuit_breakers": (self.services.breakers.status, {}),
                 "recovery": (lambda: self.recovery.status(limit=8), {}),
-                "embeddings": (self.embeddings.status, {}),
+                "embeddings": (self._embedding_runtime_status, {}),
                 "reranker": (self.reranker.status, {}),
                 "code_intelligence": (self.external_tools.status, {}),
                 "debug_traces": (self.debug_traces.stats, {}),
@@ -701,7 +708,7 @@ class AppStatusMixin:
                     "request journal is unavailable" if recovery.get("journal_available") is False
                     else "request journal status is unavailable"))
                 dependency_status["recovery"]["reason_code"] = recovery.get("journal_unavailable_code")
-            embeddings = read("embeddings", self.embeddings.status, {})
+            embeddings = read("embeddings", self._embedding_runtime_status, {})
             reranker = read("reranker", self.reranker.status, {})
             code_intelligence = read("code_intelligence", self.external_tools.status, {})
             debug_traces = read("debug_traces", self.debug_traces.stats, {})

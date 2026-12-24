@@ -239,8 +239,9 @@ _EMBEDDING_LOADS: dict[str, Future[Any]] = {}
 
 class ServiceRepositoryMixin:
     def _encode_embedding_bounded(
-        self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float,
+        self, texts: list[str], *, model: str, query: bool, priority: int, wait_timeout: float, _selected_embedder: Any = None,
     ) -> dict[str, Any]:
+        owner = self.embeddings if _selected_embedder is None else _selected_embedder
         try:
             bounded_wait = max(0.0, auxiliary_timeout(float(wait_timeout)))
         except BudgetExceededError as error:
@@ -254,16 +255,16 @@ class ServiceRepositoryMixin:
         # The native model owns startup, inference, cancellation and device
         # admission already. Its shared worker can serve independent budgets;
         # wrapping it in the single outer worker would reject other callers.
-        if isinstance(self.embeddings, EmbeddingModel):
+        if isinstance(owner, EmbeddingModel):
             if current_execution_budget() is not None:
-                return self.embeddings.encode(texts, query=query, priority=priority,
+                return owner.encode(texts, query=query, priority=priority,
                                               wait_timeout_seconds=bounded_wait)
             # Portable callers still need the same bounded model-owned path.
             from .request_budget import ExecutionBudget, execution_budget_scope
 
-            budget = ExecutionBudget.from_request(self.embeddings.config, action="auxiliary_inference")
+            budget = ExecutionBudget.from_request(owner.config, action="auxiliary_inference")
             with execution_budget_scope(budget):
-                return self.embeddings.encode(texts, query=query, priority=priority,
+                return owner.encode(texts, query=query, priority=priority,
                                               wait_timeout_seconds=bounded_wait)
 
         wait_deadline = time.monotonic() + bounded_wait
@@ -277,7 +278,7 @@ class ServiceRepositoryMixin:
         # The outer worker owns a copied context. Share it only within
         # the same cancellation scope; the model shares physical work.
         key = stable_hash({
-            "service": id(self), "embedder": id(self.embeddings), "model": model,
+            "service": id(self), "embedder": id(owner), "model": model,
             "cancel_scope": id(cancellation) if cancellation is not None else None,
             "job_scope": id(job_cancel) if job_cancel is not None else None,
             "deadline_scope": id(request_deadline) if request_deadline is not None else None,
@@ -296,7 +297,7 @@ class ServiceRepositoryMixin:
                     }
                 try:
                     future = _EMBEDDING_LOAD_EXECUTOR.submit(
-                        contextvars.copy_context().run, self.embeddings.encode, texts,
+                        contextvars.copy_context().run, owner.encode, texts,
                         query=query, priority=priority, wait_timeout_seconds=wait_timeout,
                     )
                 except Exception:
@@ -376,8 +377,48 @@ class ServiceRepositoryMixin:
               cancel_event: threading.Event | None = None,
               _embedding_operation: str | None = None,
               language: str | None = None,
-              execution_budget: dict[str, Any] | None = None) -> dict[str, Any]:
-        models = self.config.get("models", {})
+              execution_budget: dict[str, Any] | None = None,
+              _selected_embedder: Any = None) -> dict[str, Any]:
+        owner = getattr(self, "embeddings", None) if _selected_embedder is None else _selected_embedder
+        if _selected_embedder is not None and (
+                owner is not getattr(self, "_structural_embedding_model", None)
+                or not self._structural_embedding_route_matches(owner)):
+            return {"success": False, "error_code": "embedding_route_unowned",
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+        dispatch = lambda: self._embed_with_owner(texts, priority=priority, query=query,
+            background=background, wait_timeout=wait_timeout, cancel_event=cancel_event,
+            _embedding_operation=_embedding_operation, language=language, _selected_embedder=_selected_embedder)
+        run_route = getattr(self, "_run_embedding_route", None)
+        # Empty/invalid/cancelled calls cannot trigger a model handoff.
+        operation_valid = (_embedding_operation is None or
+                           _embedding_operation == ("query" if query is True else "document" if query is False else None))
+        no_dispatch = not texts or not operation_valid or (cancel_event is not None and cancel_event.is_set())
+        result = (run_route(owner, dispatch, wait_timeout=wait_timeout)
+                  if callable(run_route) and not no_dispatch else dispatch())
+        if _selected_embedder is not None and texts and isinstance(result, dict) and result.get("success") is True:
+            models = owner.config["models"]
+            digest = result.get("model_digest")
+            if (result.get("model") != models["embedding"] or result.get("model_revision") != models["embedding_revision"]
+                    or not isinstance(digest, str) or digest.removeprefix("sha256:").lower() != models["embedding_digest"]
+                    or str(result.get("backend", "")).casefold() != models["embedding_backend"].casefold()
+                    or str(result.get("device", "")).casefold() != models["embedding_device"].casefold()
+                    or result.get("embedding_dimension") != 384 or result.get("normalized") is not True
+                    or result.get("degraded") is not False or result.get("fallback")
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(result.get("embedding_space_id", "")))
+                    or _ollama_embedding_dimension(result.get("embeddings"), len(texts), 384) != 384):
+                return {"success": False, "error_code": "embedding_route_identity_mismatch",
+                        "terminal": True, "retryable": False}
+        return result
+
+    def _embed_with_owner(self, texts: list[str], *, priority: int = 3, query: bool = False,
+              background: bool | None = None, wait_timeout: float | None = None,
+              cancel_event: threading.Event | None = None,
+              _embedding_operation: str | None = None,
+              language: str | None = None,
+              _selected_embedder: Any = None) -> dict[str, Any]:
+        owner = getattr(self, "embeddings", None) if _selected_embedder is None else _selected_embedder
+        config = self.config if _selected_embedder is None else owner.config
+        models = config.get("models", {})
         models = models if isinstance(models, dict) else {}
         backend = models.get("embedding_backend", "sentence-transformers")
         raw_model = models.get("embedding", "qwen3-embedding:0.6b")
@@ -405,7 +446,7 @@ class ServiceRepositoryMixin:
         if cancel_event is not None and cancel_event.is_set():
             return dict(cancelled, request_not_sent=True, operation_not_started=True)
         try:
-            auxiliary_preflight(self.config, kind="embedding", model=model, purpose="query" if query else "document")
+            auxiliary_preflight(config, kind="embedding", model=model, purpose="query" if query else "document")
         except AuxiliaryAdmissionError as error:
             return error.result()
         except BudgetExceededError as error:
@@ -458,11 +499,12 @@ class ServiceRepositoryMixin:
                             remaining = min(remaining, float(wait_timeout))
                         return reject_uncertain(self._encode_embedding_bounded(
                             batch, model=model, query=query, priority=priority, wait_timeout=remaining,
+                            **({"_selected_embedder": owner} if _selected_embedder is not None else {}),
                         ))
-                    return reject_uncertain(self.embeddings.encode(batch, query=query, priority=priority, **encode_options))
+                    return reject_uncertain(owner.encode(batch, query=query, priority=priority, **encode_options))
                 finally:
                     CURRENT_REQUEST_CANCEL_EVENT.reset(token)
-            batch_size = max(1, int(self.config.get("rag", {}).get("embedding_batch_size", 12)))
+            batch_size = max(1, int(config.get("rag", {}).get("embedding_batch_size", 12)))
             from .async_jobs import capture_job_cancellation
             from .client import CURRENT_REQUEST_CANCEL_EVENT
 
@@ -494,7 +536,7 @@ class ServiceRepositoryMixin:
                     from .model_policy import ollama_embedding_options
 
                     payload["options"] = ollama_embedding_options(
-                        self.config, model, self.config.get("models", {}).get("embedding_device", "")
+                        config, model, config.get("models", {}).get("embedding_device", "")
                     )
                     try:
                         check_auxiliary_budget("embedding handoff")
@@ -507,7 +549,7 @@ class ServiceRepositoryMixin:
                             options.update(timeout=auxiliary_timeout(), deadline=deadline.deadline)
                         if job_cancel is not None:
                             options["should_stop"] = job_cancel.is_set
-                        with auxiliary_boundary(self.config, "query" if query else "document"), auxiliary_call(model=model, kind="embedding", input_tokens=auxiliary_tokens(selected), completed=False):
+                        with auxiliary_boundary(config, "query" if query else "document"), auxiliary_call(model=model, kind="embedding", input_tokens=auxiliary_tokens(selected), completed=False):
                             response = self.runtime.request("/api/embed", payload, **options)
                     except (AuxiliaryAdmissionError, BudgetExceededError) as error:
                         return error.result()
@@ -540,7 +582,7 @@ class ServiceRepositoryMixin:
                                 "terminal": True, "retryable": False}
                     observed_digest = digest
                     all_vectors.extend(vectors)
-                device = "cpu" if str(self.config.get("models", {}).get("embedding_device", "")).lower() == "cpu" else "unknown"
+                device = "cpu" if str(config.get("models", {}).get("embedding_device", "")).lower() == "cpu" else "unknown"
                 return {"success": True, "model": model, "backend": "ollama", "device": device,
                         "model_digest": observed_digest, "embedding_dimension": dimension, "embeddings": all_vectors}
 

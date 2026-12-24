@@ -196,6 +196,24 @@ from .service_review import ServiceReviewMixin
 from . import service_commands as _service_commands
 from .service_commands import ServiceCommandMixin
 
+class _LegacySemanticEmbedding:
+    """Keep the semantic generation cache on the incumbent managed route."""
+
+    def __init__(self, services: Any):
+        self.services = services
+
+    @property
+    def model_name(self):
+        return self.services.embeddings.model_name
+
+    def embedding_space_id(self):
+        return self.services.embeddings.embedding_space_id()
+
+    def encode(self, texts, **kwargs):
+        owner = self.services.embeddings
+        return self.services._run_embedding_route(owner, lambda: owner.encode(texts, **kwargs))
+
+
 class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, ServiceDelegationMixin, ServiceRepositoryMixin, ServiceCoordinationMixin, ServiceContextMixin, ServiceReviewMixin, ServiceCommandMixin):
     commands: Any = None
     task_store: Any = None
@@ -215,6 +233,194 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
     _adaptive_relevance_backoff_init_lock = threading.Lock()
     _ADAPTIVE_RELEVANCE_QUEUE_BACKOFF_SECONDS = 5.0
     _ADAPTIVE_RELEVANCE_TIMEOUT_BACKOFF_SECONDS = 30.0
+
+    def _initialize_embedding_routes(self) -> None:
+        self._embedding_route_lock = threading.RLock()
+        self._embedding_route_owner = self.embeddings
+        self._embedding_route_calls = 0
+        self._embedding_route_epoch = 0
+        self._embedding_routes_closed = False
+        self._embedding_closed_owners: set[int] = set()
+        self._structural_embedding_model = None
+        self._structural_embedding_route_key = None
+
+    def structural_e5_embedding(self, *, backend: str, device: str) -> Any:
+        """Create one explicitly selected host route, never a project-local encoder."""
+        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
+        from .embeddings import EmbeddingModel
+
+        if not isinstance(backend, str) or not isinstance(device, str):
+            raise ValueError("explicit structural embedding backend/device required")
+        backend, device = backend.casefold(), device.casefold()
+        # The existing loader currently verifies all nine pinned E5 source
+        # files only for the offline OpenVINO route. Other backends require
+        # that same artifact proof before managed structural admission.
+        if backend != "openvino" or not re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]+)?", device):
+            raise ValueError("verified offline OpenVINO structural embedding route required")
+        with self._embedding_route_lock:
+            if self._embedding_routes_closed:
+                raise RuntimeError("embedding routes closed")
+            incumbent = self._structural_embedding_model
+            if incumbent is not None:
+                if self._structural_embedding_route_key != (backend, device) or not self._structural_embedding_route_matches(incumbent):
+                    raise ValueError("a different structural embedding route already selected")
+                return incumbent
+            # The native model lifecycle cannot release an unrelated Ollama
+            # resident runner. Do not select an unproven incumbent owner.
+            legacy_backend = getattr(self.embeddings, "backend", None)
+            legacy_model = getattr(self.embeddings, "model_name", "")
+            if (legacy_backend not in {"openvino", "sentence-transformers"}
+                    and not (legacy_backend == "auto" and isinstance(legacy_model, str) and "/" in legacy_model
+                             and getattr(self.embeddings, "active_backend", None) != "ollama")):
+                raise ValueError("structural embedding requires a managed native incumbent")
+            features = self.config.get("features", {})
+            if features.get("rag", True) is not True or features.get("local_models", True) is not True:
+                raise ValueError("embedding features disabled")
+            models = {**self.config.get("models", {})}
+            models.pop("embedding_sha256", None)
+            models.update(embedding=_E5_MODEL, embedding_revision=_E5_REVISION,
+                          embedding_digest=_E5_SOURCE_FILES["model.safetensors"][1],
+                          embedding_backend=backend, embedding_device=device,
+                          embedding_dimension=384, embedding_normalized=True, allow_hf_downloads=False)
+            # All native owners use the same canonical state, OpenVINO artifact
+            # cache and physical reservation. No isolated experiment lease.
+            cfg = {**self.config, "models": models,
+                   "cpu_retrieval": {**self.config.get("cpu_retrieval", {}),
+                                     "embedding_max_seq_length": 512, "embedding_trust_remote_code": False},
+                   "openvino": {**self.config.get("openvino", {}), "cpu_fallback": False}}
+            if legacy_model == _E5_MODEL:
+                # An exact incumbent E5 owner must not be duplicated.
+                owner = self.embeddings
+            else:
+                owner = EmbeddingModel(cfg)
+                owner.telemetry = self.telemetry
+            self._structural_embedding_model = owner
+            self._structural_embedding_route_key = (backend, device)
+            if not self._structural_embedding_route_matches(owner):
+                self._structural_embedding_model = None
+                self._structural_embedding_route_key = None
+                raise ValueError("incumbent E5 route differs from the verified structural configuration")
+            return owner
+
+    def _structural_embedding_route_matches(self, owner: Any) -> bool:
+        from .embedding_contracts import _E5_MODEL, _E5_REVISION, _E5_SOURCE_FILES
+
+        try:
+            models = owner.config["models"]
+            features = self.config.get("features", {})
+            route = self._structural_embedding_route_key
+            return (owner is self._structural_embedding_model
+                    and features.get("rag", True) is True and features.get("local_models", True) is True
+                    and route == (owner.backend.casefold(),owner.device.casefold())
+                    and route == (models["embedding_backend"].casefold(),models["embedding_device"].casefold())
+                    and owner.model_name == models["embedding"] == _E5_MODEL
+                    and models.get("embedding_revision") == _E5_REVISION
+                    and models.get("embedding_digest") == _E5_SOURCE_FILES["model.safetensors"][1]
+                    and models.get("embedding_dimension") == 384 and models.get("embedding_normalized") is True
+                    and models.get("allow_hf_downloads") is False
+                    and owner.config["cpu_retrieval"].get("embedding_max_seq_length") == 512
+                    and owner.config["openvino"].get("cpu_fallback") is False
+                    and Path(owner.config["server"]["state_dir"]).resolve() == Path(self.config["server"]["state_dir"]).resolve())
+        except (AttributeError, KeyError, TypeError, ValueError, OSError):
+            return False
+
+    @staticmethod
+    def _embedding_route_rejection(code: str, *, retryable: bool = True) -> dict[str, Any]:
+        return {"success": False, "error_code": code, "operation_not_started": True,
+                "request_not_sent": True, "retryable": retryable, "terminal": not retryable}
+
+    @staticmethod
+    def _embedding_owner_idle(owner: Any) -> bool:
+        try:
+            count = owner.flight_group.stats()["inflight"]
+            return type(count) is int and count == 0
+        except (AttributeError, KeyError, TypeError, RuntimeError, ValueError, OSError):
+            return False
+
+    def _run_embedding_route(self, owner: Any, run: Any, *, wait_timeout: float | None = None) -> Any:
+        # Legacy fixture/mixin callers constructed without the app owner retain
+        # their old path. An actual LocalAIServices always initializes this gate.
+        lock = getattr(self, "_embedding_route_lock", None)
+        if lock is None:
+            return run() if owner is getattr(self, "embeddings", None) else self._embedding_route_rejection("embedding_route_unowned", retryable=False)
+        with lock:
+            if self._embedding_routes_closed:
+                return self._embedding_route_rejection("embedding_routes_closed", retryable=False)
+            if owner is not self.embeddings and owner is not self._structural_embedding_model:
+                return self._embedding_route_rejection("embedding_route_unowned", retryable=False)
+            previous = self._embedding_route_owner
+            if owner is not previous:
+                if self._embedding_route_calls or not self._embedding_owner_idle(previous):
+                    return self._embedding_route_rejection("embedding_route_busy")
+                # The physical worker stays registered through retained drains.
+                # A subscriber timeout alone does not establish an idle owner.
+                from .auxiliary_execution import auxiliary_timeout
+                try:
+                    timeout = auxiliary_timeout(3.0 if wait_timeout is None else min(3.0, wait_timeout))
+                    if timeout <= 0:
+                        return self._embedding_route_rejection("embedding_route_busy")
+                    cleaned = previous.close(timeout_seconds=timeout)
+                except Exception:
+                    cleaned = False
+                if cleaned is not True or not self._embedding_owner_idle(previous) or getattr(previous, "_model", None) is not None:
+                    return self._embedding_route_rejection("embedding_route_cleanup_unconfirmed")
+                self._embedding_route_owner = owner
+                self._embedding_route_epoch += 1
+            self._embedding_route_calls += 1
+        try:
+            return run()
+        finally:
+            with lock:
+                self._embedding_route_calls -= 1
+
+    def embedding_route_status(self) -> dict[str, Any]:
+        lock = getattr(self, "_embedding_route_lock", None)
+        if lock is None:
+            return self.embeddings.status()
+        with lock:
+            owner = self._structural_embedding_model
+            active = self._embedding_route_owner
+            epoch = self._embedding_route_epoch
+        result = self.embeddings.status()
+        if owner is None:
+            return result
+        structural = result if owner is self.embeddings else owner.status()
+        with lock:
+            same = epoch == self._embedding_route_epoch
+        if not same:
+            return {**result, "structural_e5": {"selected": True, "loaded": None,
+                                               "status_available": False, "reason": "route_transition"},
+                    "managed_embedding_route": None, "active_embedding_route": None}
+        role = "structural_e5" if active is owner else "legacy"
+        loaded = structural.get("loaded") if active is owner else result.get("loaded")
+        return {**result, "structural_e5": {**structural, "selected": True},
+                "managed_embedding_route": role,
+                "active_embedding_route": role if loaded is True else None}
+
+    def close_embedding_routes(self, *, timeout_seconds: float) -> bool:
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        with self._embedding_route_lock:
+            self._embedding_routes_closed = True
+            if self._structural_embedding_model is not None and self._embedding_route_calls:
+                return False
+            owners = [self.embeddings]
+            if self._structural_embedding_model is not None and self._structural_embedding_model is not self.embeddings:
+                owners.append(self._structural_embedding_model)
+            if len(owners) > 1 and not all(self._embedding_owner_idle(owner) for owner in owners):
+                return False
+            # Preserve the old shutdown callback contract for the incumbent;
+            # optional owner is closed within the same remaining deadline.
+            for owner in owners:
+                if id(owner) in self._embedding_closed_owners:
+                    continue
+                callback = getattr(owner, "close", None)
+                if callable(callback):
+                    result = callback(timeout_seconds=max(0.0, deadline-time.monotonic()))
+                    if result is False or (isinstance(result, Mapping)
+                            and (result.get("cleanup_unconfirmed") is True or result.get("success") is False)):
+                        return False
+                self._embedding_closed_owners.add(id(owner))
+            return True
 
     def _adaptive_relevance_queue_state(self) -> dict[str, Any]:
         state = getattr(self, "_adaptive_relevance_queue_backoff", None)
@@ -255,6 +461,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         self.runtime = runtime
         self.scheduler = scheduler
         self.embeddings = embeddings
+        self._initialize_embedding_routes()
         self.artifacts = artifacts
         self.telemetry = telemetry
         self.repo_tools = repo_tools
@@ -336,7 +543,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         self.repo_flight = SingleFlightCache(self.repo_cache, enabled=True, wait_timeout_seconds=float(config.get("resilience", {}).get("singleflight_wait_timeout_seconds", 45)))
         from .context_warmup import ContextWarmup
         self._context_warmup = ContextWarmup()
-        self.semantic_cache = SemanticGenerationCache(config, embeddings)
+        self.semantic_cache = SemanticGenerationCache(config, _LegacySemanticEmbedding(self))
         resilience = config.get("resilience", {})
         self.breakers = CircuitBreakerRegistry(
             failure_threshold=int(resilience.get("circuit_failure_threshold", 3)),
