@@ -189,8 +189,8 @@ def test_mini_managed_policy_and_provider_transport(pinned_mini):
     assert len(calls)==2
 
 
-def test_mini_native_readiness_exact_and_effective_identity(pinned_mini):
-    cfg, proof, _ = pinned_mini
+def test_mini_native_readiness_exact_and_effective_identity(pinned_mini, monkeypatch):
+    cfg, proof, receipt = pinned_mini
     ready = SimpleNamespace(alias=cfg.alias, architecture='minicpm5', context=cfg.context, gpu_index=cfg.gpu_index,
         native_model='fixture', health={'loaded':True,'model':cfg.alias,'images':False},
         model={'id':cfg.alias,'owned_by':'basalt','status':{'value':'loaded'},'context_length':cfg.context,
@@ -207,6 +207,24 @@ def test_mini_native_readiness_exact_and_effective_identity(pinned_mini):
     assert ident.observe_basalt_identity(BasaltRoute(MINICPM_MODEL,replace(cfg,native_profile='stable')),ready,proof) is None
     ready.model['reasoning']['supported_efforts'] = ['low','high']
     assert ident.observe_basalt_identity(route,ready,proof) is None
+    ready.model['reasoning']['supported_efforts'] = ['none']
+    scans = []
+    original_names = ident._mini_renderer_names
+    def names(root):
+        scans.append(root)
+        return original_names(root)
+    monkeypatch.setattr(ident, '_mini_renderer_names', names)
+    runtime = SimpleNamespace(ready=ready, base_url='http://127.0.0.1:1234')
+    provider = BasaltProvider(BasaltRoute(MINICPM_MODEL, cfg, identity_proof=receipt), runtime=runtime)
+    provider.inventory = lambda: {'complete': True, 'models': [{'name': MINICPM_MODEL}]}
+    assert provider.execution_identity(MINICPM_MODEL)['identity_verified'] is True
+    assert len(scans) == 1  # one fresh renderer observation, not two identical scans
+    def inventory_after_tamper():
+        (cfg.executable.parent.parent / 'serve' / 'models' / 'minicpm5.py').write_bytes(b'tampered')
+        return {'complete': True, 'models': [{'name': MINICPM_MODEL}]}
+    provider.inventory = inventory_after_tamper
+    assert provider.execution_identity(MINICPM_MODEL) is None
+    assert len(scans) == 2  # still checks actual files after native inventory
 
 
 def test_mini_native_dry_uses_exact_automatic_flags(pinned_mini, monkeypatch, tmp_path):

@@ -106,7 +106,7 @@ class BasaltProvider:
     def supports(self, model: str) -> bool:
         return model == self.route.logical_model
 
-    def _identity_proof(self) -> dict[str, Any] | None:
+    def _read_identity_proof(self) -> dict[str, Any] | None:
         path = self.route.identity_proof
         if path is None:
             return None
@@ -114,15 +114,22 @@ class BasaltProvider:
             if not path.is_file() or path.stat().st_size > 256 * 1024:
                 return None
             proof = json.loads(path.read_text(encoding="utf-8"))
-            if (not isinstance(proof, dict) or proof.get("schema") != "basalt-execution-proof/1"
-                    or not valid_basalt_file_receipt(self.route.native.pack, proof.get("pack"))
-                    or not valid_basalt_file_receipt(self.route.native.executable, proof.get("engine"))):
-                return None
-            if self.route.native.native_profile == MINICPM_PROFILE and not valid_minicpm_identity_proof(self.route.native, proof):
+            if not isinstance(proof, dict) or proof.get("schema") != "basalt-execution-proof/1":
                 return None
             return proof
         except (OSError, ValueError, TypeError):
             return None
+
+    def _identity_proof(self) -> dict[str, Any] | None:
+        proof = self._read_identity_proof()
+        if proof is None:
+            return None
+        if self.route.native.native_profile == MINICPM_PROFILE:
+            return proof if valid_minicpm_identity_proof(self.route.native, proof) else None
+        if (not valid_basalt_file_receipt(self.route.native.pack, proof.get("pack"))
+                or not valid_basalt_file_receipt(self.route.native.executable, proof.get("engine"))):
+            return None
+        return proof
 
     def native_admission_valid(self) -> bool:
         return self.route.native.native_profile != MINICPM_PROFILE or self._identity_proof() is not None
@@ -152,9 +159,10 @@ class BasaltProvider:
     def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
         if not self.supports(model) or self.runtime.ready is None:
             return None
-        proof = self._identity_proof()
-        # Identity belongs to the actual owned loaded process. A stale native
-        # readiness object alone is not a new qualified execution.
+        proof = self._read_identity_proof()
+        # The authoritative observation below verifies the receipt and renderer
+        # after fresh inventory; do not repeat that filesystem scan beforehand.
+        # A stale native readiness object alone is not a new qualified execution.
         if proof is None or self.inventory().get("complete") is not True:
             return None
         if isinstance(payload, dict):
