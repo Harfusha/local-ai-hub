@@ -150,3 +150,29 @@ def test_cpu_resource_prime_keeps_unavailable_telemetry_unavailable(monkeypatch)
     assert scheduler.prime_cpu_resource_status() == {}
     assert waits == []
     assert len(samples) == 1
+
+
+@pytest.mark.parametrize("reservation", [False, True])
+def test_background_cpu_primes_real_native_sample_after_idle(monkeypatch, reservation):
+    import local_ai_hub.hardware as hardware
+
+    scheduler = _scheduler()
+    scheduler.runtime = SimpleNamespace()
+    now = [100.0]
+    def sleep(seconds):
+        now[0] += seconds
+    monkeypatch.setattr(scheduler_module, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    monkeypatch.setattr(scheduler_module, "_cpu_time_counters", lambda: (now[0] * 100, now[0] * 80))
+    monkeypatch.setattr(hardware, "_memory_bytes", lambda: (8 * 1024**3, 6 * 1024**3))
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 5 * 1024**3)
+    scheduler._cpu_sample_previous = (90., 9000., 7200.)
+    def admit():
+        if reservation:
+            return scheduler.acquire_background_cpu("session", 512 * 1024**2)
+        return scheduler.background_cpu_admission(required_memory_bytes=512 * 1024**2)
+    assert admit()["state"] == "accepted"
+    assert now[0] == pytest.approx(100.15)
+    assert scheduler._cpu_sample_previous[0] == pytest.approx(100.15)
+    monkeypatch.setattr(hardware, "_windows_commit_available_bytes", lambda: 0)
+    denied = admit()
+    assert denied["state"] == "rejected" and denied["reason"] == "system_memory_pressure"

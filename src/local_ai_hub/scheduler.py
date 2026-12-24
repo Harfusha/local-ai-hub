@@ -2840,6 +2840,10 @@ class AffinityScheduler:
         """
         if not self._cpu_request_valid(required_memory_bytes, cpu_threads, allow_during_foreground):
             return {"state": "rejected", "reason": "cpu_resource_request_invalid", "retryable": False}
+        # Native counters need two samples after idle; prime before taking the
+        # queue lock. External provider reads still use the full commit-memory check.
+        if not callable(getattr(self.runtime, "cpu_resource_status", None)):
+            self.prime_cpu_resource_status()
         resource = self._cpu_resource_status()
         with self._cond:
             return self._background_cpu_admission_locked(
@@ -2854,6 +2858,10 @@ class AffinityScheduler:
         if (not isinstance(owner, str) or not 1 <= len(owner) <= 256 or "\0" in owner
                 or not self._cpu_request_valid(required_memory_bytes, cpu_threads, allow_during_foreground)):
             return {"state": "rejected", "reason": "cpu_resource_request_invalid", "retryable": False}
+        # Native counters need two samples after idle; prime before taking the
+        # queue lock. External provider reads still use the full commit-memory check.
+        if not callable(getattr(self.runtime, "cpu_resource_status", None)):
+            self.prime_cpu_resource_status()
         resource = self._cpu_resource_status()
         with self._cond:
             existing = next((lease for lease in self._background_cpu_leases.values() if lease["owner"] == owner), None)
