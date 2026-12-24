@@ -16,7 +16,9 @@ from typing import Any
 from .async_jobs import current_job_should_stop
 from .cache import _completed_cache_result, stable_hash
 from .execution_admission import request_budgeted
-from .prompt_contracts import build_prompt
+from .prompt_contracts import build_prompt, TASK_PREPARATION_SYSTEM, append_task_preparation
+from .router import reason_preparation_needed
+from .request_budget import current_execution_budget
 from .repository_scope import reject_retired_tenancy_fields
 from .service_cancellation import _LinkedCancelEvent, resolve_request_cancel_event
 from .speculative_lint import apply_path_coverage, normalize_changed_paths
@@ -215,7 +217,7 @@ class ServiceDelegationMixin:
     @request_budgeted
     def delegate(
         self, args: dict[str, Any], *, cancel_event: threading.Event | None = None,
-        laya_checked: bool = False,
+        laya_checked: bool = False, prepare_reason: bool = False,
     ) -> dict[str, Any]:
         reject_retired_tenancy_fields(args)
         cancel_event = resolve_request_cancel_event(cancel_event)
@@ -336,6 +338,52 @@ class ServiceDelegationMixin:
             )
             return attach_project_warning(result)
         format_val = args.get("format") or args.get("json_schema")
+        prepared = False
+        ledger = current_execution_budget()
+        if prepare_reason and operation == "reason" and reason_preparation_needed(route) and ledger is not None:
+            snapshot = ledger.snapshot()
+            limits, usage = snapshot["limits"], snapshot["usage"]
+            remaining = limits["max_output_tokens"] - usage["output_tokens"]
+            # Protect the requested final ceiling, without inventing headroom
+            # beyond the shared caller/operator budget or the model context.
+            reserve_final = max_tokens if not auto_output else max(1, remaining // 2)
+            prep_tokens = remaining - reserve_final
+            if limits["max_model_calls"] - usage["model_calls"] >= 2 and prep_tokens > 0:
+                if cancel_event is not None and cancel_event.is_set():
+                    return attach_project_warning({"success": False, "cancelled": True, "operation_not_started": True, "reason": "cancelled"})
+                preparation = self._generate(
+                    route["model"], prompt, system + "\n\n" + TASK_PREPARATION_SYSTEM,
+                    prep_tokens, temperature, source=source, priority=priority,
+                    semantic_query=task, semantic_context_fingerprint=stable_hash(context),
+                    project_settings=project_settings, project_role=project_role,
+                    project_config_digest=project_config_digest, project_namespace=project_namespace,
+                    repository_revision=project_revision or str(args.get("repository_revision", "")),
+                    route=route, internal=True, use_cache=False, adaptive_output=True,
+                    allow_model_fallback=False,
+                    **({"cancel_event": cancel_event} if cancel_event is not None else {}),
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    return attach_project_warning({"success": False, "cancelled": True, "reason": "cancelled", "route": route})
+                if (preparation.get("success") and (any(preparation.get(key) for key in
+                        ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled", "output_truncated", "incomplete"))
+                        or preparation.get("stop_reason") == "length" or preparation.get("done_reason") == "length")):
+                    failure = {key: value for key, value in preparation.items() if key not in {"thinking", "text", "response", "structured"}}
+                    failure.update(success=False, incomplete=True, route=route)
+                    failure.setdefault("error_code", "preparation_incomplete")
+                    failure.setdefault("error", "Reasoning preparation did not finish")
+                    return attach_project_warning(failure)
+                if not preparation.get("success"):
+                    if not (preparation.get("operation_not_started") is True and preparation.get("request_not_sent") is True
+                            and not any(preparation.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "cancelled"))):
+                        failure = {key: value for key, value in preparation.items() if key not in {"thinking", "text", "response", "structured"}}
+                        failure["route"] = route
+                        return attach_project_warning(failure)
+                elif isinstance(preparation.get("text"), str) and preparation["text"].strip():
+                    prompt = append_task_preparation(prompt, preparation["text"].strip())
+                    prepared = True
+                else:
+                    return attach_project_warning({"success": False, "incomplete": True, "terminal": True,
+                        "retryable": False, "error_code": "preparation_incomplete", "error": "Reasoning preparation returned no plan", "route": route})
         result = self._generate(
             route["model"], prompt, system,
             max_tokens, temperature, source=source, priority=priority,
@@ -348,6 +396,7 @@ class ServiceDelegationMixin:
             repository_revision=project_revision or str(args.get("repository_revision", "")),
             use_cache=project_context is None or bool(project_namespace),
             route=route,
+            **({"allow_model_fallback": False} if prepared else {}),
             **({"adaptive_output": True} if auto_output else {}),
             **({"cancel_event": cancel_event} if cancel_event is not None else {}),
         )
@@ -665,8 +714,8 @@ class ServiceDelegationMixin:
         payload["task"] = problem
         payload["operation"] = str(args.get("operation", "reason"))
         if cancel_event is not None:
-            return self.delegate(payload, cancel_event=cancel_event)
-        return self.delegate(payload)
+            return self.delegate(payload, cancel_event=cancel_event, prepare_reason=True)
+        return self.delegate(payload, prepare_reason=True)
 
     def distill_command_error(
         self, failure: dict[str, Any], *, cancel_event: threading.Event | None = None,

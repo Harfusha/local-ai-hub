@@ -360,6 +360,18 @@ class ExecutionBudget:
             calls = min(hard["max_model_calls"], 1 + fallbacks)
             if payload.get("max_tokens") in (None, 0) and type(requested_output) is int:
                 output = min(hard["max_output_tokens"], requested_output * calls)
+        if (action == "reason" and isinstance(payload.get("problem"), str)
+                and isinstance(payload.get("context", ""), str) and not payload.get("profile")
+                and not payload.get("conversation") and payload.get("operation", "reason") == "reason"):
+            from .router import ModelRouter, reason_preparation_needed
+            route = ModelRouter(dict(config)).classify(payload["problem"], payload.get("context", ""),
+                                                       "reasoning", str(payload.get("complexity", "auto")))
+            if reason_preparation_needed(route) and requested.get("max_model_calls", 2) >= 2:
+                # Preparation is a separate call in the same ledger. A caller's
+                # final max_tokens does not also consume the preparation allowance.
+                # Explicit execution_budget and operator limits still override below.
+                calls = min(hard["max_model_calls"], max(2, calls))
+                output = min(hard["max_output_tokens"], max(output, 2 * int(requested_output or 4096)))
         if action == "tool_agent":
             # The bounded tool loop can make multiple model steps. Its actual
             # implementation caps local_tools.max_steps at three.

@@ -17,7 +17,7 @@ from .planner import AdaptivePlanner
 from .scheduler import shared_admission_rejection
 from .budget import estimate_tokens
 from .task_products import TaskProductStore, lookup_named_gaps, publish_named_source_products
-from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
+from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION, TASK_PREPARATION_SYSTEM
 from .state_paths import configured_state_dir
 
 logger = logging.getLogger(__name__)
@@ -857,11 +857,7 @@ class LocalAgentPipeline:
                 remaining = int(ledger.limits["max_output_tokens"]) - int(ledger.snapshot()["usage"]["output_tokens"])
                 # Preparation is useful only if the worker has capacity to finish.
                 explorer_tokens = min(explorer_tokens, max(1, remaining // 2))
-        preparation_prompt = (
-            "Prepare the original task before implementation: identify requirements, constraints, assumptions, "
-            "ordered small steps, dependencies, and concrete checks. Distinguish evidence from guesses. "
-            "Do not solve the task yet or invent facts. Put the actionable plan in the summary."
-        )
+        preparation_prompt = TASK_PREPARATION_SYSTEM
         explorer_prompt = (preparation_prompt if preparation else
             "You are a read-only repository explorer. Terse technical output only: zero conversational filler, pleasantries, or preamble. Identify the minimum relevant symbols/files, likely root cause or change points, and missing evidence. Return a concise flat list of at most 5 items. Never nest bullet points, never repeat section headers or categories, and do not quote large evidence blocks. Never invent unseen repository facts.")
         if bool(plan.get("explorer")):

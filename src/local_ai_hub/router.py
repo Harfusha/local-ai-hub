@@ -70,6 +70,12 @@ def review_diff_complexity(
     return "fast" if complexity == "fast" else "auto"
 
 
+def reason_preparation_needed(route: dict[str, Any]) -> bool:
+    """One-shot reasoning preparation, only for a detected nontrivial problem."""
+    return (route.get("task_type") == "reasoning" and route.get("requested_complexity") != "simple"
+            and (route.get("complexity") == "heavy" or _safe_int(route.get("complexity_score")) > 0))
+
+
 class ModelRouter:
     def __init__(self, config: dict[str, Any] | None = None):
         cfg = config if isinstance(config, dict) else {}
