@@ -20,7 +20,7 @@ from typing import Any, Callable
 from .external_gpu_reservation import ExternalGpuReservationStore, GPU_CAPACITY_SNAPSHOT_REASONS
 from .gpu_monitor import is_battery_saver_active
 from .inference_route import scoped_required_inference_device
-from .model_policy import ModelExecutionPolicy
+from .model_policy import ModelExecutionPolicy, observed_basalt_context
 from .opencode_priority import is_opencode_proxy, opencode_has_priority
 from .state_paths import configured_state_dir
 from .trace_context import observer
@@ -340,6 +340,7 @@ class Job:
     capacity_estimate_required: bool = False
     model_switch_receipt: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
+    resident_basalt_context: int | None = None
 
 
 class QueueFullError(RuntimeError):
@@ -1455,6 +1456,48 @@ class AffinityScheduler:
                 "limit": self.cache_stats_max_items, "state": "degraded",
             }
 
+    @staticmethod
+    def _resident_basalt_unstarted() -> dict[str, Any]:
+        return {"success": False, "error": "Resident Basalt unavailable for background work",
+                "error_code": "resident_basalt_unavailable", "operation_not_started": True,
+                "request_not_sent": True, "retryable": False, "terminal": True}
+
+    def _resident_basalt_idle_locked(self, model: str, *, dispatched: bool = False) -> bool:
+        return bool(self._running and self._active_model == model
+                    and self._active_execution_resource is None and not self._switching
+                    and not self._background_gpu_lease and not self._foreground_preempting
+                    and self._inflight == (1 if dispatched else 0)
+                    and not any(not job.background or getattr(job, "resident_basalt_context", None) is None
+                                for job in self._pending)
+                    and not self._external_gpu_reserved() and not self._capacity_sharing_active())
+
+    def _resident_basalt_context(self, model: str) -> int | None:
+        # Tiered runtime routes every configured Basalt logical ID through its
+        # one fast-owned native provider, never the isolated smart runtime.
+        owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+        return observed_basalt_context(owner, model)
+
+    def submit_resident_basalt(self, model: str, *, source: str, execute: Callable[[], dict[str, Any]],
+                               context_tokens: int, wait_timeout: float | None = None,
+                               cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        """Best-effort background work that can never schedule a model load or switch."""
+        if type(context_tokens) is not int or context_tokens <= 0:
+            raise ValueError("context_tokens must be positive")
+        # A fresh native inventory is repeated by the worker immediately before
+        # execution; this first check only avoids unnecessary queue admission.
+        observed = self._resident_basalt_context(model)
+        if observed is None or observed < context_tokens:
+            return self._resident_basalt_unstarted()
+        try:
+            return self.submit(model, source=source, execute=execute, priority=0,
+                               background=True, task_strategy="background", wait_timeout=wait_timeout,
+                               cancel_event=cancel_event, request_context_tokens=context_tokens,
+                               resident_basalt_context=context_tokens)
+        except QueueFullError as exc:
+            # Admission rejection is definitive before dispatch. Unknown GPU/CPU
+            # outcomes are returned separately by submit and must remain fenced.
+            return {**self._resident_basalt_unstarted(), "admission": exc.admission}
+
     def _queue_job_locked(
         self,
         model: str,
@@ -1470,6 +1513,7 @@ class AffinityScheduler:
         request_context_tokens: int | None = None,
         task_strategy: str | None = None,
         stale_resource: dict[str, Any] | None = None,
+        resident_basalt_context: int | None = None,
     ) -> Job:
         def check_caller() -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -1559,7 +1603,7 @@ class AffinityScheduler:
             cancel_event=cancel_event, deadline=deadline,
             execution_resource=execution_resource,
             cpu_memory_estimate=cpu_memory_estimate,
-            task_strategy=task_strategy,
+            task_strategy=task_strategy, resident_basalt_context=resident_basalt_context,
         )
         self._pending.append(job)
         if trace_observer is not None and trace_id:
@@ -1588,6 +1632,7 @@ class AffinityScheduler:
         cpu_context_tokens: int | None = None,
         request_context_tokens: int | None = None,
         task_strategy: str | None = None,
+        resident_basalt_context: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(model, str) or not model or "\x00" in model:
             raise ValueError("invalid_model")
@@ -1601,6 +1646,9 @@ class AffinityScheduler:
                 and (type(request_context_tokens) is not int or request_context_tokens <= 0)):
             raise ValueError("request_context_tokens must be a positive integer when supplied")
         execution_resource = self._validated_execution_resource(model, execution_resource)
+        if resident_basalt_context is not None and (not background or execution_resource is not None
+                or type(resident_basalt_context) is not int or resident_basalt_context <= 0):
+            raise ValueError("resident Basalt only admits background GPU work")
         if wait_timeout is not None:
             if isinstance(wait_timeout, bool) or not isinstance(wait_timeout, (int, float)):
                 raise ValueError("wait_timeout must be finite and positive")
@@ -1657,6 +1705,8 @@ class AffinityScheduler:
                     stale_resource = resource
         preempt_hook: Callable[[], bool | None] | None = None
         with self._cond:
+            if resident_basalt_context is not None and not self._resident_basalt_idle_locked(model):
+                return self._resident_basalt_unstarted()
             try:
                 job = self._queue_job_locked(
                     model, source=source, execute=execute, priority=priority,
@@ -1665,6 +1715,7 @@ class AffinityScheduler:
                     cpu_memory_estimate=cpu_memory_estimate,
                     request_context_tokens=request_context_tokens,
                     task_strategy=task_strategy,
+                    **({"resident_basalt_context": resident_basalt_context} if resident_basalt_context is not None else {}),
                     **({"stale_resource": stale_resource} if stale_resource is not None else {}),
                 )
                 job.queue_deadline = (min(request_deadline, job.created_at + queue_timeout_seconds)
@@ -2912,6 +2963,16 @@ class AffinityScheduler:
             self._stats["background_yields"] += 1
 
     def _eligible_jobs(self, now: float) -> list[Job]:
+        # Remove stale resident-only jobs before they can reach any initial load
+        # or affinity switch selection. The caller may safely try a dedicated lane.
+        for job in list(self._pending):
+            if getattr(job, "resident_basalt_context", None) is not None and not self._resident_basalt_idle_locked(job.model):
+                self._pending.remove(job)
+                self._release_unstarted_gpu_capacity_locked(job)
+                job.result = self._resident_basalt_unstarted()
+                job.finished_at = now
+                job.done.set()
+                self._cond.notify_all()
         ready = [job for job in self._pending if job.capacity_retry_at <= now
                  and (job.deadline is None or now < job.deadline)]
         foreground = [job for job in ready if not job.background]
@@ -3337,6 +3398,8 @@ class AffinityScheduler:
     def _job_matches_active_route(self, job: Job) -> bool:
         if job.model != self._active_model:
             return False
+        if getattr(job, "resident_basalt_context", None) is not None:
+            return self._active_execution_resource is None
         return self._same_strategy_route(job.model, job.task_strategy, getattr(self, "_active_task_strategy", None),
             isolated=bool(job.background or job.execution_resource is not None or getattr(self, "_active_execution_resource", None) is not None))
 
@@ -3830,6 +3893,14 @@ class AffinityScheduler:
                 self._stats["prewarms"] += 1
         return success
 
+    def _verify_resident_basalt_dispatch(self, job: Job) -> bool:
+        context = self._resident_basalt_context(job.model)
+        with self._cond:
+            return bool(context is not None and context >= job.resident_basalt_context
+                        and self._resident_basalt_idle_locked(job.model, dispatched=True)
+                        and not (job.cancel_event and job.cancel_event.is_set())
+                        and (job.deadline is None or time.monotonic() < job.deadline))
+
     def _run_job(self, job: Job) -> None:
         job.started_at = time.monotonic()
         execute_started = False
@@ -3846,6 +3917,8 @@ class AffinityScheduler:
                     "error": "caller cancelled before execution" if cancelled else "caller timed out before execution",
                     "error_code": "scheduler_caller_cancelled" if cancelled else "scheduler_caller_timeout",
                 }
+            elif job.resident_basalt_context is not None and not self._verify_resident_basalt_dispatch(job):
+                job.result = self._resident_basalt_unstarted()
             else:
                 execute_started = True
                 def execute_with_route() -> dict[str, Any]:

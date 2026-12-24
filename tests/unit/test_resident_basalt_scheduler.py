@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+from local_ai_hub.scheduler import AffinityScheduler, Job
+from tests.scheduler_fixture_support import fresh_gpu_resource
+
+MODEL = "basalt:fixture"
+
+
+class Runtime:
+    def __init__(self):
+        self.operations = []
+        self.inventory_reads = 0
+        self.changed_after_read = False
+        self.basalt = SimpleNamespace(supports=lambda model: model == MODEL, inventory=self.inventory)
+
+    def inventory(self):
+        self.inventory_reads += 1
+        identity = "other" if self.changed_after_read and self.inventory_reads > 1 else MODEL
+        return {"complete": True, "models": [{"name": identity, "model": identity, "backend": "basalt-cuda",
+                                                  "context_length": 32768, "status": "loaded"}]}
+
+    def resource_status(self, **kwargs):
+        return fresh_gpu_resource()
+
+    def loaded_model_details(self, **kwargs):
+        return []
+
+    def loaded_models(self):
+        return []
+
+    def prepare_model(self, model, **kwargs):
+        self.operations.append(("prepare", model))
+        raise AssertionError("resident-only work must never prepare a model")
+
+    def unload_model(self, model, **kwargs):
+        self.operations.append(("unload", model))
+        raise AssertionError("resident-only work must never unload a model")
+
+
+@pytest.fixture
+def scheduler():
+    runtime=Runtime()
+    manager=AffinityScheduler(runtime,{"models":{"general":MODEL}, "scheduler":{"idle_timeout_seconds":0,
+        "max_parallel":1}, "preprocessing":{"idle_grace_seconds":0,"model_switch_idle_seconds":0}})
+    with manager._cond:
+        manager._active_model=MODEL
+        manager._active_task_strategy="smart"
+        manager._verified_resident_model=MODEL
+    try:
+        yield manager, runtime
+    finally:
+        manager.close()
+
+
+def test_resident_native_background_uses_existing_model_without_prepare_or_unload(scheduler):
+    manager,runtime=scheduler
+    result=manager.submit_resident_basalt(MODEL,source="preprocess:warm",context_tokens=4096,
+                                           wait_timeout=2,execute=lambda:{"success":True,"response":"card"})
+    assert result["success"] is True, result
+    assert result["_lah_scheduler_background"] is True
+    assert runtime.inventory_reads >= 2 and runtime.operations == []
+
+
+def test_changed_native_identity_is_unstarted_before_execute(scheduler):
+    manager,runtime=scheduler
+    runtime.changed_after_read=True
+    result=manager.submit_resident_basalt(MODEL,source="preprocess:warm",context_tokens=4096,
+        wait_timeout=2,execute=lambda:pytest.fail("unknown owner cannot receive prompt"))
+    assert result["error_code"] == "resident_basalt_unavailable" and result["operation_not_started"] and result["request_not_sent"]
+    assert runtime.operations == [] and not manager._internal_gpu_uncertain
+
+
+def test_foreground_arrival_prunes_resident_background_before_any_switch(scheduler):
+    manager,runtime=scheduler
+    manager.background_idle_grace=60
+    manager._last_foreground_activity=time.monotonic()
+    results=[]
+    thread=threading.Thread(target=lambda:results.append(manager.submit_resident_basalt(MODEL,source="preprocess:warm",
+        context_tokens=4096,wait_timeout=2,execute=lambda:pytest.fail("foreground must win"))))
+    thread.start()
+    deadline=time.monotonic()+1
+    while time.monotonic()<deadline:
+        with manager._cond:
+            if manager._pending:
+                foreign=Job(id=999,model="foreground",source="user",priority=9,execute=lambda:{"success":True})
+                manager._pending.append(foreign)
+                eligible=manager._eligible_jobs(time.monotonic())
+                assert eligible == [foreign]
+                manager._pending.remove(foreign)
+                break
+        time.sleep(.005)
+    thread.join(3)
+    assert results and results[0]["operation_not_started"] and results[0]["error_code"] == "resident_basalt_unavailable"
+    assert runtime.operations == []
+
+
+def test_dedicated_background_lease_is_not_displaced(scheduler):
+    manager,runtime=scheduler
+    with manager._cond:
+        manager._background_gpu_lease=True
+    try:
+        result=manager.submit_resident_basalt(MODEL,source="preprocess:warm",context_tokens=4096,wait_timeout=2,
+            execute=lambda:pytest.fail("must preserve dedicated background lease"))
+        assert result["operation_not_started"] and manager._background_gpu_lease is True
+        assert runtime.operations == []
+    finally:
+        with manager._cond:
+            manager._background_gpu_lease=False
+
+
+def test_foreground_arrives_during_native_context_recheck(scheduler):
+    manager,runtime=scheduler
+    entered=threading.Event(); release=threading.Event()
+    original=runtime.basalt.inventory
+    def inventory():
+        result=original()
+        if runtime.inventory_reads > 1:
+            entered.set()
+            assert release.wait(2)
+        return result
+    runtime.basalt.inventory=inventory
+    results=[]
+    thread=threading.Thread(target=lambda:results.append(manager.submit_resident_basalt(MODEL,source="preprocess:warm",
+        context_tokens=4096,wait_timeout=4,execute=lambda:pytest.fail("foreground arrived before execute"))))
+    thread.start()
+    assert entered.wait(2)
+    foreign=Job(id=999,model="foreground",source="user",priority=9,execute=lambda:{"success":True})
+    # Hold the queued foreground until the warm worker has returned. No actual
+    # foreground dispatch is needed to reproduce this pre-start race.
+    foreign.capacity_retry_at=time.monotonic()+10
+    with manager._cond:
+        manager._pending.append(foreign)
+    release.set(); thread.join(4)
+    with manager._cond:
+        manager._pending.remove(foreign)
+    assert results and results[0]["operation_not_started"] and results[0]["request_not_sent"]
+    assert runtime.operations == [] and not manager._internal_gpu_uncertain
+
+
+def test_cancelled_resident_job_never_executes(scheduler):
+    from local_ai_hub.scheduler import SchedulerCancelledError
+    manager,runtime=scheduler
+    stop=threading.Event(); stop.set()
+    with pytest.raises(SchedulerCancelledError) as caught:
+        manager.submit_resident_basalt(MODEL,source="preprocess:warm",context_tokens=4096,
+            wait_timeout=2,cancel_event=stop,execute=lambda:pytest.fail("cancelled call"))
+    assert caught.value.state == "pending"
+    assert runtime.operations == [] and not manager._internal_gpu_uncertain
