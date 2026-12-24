@@ -2080,13 +2080,13 @@ class PreprocessCardsMixin:
                     # existing budget, including all permitted fallback calls.
                     resilience = self.config.get("resilience", {})
                     call_limit = 1 + min(len(candidates), max(0, int(resilience.get("max_model_fallbacks", 2))))
-                    packed_input = estimate_tokens(str(task["prompt"])) + estimate_tokens(str(task["system"]))
-                    packed_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
+                    packed_input = model_input_tokens({"prompt": task["prompt"], "system": task["system"],
+                                                       "format": task["schema"]})
                     draft_call = int(bool(draft_model and task.get("draft_prompt")))
                     refiner_call = int(bool(refiner_model and draft_call))
                     if draft_call:
-                        draft_input = estimate_tokens(str(task["draft_prompt"])) + estimate_tokens(str(task["draft_system"]))
-                        draft_input += estimate_tokens(services_module.json_dumps(task["schema"], ensure_ascii=False)) + 32
+                        draft_input = model_input_tokens({"prompt": task["draft_prompt"], "system": task["draft_system"],
+                                                          "format": task["schema"]})
                         draft_hint_tokens = estimate_tokens("x" * 1800)
                         packed_input = max(packed_input + draft_hint_tokens * (draft_call + refiner_call),
                                            draft_input + draft_hint_tokens * refiner_call)

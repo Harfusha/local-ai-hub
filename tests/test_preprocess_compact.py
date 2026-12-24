@@ -91,6 +91,12 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
     def generate_warm(logical, prompt, system, max_tokens, temperature, **kwargs):
         assert logical == alias and kwargs["resident_basalt_only"] is True
         assert kwargs["source"] == "preprocess:file-card" and kwargs["allow_model_fallback"] is False
+        # Match the exact input charge in service_generation before provider handoff.
+        from local_ai_hub.execution_admission import model_input_tokens
+        from local_ai_hub.request_budget import current_execution_budget
+        budget = current_execution_budget()
+        packed = model_input_tokens({"prompt": prompt, "system": system, "format": kwargs["format"]})
+        assert budget.snapshot()["limits"]["max_input_tokens_per_call"] >= packed
         warm_requests.append({"prompt": prompt, "system": system, "schema": kwargs["format"]})
         if warm == "race":
             return {"success": False, "error_code": "resident_basalt_unavailable", "operation_not_started": True,
