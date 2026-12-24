@@ -129,6 +129,164 @@ fn safe_text(text: &str, limit: usize) -> Option<String> {
     Some(result)
 }
 
+const MAX_VACUUM_ROWS: usize = 100;
+
+struct VacuumRow {
+    name: String,
+    path: Option<String>,
+    success: Option<bool>,
+    before: Option<u64>,
+    after: Option<u64>,
+    freed: Option<u64>,
+    quick_check: Option<String>,
+    checkpoint_busy: bool,
+    error: Option<String>,
+}
+
+struct VacuumReport {
+    rows: Vec<VacuumRow>,
+    reported: usize,
+    succeeded: usize,
+    failed: usize,
+    unknown: usize,
+    freed_rows: usize,
+    freed_total: Option<u64>,
+}
+
+fn vacuum_report(value: &Value) -> Option<VacuumReport> {
+    let rows = value.pointer("/report/vacuum_results")?.as_array()?;
+    let mut report = VacuumReport {
+        rows: Vec::new(), reported: rows.len(), succeeded: 0, failed: 0,
+        unknown: 0, freed_rows: 0, freed_total: Some(0),
+    };
+    for (index, row) in rows.iter().enumerate() {
+        let raw_path = row["path"].as_str().filter(|path| !path.trim().is_empty());
+        let success = raw_path.and_then(|_| row["success"].as_bool());
+        match success {
+            Some(true) => report.succeeded += 1,
+            Some(false) => report.failed += 1,
+            None => report.unknown += 1,
+        }
+        let before = row["initial_size"].as_u64();
+        let after = row["final_size"].as_u64();
+        // The producer computes max(0, initial_size - final_size). Only a
+        // successful row with a consistent byte receipt contributes to freed space.
+        let freed = row["freed_bytes"].as_u64().filter(|freed| {
+            success == Some(true) && before.zip(after).is_some_and(|(before, after)| before.saturating_sub(after) == *freed)
+        });
+        if let Some(freed) = freed {
+            report.freed_rows += 1;
+            report.freed_total = report.freed_total.and_then(|total| total.checked_add(freed));
+        }
+        if index < MAX_VACUUM_ROWS {
+            let path = raw_path.and_then(|path| safe_text(path, 240));
+            let name = raw_path.and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()))
+                .and_then(|name| safe_text(name, 80)).unwrap_or_else(|| "-".into());
+            report.rows.push(VacuumRow {
+                name, path, success, before, after, freed,
+                quick_check: row["quick_check"].as_str().and_then(|value| safe_text(value, 96)),
+                checkpoint_busy: row["wal_checkpoint"]["busy"].as_u64().is_some_and(|busy| busy > 0),
+                error: row["error"].as_str().and_then(|value| safe_text(value, 240)),
+            });
+        }
+    }
+    if report.freed_rows == 0 {
+        report.freed_total = None;
+    }
+    Some(report)
+}
+
+fn is_vacuum_result(label: &str, value: &Value) -> bool {
+    label == "Optimize offline databases" || value.pointer("/report/vacuum_results").is_some()
+}
+
+fn vacuum_size(bytes: Option<u64>) -> String {
+    match bytes {
+        None => "-".into(),
+        Some(bytes) if bytes >= 1024 * 1024 * 1024 => format!("{:.1} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0)),
+        Some(bytes) if bytes >= 1024 * 1024 => format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)),
+        Some(bytes) if bytes >= 1024 => format!("{:.1} KiB", bytes as f64 / 1024.0),
+        Some(bytes) => format!("{bytes} B"),
+    }
+}
+
+fn render_vacuum_report(ui: &mut egui::Ui, locale: crate::settings::Locale, value: &Value) {
+    let t = |label| translations::text(locale, label);
+    ui.add_space(6.0);
+    ui.strong(t("Database maintenance results"));
+    let Some(report) = vacuum_report(value) else {
+        ui.small(t("Per-database results were not reported."));
+        return;
+    };
+    if report.reported == 0 {
+        ui.small(t("No database rows were reported."));
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!("{}: {}", t("Reported databases"), report.reported));
+        theme::badge(ui, &format!("{}: {}", t("Succeeded"), report.succeeded), if report.succeeded > 0 { theme::status_color(ui, Some(true)) } else { theme::muted(ui) });
+        theme::badge(ui, &format!("{}: {}", t("Failed"), report.failed), if report.failed > 0 { ui.visuals().error_fg_color } else { theme::muted(ui) });
+        theme::badge(ui, &format!("{}: {}", t("Unknown"), report.unknown), if report.unknown > 0 { ui.visuals().warn_fg_color } else { theme::muted(ui) });
+    });
+    if report.failed > 0 || report.unknown > 0 {
+        ui.colored_label(ui.visuals().warn_fg_color, t("Some database outcomes failed or are unknown. The command response above is separate."));
+    }
+    if let Some(freed) = report.freed_total {
+        ui.label(t("Reported freed space ({}/{} successful rows): {}").replacen("{}", &report.freed_rows.to_string(), 1)
+            .replacen("{}", &report.succeeded.to_string(), 1).replace("{}", &vacuum_size(Some(freed))));
+    } else {
+        ui.small(t("Freed space unavailable."));
+    }
+    if report.rows.len() < report.reported {
+        ui.small(t("Showing {} of {} reported database rows.").replacen("{}", &report.rows.len().to_string(), 1)
+            .replace("{}", &report.reported.to_string()));
+    }
+    let render_name = |ui: &mut egui::Ui, row: &VacuumRow| {
+        let response = ui.add(egui::Label::new(egui::RichText::new(&row.name).strong()).wrap());
+        if let Some(path) = &row.path { response.on_hover_text(path); }
+    };
+    let render_status = |ui: &mut egui::Ui, row: &VacuumRow| {
+        let (label, color) = match row.success {
+            Some(true) => (t("Succeeded"), theme::status_color(ui, Some(true))),
+            Some(false) => (t("Failed"), ui.visuals().error_fg_color),
+            None => (t("Unknown"), ui.visuals().warn_fg_color),
+        };
+        ui.colored_label(color, label);
+    };
+    let render_checks = |ui: &mut egui::Ui, row: &VacuumRow| {
+        if let Some(check) = &row.quick_check {
+            ui.add(egui::Label::new(format!("{}: {check}", t("Quick check"))).wrap());
+        }
+        if row.checkpoint_busy { ui.colored_label(ui.visuals().warn_fg_color, t("Checkpoint busy")); }
+        if let Some(error) = &row.error {
+            ui.add(egui::Label::new(error).wrap());
+        }
+    };
+    if ui.available_width() >= 700.0 {
+        egui::Grid::new("vacuum_results").striped(true).min_col_width(70.0).show(ui, |ui| {
+            for label in ["Database", "Status", "Before", "After", "Freed"] { ui.strong(t(label)); }
+            ui.end_row();
+            for row in &report.rows {
+                ui.vertical(|ui| { ui.set_max_width(230.0); render_name(ui, row); render_checks(ui, row); });
+                render_status(ui, row);
+                for bytes in [row.before, row.after, row.freed] { ui.label(vacuum_size(bytes)); }
+                ui.end_row();
+            }
+        });
+    } else {
+        for row in &report.rows {
+            ui.separator();
+            ui.horizontal_wrapped(|ui| { render_name(ui, row); render_status(ui, row); });
+            ui.horizontal_wrapped(|ui| {
+                for (label, bytes) in [("Before", row.before), ("After", row.after), ("Freed", row.freed)] {
+                    ui.label(format!("{}: {}", t(label), vacuum_size(bytes)));
+                }
+            });
+            render_checks(ui, row);
+        }
+    }
+}
+
 fn result_summary(result: &Result<Value, String>) -> Option<String> {
     match result {
         Ok(value) => [
@@ -347,6 +505,9 @@ fn render_entries(
                     theme::section(ui, translations::text(locale, if running { "IN PROGRESS" } else { "RETAINED RESULTS" }));
                     previous_group = Some(running);
                 }
+                let vacuum = completed.get(&entry.request_id).filter(|_| !running)
+                    .and_then(|result| result.result.as_ref().ok())
+                    .filter(|value| is_vacuum_result(&entry.label, value));
                 ui.push_id(("activity_result", running, entry.request_id), |ui| {
                     theme::card(ui).inner_margin(12).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -354,10 +515,18 @@ fn render_entries(
                             if running {
                                 ui.spinner();
                             }
-                            ui.colored_label(entry.outcome.color(ui), egui::RichText::new(entry.outcome.label(locale)).strong());
+                            let outcome = if vacuum.is_some() {
+                                format!("{}: {}", translations::text(locale, "Command response"), entry.outcome.label(locale))
+                            } else {
+                                entry.outcome.label(locale).to_owned()
+                            };
+                            ui.colored_label(entry.outcome.color(ui), egui::RichText::new(outcome).strong());
                             ui.small(entry.scope_label(current_scope, locale));
                         });
-                        ui.add(egui::Label::new(egui::RichText::new(&entry.label).strong()).wrap());
+                        let label = if vacuum.is_some() && entry.label == "Optimize offline databases" {
+                            translations::text(locale, "Optimize offline databases")
+                        } else { &entry.label };
+                        ui.add(egui::Label::new(egui::RichText::new(label).strong()).wrap());
                         if let Some(summary) = &entry.summary {
                             ui.add(egui::Label::new(summary).wrap());
                         }
@@ -371,13 +540,16 @@ fn render_entries(
                             Outcome::Unreported => {
                                 ui.small(translations::text(locale, "A response arrived without an explicit success or failure outcome."));
                             }
-                            Outcome::Completed if entry.summary.is_none() => {
+                            Outcome::Completed if entry.summary.is_none() && vacuum.is_none() => {
                                 ui.small(translations::text(locale, "The operation reported success."));
                             }
                             Outcome::Failed if entry.summary.is_none() => {
                                 ui.small(translations::text(locale, "The operation reported a failure. Inspect its details for the reason."));
                             }
                             _ => {}
+                        }
+                        if let Some(value) = vacuum {
+                            render_vacuum_report(ui, locale, value);
                         }
                         if let Some(result) = completed.get(&entry.request_id).filter(|_| !running) {
                             egui::CollapsingHeader::new(translations::text(locale, "Result details"))
@@ -503,6 +675,74 @@ mod tests {
         assert!(Filter::Attention.matches(Outcome::Unknown));
         assert!(Filter::Attention.matches(Outcome::Unreported));
         assert!(!Filter::Attention.matches(Outcome::Running));
+    }
+
+    #[test]
+    fn vacuum_results_preserve_unknown_sizes_and_sum_only_consistent_successes() {
+        let response = json!({"success":true,"report":{"vacuum_results":[
+            {"path":"C:\\fixture\\valid.sqlite3","success":true,"initial_size":3072,"final_size":2048,"freed_bytes":1024,"quick_check":"ok"},
+            {"path":"/fixture/failed.sqlite3","success":false,"initial_size":100,"final_size":0,"freed_bytes":100,"error":"failure --token secret-marker"},
+            {"path":"/fixture/unknown.sqlite3","success":"true","initial_size":-1,"final_size":"0","freed_bytes":25},
+            {"success":true,"initial_size":10,"final_size":0,"freed_bytes":10},
+            {"path":"/fixture/inconsistent.sqlite3","success":true,"initial_size":100,"final_size":90,"freed_bytes":100},
+            {"path":"/fixture/grew.sqlite3","success":true,"initial_size":100,"final_size":150,"freed_bytes":0,"wal_checkpoint":{"busy":1}}
+        ]}});
+        let report = vacuum_report(&response).expect("wrapped CLI report");
+        assert_eq!((report.reported, report.succeeded, report.failed, report.unknown), (6, 3, 1, 2));
+        assert_eq!((report.freed_rows, report.freed_total), (2, Some(1024)));
+        assert_eq!(report.rows[0].name, "valid.sqlite3");
+        assert_eq!(report.rows[1].name, "failed.sqlite3");
+        assert!(!report.rows[1].error.as_ref().unwrap().contains("secret-marker"));
+        assert_eq!((report.rows[1].freed, report.rows[2].before, report.rows[2].after, report.rows[4].freed), (None, None, None, None));
+        assert_eq!(report.rows[5].freed, Some(0));
+        assert!(report.rows[5].checkpoint_busy);
+        assert_eq!(vacuum_size(None), "-");
+        assert_eq!(vacuum_size(Some(0)), "0 B");
+        assert_eq!(vacuum_size(Some(1024)), "1.0 KiB");
+        assert!(vacuum_report(&json!({"report":{}})).is_none());
+        assert!(is_vacuum_result("Optimize offline databases", &json!({"report":{}})));
+        assert!(!is_vacuum_result("Other operation", &json!({"report":{}})));
+        let no_rows = vacuum_report(&json!({"report":{"vacuum_results":[]}})).unwrap();
+        assert_eq!(no_rows.freed_total, None);
+    }
+
+    #[test]
+    fn vacuum_result_table_is_bounded_and_reports_all_returned_rows() {
+        let rows: Vec<_> = (0..MAX_VACUUM_ROWS + 4).map(|i| json!({"path":format!("/fixture/{i}.sqlite3"),"success":true,
+            "initial_size":1,"final_size":0,"freed_bytes":1})).collect();
+        let report = vacuum_report(&json!({"report":{"vacuum_results":rows}})).unwrap();
+        assert_eq!(report.rows.len(), MAX_VACUUM_ROWS);
+        assert_eq!(report.reported, MAX_VACUUM_ROWS + 4);
+        assert_eq!(report.freed_total, Some((MAX_VACUUM_ROWS + 4) as u64));
+    }
+
+    #[test]
+    fn vacuum_summary_is_visible_before_technical_details_in_both_locales() {
+        for (locale, width, header, response_label, warning) in [
+            (crate::settings::Locale::English, 440.0, "Database maintenance results", "Command response: Completed",
+             "Some database outcomes failed or are unknown. The command response above is separate."),
+            (crate::settings::Locale::Czech, 1000.0, "Výsledky údržby databází", "Výsledek příkazu: Dokončeno",
+             "Některé databázové operace selhaly nebo jejich výsledek není znám. Výsledek příkazu výše je samostatný."),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut done = result(1, 1, Ok(json!({"success":true,"report":{"vacuum_results":[
+                {"path":"/fixture/visible.sqlite3","success":true,"initial_size":2048,"final_size":1024,"freed_bytes":1024},
+                {"path":"/fixture/failed.sqlite3","success":false}
+            ]}})));
+            done.label = "Optimize offline databases".into();
+            let mut completed = BTreeMap::from([(1, done)]);
+            let mut state = State::default();
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 1200.0))),
+                ..Default::default()
+            }, |ui| render_entries(locale, ui, &mut state, &[], &mut completed, 1));
+            let tree = output.platform_output.accesskit_update.unwrap();
+            let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, node)| node.label().or_else(|| node.value())).collect();
+            for expected in [header, response_label, warning, "visible.sqlite3", "failed.sqlite3"] {
+                assert!(labels.contains(&expected), "missing {expected}: {labels:?}");
+            }
+        }
     }
 
     #[test]
