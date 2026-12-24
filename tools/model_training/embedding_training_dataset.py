@@ -96,6 +96,31 @@ def validate_train(rows: Any) -> dict[str, set[str]]:
     return keys
 
 
+def full_candidate_judgments(case: Mapping[str, Any], document_ids: set[str]) -> tuple[list[str], set[str], set[str]]:
+    """Full-ranking metrics require explicit exhaustive positive/negative judgments.
+
+    Never silently label an absent judgment negative. Positive-only known-anchor
+    retrieval uses a separate evaluation contract, not full qrels metrics.
+    """
+    candidates = case.get("candidate_document_ids", sorted(document_ids))
+    if (not isinstance(candidates, list) or len(candidates) < 3
+            or any(not isinstance(i, str) or i not in document_ids for i in candidates)
+            or len(set(candidates)) != len(candidates)):
+        raise ValueError("evaluation requires >=3 unique known candidates")
+    relevant = case.get("relevant_document_ids")
+    negative = case.get("judged_negative_document_ids")
+    unknown = case.get("unjudged_document_ids", [])
+    if (not isinstance(unknown, list) or unknown
+            or any(not isinstance(ids, list) or not ids
+                   or any(not isinstance(i, str) for i in ids) or len(set(ids)) != len(ids)
+                   for ids in (relevant, negative))):
+        raise ValueError("full relevance evaluation requires explicit positive and judged_negative_document_ids; unjudged candidates require a separate known-positive evaluation")
+    positives, negatives = set(relevant), set(negative)
+    if positives & negatives or positives | negatives != set(candidates):
+        raise ValueError("full relevance judgments must be disjoint and cover every candidate exactly")
+    return candidates, positives, negatives
+
+
 def validate_evaluation(dataset: Any, role: str) -> dict[str, set[str]]:
     """True qrels against a frozen unique candidate corpus, not triplet IDs."""
     if (role not in {"validation", "holdout"} or not isinstance(dataset, dict)
@@ -137,14 +162,7 @@ def validate_evaluation(dataset: Any, role: str) -> dict[str, set[str]]:
         keys["query_group"].add(_text(row.get("query_group_id"), "query_group_id"))
         keys["project"].add(_text(row.get("group_id"), "query group_id"))
         _text(row.get("language"), "query language")
-        relevant = row.get("relevant_document_ids")
-        candidates = row.get("candidate_document_ids", list(doc_ids))
-        if (not isinstance(relevant, list) or not relevant or any(not isinstance(i, str) for i in relevant)
-                or len(set(relevant)) != len(relevant) or not isinstance(candidates, list)
-                or len(candidates) < 3 or any(not isinstance(i, str) for i in candidates)
-                or len(set(candidates)) != len(candidates) or not set(candidates) <= doc_ids
-                or not set(relevant) < set(candidates)):
-            raise ValueError("evaluation requires >=3 unique known candidates, independently labelled positives and distractors")
+        full_candidate_judgments(row, doc_ids)
     return keys
 
 
@@ -200,8 +218,8 @@ def evaluate_rankings(dataset: dict, ranked_by_case: Mapping[str, Sequence[str]]
     grouped: dict[str, list[dict[str, float]]] = defaultdict(list)
     per_case = {}
     for case in cases:
-        relevant = set(case["relevant_document_ids"])
-        candidates = set(case.get("candidate_document_ids", documents))
+        candidate_ids, relevant, _negative = full_candidate_judgments(case, documents)
+        candidates = set(candidate_ids)
         ranked = ranked_by_case[case["case_id"]]
         if len(ranked) != len(candidates) or set(ranked) != candidates:
             raise ValueError("ranking must contain every candidate exactly once")

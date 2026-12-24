@@ -10,6 +10,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
+from .embedding_training_dataset import full_candidate_judgments
+
 
 def _identity(text: str) -> str:
     # Conservative duplicate detection: ignore only case/whitespace/Unicode normalization.
@@ -141,14 +143,11 @@ def load_anchored_candidate_lists(path: Path, internal: list[dict[str, Any]], ro
         raise ValueError("Duplicate document identity")
     cases, triplets = [], []
     for case in raw["cases"]:
-        ids = case["candidate_document_ids"]
-        relevant = set(case["relevant_document_ids"])
-        if len(ids) < 3 or len(set(ids)) != len(ids) or not relevant or not relevant < set(ids):
-            raise ValueError("Candidate list requires positive and negative judgments")
+        ids, relevant, negative = full_candidate_judgments(case, set(documents))
         candidates = [{"id": doc_id, "text": documents[doc_id]["text"], "relevant": doc_id in relevant} for doc_id in ids]
         cases.append({"query_id": case["case_id"], "query": case["text"], "candidates": candidates})
         for p in (documents[i] for i in ids if i in relevant):
-            for n in (documents[i] for i in ids if i not in relevant):
+            for n in (documents[i] for i in ids if i in negative):
                 triplets.append({"query": case["text"], "positive": p["text"], "negative": n["text"],
                                  "project_id": p["group_id"], "source_id": p["source_sha256"],
                                  "negative_group_id": n["group_id"], "query_group_id": case["query_group_id"],
@@ -193,6 +192,13 @@ def load_public_candidate_lists(path: Path, internal: list[dict[str, Any]]) -> l
 def ranking_metrics(cases: list[dict[str, Any]], score_pairs: Callable[[list[tuple[str, str]]], list[float]]) -> dict[str, Any]:
     if not cases:
         raise ValueError("No judged candidate lists to evaluate")
+    # Validate the full evaluation before invoking any scoring callback.
+    for case in cases:
+        candidates = case["candidates"]
+        if (not isinstance(candidates, list) or len(candidates) < 3
+                or any(not isinstance(c, dict) or type(c.get("relevant")) is not bool for c in candidates)
+                or not any(c["relevant"] for c in candidates) or all(c["relevant"] for c in candidates)):
+            raise ValueError("ranking metrics require explicitly judged relevant and nonrelevant candidates")
     totals = defaultdict(float)
     pairs_count = 0
     for case in cases:
@@ -201,7 +207,7 @@ def ranking_metrics(cases: list[dict[str, Any]], score_pairs: Callable[[list[tup
         if len(scores) != len(candidates) or any(not math.isfinite(score) for score in scores):
             raise ValueError("Invalid candidate ranking scores")
         ranked = sorted(zip(candidates, scores), key=lambda x: (-x[1], str(x[0]["id"])))
-        relevance = [bool(c["relevant"]) for c, _ in ranked]
+        relevance = [c["relevant"] for c, _ in ranked]
         if not any(relevance):
             raise ValueError("No relevant judged candidate")
         totals["mrr"] += 1 / (relevance.index(True) + 1)

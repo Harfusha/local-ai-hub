@@ -15,7 +15,7 @@ def evaluation(role):
     return {"schema":"embedding_retrieval_dataset.v1", "dataset_role":role, "held_out":role=="holdout",
             "provenance":{"label_source":"source_anchored","label_reference":"source labels"},
             "documents":[{"document_id":str(i),"text":f"{role} document {i}","language":"code", "group_id":role+"-project", "source_sha256":h(role+str(i))} for i in range(4)],
-            "cases":[{"case_id":"q", "text":role+" query", "language":"en", "group_id":role+"-project", "query_group_id":role+"-family", "relevant_document_ids":["1","3"],"candidate_document_ids":["0","1","2","3"]}]}
+            "cases":[{"case_id":"q", "text":role+" query", "language":"en", "group_id":role+"-project", "query_group_id":role+"-family", "relevant_document_ids":["1","3"],"judged_negative_document_ids":["0","2"],"candidate_document_ids":["0","1","2","3"]}]}
 
 
 def test_independent_project_source_query_partitions_and_multi_qrels_metrics():
@@ -61,3 +61,37 @@ def test_qrels_require_deduplicated_docs_and_complete_ranking():
     with pytest.raises(ValueError,match='every evaluation case'):evaluate_rankings(hold,{})
     hold['cases'][0]['candidate_document_ids']=['1','3']
     with pytest.raises(ValueError,match='>=3'):validate_evaluation(hold,'holdout')
+
+
+@pytest.mark.parametrize("defect", ["missing", "unjudged", "overlap", "duplicate", "unknown_id", "non_string", "unjudged_conflict"])
+def test_full_relevance_scoring_rejects_missing_or_ambiguous_judgments(defect):
+    ds = evaluation("holdout")
+    case = ds["cases"][0]
+    if defect == "missing":
+        case.pop("judged_negative_document_ids")
+    elif defect == "unjudged":
+        case["judged_negative_document_ids"] = ["0"]
+        case["unjudged_document_ids"] = ["2"]
+    elif defect == "overlap":
+        case["judged_negative_document_ids"] = ["0", "1", "2"]
+    elif defect == "duplicate":
+        case["judged_negative_document_ids"] = ["0", "0", "2"]
+    elif defect == "unknown_id":
+        case["judged_negative_document_ids"] = ["0", "unknown"]
+    elif defect == "non_string":
+        case["judged_negative_document_ids"] = ["0", False]
+    else:
+        case["unjudged_document_ids"] = ["2"]
+    # Direct scorer calls must not bypass the data validation precondition.
+    with pytest.raises(ValueError, match="judg"):
+        validate_evaluation(ds, "holdout")
+    with pytest.raises(ValueError, match="judg"):
+        evaluate_rankings(ds, {"q": ["0", "1", "2", "3"]})
+
+
+def test_full_relevance_scorer_accepts_explicit_complete_judgments():
+    ds = evaluation("holdout")
+    ds["cases"][0]["unjudged_document_ids"] = []
+    validate_evaluation(ds, "holdout")
+    scored = evaluate_rankings(ds, {"q": ["1", "3", "0", "2"]})["by_language"]["all"]
+    assert scored["mrr"] == scored["ndcg_at_10"] == scored["recall_at_5"] == 1.0

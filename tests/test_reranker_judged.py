@@ -59,7 +59,8 @@ def test_separate_candidate_lists_and_public_exclusion(tmp_path: Path):
     raw = {"schema": "embedding_retrieval_dataset.v1", "dataset_role": "holdout", "held_out": True,
            "provenance": {"label_source": "source_anchored", "label_reference": "exact source"},
            "documents": docs, "cases": [{"case_id": "case", "text": "real query", "query_group_id": "query-group",
-           "candidate_document_ids": ["0", "1", "2"], "relevant_document_ids": ["0", "1"]}]}
+           "candidate_document_ids": ["0", "1", "2"], "relevant_document_ids": ["0", "1"],
+           "judged_negative_document_ids": ["2"]}]}
     path.write_text(json.dumps(raw), encoding="utf-8")
     train = [row("unseen", "train-pos", "train-neg", "train-project")]
     cases, triplets = load_anchored_candidate_lists(path, train, "holdout")
@@ -77,3 +78,45 @@ def test_separate_candidate_lists_and_public_exclusion(tmp_path: Path):
 def test_conflicting_training_labels_rejected():
     with pytest.raises(ValueError, match="Conflicting independent labels"):
         judged_triplets([row("q", "doc-one", "doc-two", "p"), row("q", "doc-two", "doc-three", "p")])
+
+
+@pytest.mark.parametrize("defect", ["missing", "unjudged", "overlap", "duplicate", "unknown_id", "unjudged_conflict"])
+def test_anchored_loader_cannot_make_pairs_from_implicit_negatives(tmp_path, defect):
+    case = {"case_id": "case", "text": "synthetic query", "query_group_id": "family",
+            "candidate_document_ids": ["p", "n", "u"], "relevant_document_ids": ["p"],
+            "judged_negative_document_ids": ["n", "u"]}
+    if defect == "missing":
+        case.pop("judged_negative_document_ids")
+    elif defect == "unjudged":
+        case["judged_negative_document_ids"] = ["n"]
+        case["unjudged_document_ids"] = ["u"]
+    elif defect == "overlap":
+        case["judged_negative_document_ids"] = ["n", "u", "p"]
+    elif defect == "duplicate":
+        case["judged_negative_document_ids"] = ["n", "n", "u"]
+    elif defect == "unknown_id":
+        case["judged_negative_document_ids"] = ["n", "unknown"]
+    else:
+        case["unjudged_document_ids"] = ["u"]
+    raw = {"schema": "embedding_retrieval_dataset.v1", "dataset_role": "holdout", "held_out": True,
+           "provenance": {"label_source": "human_reviewed", "label_reference": "synthetic fixture"},
+           "documents": [{"document_id": i, "text": f"doc {i}", "group_id": "holdout-project",
+                          "source_sha256": f"hash{i}"} for i in ("p", "n", "u")], "cases": [case]}
+    path = tmp_path / "holdout.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="judg"):
+        load_anchored_candidate_lists(path, [], "holdout")
+
+
+@pytest.mark.parametrize("unknown", [None, "unknown", 0, 1])
+def test_ranking_metrics_requires_explicit_boolean_relevance_before_scoring(unknown):
+    case = {"query_id": "synthetic-q", "query": "synthetic query", "candidates": [
+        {"id": "p", "text": "known relevant", "relevant": True},
+        {"id": "n", "text": "known negative", "relevant": False},
+        {"id": "u", "text": "unknown", "relevant": unknown},
+    ]}
+    valid = {**case, "query_id": "valid", "candidates": [
+        {**candidate, "relevant": False} if candidate["id"] == "u" else candidate
+        for candidate in case["candidates"]]}
+    with pytest.raises(ValueError, match="judg"):
+        ranking_metrics([valid, case], lambda _: pytest.fail("must reject unknown labels before any model scoring"))
