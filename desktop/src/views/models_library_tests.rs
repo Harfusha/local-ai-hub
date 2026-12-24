@@ -275,6 +275,24 @@ fn offline_or_failed_residency_probe_is_not_an_empty_memory_inventory() {
 }
 
 #[test]
+fn authoritative_native_residency_does_not_depend_on_ollama_online() {
+    let mut snapshot = json!({
+        "success": true, "ollama_online": false, "online": false,
+        "loaded_models_available": true,
+        "loaded_model_details": [{"name": "basalt:35b", "backend": "basalt-cuda", "context_length": 32768}],
+        "dependency_status": {"runtime.online": {"degraded": true}},
+    });
+    assert_eq!(model_residency_state(&snapshot), "Loaded");
+    snapshot["loaded_models_available"] = json!(false);
+    snapshot["loaded_model_inventory_partial"] = json!(true);
+    assert_eq!(model_residency_state(&snapshot), "Partial");
+    snapshot["dependency_status"]["runtime.loaded_model_details"] = json!({"degraded": true});
+    assert_eq!(model_residency_state(&snapshot), "Unknown");
+    snapshot["snapshot_stale"] = json!(true);
+    assert_eq!(model_residency_state(&snapshot), "Stale");
+}
+
+#[test]
 fn model_removal_requires_exact_fresh_successful_nonresident_inventory() {
     let ready = json!({"success":true, "running_status_available":true, "models":[
         {"name":"qwen:7b", "running":false},

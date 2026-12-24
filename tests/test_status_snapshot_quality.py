@@ -181,6 +181,11 @@ class RuntimeProbe(Probe):
         self.calls["loaded_model_details"] = self.calls.get("loaded_model_details", 0) + 1
         return [{"name": "model-a"}]
 
+    def loaded_model_inventory(self, **_kwargs):
+        self.calls["loaded_model_inventory"] = self.calls.get("loaded_model_inventory", 0) + 1
+        return {"backend_available": self.online, "complete": self.online,
+                "models": [{"name": "model-a", "backend": "ollama", "status": "loaded"}] if self.online else []}
+
     def managed_profile_status(self):
         self.calls["managed_profile_status"] = self.calls.get("managed_profile_status", 0) + 1
         return {"active": "test"}
@@ -1547,3 +1552,46 @@ def test_status_distinguishes_task_management_from_text_models(tmp_path, monkeyp
     for result in (app.capabilities(), app.realtime_status()):
         assert result["features"]["tasks"] is True
         assert result["features"]["text_model_tasks"] is False
+
+
+def test_full_status_uses_authoritative_basalt_inventory_even_when_legacy_runtime_offline():
+    from local_ai_hub.http_admin import HTTPAdminMixin
+
+    runtime = RuntimeProbe(online=False)
+    resident = {"name": "basalt:35b", "backend": "basalt-cuda", "status": "loaded",
+                "context_length": 32768, "placement_observed": False}
+    runtime.loaded_model_inventory = lambda **_kwargs: {
+        "backend_available": True, "complete": True, "models": [resident],
+    }
+    runtime.loaded_model_details = lambda: []
+    app = make_app(runtime=runtime)
+    result = app.status()
+    expected = HTTPAdminMixin._resident_model_snapshot(runtime)
+    assert result["ollama_online"] is False
+    assert result["loaded_models"] == ["basalt:35b"]
+    assert result["loaded_model_details"] == expected["loaded_model_details"]
+    assert result["loaded_model_details"][0]["context_length"] == 32768
+    assert result["loaded_models_available"] is True
+    assert result["loaded_model_inventory_partial"] is False
+
+
+def test_full_status_exposes_partial_resident_inventory_and_unknown_empty_separately():
+    runtime = RuntimeProbe(online=False)
+    runtime.loaded_model_inventory = lambda **_kwargs: {
+        "backend_available": True, "complete": False,
+        "models": [{"name": "known", "backend": "basalt-cuda", "status": "loaded"}],
+    }
+    partial = make_app(runtime=runtime).status()
+    assert partial["loaded_models"] == ["known"]
+    assert partial["loaded_models_available"] is False
+    assert partial["loaded_model_inventory_partial"] is True
+    runtime.loaded_model_inventory = lambda **_kwargs: {"backend_available": False, "complete": False, "models": []}
+    unknown = make_app(runtime=runtime).status()
+    assert unknown["loaded_models"] == []
+    assert unknown["loaded_models_available"] is False
+    assert unknown["loaded_model_inventory_partial"] is False
+    runtime.loaded_model_inventory = lambda **_kwargs: {"backend_available": True, "complete": True, "models": []}
+    empty = make_app(runtime=runtime).status()
+    assert empty["loaded_models"] == []
+    assert empty["loaded_models_available"] is True
+    assert empty["loaded_model_inventory_partial"] is False

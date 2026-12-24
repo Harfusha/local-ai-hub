@@ -574,6 +574,32 @@ class AppStatusMixin:
                 scheduler_handle, {}, scheduler_diagnostic, scheduler_deadline
             )
 
+            # Resident inventory is independent of the legacy online/version probe:
+            # a Basalt or native runner can be loaded while Ollama is offline.
+            from .resident_model_projection import resident_model_snapshot
+
+            resident_fallback = {
+                "loaded_models_available": False,
+                "loaded_model_inventory_partial": False,
+                "loaded_model_details": [],
+            }
+            resident_diagnostic: dict[str, Any] = {}
+            resident_handle = _schedule_status_dependency(
+                lambda: resident_model_snapshot(self.runtime, deadline=deadline),
+                resident_fallback,
+                key=_status_probe_key("full", scope, "runtime.loaded_model_details"),
+                completed_cache=getattr(self, "_status_metadata_cache", None),
+                lock=self._status_dependency_lock,
+                inflight=self._status_dependency_inflight,
+                slots=self._status_dependency_slots,
+                executor=self._status_dependency_executor,
+                deadline=deadline,
+                diagnostic=resident_diagnostic,
+            )
+            pending_dependencies["runtime.loaded_model_details"] = (
+                resident_handle, resident_fallback, resident_diagnostic, deadline
+            )
+
             runtime_diagnostic: dict[str, Any] = {}
             runtime_probe_started = time.monotonic()
             online, runtime_healthy = dependency("runtime.online", self.runtime.is_online, False, runtime_diagnostic)
@@ -587,8 +613,9 @@ class AppStatusMixin:
             ollama_status = _online_probe_status(online, runtime_healthy)
             version = read("runtime.version", self.runtime.version, None) if online else None
             installed: list[str] = read("runtime.installed_models", self.runtime.installed_models, []) if online else []
-            loaded_details: list[dict[str, Any]] = read("runtime.loaded_model_details", self.runtime.loaded_model_details, []) if online else []
-            loaded = [str(row.get("name", "")) for row in loaded_details if row.get("name")]
+            resident = read("runtime.loaded_model_details", lambda: resident_model_snapshot(self.runtime, deadline=deadline), resident_fallback)
+            loaded_details = resident["loaded_model_details"]
+            loaded = [row["name"] for row in loaded_details]
             # Every full-snapshot probe shares the deadline created at entry.
             # Runtime availability cannot silently grant later probes a fresh budget.
             status_probes = {
@@ -681,7 +708,10 @@ class AppStatusMixin:
                 "hub_pid": os.getpid(), "hub_online": True, "version": __version__,
                 "uptime_seconds": max(0, int(time.time() - self.started_at)),
                 "ollama_online": online, "ollama_status": ollama_status, "online": online, "ollama_version": version,
-                "installed_models": installed, "loaded_models": loaded, "loaded_model_details": loaded_details, "models": dict(self.config["models"]),
+                "installed_models": installed, "loaded_models": loaded, "loaded_model_details": loaded_details,
+                "loaded_models_available": resident["loaded_models_available"],
+                "loaded_model_inventory_partial": resident["loaded_model_inventory_partial"],
+                "models": dict(self.config["models"]),
                 "model_execution": model_execution, "ollama_profile": ollama_profile,
                 "background_gpu": background_gpu,
                 "scheduler": scheduler, "generation_cache": generation_cache,

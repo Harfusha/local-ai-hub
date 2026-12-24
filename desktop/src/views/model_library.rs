@@ -181,13 +181,17 @@ fn model_residency_state(snapshot: &Value) -> &'static str {
     if state == "Stale" {
         return state;
     }
-    if snapshot["ollama_online"] == false
-        || snapshot["online"] == false
+    // A native runner's observed inventory does not depend on Ollama reachability.
+    let authoritative = snapshot["loaded_models_available"] == true
+        || (snapshot["loaded_model_inventory_partial"] == true
+            && snapshot["loaded_models_available"] == false);
+    if (!authoritative
+        && (snapshot["ollama_online"] == false
+            || snapshot["online"] == false
+            || snapshot["dependency_status"]["runtime.online"]["degraded"] == true))
         || (snapshot["success"] == false
             && snapshot["dependency_status"]["runtime.loaded_model_details"]["degraded"] != false)
-        || ["runtime.online", "runtime.loaded_model_details"]
-            .iter()
-            .any(|key| snapshot["dependency_status"][*key]["degraded"] == true)
+        || snapshot["dependency_status"]["runtime.loaded_model_details"]["degraded"] == true
     {
         return "Unknown";
     }
