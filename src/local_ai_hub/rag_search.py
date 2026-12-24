@@ -324,9 +324,9 @@ class RAGSearchMixin:
         if managed and not lexical_only:
             embedding_query = query
             retrieval_options["embedding_query"] = query
-            # Explicit internal experiment only; normal managed queries keep
-            # the previous single-input/cache contract until qualification.
-            if getattr(self, "_experimental_structural_query_variants", False) is True:
+            # Managed default only. The private override allows paired
+            # benchmarks to retain the original one-vector baseline.
+            if getattr(self, "_managed_question_variants_override", True) is True:
                 from .rag_structural_retrieval import SEMANTIC_VARIANT_PROTOCOL, managed_question_variant
 
                 alternate = managed_question_variant(query, language)

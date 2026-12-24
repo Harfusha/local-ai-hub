@@ -306,17 +306,22 @@ _QUESTION_START = {
 
 
 def managed_question_variant(query: str, language: str | None) -> str | None:
-    """Experimental alternate only for plain natural-language questions.
+    """Alternate only for plain natural-language questions.
 
     Retain the raw query. A single terminal question mark is the only
     difference; never normalize paths, code/operator punctuation or symbols.
+    Missing language may establish variant intent, never a model route label.
     """
-    if not isinstance(language, str) or not isinstance(query, str):
+    if not isinstance(query, str) or not re.fullmatch(r"[^\W_]+(?:[ \t]+[^\W_]+){2,}\?", query):
         return None
-    starts = _QUESTION_START.get(language)
-    if not starts or not re.fullmatch(r"[^\W_]+(?:[ \t]+[^\W_]+){2,}\?", query):
-        return None
-    if query.split(maxsplit=1)[0].casefold() not in starts:
+    first = query.split(maxsplit=1)[0].casefold()
+    if language is None:
+        if sum(first in starts for starts in _QUESTION_START.values()) != 1:
+            return None
+    elif (not isinstance(language, str)
+          or first not in _QUESTION_START.get(language.strip().casefold(), ())):
+        # The existing route normalizes case/space, not BCP-47 base locale.
+        # Explicit unsupported language must not be reinterpreted.
         return None
     return query[:-1]
 

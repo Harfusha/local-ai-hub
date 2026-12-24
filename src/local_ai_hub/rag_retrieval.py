@@ -310,7 +310,7 @@ class RAGRetrievalMixin:
             from .rag_structural_retrieval import managed_question_variant
 
             expected = managed_question_variant(embedding_inputs[0], embedding_language)
-            if (not managed or lexical_only or getattr(self, "_experimental_structural_query_variants", False) is not True
+            if (not managed or lexical_only or getattr(self, "_managed_question_variants_override", True) is not True
                     or expected is None or embedding_query_variants != (embedding_inputs[0], expected)):
                 return {"success": False, "workspace": workspace, "results": [],
                         "error_code": "invalid_structural_query_variants", "operation_not_started": True}
@@ -474,7 +474,7 @@ class RAGRetrievalMixin:
                 variant_vectors = managed_variant_vectors(query_result.get("embeddings"),
                                                            self._managed_structural_identity["dimension"])
             if variant_vectors is None:
-                # The experiment is all-or-nothing. Never emit a partial raw
+                # The variant route is all-or-nothing. Never emit a partial raw
                 # or lexical result as if the two-variant rank succeeded.
                 return {"success": False, "workspace": workspace, "results": [], "degraded": True,
                         "error_code": query_result.get("error_code") or "invalid_structural_query_variants"}

@@ -141,14 +141,19 @@ def test_question_variant_policy_preserves_code_and_raw():
     from local_ai_hub.rag_structural_retrieval import managed_question_variant
 
     for raw, language in (("Jaký je limit výpůjček při poruše čteček?", "cs"),
-                          ("What does a library allow?", "en")):
+                          ("What does a library allow?", "en"), ("What is the question?", None),
+                          ("Jaký je limit výpůjček při poruše čteček?", None),
+                          ("What is the question?", " EN ")):
         assert managed_question_variant(raw, language) == raw[:-1]
     for raw, lang in (("What does x?.method do?", "en"), ("How does SELECT ? work?", "en"),
                       ("What is the C# nullable type?", "en"), ("Is bool? valid?", "en"),
                       ("How does Rust ? work?", "en"), ("What is x??", "en"),
                       ("What is /api/path?", "en"), ("Jaký je regex a?b?", "cs"),
-                      ("foo?", "en"), ("is a?", "en"), ("What is the question?", None),
-                      ("What is the question?!", "en"), ("What is the question?", "de")):
+                      ("foo?", "en"), ("is a?", "en"), ("A method does work?", None),
+                      ("What does x?.method do?", None), ("What is x??", None),
+                      ("What is the question?!", "en"), ("What is the question?", "de"),
+                      ("What is the question?", "en-US"), ("Jaký je limit výpůjček?", "cs-CZ"),
+                      ("What is the question?", "cs")):
         assert managed_question_variant(raw, lang) is None
 
 
@@ -172,12 +177,13 @@ def test_managed_question_fusion_same_batch_cache_rank_and_fallback(prepared, mo
     assert update(store,a,"a.py")["success"] and update(store,a,"b.py")["success"]
     ws=store.workspace_id(str(a))
     raw="What does a library allow?"
+    store._managed_question_variants_override=False
     default=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
     assert default["success"] and default["results"][0]["path"]=="a.py",default
     assert owner.calls[-1]==([raw],True)
     assert "semantic_variant_protocol" not in default
 
-    store._experimental_structural_query_variants=True
+    del store._managed_question_variants_override
     fused=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
     assert fused["success"] and fused["results"][0]["path"]=="b.py",fused
     assert fused["vector_rows_scored"]==2 and fused["vector_scan_complete"] and len(fused["results"])==1
@@ -205,7 +211,6 @@ def test_managed_question_fusion_rejects_bad_second_vector(prepared,monkeypatch)
     (a/"a.py").write_text("# one source",encoding="utf-8")
     assert update(store,a,"a.py")["success"]
     ws=store.workspace_id(str(a))
-    store._experimental_structural_query_variants=True
     original=owner.encode
     def broken(texts,*,query=False,**kw):
         result=original(texts,query=query,**kw)
@@ -230,7 +235,6 @@ def test_managed_fusion_keeps_raw_rerank_and_sixteen_candidate_budget(prepared,m
                        "reranker_backend":"openvino","reranker_device":"NPU.0"}},
                        model_name=reranker_contracts.BGE_RERANKER,max_length=512,backend="openvino",device="NPU.0")
     reopened=create_managed_e5_structural_store(svc,embedding_model=owner,reranker=rr)
-    reopened._experimental_structural_query_variants=True
     raw="What does a library allow?"
     seen=[]
     def rerank(model,query,docs,**options):
@@ -245,3 +249,57 @@ def test_managed_fusion_keeps_raw_rerank_and_sixteen_candidate_budget(prepared,m
     assert result["success"] and result["reranked"] and len(result["results"])==8,result
     assert result["vector_rows_scored"]==20 and seen==[(raw,16)]
     assert owner.calls[-1]==([raw,raw[:-1]],True)
+
+def test_managed_default_repository_and_tool_callers_without_language(prepared,monkeypatch):
+    from local_ai_hub.service_repo_search import _repo_rag_search
+    from local_ai_hub.tool_agent import ToolAwareLocalAgent
+
+    a,b,store,svc,owner,legacy,_=prepared
+    (a/"a.py").write_text("# when both barcode readers fail allow six loans",encoding="utf-8")
+    assert update(store,a,"a.py")["success"]
+    ws=store.workspace_id(str(a))
+    svc.rag=store
+    svc.config["features"]["reranker"]=False
+    actual_calls=[]
+    original=svc.embed
+    def observed(texts,*,query=False,**kw):
+        if query:
+            actual_calls.append((list(texts),kw.get("language")))
+        return original(texts,query=query,**kw)
+    monkeypatch.setattr(svc,"embed",observed)
+    raw="Jaký je limit výpůjček při poruše čteček?"
+    rows,meta=_repo_rag_search(svc,str(a),raw,1)
+    assert meta["success"] and rows and rows[0]["path"]=="a.py",(rows,meta)
+    assert actual_calls[-1]==([raw,raw[:-1]],None)
+    agent=ToolAwareLocalAgent.__new__(ToolAwareLocalAgent)
+    agent.rag=store;agent.deterministic=None
+    raw="What does the branch allow?"
+    result=agent._execute_tool("rag_search",{"query":raw,"top_k":1},str(a),ws)
+    assert result["success"] and result["progressive_disclosure"],result
+    assert result["semantic_query_variant_count"]==2
+    assert actual_calls[-1]==([raw,raw[:-1]],None)
+    # Technical syntax and explicit unsupported languages stay single/raw.
+    technical="What does x?.method do?"
+    result=agent._execute_tool("rag_search",{"query":technical,"top_k":1},str(a),ws)
+    assert result["success"] and "semantic_query_variant_count" not in result
+    assert actual_calls[-1]==([technical],None)
+    explicit="What is the loan limit?"
+    result=store.search(explicit,workspace=ws,language="en-US",use_reranker=False)
+    assert result["success"] and "semantic_query_variant_count" not in result
+    assert actual_calls[-1]==([explicit],"en-US")
+
+
+def test_legacy_question_search_preserves_prior_single_input(tmp_path,monkeypatch):
+    from test_rag_hybrid import _store
+
+    monkeypatch.setattr("local_ai_hub.model_capability_matrix.current_embedding_retrieval_route",
+        lambda _cfg,*,operation,language=None,**kw: {"operation":operation,"language":language,
+             "model":"test-embedding-model","backend":"test-backend","device":"cpu","model_digest":"a"*64})
+    store=_store(tmp_path)
+    root=tmp_path/"project";root.mkdir()
+    (root/"a.py").write_text("# existing legacy retrieval",encoding="utf-8")
+    ws=store.workspace_id(str(root))
+    assert store.index_paths_step(str(root),workspace=ws,paths=["a.py"])["success"]
+    result=store.search("What does this source do?",workspace=ws,use_reranker=False)
+    assert result["success"] and "semantic_query_variant_count" not in result
+    assert store.services.calls[-1]==["What does this source do"] and store.services.languages[-1] is None
