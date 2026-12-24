@@ -149,8 +149,8 @@ matches the host default. The project prompt still applies. Residency and
 Laya suggestions only affect automatic selection. The chosen model remains
 subject to its context and resource limits.
 
-The preprocessing route keys are `cpu=qwen3.5:4b-q4_K_M`,
-`integrated=qwen3.5:4b-q4_K_M`, `low=qwen3.5:4b-q4_K_M`,
+The preprocessing route keys are `cpu=gemma4:e2b-it-qat-q4_0`,
+`integrated=gemma4:e2b-it-qat-q4_0`, `low=qwen3.5:4b-q4_K_M`,
 `balanced=qwen3.5:4b-q4_K_M`, `medium=qwen3.5:4b-q4_K_M`,
 `high=qwen3.5:4b-q4_K_M`, and `max=qwen3.5:4b-q4_K_M`.
 

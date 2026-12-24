@@ -2187,7 +2187,10 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
     def model_digest(
         self, model: str, *, force_refresh: bool = False, single_attempt: bool = False,
     ) -> str | None:
-        """Return the installed Ollama digest for an exact model name."""
+        """Return the installed exact model artifact digest where observed."""
+        basalt = getattr(self, "basalt", None)
+        if basalt is not None and basalt.supports(model):
+            return basalt.model_digest(model)
         config = getattr(self, "config", {})
         if installed_policy(config) and not config.get("ollama", {}).get("enabled", False):
             from .backend_execution_identity import observe_llama_cpp_identity
@@ -2251,6 +2254,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         backends stay unverified until their adapter supplies equivalent data.
         Metadata is bounded by the same remaining request deadline.
         """
+        if provider == "basalt-cuda":
+            basalt = getattr(self, "basalt", None)
+            return basalt.execution_identity(model, payload) if basalt is not None else None
         if provider.startswith("llama.cpp"):
             from .backend_execution_identity import observe_llama_cpp_identity
             identity = observe_llama_cpp_identity(self, model, payload=payload, deadline=current_deadline())

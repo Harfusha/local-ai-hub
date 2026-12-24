@@ -3,11 +3,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import json
 import threading
 import time
 from typing import Any, Callable
 
 from .basalt_runtime import BasaltConfig, BasaltRuntime, native_image_metadata
+from .basalt_identity import observe_basalt_identity, valid_basalt_file_receipt
 from .basalt_transport import PROVIDER, build_chat_payload, parse_chat_stream
 from .hardware import detect_hardware
 
@@ -18,6 +20,7 @@ class BasaltRoute:
     native: BasaltConfig
     allow_tools: bool = False
     allow_images: bool = False
+    identity_proof: Path | None = None
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> BasaltRoute | None:
@@ -56,7 +59,11 @@ class BasaltRoute:
                               vram_reserve_mib=settings.get("vram_reserve_mib", 2048),
                               cuda_dll_dir=Path(settings["cuda_dll_dir"]) if settings.get("cuda_dll_dir") else None,
                               vision=settings.get("allow_images") is True)
-        return cls(logical.strip(), native, settings.get("allow_tools") is True, native.vision)
+        proof = settings.get("identity_proof")
+        proof_path = Path(proof) if isinstance(proof, str) and proof else None
+        if proof_path is not None and not proof_path.is_absolute():
+            raise ValueError("Basalt identity proof must be a local absolute path")
+        return cls(logical.strip(), native, settings.get("allow_tools") is True, native.vision, proof_path)
 
 
 class BasaltProvider:
@@ -67,6 +74,46 @@ class BasaltProvider:
 
     def supports(self, model: str) -> bool:
         return model == self.route.logical_model
+
+    def _identity_proof(self) -> dict[str, Any] | None:
+        path = self.route.identity_proof
+        if path is None:
+            return None
+        try:
+            if not path.is_file() or path.stat().st_size > 256 * 1024:
+                return None
+            proof = json.loads(path.read_text(encoding="utf-8"))
+            if (not isinstance(proof, dict) or proof.get("schema") != "basalt-execution-proof/1"
+                    or not valid_basalt_file_receipt(self.route.native.pack, proof.get("pack"))
+                    or not valid_basalt_file_receipt(self.route.native.executable, proof.get("engine"))):
+                return None
+            return proof
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def model_digest(self, model: str) -> str | None:
+        if not self.supports(model):
+            return None
+        proof = self._identity_proof()
+        return proof["pack"]["sha256"] if proof is not None else None
+
+    def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
+        if not self.supports(model) or self.runtime.ready is None:
+            return None
+        proof = self._identity_proof()
+        # Identity belongs to the actual owned loaded process. A stale native
+        # readiness object alone is not a new qualified execution.
+        if proof is None or self.inventory().get("complete") is not True:
+            return None
+        if isinstance(payload, dict):
+            options = payload.get("options", {})
+            context = options.get("num_ctx") if isinstance(options, dict) else None
+            if context is not None and (type(context) is not int or not 1 <= context <= self.route.native.context):
+                return None
+        identity = observe_basalt_identity(self.route, self.runtime.ready, proof)
+        if identity:
+            identity["endpoint_url"] = self.runtime.base_url
+        return identity
 
     def prepare(self, model: str, *, deadline: float, should_stop: Callable[[], bool] | None,
                 admit: Callable[[], dict[str, Any]]) -> None:
@@ -283,6 +330,14 @@ class BasaltProviderRouter:
         provider = self.provider_for_model(model)
         return provider.model_capability_metadata(model) if provider else None
 
+    def model_digest(self, model: str) -> str | None:
+        provider = self.provider_for_model(model)
+        return provider.model_digest(model) if provider else None
+
+    def execution_identity(self, model: str, payload: Any = None) -> dict[str, Any] | None:
+        provider = self.provider_for_model(model)
+        return provider.execution_identity(model, payload) if provider else None
+
     def listing(self) -> list[dict[str, Any]]:
         """Provisioned file metadata only; not a residency or quality proof."""
         output = []
@@ -295,7 +350,7 @@ class BasaltProviderRouter:
             except OSError:
                 continue
             output.append({"name": model, "model": model, "served_model": route.native.alias,
-                           "backend": PROVIDER, "digest": None, "qualification": "unverified",
+                           "backend": PROVIDER, "digest": provider.model_digest(model), "qualification": "unverified",
                            "pack_size_bytes": size, "context_length": route.native.context,
                            "allow_tools": route.allow_tools, "allow_images": route.allow_images})
         return output

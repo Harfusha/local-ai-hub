@@ -85,3 +85,26 @@ def test_external_digest_without_same_stat_provenance_never_reused(tmp_path):
     assert not valid_basalt_file_receipt(p,proof)
     with pytest.raises(ValueError,match='SHA-256 mismatch'):
         verify_basalt_file(p,expected_sha256=proof['sha256'])
+
+
+def test_provider_identity_receipt_is_live_and_stat_bound(tmp_path):
+    from local_ai_hub.basalt_provider import BasaltProvider, BasaltRoute, BasaltProviderRouter
+    from local_ai_hub.basalt_runtime import BasaltConfig
+    p = pack(tmp_path/'model.basalt')
+    exe = tmp_path/'basalt.exe'; exe.write_bytes(b'engine')
+    receipt = tmp_path/'proof.json'
+    proof = prepare_basalt_identity_receipt(p, exe, runtime_version='0.11.0')
+    receipt.write_text(json.dumps(proof), encoding='utf-8')
+    cfg = BasaltConfig(exe, Path('python'), p, 'fixture')
+    runtime = SimpleNamespace(ready=None, base_url='http://127.0.0.1:1234')
+    provider = BasaltProvider(BasaltRoute('basalt:test', cfg, identity_proof=receipt), runtime=runtime)
+    router = BasaltProviderRouter([provider])
+    assert router.listing()[0]['digest'] == proof['pack']['sha256']
+    assert router.execution_identity('basalt:test') is None
+    runtime.ready = ready(cfg, 'gemma4')
+    provider.inventory = lambda: {'complete': True, 'models': [{'name': 'basalt:test'}]}
+    assert router.execution_identity('basalt:test')['identity_verified'] is True
+    assert router.execution_identity('basalt:test', {'options': {'num_ctx': cfg.context+1}}) is None
+    exe.write_bytes(b'changed-engine')
+    assert router.model_digest('basalt:test') is None
+    assert router.execution_identity('basalt:test') is None
