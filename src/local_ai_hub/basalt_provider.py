@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import threading
 import time
 from typing import Any, Callable
 
@@ -85,6 +86,11 @@ class BasaltProvider:
     def inventory(self) -> dict[str, Any]:
         ready = self.runtime.ready
         if ready is None:
+            # Native cleanup can fail after clearing readiness, retaining the
+            # owned process handle. Never advertise that unknown state as empty.
+            process = getattr(self.runtime, "_process", None)
+            if process is not None and process.poll() is None:
+                return {"complete": False, "models": [], "error": "Basalt owned process not confirmed stopped"}
             return {"complete": True, "models": []}
         try:
             health = self.runtime.request_json("/health", timeout=2)
@@ -104,10 +110,11 @@ class BasaltProvider:
         if not self.supports(model):
             return False
         ready = self.runtime.ready
-        if ready is not None and endpoint != self.runtime.base_url:
+        if ready is None or endpoint != self.runtime.base_url:
             return False
         self.runtime.close()
-        return self.runtime.ready is None
+        snapshot = self.inventory()
+        return snapshot.get("complete") is True and not snapshot.get("models")
 
     def request_stream(self, endpoint: str, payload: dict[str, Any], *, deadline: float,
                        should_stop: Callable[[], bool] | None = None, on_chunk=None,
@@ -136,3 +143,144 @@ class BasaltProvider:
         except Exception as exc:
             return {"error": f"Basalt native stream failed: {type(exc).__name__}", "request_not_sent": not sent,
                     "outcome_unknown": sent, "retryable": False, "_lah_provider": PROVIDER}
+
+
+class BasaltProviderRouter:
+    """Explicit registered packs with at most one owned resident native process."""
+
+    def __init__(self, providers: list[BasaltProvider]):
+        self._providers = {provider.route.logical_model: provider for provider in providers}
+        if len(self._providers) != len(providers) or not providers:
+            raise ValueError("Basalt logical identities must be unique and non-empty")
+        self._lock = threading.RLock()
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> BasaltProviderRouter | None:
+        settings = config.get("basalt", {})
+        if not isinstance(settings, dict) or settings.get("enabled") is not True:
+            return None
+        models = settings.get("models")
+        if models is None or models == {}:
+            route = BasaltRoute.from_config(config)
+            return cls([BasaltProvider(route)]) if route else None
+        if not isinstance(models, dict):
+            raise ValueError("Basalt models must be a mapping")
+        common = {key: value for key, value in settings.items() if key != "models"}
+        routes: list[BasaltProvider] = []
+        for logical, model_settings in models.items():
+            if not isinstance(logical, str) or not logical.strip() or not isinstance(model_settings, dict):
+                raise ValueError("Invalid Basalt logical model mapping")
+            if model_settings.get("enabled") is False:
+                continue
+            if "model" in model_settings and model_settings["model"] != logical:
+                raise ValueError("Basalt model mapping identity mismatch")
+            merged = {**common, **model_settings, "model": logical}
+            route = BasaltRoute.from_config({**config, "basalt": merged})
+            if route is None:
+                return None  # Incompatible hardware: never partially enable routes.
+            routes.append(BasaltProvider(route))
+        return cls(routes) if routes else None
+
+    def provider_for_model(self, model: str) -> BasaltProvider | None:
+        return self._providers.get(model)
+
+    def route_for_model(self, model: str) -> BasaltRoute | None:
+        provider = self.provider_for_model(model)
+        return provider.route if provider else None
+
+    def supports(self, model: str) -> bool:
+        return model in self._providers
+
+    def inventory(self) -> dict[str, Any]:
+        with self._lock:
+            rows: list[dict[str, Any]] = []
+            for provider in self._providers.values():
+                try:
+                    snapshot = provider.inventory()
+                    if snapshot.get("complete") is not True or not isinstance(snapshot.get("models"), list):
+                        raise RuntimeError("Basalt inventory incomplete")
+                    for row in snapshot["models"]:
+                        if (not isinstance(row, dict) or row.get("name") != provider.route.logical_model
+                                or row.get("model") != provider.route.logical_model or row.get("backend") != PROVIDER):
+                            raise RuntimeError("Basalt inventory identity mismatch")
+                    rows.extend(snapshot["models"])
+                except Exception:
+                    # No fallback to a different pack if any owned process state is unknown.
+                    return {"complete": False, "models": [], "error": "Basalt owned inventory incomplete"}
+            if len(rows) > 1:
+                return {"complete": False, "models": [], "error": "Basalt exclusive residency violated"}
+            return {"complete": True, "models": rows}
+
+    def ready_for_model(self, model: str) -> bool:
+        snapshot = self.inventory()
+        return (snapshot.get("complete") is True and len(snapshot["models"]) == 1
+                and snapshot["models"][0].get("name") == model)
+
+    def prepare(self, model: str, *, deadline: float, should_stop: Callable[[], bool] | None,
+                admit: Callable[[], dict[str, Any]]) -> None:
+        with self._lock:
+            provider = self.provider_for_model(model)
+            if provider is None:
+                raise ValueError("Basalt model identity mismatch")
+            snapshot = self.inventory()
+            if snapshot.get("complete") is not True:
+                raise RuntimeError("Basalt exclusive residency unverified")
+            if snapshot["models"]:
+                if snapshot["models"][0].get("name") != model:
+                    raise RuntimeError("Another Basalt pack is resident; scheduler must unload it first")
+                return
+            provider.prepare(model, deadline=deadline, should_stop=should_stop, admit=admit)
+            if not self.ready_for_model(model):
+                raise RuntimeError("Basalt resident identity not confirmed")
+
+    def unload(self, model: str, endpoint: str) -> bool:
+        with self._lock:
+            provider = self.provider_for_model(model)
+            if provider is None:
+                return False
+            snapshot = self.inventory()
+            if snapshot.get("complete") is not True or len(snapshot["models"]) != 1:
+                return False
+            resident = snapshot["models"][0]
+            if resident.get("name") != model or resident.get("endpoint_id") != endpoint:
+                return False
+            if not provider.unload(model, endpoint):
+                return False
+            verified = self.inventory()
+            return verified.get("complete") is True and not verified["models"]
+
+    def request_stream(self, endpoint: str, payload: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        model = payload.get("model")
+        provider = self.provider_for_model(model) if isinstance(model, str) else None
+        if provider is None or not self.ready_for_model(model):
+            return {"error": "Basalt model is not scheduler-resident", "request_not_sent": True,
+                    "retryable": False, "_lah_provider": PROVIDER}
+        return provider.request_stream(endpoint, payload, **kwargs)
+
+    def listing(self) -> list[dict[str, Any]]:
+        """Provisioned file metadata only; not a residency or quality proof."""
+        output = []
+        for model, provider in self._providers.items():
+            route = provider.route
+            try:
+                if not route.native.pack.is_file():
+                    continue
+                size = route.native.pack.stat().st_size
+            except OSError:
+                continue
+            output.append({"name": model, "model": model, "served_model": route.native.alias,
+                           "backend": PROVIDER, "digest": None, "qualification": "unverified",
+                           "pack_size_bytes": size, "context_length": route.native.context,
+                           "allow_tools": route.allow_tools, "allow_images": route.allow_images})
+        return output
+
+    def close(self) -> None:
+        with self._lock:
+            failed = []
+            for model, provider in self._providers.items():
+                try:
+                    provider.runtime.close()
+                except Exception:
+                    failed.append(model)
+            if failed:
+                raise RuntimeError("One or more owned Basalt runtimes could not be stopped")

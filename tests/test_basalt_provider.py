@@ -54,3 +54,67 @@ def test_config_disabled_does_not_probe_hardware(monkeypatch):
 def test_incompatible_hardware_never_creates_route(monkeypatch):
     monkeypatch.setattr("local_ai_hub.basalt_provider.detect_hardware", lambda *a, **k: {"basalt": {"compatible": False}})
     assert BasaltRoute.from_config({"basalt": {"enabled": True}}) is None
+
+
+def test_router_two_explicit_packs_exclusive_and_exact_dispatch(tmp_path):
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    paths = [tmp_path / f"model-{index}.basalt" for index in range(2)]
+    for path in paths: path.write_bytes(b"fixture")
+    first, second = Fake(), Fake()
+    second.base_url = "http://127.0.0.1:19"
+    router = BasaltProviderRouter([
+        BasaltProvider(BasaltRoute("fast", BasaltConfig(Path("exe"), Path("py"), paths[0], "native")), runtime=first),
+        BasaltProvider(BasaltRoute("max", BasaltConfig(Path("exe"), Path("py"), paths[1], "native")), runtime=second),
+    ])
+    admit = lambda: {"state": "admitted"}
+    kwargs = {"deadline": time.monotonic()+2, "should_stop": None, "admit": admit}
+    assert router.supports("fast") and router.supports("max") and not router.supports("unregistered")
+    assert {row["name"] for row in router.listing()} == {"fast", "max"}
+    assert all(row["digest"] is None and row["qualification"] == "unverified" for row in router.listing())
+    assert first.calls == second.calls == 0
+    router.prepare("fast", **kwargs)
+    assert router.ready_for_model("fast") and not router.ready_for_model("max")
+    with pytest.raises(RuntimeError, match="Another Basalt pack"):
+        router.prepare("max", **kwargs)
+    assert second.calls == 0
+    assert router.request_stream("/api/generate", {"model": "max", "prompt": "a"}, deadline=time.monotonic()+1)["request_not_sent"]
+    assert router.request_stream("/api/generate", {"model": "fast", "prompt": "a"}, deadline=time.monotonic()+1)["response"] == "ok"
+    assert not router.unload("max", first.base_url)
+    assert not router.unload("fast", second.base_url)
+    assert router.unload("fast", first.base_url)
+    router.prepare("max", **kwargs)
+    assert router.ready_for_model("max") and second.calls == 1
+    router.close()
+    assert router.inventory() == {"complete": True, "models": []}
+
+
+def test_router_unknown_owned_process_blocks_other_pack():
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    first, second = Fake(), Fake()
+    first._process = SimpleNamespace(poll=lambda: None)
+    router = BasaltProviderRouter([
+        BasaltProvider(BasaltRoute("fast", BasaltConfig(Path("exe"), Path("py"), Path("p1"), "native")), runtime=first),
+        BasaltProvider(BasaltRoute("max", BasaltConfig(Path("exe"), Path("py"), Path("p2"), "native")), runtime=second),
+    ])
+    assert router.inventory()["complete"] is False
+    with pytest.raises(RuntimeError, match="unverified"):
+        router.prepare("max", deadline=time.monotonic()+1, should_stop=None, admit=lambda: pytest.fail("must not admit"))
+    assert second.calls == 0
+
+
+def test_router_config_legacy_and_multiple_pack_inheritance(tmp_path, monkeypatch):
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    monkeypatch.setattr("local_ai_hub.basalt_provider.detect_hardware", lambda *a, **k: {"basalt": {"compatible": True, "candidate": {"pack": "test"}}})
+    exe, py, p1, p2 = [tmp_path/name for name in ("exe", "py", "one.basalt", "two.basalt")]
+    for p in (exe, py, p1, p2): p.write_bytes(b"fixture")
+    common = {"enabled": True, "executable": str(exe), "python": str(py), "context_tokens": 32768, "ram_cap_bytes": 10240}
+    config = {"basalt": {**common, "models": {"fast": {"pack": str(p1), "alias": "a"},
+                       "max": {"pack": str(p2), "alias": "b", "context_tokens": 65536}}}}
+    router = BasaltProviderRouter.from_config(config)
+    assert router.route_for_model("fast").native.context == 32768
+    assert router.route_for_model("max").native.context == 65536
+    assert router.route_for_model("max").native.ram_cap_bytes == 10240
+    assert router.inventory() == {"complete": True, "models": []}
+    legacy = {"basalt": {**common, "model": "old", "pack": str(p1), "alias": "a"}}
+    assert BasaltProviderRouter.from_config(legacy).supports("old")
+    assert BasaltProviderRouter.from_config({"basalt": {"enabled": False}}) is None
