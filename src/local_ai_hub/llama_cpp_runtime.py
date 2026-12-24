@@ -48,6 +48,11 @@ MAX_MODEL_BYTES = 2_000_000_000
 # Known downloadable managed artifacts. Exact identities are intentionally
 # selected by both logical route and filename; custom files remain local-only.
 MANAGED_MODEL_ASSETS = {
+    "qwen3.5:4b-q4_K_M": (
+        "ggml-org/Qwen3.5-4B-GGUF", "8d43d974efc48399cb58957ad49c8b26bf5a109c",
+        "Qwen3.5-4B-Q4_K_M.gguf", 3_032_091_584,
+        "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
+    ),
     "minicpm5:15b-a2.5b-q4-k-m": (
         "openbmb/MiniCPM5-15B-A2.5B-GGUF", "b88a7997e986940c7c55bb6f584ff73d2322ae66",
         "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", 9_115_883_936,
