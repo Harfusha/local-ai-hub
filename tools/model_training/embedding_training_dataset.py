@@ -96,17 +96,17 @@ def validate_train(rows: Any) -> dict[str, set[str]]:
     return keys
 
 
-def full_candidate_judgments(case: Mapping[str, Any], document_ids: set[str]) -> tuple[list[str], set[str], set[str]]:
+def full_candidate_judgments(case: Mapping[str, Any], document_ids: set[str], *, minimum_candidates: int = 3) -> tuple[list[str], set[str], set[str]]:
     """Full-ranking metrics require explicit exhaustive positive/negative judgments.
 
     Never silently label an absent judgment negative. Positive-only known-anchor
     retrieval uses a separate evaluation contract, not full qrels metrics.
     """
     candidates = case.get("candidate_document_ids", sorted(document_ids))
-    if (not isinstance(candidates, list) or len(candidates) < 3
+    if (not isinstance(candidates, list) or len(candidates) < minimum_candidates
             or any(not isinstance(i, str) or i not in document_ids for i in candidates)
             or len(set(candidates)) != len(candidates)):
-        raise ValueError("evaluation requires >=3 unique known candidates")
+        raise ValueError(f"evaluation requires >={minimum_candidates} unique known candidates")
     relevant = case.get("relevant_document_ids")
     negative = case.get("judged_negative_document_ids")
     unknown = case.get("unjudged_document_ids", [])

@@ -130,7 +130,16 @@ is split into consecutive UTF-8 chunks of at most 2,048 bytes with blank chunks
 omitted. A chunk ID encodes its original file path and byte start. Missing
 labelled files, invalid labels, and excess dataset size stop the export. This
 pool measures ranking within those files. Repository-wide recall, production
-chunking, and hybrid retrieval require separate measurements.
+chunking, and hybrid retrieval require separate measurements. The original
+expected-path-only fixture is a known-positive diagnostic: other pool files
+are unjudged, not automatically irrelevant. For full file relevance metrics,
+each scored positive query needs explicit `judged_negative_paths` disjoint
+from its `expected_paths` and together covering the entire declared file pool.
+An optional nonempty `unjudged_paths` denotes incomplete relevance judgments.
+The exporter preserves these fields only when explicitly supplied; it never
+creates negative labels from the complement of expected paths. The equivalent
+full document-scope contract uses `relevant_document_ids` and
+`judged_negative_document_ids` covering the declared ranked document pool.
 
 ## Separate calibration corpus and lexical reference
 
@@ -214,6 +223,16 @@ acceptance unreviewed.
 ```powershell
 python tools/qualify_embedding_retrieval.py --dataset $dataset --candidate-report $candidateReport --review-policy $reviewerPolicy --output $reviewReport
 ```
+
+The report distinguishes `retrieval_judgment_scope=full_relevance` from
+`known_positive_only`. The latter reports `known_recall_at_5`,
+`known_recall_at_10`, and `known_mrr`, not nDCG or full relevance metrics.
+Known-positive diagnostics still retain runtime measurements and raw rankings,
+including separate no-match observations when applicable, but cannot pass
+full candidate quality review (`full_relevance_judgments_required`). Only
+with exhaustive explicit positive/negative judgments does the reviewer apply
+full relevance thresholds. No-match calibration remains its own evidence
+contract; it does not fill unjudged positive-query candidates.
 
 The candidate and review outputs leave qualification and activation disabled.
 For the trained BGE pin, reviewed retrieval evidence must bind

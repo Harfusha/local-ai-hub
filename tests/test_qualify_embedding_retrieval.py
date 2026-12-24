@@ -35,8 +35,8 @@ def _dataset() -> dict:
             {"document_id": "b", "text": "beta document", "language": "en"},
         ],
         "cases": [
-            {"case_id": "q1", "text": "alpha", "language": "en", "relevant_document_ids": ["a"]},
-            {"case_id": "q2", "text": "beta", "language": "en", "relevant_document_ids": ["b"]},
+            {"case_id": "q1", "text": "alpha", "language": "en", "relevant_document_ids": ["a"], "judged_negative_document_ids": ["b"]},
+            {"case_id": "q2", "text": "beta", "language": "en", "relevant_document_ids": ["b"], "judged_negative_document_ids": ["a"]},
         ],
     }
 
@@ -220,6 +220,39 @@ def test_candidate_review_rejects_changed_dataset_bytes(tmp_path: Path):
 
     assert result["review_result"] == "candidate_review_incomplete"
     assert "dataset_sha256_mismatch" in result["reasons"]
+
+
+def test_candidate_review_cannot_pass_with_ranked_unjudged_documents(tmp_path: Path):
+    candidate, dataset, policy, report, reviewer_policy = _write_review_inputs(tmp_path)
+    ds = json.loads(dataset.read_text(encoding="utf-8"))
+    ds["documents"].append({"document_id": "u", "text": "other plausible answer", "language": "en"})
+    for case in ds["cases"]:
+        case["unjudged_document_ids"] = ["u"]
+    for ids in report["ranked_document_ids"].values():
+        ids.append("u")
+    raw = json.dumps(ds, sort_keys=True).encode("utf-8")
+    dataset.write_bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    report["dataset"].update(sha256=digest, document_count=3)
+    reviewer_policy["bindings"]["dataset_sha256"] = digest
+    _rewrite_candidate_and_policy(candidate, policy, report, reviewer_policy)
+    result = qualification.review_candidate_report(candidate, dataset, policy)
+    assert result["review_result"] == "candidate_review_incomplete"
+    assert "full_relevance_judgments_required" in result["reasons"]
+    assert result["observations"]["recomputed_retrieval_metrics"] == {
+        "known_recall_at_5": 1, "known_recall_at_10": 1, "known_mrr": 1,
+    }
+    assert result["activation_allowed"] is False
+
+
+@pytest.mark.parametrize("defect", ["overlap", "unknown_id", "duplicate", "non_string"])
+def test_qualification_rejects_malformed_explicit_judgments(defect):
+    ds = _dataset()
+    negatives = {"overlap": ["a", "b"], "unknown_id": ["missing"],
+                 "duplicate": ["b", "b"], "non_string": [False]}[defect]
+    ds["cases"][0]["judged_negative_document_ids"] = negatives
+    with pytest.raises(ValueError, match="judg"):
+        qualification._validate_dataset(ds)
 
 
 def test_candidate_review_recomputes_metrics_instead_of_trusting_reported_values(tmp_path: Path):
@@ -471,6 +504,7 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(
         dataset["documents"] = [{**dataset["documents"][0], "document_id": "a#0", "path": "a", "byte_start": 0}]
         for case in dataset["cases"]:
             case.pop("relevant_document_ids")
+            case.pop("judged_negative_document_ids")
         dataset["cases"][0].update(expected_paths=["a"], expected_symbols=[], category="symbol", negative=False)
         dataset["cases"][1].update(expected_paths=[], expected_symbols=[], category="no_match", negative=True,
                                    language="cz")
@@ -542,9 +576,14 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(
     assert report["source"]["sha256"] == hashlib.sha256(qualification.SOURCE_FILE.read_bytes()).hexdigest()
     assert report["runtime"] == runtime
     assert report["runtime_fingerprint"] == embeddings.stable_hash(runtime)
-    assert report["retrieval_metrics"] == {
-        "recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0,
-    }
+    if scope == "file":
+        assert report["retrieval_judgment_scope"] == "known_positive_only"
+        assert report["retrieval_metrics"] == {"known_recall_at_5": 1.0, "known_recall_at_10": 1.0, "known_mrr": 1.0}
+    else:
+        assert report["retrieval_judgment_scope"] == "full_relevance"
+        assert report["retrieval_metrics"] == {
+            "recall_at_5": 1.0, "recall_at_10": 1.0, "mrr": 1.0, "ndcg_at_10": 1.0,
+        }
     if scope == "file":
         assert report["ranked_document_ids"] == {"q1": ["a#0"], "q2": ["a#0"]}
         assert report["dataset"]["positive_case_count_by_query_language"] == {"en": 1}
@@ -564,7 +603,8 @@ def test_candidate_benchmark_fixture_records_metrics_without_receipt(
         })
         _rewrite_candidate_and_policy(candidate_path, policy_path, report, policy)
         review = qualification.review_candidate_report(candidate_path, dataset_path, policy_path)
-        assert review["review_result"] == "candidate_review_passed", review["reasons"]
+        assert review["review_result"] == "candidate_review_incomplete", review["reasons"]
+        assert "full_relevance_judgments_required" in review["reasons"]
         assert review["qualification_receipt_issued"] is False
         assert review["activation_allowed"] is False
     else:
@@ -709,7 +749,8 @@ def test_prepare_holdout_uses_candidate_commit_and_preserves_file_labels(tmp_pat
     )
 
 
-def test_file_ranking_collapses_chunks_and_excludes_no_match_from_ranking_metrics():
+@pytest.mark.parametrize("full_judgment", [False, True])
+def test_file_ranking_collapses_chunks_and_excludes_no_match_from_ranking_metrics(full_judgment):
     dataset = {
         "label_scope": "file",
         "documents": [
@@ -724,11 +765,16 @@ def test_file_ranking_collapses_chunks_and_excludes_no_match_from_ranking_metric
     }
     ranked = {"positive": ["a#0", "a#2048", "b#0"], "no_match": ["b#0", "a#0", "a#2048"]}
 
+    if full_judgment:
+        dataset["cases"][0]["judged_negative_paths"] = ["a"]
     metrics, by_language = qualification._dataset_metrics(dataset, ranked)
 
-    assert metrics["mrr"] == 0.5
-    assert metrics["recall_at_5"] == 1
-    assert metrics["ndcg_at_10"] == pytest.approx(1 / math.log2(3))
+    if full_judgment:
+        assert metrics["mrr"] == 0.5
+        assert metrics["recall_at_5"] == 1
+        assert metrics["ndcg_at_10"] == pytest.approx(1 / math.log2(3))
+    else:
+        assert metrics == {"known_recall_at_5": 1, "known_recall_at_10": 1, "known_mrr": 0.5}
     assert by_language == {"en": metrics}
 
 

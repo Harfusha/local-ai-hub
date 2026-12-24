@@ -7,7 +7,9 @@ The operator supplies the labelled corpus and attests that it is held out.
 Dataset JSON shape: {"schema":"embedding_retrieval_dataset.v1",
 "held_out":true,"operator_id":"...","documents":[{"document_id":"...",
 "text":"...","language":"en"}],"cases":[{"case_id":"...","text":"...",
-"language":"en","relevant_document_ids":["..."]}]}.
+"language":"en","relevant_document_ids":["..."],"judged_negative_document_ids":["..."]}]}.
+Full metrics and review require complete explicit relevance judgments for the
+ranked pool. Known-positive-only diagnostics omit nDCG and cannot pass review.
 Use --prepare-holdout-from to export file labels and source chunks from a Git commit.
 Use --label-fixture for separately reviewed labels bound to that source revision.
 The file holdout requires a pinned --snapshot-sha256 for measurement.
@@ -48,6 +50,11 @@ from pathlib import Path
 from typing import Any
 
 from local_ai_hub.cache import stable_hash
+
+if __package__:
+    from .model_training.embedding_training_dataset import full_candidate_judgments
+else:  # Supported direct script invocation.
+    from model_training.embedding_training_dataset import full_candidate_judgments
 
 MAX_DATASET_BYTES = 50_000_000
 MAX_CASES = 128
@@ -127,6 +134,13 @@ def _validate_dataset(dataset: Any) -> None:
                 or any(not isinstance(item, str) or not item.strip() or item not in labelled_ids for item in relevant)
                 or len(set(relevant)) != len(relevant)):
             raise ValueError("each case needs a unique id, bounded text, language, and labelled documents")
+        negative_key, unknown_key = ("judged_negative_paths", "unjudged_paths") if scope == "file" else (
+            "judged_negative_document_ids", "unjudged_document_ids")
+        negatives, unknown = row.get(negative_key, []), row.get(unknown_key, [])
+        if (any(not isinstance(ids, list) or any(not isinstance(item, str) or item not in labelled_ids for item in ids)
+                or len(set(ids)) != len(ids) for ids in (negatives, unknown))
+                or set(relevant) & set(negatives) or set(relevant) & set(unknown) or set(negatives) & set(unknown)):
+            raise ValueError("explicit relevance judgments must be unique, known and disjoint")
         if scope == "file" and (row.get("negative") is not (not relevant)
                                or not isinstance(row.get("category"), str) or not row["category"].strip()
                                or not isinstance(row.get("expected_symbols"), list)
@@ -382,6 +396,7 @@ def _prepare_holdout(root: Path, revision: str, operator_id: str, *,
             "case_id": row.get("id"), "text": row.get("query"), "language": row.get("language"),
             "category": row.get("category"), "expected_paths": expected,
             "expected_symbols": row.get("expected_symbols"), "negative": row.get("negative"),
+            **{name: row[name] for name in ("judged_negative_paths", "unjudged_paths") if name in row},
             **({"negative_exact_term": row["negative_exact_term"]}
                if dataset_role == "calibration" and calibration_purpose == "no_match_cutoff"
                and row.get("negative") is True else {}),
@@ -731,24 +746,47 @@ def _p95(values: list[float]) -> float:
     return ordered[max(0, math.ceil(len(ordered) * 0.95) - 1)]
 
 
-def _retrieval_metrics(cases: list[dict[str, Any]], ranked: dict[str, list[str]]) -> dict[str, float]:
-    sums = {name: 0.0 for name in ("recall_at_5", "recall_at_10", "mrr", "ndcg_at_10")}
+def _full_relevance_judgments(dataset: dict[str, Any]) -> bool:
+    """Qualify only exhaustive labels for the actual ranked pool (files, not chunks)."""
+    file_scope = dataset.get("label_scope") == "file"
+    ids = {doc["path" if file_scope else "document_id"] for doc in dataset["documents"]}
+    positive_cases = [case for case in dataset["cases"] if not file_scope or not case["negative"]]
+    for case in positive_cases:
+        if file_scope:
+            case = {"relevant_document_ids": case["expected_paths"],
+                    "judged_negative_document_ids": case.get("judged_negative_paths"),
+                    "unjudged_document_ids": case.get("unjudged_paths", [])}
+        try:
+            candidates, _, _ = full_candidate_judgments(case, ids, minimum_candidates=2)
+        except ValueError:
+            return False
+        if set(candidates) != ids:
+            return False  # The qualification benchmark ranks the entire corpus.
+    return bool(positive_cases)
+
+
+def _retrieval_metrics(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *, full_relevance: bool) -> dict[str, float]:
+    prefix = "" if full_relevance else "known_"
+    sums = {prefix + name: 0.0 for name in ("recall_at_5", "recall_at_10", "mrr")}
+    if full_relevance:
+        sums["ndcg_at_10"] = 0.0
     for case in cases:
         relevant = set(case["relevant_document_ids"])
         ranks = {item: index for index, item in enumerate(ranked[case["case_id"]], 1)}
         hits = sorted(ranks[item] for item in relevant if item in ranks)
-        dcg = sum(1 / math.log2(rank + 1) for rank in hits if rank <= 10)
-        ideal = sum(1 / math.log2(rank + 1) for rank in range(1, min(len(relevant), 10) + 1))
-        sums["recall_at_5"] += sum(rank <= 5 for rank in hits) / len(relevant)
-        sums["recall_at_10"] += sum(rank <= 10 for rank in hits) / len(relevant)
-        sums["mrr"] += 1 / hits[0] if hits else 0.0
-        sums["ndcg_at_10"] += dcg / ideal if ideal else 0.0
+        sums[prefix + "recall_at_5"] += sum(rank <= 5 for rank in hits) / len(relevant)
+        sums[prefix + "recall_at_10"] += sum(rank <= 10 for rank in hits) / len(relevant)
+        sums[prefix + "mrr"] += 1 / hits[0] if hits else 0.0
+        if full_relevance:
+            dcg = sum(1 / math.log2(rank + 1) for rank in hits if rank <= 10)
+            ideal = sum(1 / math.log2(rank + 1) for rank in range(1, min(len(relevant), 10) + 1))
+            sums["ndcg_at_10"] += dcg / ideal if ideal else 0.0
     return {name: value / len(cases) for name, value in sums.items()}
 
 
-def _metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str, list[str]]) -> dict[str, dict[str, float]]:
+def _metrics_by_language(cases: list[dict[str, Any]], ranked: dict[str, list[str]], *, full_relevance: bool) -> dict[str, dict[str, float]]:
     languages = sorted({case["language"] for case in cases})
-    return {language: _retrieval_metrics([case for case in cases if case["language"] == language], ranked)
+    return {language: _retrieval_metrics([case for case in cases if case["language"] == language], ranked, full_relevance=full_relevance)
             for language in languages}
 
 
@@ -760,6 +798,7 @@ def _case_counts(cases: list[dict[str, Any]]) -> dict[str, int]:
 def _dataset_metrics(dataset: dict[str, Any], ranked: dict[str, list[str]]) -> tuple[
     dict[str, float], dict[str, dict[str, float]],
 ]:
+    full_relevance = _full_relevance_judgments(dataset)
     cases = dataset["cases"]
     if dataset.get("label_scope") == "file":
         paths = {document["document_id"]: document["path"] for document in dataset["documents"]}
@@ -768,7 +807,8 @@ def _dataset_metrics(dataset: dict[str, Any], ranked: dict[str, list[str]]) -> t
         # A file's first chunk in descending cosine order defines its rank.
         ranked = {case["case_id"]: list(dict.fromkeys(paths[item] for item in ranked[case["case_id"]]))
                   for case in cases}
-    return _retrieval_metrics(cases, ranked), _metrics_by_language(cases, ranked)
+    return (_retrieval_metrics(cases, ranked, full_relevance=full_relevance),
+            _metrics_by_language(cases, ranked, full_relevance=full_relevance))
 
 
 def _valid_no_match_observations(observations: Any, dataset: dict[str, Any],
@@ -882,6 +922,12 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
             dataset_valid = True
         except ValueError:
             incomplete.append("dataset_content_invalid")
+    full_relevance = dataset_valid and _full_relevance_judgments(dataset)
+    judgment_scope = "full_relevance" if full_relevance else "known_positive_only" if dataset_valid else "invalid"
+    if dataset_valid and not full_relevance:
+        incomplete.append("full_relevance_judgments_required")
+    if report.get("retrieval_judgment_scope", judgment_scope) != judgment_scope:
+        incomplete.append("candidate_retrieval_judgment_scope_mismatch")
     if not isinstance(policy, dict) or policy.get("schema") != "embedding_retrieval_reviewer_policy.v1":
         incomplete.append("review_policy_schema_invalid")
         policy = {}
@@ -1091,7 +1137,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
         if not isinstance(minimums, dict):
             incomplete.append(f"review_thresholds_missing:{language}")
             continue
-        for metric in RETRIEVAL_METRICS:
+        for metric in RETRIEVAL_METRICS if full_relevance else ():
             minimum = minimums.get(metric)
             observed = metrics.get(metric) if isinstance(metrics, dict) else None
             if not _positive_or_zero_unit(minimum):
@@ -1143,6 +1189,7 @@ def review_candidate_report(candidate_report_path: Path, dataset_path: Path,
     review["candidate_identity_claims"] = _review_json_safe(review["candidate_identity_claims"])
     review["observations"] = _review_json_safe({
         "retrieval_scope": scope,
+        "retrieval_judgment_scope": judgment_scope,
         "case_count_by_query_language": case_counts,
         "recomputed_retrieval_metrics": verified_overall,
         "retrieval_metrics_by_query_language": by_language,
@@ -1352,6 +1399,7 @@ def run_candidate_benchmark(dataset_path: Path, *, snapshot: Path,
                 "purpose": ["embedding_retrieval.query.v1", "embedding_retrieval.document.v1"],
                 "ranked_document_ids": ranked,
                 "retrieval_scope": scope,
+                "retrieval_judgment_scope": "full_relevance" if _full_relevance_judgments(dataset) else "known_positive_only",
                 "retrieval_metrics": metrics,
                 "retrieval_metrics_by_query_language": language_metrics,
                 **({"negative_no_match": no_match} if scope == "file" else {}),
