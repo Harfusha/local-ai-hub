@@ -790,22 +790,19 @@ class PreprocessSchedulerMixin:
                 self._gpu_wakeup.clear()
                 continue
             generation_ready = self.background_gpu is not None and self.background_gpu.ready()
-            warm_ready = not generation_ready and self._warm_file_card_ready()
+            warm_ready = self._warm_file_card_ready()
             if not generation_ready and not warm_ready and getattr(self, "rag", None) is None:
                 self._gpu_wakeup.wait(poll)
                 self._gpu_wakeup.clear()
                 continue
             try:
-                warm_step = False
-                if generation_ready:
-                    row = self._next_gpu_project()
-                elif warm_ready:
-                    row = self._next_gpu_project(warm_cards_only=True)
-                    warm_step = row is not None
-                    if row is None and getattr(self, "rag", None) is not None:
+                row = self._next_gpu_project(warm_cards_only=True) if warm_ready else None
+                warm_step = row is not None
+                if row is None:
+                    if generation_ready:
+                        row = self._next_gpu_project()
+                    elif getattr(self, "rag", None) is not None:
                         row = self._next_gpu_project(rag_only=True)
-                else:
-                    row = self._next_gpu_project(rag_only=True)
             except services_module._RetryablePreprocessingError as exc:
                 # A busy selection writer is temporary. Keep the worker alive
                 # and wake promptly for new work or shutdown.

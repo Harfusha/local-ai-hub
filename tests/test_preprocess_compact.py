@@ -146,7 +146,7 @@ def test_compact_worker_retains_parser_facts_and_stores_only_grounded_cards(tmp_
 
 
 
-@pytest.mark.parametrize("mode", ["warm", "race", "stale", "foreign", "barrel"])
+@pytest.mark.parametrize("mode", ["warm", "race", "stale", "foreign", "barrel", "warm_cpu_ready"])
 def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, monkeypatch, mode):
     root, state = tmp_path / "project", tmp_path / "state"
     root.mkdir()
@@ -163,8 +163,9 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
     calls, hints = [], []
     def forbidden(*_args, **_kwargs):
         pytest.fail("warm-only worker must not generate cold cards or summaries")
-    gpu = SimpleNamespace(enabled=True, ready=lambda: False, model=model, generate_many=forbidden,
-                          generate=forbidden, cpu_fallback_enabled=False)
+    gpu = SimpleNamespace(enabled=mode != "warm_cpu_ready", ready=lambda: mode == "warm_cpu_ready",
+                          model=model, generate_many=forbidden, generate=forbidden,
+                          cpu_fallback_enabled=mode == "warm_cpu_ready")
     def hint(selected):
         assert selected == alias
         hints.append(selected)
@@ -213,12 +214,23 @@ def test_gpu_loop_schedules_only_due_warm_cards_when_dedicated_cold(tmp_path, mo
             def set(self): pass
         prep._gpu_wakeup = StopOnWait()
         monkeypatch.setattr(prep, "_refresh_deferred_card_summaries", forbidden)
+        if mode == "warm_cpu_ready":
+            # With ordinary CPU readiness the unrelated module phase would be
+            # selected by the normal scheduler; the due warm card must win.
+            assert prep._next_gpu_project()["phase"] == "modules"
+            run_step = prep._run_project_step
+            def run_once(row, **kwargs):
+                assert kwargs == {"warm_cards_only": True}
+                result = run_step(row, **kwargs)
+                prep._stop.set()
+                return result
+            monkeypatch.setattr(prep, "_run_project_step", run_once)
         prep._gpu_loop()
         with closing(prep._connect()) as con:
             row = con.execute("SELECT c.model FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
             claim = con.execute("SELECT status,attempts FROM file_card_enrichment").fetchone()
         assert prep._project_row(str(other))["phase"] == "modules"
-        if mode == "warm":
+        if mode in {"warm", "warm_cpu_ready"}:
             assert calls == [alias] and row[0] == alias and claim[0] == "complete"
         elif mode == "race":
             assert calls == [alias] and row[0] == "deterministic" and tuple(claim) == ("pending", 0)

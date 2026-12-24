@@ -1462,14 +1462,31 @@ class AffinityScheduler:
                 "error_code": "resident_basalt_unavailable", "operation_not_started": True,
                 "request_not_sent": True, "retryable": False, "terminal": True}
 
+    def _resident_basalt_idle_reason_locked(self, model: str, *, dispatched: bool = False) -> str:
+        if not self._running:
+            return "scheduler_stopped"
+        if self._active_model != model:
+            return "active_model_mismatch"
+        if self._active_execution_resource is not None:
+            return "cpu_execution_active"
+        if self._switching:
+            return "model_switching"
+        if self._background_gpu_lease:
+            return "dedicated_background_lease"
+        if self._foreground_preempting:
+            return "foreground_preempting"
+        if self._inflight != (1 if dispatched else 0):
+            return "inflight_work"
+        if any(not job.background or getattr(job, "resident_basalt_context", None) is None for job in self._pending):
+            return "pending_other_work"
+        if self._external_gpu_reserved():
+            return "external_reservation_or_uncertain"
+        if self._capacity_sharing_active():
+            return "capacity_sharing_or_unknown"
+        return ""
+
     def _resident_basalt_idle_locked(self, model: str, *, dispatched: bool = False) -> bool:
-        return bool(self._running and self._active_model == model
-                    and self._active_execution_resource is None and not self._switching
-                    and not self._background_gpu_lease and not self._foreground_preempting
-                    and self._inflight == (1 if dispatched else 0)
-                    and not any(not job.background or getattr(job, "resident_basalt_context", None) is None
-                                for job in self._pending)
-                    and not self._external_gpu_reserved() and not self._capacity_sharing_active())
+        return not self._resident_basalt_idle_reason_locked(model, dispatched=dispatched)
 
     def _resident_basalt_context(self, model: str) -> int | None:
         # Tiered runtime routes every configured Basalt logical ID through its
@@ -1480,9 +1497,16 @@ class AffinityScheduler:
     def resident_basalt_context_hint(self, model: str) -> int | None:
         """Scheduling hint only; never authorizes or reserves a backend call."""
         with self._cond:
-            if not self._resident_basalt_idle_locked(model):
-                return None
-        return self._resident_basalt_context(model)
+            reason = self._resident_basalt_idle_reason_locked(model)
+        context = None if reason else self._resident_basalt_context(model)
+        if not reason and context is None:
+            reason = "native_resident_inventory_unavailable"
+        with self._cond:
+            # Diagnostic of an observed attempt only, never admission authority.
+            self._resident_basalt_last_hint = {"model": model, "eligible": context is not None,
+                                                "reason": reason or "resident_available", "context_tokens": context,
+                                                "observed_at": time.time()}
+        return context
 
     def submit_resident_basalt(self, model: str, *, source: str, execute: Callable[[], dict[str, Any]],
                                context_tokens: int, wait_timeout: float | None = None,
@@ -4132,6 +4156,7 @@ class AffinityScheduler:
             inflight_jobs = [self._job_public(job, now, state="running") for job in sorted(self._inflight_jobs.values(), key=lambda j: j.started_at or j.created_at)]
             return {
                 "active_model": self._active_model,
+                "resident_basalt_last_hint": getattr(self, "_resident_basalt_last_hint", None),
                 "idle_timeout_seconds": self.idle_timeout_seconds,
                 "idle_unload_state": self._idle_unload_state,
                 "active_parallel_limit": self._active_parallel_limit(),

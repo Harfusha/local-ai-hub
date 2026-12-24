@@ -151,3 +151,42 @@ def test_cancelled_resident_job_never_executes(scheduler):
             wait_timeout=2,cancel_event=stop,execute=lambda:pytest.fail("cancelled call"))
     assert caught.value.state == "pending"
     assert runtime.operations == [] and not manager._internal_gpu_uncertain
+
+
+@pytest.mark.parametrize("field,value,reason", [
+    ("_active_model", "other", "active_model_mismatch"),
+    ("_active_execution_resource", {}, "cpu_execution_active"),
+    ("_switching", True, "model_switching"),
+    ("_background_gpu_lease", True, "dedicated_background_lease"),
+    ("_foreground_preempting", True, "foreground_preempting"),
+    ("_inflight", 1, "inflight_work"),
+])
+def test_resident_context_hint_reports_exact_unavailable_reason(scheduler, field, value, reason):
+    manager, runtime = scheduler
+    with manager._cond:
+        original = getattr(manager, field)
+        setattr(manager, field, value)
+        try:
+            assert manager.resident_basalt_context_hint(MODEL) is None
+            record = manager._resident_basalt_last_hint
+            assert record["reason"] == reason and record["eligible"] is False
+            assert record["context_tokens"] is None and runtime.inventory_reads == 0
+        finally:
+            setattr(manager, field, original)
+    assert manager.resident_basalt_context_hint(MODEL) == 32768
+    assert manager.status()["resident_basalt_last_hint"]["reason"] == "resident_available"
+
+
+def test_resident_hint_reports_native_inventory_or_ownership_without_prompt(scheduler, monkeypatch):
+    manager, runtime = scheduler
+    runtime.basalt.inventory = lambda: {"complete": False, "models": [], "error": "private detail"}
+    assert manager.resident_basalt_context_hint(MODEL) is None
+    assert manager._resident_basalt_last_hint["reason"] == "native_resident_inventory_unavailable"
+    assert "private detail" not in str(manager._resident_basalt_last_hint)
+    monkeypatch.setattr(manager, "_external_gpu_reserved", lambda: True)
+    assert manager.resident_basalt_context_hint(MODEL) is None
+    assert manager._resident_basalt_last_hint["reason"] == "external_reservation_or_uncertain"
+    monkeypatch.setattr(manager, "_external_gpu_reserved", lambda: False)
+    monkeypatch.setattr(manager, "_capacity_sharing_active", lambda: True)
+    assert manager.resident_basalt_context_hint(MODEL) is None
+    assert manager._resident_basalt_last_hint["reason"] == "capacity_sharing_or_unknown"
