@@ -1511,3 +1511,15 @@ def test_shared_model_generation_uses_intent_without_switching(tmp_path, source,
     assert runtime.calls[0]["payload"]["options"]["num_ctx"] == (4096 if expected == "fast" else 8192)
     assert scheduler.calls[0]["task_strategy"] == expected
     assert dispatched == [expected]
+
+
+def test_preprocessing_direct_generation_never_uses_background_thinking(tmp_path, monkeypatch):
+    service, runtime, _ = _service(tmp_path)
+    monkeypatch.setattr(ModelExecutionPolicy, "_supports_thinking", staticmethod(lambda _model: True))
+    service.config["model_execution"]["background"] = {"context_tokens": 4096, "max_context_tokens": 4096,
+                                                           "thinking": True}
+    route = {"task_kind": "preprocess", "purpose": "file_card", "domain": "code", "model_override": True}
+    result = service._generate(MODEL, PROMPT, SYSTEM, 64, 0.2, source="preprocess:file-card",
+                               priority=0, internal=True, use_cache=False, route=route)
+    assert result["success"], result
+    assert runtime.calls[-1]["payload"]["think"] is False

@@ -1576,12 +1576,12 @@ class PreprocessCardsMixin:
             payload, profile = self.services.model_policy.apply_payload(
                 model,
                 {
-                    "model": model, "prompt": prepared.text, "system": system, "format": schema,
+                    "model": model, "prompt": prepared.text, "system": system, "format": schema, "think": False,
                     "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                     "options": {"num_predict": int(max_tokens), "temperature": 0.2},
                 },
                 role="background", input_tokens=prepared.estimated_tokens + fixed_input_tokens,
-                output_tokens=int(max_tokens), background=True, preserve_explicit_think=False,
+                output_tokens=int(max_tokens), background=True, preserve_explicit_think=True,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self.services, "runtime", None), model),
             )

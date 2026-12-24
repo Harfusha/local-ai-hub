@@ -310,14 +310,15 @@ class ServiceGenerationMixin:
             candidate_payload, candidate_profile = self.model_policy.apply_payload(
                 candidate, {"model": candidate, "prompt": candidate_prepared.text, "system": candidate_system,
                             "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
-                            **({"raw": True, "think": False} if raw_mode else {}),
+                            **({"raw": True} if raw_mode else {}),
+                            **({"think": False} if raw_mode or source.startswith("preprocess:") else {}),
                             "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                         **dict(resource_options or {}),
                                         **({"stop": list(stop)} if stop is not None else {})}},
                 role=role, task_strategy=task_strategy,
                 input_tokens=candidate_prepared.estimated_tokens + candidate_fixed_tokens,
                 output_tokens=max_tokens, background=source.startswith("preprocess:"),
-                preserve_explicit_think=raw_mode, vram_free_mb=vram_free,
+                preserve_explicit_think=raw_mode or source.startswith("preprocess:"), vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
             )
@@ -618,7 +619,8 @@ class ServiceGenerationMixin:
                         candidate_model,
                         {"model": candidate_model, "prompt": candidate_prepared.text, "system": attempt_system, "stream": False,
                          "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
-                         **({"raw": True, "think": False} if raw_mode else {}),
+                         **({"raw": True} if raw_mode else {}),
+                         **({"think": False} if raw_mode or source.startswith("preprocess:") else {}),
                          "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                      **({key: value for key, value in base_payload.get("options", {}).items()
                                          if key in {"num_gpu", "num_thread", "native_backend_settings_hash"}}
@@ -627,7 +629,7 @@ class ServiceGenerationMixin:
                         role=candidate_role, task_strategy=task_strategy,
                         input_tokens=candidate_prepared.estimated_tokens + attempt_fixed_tokens,
                         output_tokens=max_tokens,
-                        background=source.startswith("preprocess:"), preserve_explicit_think=raw_mode,
+                        background=source.startswith("preprocess:"), preserve_explicit_think=raw_mode or source.startswith("preprocess:"),
                         vram_free_mb=vram_free,
                         context_budget_factor=context_budget_factor,
                         resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
