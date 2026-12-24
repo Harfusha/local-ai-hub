@@ -256,3 +256,7 @@ def test_resident_native_guard_loss_after_queue_never_sends_prompt(scheduler):
         wait_timeout=2, execute=lambda: pytest.fail("expired capacity proof must not send prompt"))
     assert result["operation_not_started"] and result["request_not_sent"]
     assert checks == [4096, 4096] and runtime.operations == []
+    proof = manager.status()["resident_basalt_last_admission"]
+    assert proof["resident_dispatch_reason"] == "native_guard_capacity_unavailable"
+    assert proof["dispatch_vram_free_bytes"] == 20 * 1024**3
+

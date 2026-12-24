@@ -131,25 +131,36 @@ class BasaltRuntime:
     def resource_guard_reason(self) -> str | None:
         return self._guard_reason
 
-    def resident_capacity_available(self, context_tokens: int) -> bool:
-        """Use only a recent measurement from the exact running owned guard.
-
-        The guard samples continuously; never treat its telemetry grace or cold
-        baseline as admission proof, and never run NVIDIA queries under the scheduler lock.
-        """
+    def resident_capacity_diagnostic(self, context_tokens: int) -> dict[str, Any]:
+        """Recent exact owned monitor measurement, never cold baseline or grace."""
         ready = self.ready
         guard = self._resource_guard
-        if (ready is None or ready.context < context_tokens or guard is None
-                or self._guard_stop is None or self._process_created_at is None
-                or guard.last_error is not None):
-            return False
+        if ready is None or ready.context < context_tokens:
+            return {"reason": "native_context_unavailable"}
+        if guard is None or self._guard_stop is None or self._process_created_at is None:
+            return {"reason": "native_guard_unavailable"}
+        if guard.last_error is not None:
+            return {"reason": "native_guard_telemetry_unavailable"}
         sample = guard.last_sample
-        return bool(sample.sampled_at > guard.baseline.sampled_at
-                    and 0 <= time.monotonic() - sample.sampled_at <= 3.0
-                    and (os.name != "nt" or sample.commit_available_bytes is not None)
-                    and guard.violation(sample) is None
-                    and self.ready is ready and self._resource_guard is guard
-                    and guard.last_error is None)
+        age = time.monotonic() - sample.sampled_at
+        data = {"native_sample_age_ms": int(age * 1000), "native_vram_free_bytes": sample.vram_free_bytes,
+                "native_ram_free_bytes": sample.physical_available_bytes,
+                "native_commit_free_bytes": sample.commit_available_bytes,
+                "native_owned_rss_bytes": sample.owned_rss_bytes,
+                "native_vram_reserve_bytes": guard.vram_reserve_bytes,
+                "native_ram_reserve_bytes": guard.ram_reserve_bytes}
+        if sample.sampled_at <= guard.baseline.sampled_at or not 0 <= age <= 3.0:
+            reason = "native_guard_sample_stale"
+        elif os.name == "nt" and sample.commit_available_bytes is None:
+            reason = "native_commit_unavailable"
+        elif self.ready is not ready or self._resource_guard is not guard or guard.last_error is not None:
+            reason = "native_guard_changed"
+        else:
+            reason = guard.violation(sample) or "native_capacity_available"
+        return {"reason": reason, **data}
+
+    def resident_capacity_available(self, context_tokens: int) -> bool:
+        return self.resident_capacity_diagnostic(context_tokens)["reason"] == "native_capacity_available"
 
     def _prepare_resource_guard(self) -> ResourceGuard:
         cfg = self.config

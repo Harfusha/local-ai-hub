@@ -1538,9 +1538,13 @@ class AffinityScheduler:
         # Only structured admission enums and numeric capacity, never errors,
         # prompts, native paths, request IDs, or reservation identities.
         fields = {key: metadata[key] for key in ("pressure_level", "host_resource_pressure_level",
-            "vram_admission", "vram_estimate_source") if isinstance(metadata.get(key), str)}
+            "vram_admission", "vram_estimate_source", "resident_dispatch_reason", "native_dispatch_reason", "budget_reason") if isinstance(metadata.get(key), str)}
+        fields.update({key: metadata[key] for key in ("operation_not_started", "request_not_sent") if type(metadata.get(key)) is bool})
         fields.update({key: metadata[key] for key in ("vram_available_bytes", "vram_budget_bytes",
-            "vram_incremental_required_bytes") if type(metadata.get(key)) is int})
+            "vram_incremental_required_bytes", "dispatch_vram_free_bytes", "dispatch_ram_free_bytes",
+            "dispatch_commit_free_bytes", "native_sample_age_ms", "native_vram_free_bytes", "native_ram_free_bytes",
+            "native_commit_free_bytes", "native_owned_rss_bytes", "native_vram_reserve_bytes", "native_ram_reserve_bytes")
+            if type(metadata.get(key)) is int})
         with self._cond:
             self._resident_basalt_last_admission = {"model": model, "context_tokens": context_tokens,
                 "state": state, "reason": reason, "observed_at": time.time(), **fields}
@@ -1565,7 +1569,9 @@ class AffinityScheduler:
                                resident_basalt_context=context_tokens)
             self._record_resident_basalt_admission(model, context_tokens,
                 "completed" if result.get("success") is True else "not_completed",
-                str(result.get("error_code") or "backend_result"), result.get("admission"))
+                str(result.get("error_code") or "backend_result"),
+                {**(result.get("admission") or {}), **{key: result[key] for key in
+                    ("budget_reason", "operation_not_started", "request_not_sent") if key in result}})
             return result
         except QueueFullError as exc:
             # Admission rejection is definitive before dispatch. Unknown GPU/CPU
@@ -3971,21 +3977,59 @@ class AffinityScheduler:
 
     def _verify_resident_basalt_dispatch(self, job: Job) -> bool:
         context = self._resident_basalt_context(job.model)
-        if job.admission.get("vram_estimate_source") == "resident_basalt":
+        details: dict[str, Any] = {}
+        reason = ""
+        if context is None or context < job.resident_basalt_context:
+            reason = "resident_context_unavailable"
+        elif job.admission.get("vram_estimate_source") == "resident_basalt":
             resource = self._resource_status()
-            if (_gpu_telemetry_freshness_reason(resource) is not None
-                    or _gpu_capacity_bytes(resource) is None
-                    or not _fresh_host_memory_headroom(resource)
-                    or _host_resource_pressure_level(resource) not in {"nominal", "moderate"}
-                    or resource.get("pressure_level") not in {"nominal", "moderate", "high"}
-                    or resource.get("battery_saver") is True or is_battery_saver_active(resource)
-                    or not self._resident_basalt_capacity_available(job.model, job.resident_basalt_context)):
-                return False
+            capacity = _gpu_capacity_bytes(resource)
+            if capacity is not None:
+                details["dispatch_vram_free_bytes"] = capacity[1]
+            for source, target in (("host_ram_available_bytes", "dispatch_ram_free_bytes"),
+                                   ("host_commit_available_bytes", "dispatch_commit_free_bytes")):
+                if type(resource.get(source)) is int:
+                    details[target] = resource[source]
+            if _gpu_telemetry_freshness_reason(resource) is not None:
+                reason = _gpu_telemetry_freshness_reason(resource)
+            elif capacity is None:
+                reason = "vram_telemetry_unavailable"
+            elif not _fresh_host_memory_headroom(resource):
+                reason = "host_memory_telemetry_unavailable"
+            elif _host_resource_pressure_level(resource) not in {"nominal", "moderate"}:
+                reason = "host_pressure_unavailable_or_high"
+            elif resource.get("pressure_level") not in {"nominal", "moderate", "high"}:
+                reason = "gpu_pressure_unavailable_or_critical"
+            elif resource.get("battery_saver") is True or is_battery_saver_active(resource):
+                reason = "battery_saver"
+            else:
+                owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+                try:
+                    provider = owner.basalt.provider_for_model(job.model)
+                    if provider is None or not provider.supports(job.model):
+                        reason = "native_guard_capacity_unavailable"
+                    else:
+                        native = getattr(provider.runtime, "resident_capacity_diagnostic", None)
+                        if callable(native):
+                            proof = native(job.resident_basalt_context)
+                            # Capture the same measurement used for the decision, no second sample.
+                            details.update({key: value for key, value in proof.items() if key.startswith("native_") and type(value) is int})
+                            if isinstance(proof.get("reason"), str):
+                                details["native_dispatch_reason"] = proof["reason"]
+                            if proof.get("reason") != "native_capacity_available":
+                                reason = "native_guard_capacity_unavailable"
+                        elif not self._resident_basalt_capacity_available(job.model, job.resident_basalt_context):
+                            reason = "native_guard_capacity_unavailable"
+                except (AttributeError, RuntimeError, TypeError, ValueError):
+                    reason = "native_guard_capacity_unavailable"
         with self._cond:
-            return bool(context is not None and context >= job.resident_basalt_context
-                        and self._resident_basalt_idle_locked(job.model, dispatched=True)
-                        and not (job.cancel_event and job.cancel_event.is_set())
-                        and (job.deadline is None or time.monotonic() < job.deadline))
+            reason = reason or self._resident_basalt_idle_reason_locked(job.model, dispatched=True)
+            if not reason and job.cancel_event and job.cancel_event.is_set():
+                reason = "cancelled_before_dispatch"
+            if not reason and job.deadline is not None and time.monotonic() >= job.deadline:
+                reason = "deadline_before_dispatch"
+            job.admission.update(details, resident_dispatch_reason=reason or "dispatch_verified")
+        return not reason
 
     def _run_job(self, job: Job) -> None:
         job.started_at = time.monotonic()

@@ -233,3 +233,9 @@ def test_resident_capacity_verifies_recent_owned_guard_and_hard_floors():
         assert not runtime.resident_capacity_available(4096), changes
     guard.last_sample = sample; guard.last_error = "telemetry unavailable"
     assert not runtime.resident_capacity_available(4096)
+    assert runtime.resident_capacity_diagnostic(4096)["reason"] == "native_guard_telemetry_unavailable"
+    guard.last_error = None; guard.last_sample = replace(sample, vram_free_bytes=2047*MIB)
+    proof = runtime.resident_capacity_diagnostic(4096)
+    assert proof["reason"] == "device_vram_reserve_low"
+    assert proof["native_vram_free_bytes"] == 2047*MIB and proof["native_vram_reserve_bytes"] == 2048*MIB
+
