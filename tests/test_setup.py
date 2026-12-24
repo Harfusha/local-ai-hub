@@ -3160,6 +3160,23 @@ def test_mixed_setup_only_provisions_native_and_pulls_ollama_roles(monkeypatch):
     assert setup.configured_ollama_models(cfg) == ["vision-model", "trained-prep"]
 
 
+@pytest.mark.parametrize("allow_download", [False, True])
+def test_lazy_native_setup_only_provisions_without_start(monkeypatch, allow_download):
+    cfg={"ollama":{"enabled":False},"features":{"pull_models_during_setup":allow_download},
+         "llama_cpp":{"mode":"on","backend":"cuda","lazy_load_models":True}}
+    invoked=[]
+    class ManagedRuntime:
+        def __init__(self,config):
+            assert config is cfg
+        def provision(self, *, allow_download):
+            invoked.append(allow_download)
+        def ensure_running(self):
+            raise AssertionError("lazy setup must not start CUDA")
+    monkeypatch.setattr(setup,"LlamaCppManagedRuntime",ManagedRuntime)
+    assert setup.ensure_llama_cpp_for_setup(cfg)
+    assert invoked==[allow_download]
+
+
 def test_managed_llama_setup_fails_closed_when_server_never_becomes_healthy(monkeypatch):
     class ManagedRuntime:
         def __init__(self, config):

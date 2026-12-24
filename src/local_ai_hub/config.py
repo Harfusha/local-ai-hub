@@ -400,6 +400,18 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("llama_cpp.managed_with_ollama requires enabled Ollama, managed CUDA, and an explicit model")
             if mixed and isinstance(data.get("smart_ollama"), dict) and bool(data["smart_ollama"].get("enabled", False)):
                 raise ConfigError("llama_cpp.managed_with_ollama does not support smart_ollama")
+        for policy in ("lazy_load_models", "allow_cpu_fallback"):
+            if policy in llama_cpp and type(llama_cpp[policy]) is not bool:
+                raise ConfigError(f"llama_cpp.{policy} must be a boolean")
+        if llama_cpp.get("lazy_load_models") is True:
+            if (mode != "on" or backend != "cuda" or not selected_models
+                    or llama_cpp.get("managed_with_ollama") is True
+                    or data.get("ollama", {}).get("enabled") is True
+                    or llama_cpp.get("fallback_to_ollama") is not False
+                    or llama_cpp.get("allow_cpu_fallback") is not False):
+                raise ConfigError("llama_cpp.lazy_load_models requires exclusively managed CUDA, explicit models, and no CPU/Ollama fallback")
+            if any(not models[name].get("model_filename") or not models[name].get("model_sha256") for name in selected_models):
+                raise ConfigError("Lazy managed CUDA routes require exact per-model asset filename and digest")
         for model, entry in models.items():
             if not isinstance(entry, dict):
                 raise ConfigError(f"llama_cpp.models.{model} must be a TOML table")
@@ -832,7 +844,7 @@ def load_config(
                 # Explicit user/provider and per-role model settings always win.
                 # Mixed native defaults are selected only on a compatible host
                 # whose operator selected Ollama, without overriding its roles.
-                explicit_provider = {"mode", "backend", "managed_with_ollama", "managed_model_logical", "managed_model_logicals", "managed_model_filename", "managed_model_sha256", "models"}
+                explicit_provider = {"mode", "backend", "managed_with_ollama", "managed_model_logical", "managed_model_logicals", "managed_model_filename", "managed_model_sha256", "models", "lazy_load_models", "allow_cpu_fallback"}
                 configured = deep_merge(user, runtime)
                 chosen_provider = str(configured.get("models", {}).get("provider", "") or "").strip().casefold()
                 if (effective.get("ollama", {}).get("enabled") is True

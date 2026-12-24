@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .managed_routes import managed_model_names
+from .managed_routes import managed_model_names, managed_cuda_admission
 
 import json
 import hashlib
@@ -420,10 +420,14 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             basalt = getattr(self, "basalt", None)
             basalt_rows = basalt.listing() if basalt is not None else []
             llama_off = str(self.config.get("llama_cpp", {}).get("mode", "auto")).lower() == "off"
+            lazy = self.config.get("llama_cpp", {}).get("lazy_load_models") is True
+            lazy_rows = self.llama_cpp_managed.lazy_model_listing() if lazy and endpoint in {"/api/tags", "/api/version"} else []
             if endpoint == "/api/version":
                 router = getattr(self, "llama_cpp", None)
                 if not llama_off and router is not None and router.is_online():
                     return {"version": self._llama_version_label()}
+                if lazy_rows:
+                    return {"version": "llama.cpp managed CUDA provider", "provider": "llama.cpp-cuda", "model_loaded": None}
                 if basalt_rows:
                     # Provisioned availability permits scheduler-driven first load;
                     # don't describe an unloaded candidate as a running model.
@@ -433,6 +437,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                             "model_loaded": bool(inventory.get("models")) if inventory.get("complete") is True else None}
                 return {"error": "No configured native runtime available"}
             if endpoint == "/api/tags":
+                if lazy:
+                    return {"models": lazy_rows + [row for row in basalt_rows if row["name"] not in {item["name"] for item in lazy_rows}],
+                            "complete": len(lazy_rows) == len(managed_model_names(self.config.get("llama_cpp", {})))}
                 models = [] if llama_off else self._online_llama_cpp_models()
                 if models is None and not basalt_rows:
                     return {"error": "llama.cpp router unavailable"}
@@ -961,7 +968,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         config = getattr(self, "config", None)
         llama_cfg = config.get("llama_cpp") if isinstance(config, dict) and isinstance(config.get("llama_cpp"), dict) else {}
         mixed_provider_lock = getattr(self, "_mixed_provider_lock", None)
-        mixed_lock = (mixed_provider_lock if llama_cfg.get("managed_with_ollama") is True else None)
+        mixed_lock = (mixed_provider_lock if managed_cuda_admission(llama_cfg) else None)
         acquired = False
         try:
             if mixed_lock is not None:
@@ -983,7 +990,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                                                fallback_guard=reserve_cuda_endpoint,
                                                on_request_attempt=on_request_attempt,
                                                task_strategy=task_strategy)
-            if (mixed_lock is not None and not force_ollama and isinstance(payload, dict)
+            if (mixed_lock is not None and llama_cfg.get("managed_with_ollama") is True and not force_ollama and isinstance(payload, dict)
                     and payload.get("model") in managed_model_names(llama_cfg)
                     and isinstance(result, dict) and "error" not in result and "_lah_provider" not in result):
                 result = {**result, "_lah_provider": "ollama", "fallback_used": True}
@@ -1063,9 +1070,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
             return result
         llama_selected = not force_ollama and not bool(self.config.get("ollama", {}).get("enabled", False))
         llama_config = self.config.get("llama_cpp", {})
+        lazy_selected = llama_selected and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True
+        if force_ollama and isinstance(llama_config, dict) and llama_config.get("lazy_load_models") is True:
+            return {"error": "Ollama fallback is disabled for managed native-only CUDA", "operation_not_started": True,
+                    "_lah_provider": "llama.cpp-cuda"}
         mixed_selected = (
-            not force_ollama and not llama_selected and isinstance(llama_config, dict)
-            and llama_config.get("managed_with_ollama") is True
+            not force_ollama and isinstance(llama_config, dict)
+            and (lazy_selected or (not llama_selected and llama_config.get("managed_with_ollama") is True))
             and llama_config.get("mode") == "on" and llama_config.get("backend") == "cuda"
             and isinstance(payload, dict) and payload.get("model") in managed_model_names(llama_config)
         )
@@ -1100,6 +1111,9 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                 if any(not expected(row) for row in rows) and not all(isinstance(row, dict) and row.get("backend") == "ollama" for row in rows):
                     return {"error": "mixed-provider model residency is not exclusive", "_lah_provider": "llama.cpp"}
                 mixed_ready = len(rows) == 1 and expected(rows[0])
+        if lazy_selected and not mixed_ready:
+            return {"error": "Managed CUDA model residency is not verified; prepare the selected model first",
+                    "error_code": "model_preparation_required", "operation_not_started": True, "_lah_provider": "llama.cpp-cuda"}
         if (llama_selected or mixed_ready) and llama_router is not None:
             backend = str(llama_config.get("backend", ""))
             provider_name = "llama.cpp-cuda" if backend == "cuda" else "llama.cpp-vulkan" if backend == "vulkan" else "llama.cpp-sycl" if backend == "sycl" else "llama.cpp-cpu" if backend == "cpu" else "llama.cpp"
@@ -2053,7 +2067,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
                     size_bytes = row.get("size")
                     listing_details[name.strip().casefold()] = {
                         "installed": True,
-                        "backend": "ollama",
+                        "backend": str(row.get("backend") or "ollama"),
                         "size_bytes": size_bytes if type(size_bytes) is int and size_bytes > 0 else None,
                         "context_length": (
                             context_length if type(context_length) is int and context_length > 0 else None

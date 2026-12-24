@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from .managed_routes import managed_model_names
+from .managed_routes import managed_model_names, managed_cuda_admission
 
 import hashlib
+import json
 import os
 import platform
 import re
@@ -439,7 +440,7 @@ class LlamaCppManagedRuntime:
             shutil.copy2(source, archive)
         return True
 
-    def provision(self) -> Path:
+    def provision(self, *, allow_download: bool = True) -> Path:
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         gpus = (self.config.get("_hardware", {}) or {}).get("gpus", [])
@@ -484,6 +485,8 @@ class LlamaCppManagedRuntime:
                 for asset, digest, kind in assets:
                     archive = self.runtime_dir / asset
                     if not archive.exists() or self._sha256(archive) != digest:
+                        if not allow_download:
+                            raise RuntimeError(f"Managed runtime archive is not provisioned: {asset}")
                         archive.unlink(missing_ok=True)
                         if not self._reuse_verified_runtime_archive(archive, digest):
                             self._download(f"https://github.com/ggml-org/llama.cpp/releases/download/{version}/{asset}", archive, digest, MAX_RUNTIME_BYTES, timeout=60)
@@ -520,10 +523,13 @@ class LlamaCppManagedRuntime:
                     raise RuntimeError("The configured managed model is missing or has the wrong SHA-256 digest")
             elif self.model_path.name == DEFAULT_MANAGED_MODEL_FILENAME:
                 if not self.model_path.is_file() or self._sha256(self.model_path) != MODEL_SHA256:
+                    if not allow_download:
+                        raise RuntimeError("Default managed model is not provisioned")
                     self._download(MODEL_URL, self.model_path, MODEL_SHA256, MAX_MODEL_BYTES, timeout=60)
             elif not self.model_path.is_file():
                 raise RuntimeError(f"The configured local managed model is missing: {self.model_path.name}")
-        self._provision_catalog_models()
+        if allow_download:
+            self._provision_catalog_models()
         self._write_preset()
         return binary
 
@@ -584,6 +590,44 @@ class LlamaCppManagedRuntime:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
         return digest.hexdigest()
+
+    @staticmethod
+    def _lazy_asset_stat(path: Path) -> list[int]:
+        st = path.stat()
+        return [st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, st.st_dev]
+
+    def lazy_model_listing(self) -> list[dict[str, Any]]:
+        """List exactly verified local assets without starting or hashing a model."""
+        if self.llama_config.get("lazy_load_models") is not True:
+            return []
+        try:
+            receipt = json.loads((self.runtime_dir / ".lazy-assets.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(receipt, dict):
+            return []
+        rows = []
+        configured = self.llama_config.get("models", {})
+        for name in managed_model_names(self.llama_config):
+            entry = configured.get(name, {})
+            record = receipt.get(name)
+            if not isinstance(record, dict) or not isinstance(entry, dict):
+                continue
+            filename, digest = entry.get("model_filename"), entry.get("model_sha256")
+            if not filename or not digest or record.get("filename") != filename or record.get("sha256") != digest:
+                continue
+            try:
+                path = self.model_dir / filename
+                if path.is_symlink() or path.resolve().parent != self.model_dir.resolve() or not path.is_file():
+                    continue
+                identity = self._lazy_asset_stat(path)
+                if identity != record.get("stat"):
+                    continue
+            except (OSError, ValueError, TypeError):
+                continue
+            rows.append({"name": name, "backend": "llama.cpp-cuda", "installed": True,
+                         "size": identity[0], "digest": digest, "context_length": entry.get("context_length")})
+        return rows
 
     def _configured_routes(self) -> tuple[int, list[tuple[str, str]]]:
         models = self.llama_config.get("models", {})
@@ -650,6 +694,8 @@ class LlamaCppManagedRuntime:
 
         model_dir = self.model_dir.resolve()
         managed_path = self.model_path.resolve()
+        lazy_assets: dict[str, dict[str, Any]] = {}
+        lazy_policy = self.llama_config.get("lazy_load_models") is True
 
         def asset_path(entry: dict[str, Any], filename_key: str, digest_key: str, *, default: Path | None = None) -> Path | None:
             filename = entry.get(filename_key)
@@ -670,8 +716,13 @@ class LlamaCppManagedRuntime:
                 raise RuntimeError(f"The configured llama.cpp asset is missing: {filename}")
             resolved = path.resolve()
             already_verified = expected is not None and resolved == managed_path and expected in {self.managed_model_sha256, MODEL_SHA256}
-            if expected is not None and not already_verified and self._sha256(resolved) != expected:
+            before = self._lazy_asset_stat(resolved) if lazy_policy and filename_key == "model_filename" else None
+            if expected is not None and (not already_verified or before is not None) and self._sha256(resolved) != expected:
                 raise RuntimeError(f"The configured llama.cpp asset has the wrong SHA-256 digest: {filename}")
+            if before is not None:
+                if expected is None or before != self._lazy_asset_stat(resolved):
+                    raise RuntimeError(f"Managed lazy model changed during verification: {filename}")
+                lazy_assets[filename] = {"filename": filename, "sha256": expected, "stat": before}
             return resolved
 
         available_options = supported_options or frozenset({
@@ -747,7 +798,7 @@ class LlamaCppManagedRuntime:
             alias_contexts[alias] = context_length
             # Isolated workers load only after their own fresh device capacity admission.
             isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu))
-            load_on_startup = alias == default_alias and self.llama_config.get("managed_with_ollama") is not True and not isolated
+            load_on_startup = alias == default_alias and not managed_cuda_admission(self.llama_config) and not isolated
             sections.extend([f"[{alias}]", f"model = {path_value}", f'alias = "{alias}"', f"load-on-startup = {'true' if load_on_startup else 'false'}"])
             if mmproj_path is not None:
                 sections.append(f"mmproj = {str(mmproj_path).replace(chr(92), '/')}")
@@ -922,6 +973,18 @@ class LlamaCppManagedRuntime:
                 if fallback is not None:
                     recoveries[str(logical)] = fallback
         (self.runtime_dir / "hub.models.ini").write_text("\n".join(sections), encoding="utf-8")
+        if lazy_policy:
+            verified = {logical: lazy_assets[configured[logical]["model_filename"]]
+                        for logical in managed_model_names(self.llama_config)}
+            # Write only after the actual digest checks above; offline listing
+            # compares exact stat identity to this provision-time proof.
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.runtime_dir, delete=False) as receipt:
+                temporary = Path(receipt.name)
+                json.dump(verified, receipt, sort_keys=True)
+            try:
+                os.replace(temporary, self.runtime_dir / ".lazy-assets.json")
+            finally:
+                temporary.unlink(missing_ok=True)
         self._recovery_routes = recoveries
 
     def recovery_entry(self, model: str) -> dict[str, Any] | None:
@@ -951,7 +1014,7 @@ class LlamaCppManagedRuntime:
     def _device_attempts(self, intel_windows_gpu: bool) -> list[tuple[str, float]]:
         timeout = float(self.llama_config.get("startup_timeout_seconds", self.llama_config.get("model_load_timeout_seconds", 600)))
         if self.cuda_selected:
-            if self.llama_config.get("managed_with_ollama") is True:
+            if managed_cuda_admission(self.llama_config) or self.llama_config.get("allow_cpu_fallback") is False:
                 return [("CUDA0", timeout)]
             return [("CUDA0", timeout), ("none", timeout)]
         if self.vulkan_selected:
@@ -1344,7 +1407,7 @@ class LlamaCppManagedRuntime:
                     if isinstance(row, dict) and row.get("id") == default_alias:
                         status = row.get("status", {})
                         isolated = any(value is not None for value in (self._preprocessing_cuda, self._preprocessing_igpu, self._preprocessing_cpu))
-                        if ((self.llama_config.get("managed_with_ollama") is True or isolated) and isinstance(status, dict)
+                        if ((managed_cuda_admission(self.llama_config) or isolated) and isinstance(status, dict)
                                 and not status.get("failed") and str(status.get("value", "")).lower() == "unloaded"):
                             return True
                         if isinstance(status, dict) and str(status.get("value", "")).lower() == "loaded":
@@ -1409,7 +1472,7 @@ class LlamaCppManagedRuntime:
                 if self._preprocessing_igpu is not None:
                     return self.current_device() is not None
                 return required_device is None or self.current_device() == required_device
-            if self.llama_config.get("managed_with_ollama") is True or self._preprocessing_igpu is not None or self._preprocessing_cpu is not None or self._preprocessing_cuda is not None:
+            if managed_cuda_admission(self.llama_config) or self._preprocessing_igpu is not None or self._preprocessing_cpu is not None or self._preprocessing_cuda is not None:
                 port: int | None = None
                 try:
                     port, _ = self._port_and_url()
@@ -1424,7 +1487,10 @@ class LlamaCppManagedRuntime:
             if time.monotonic() < self._retry_after:
                 return False
             try:
-                self.provision()
+                if self.llama_config.get("lazy_load_models") is True:
+                    self.provision(allow_download=False)
+                else:
+                    self.provision()
             except Exception as exc:
                 self._last_error = str(exc)
                 self._retry_after = time.monotonic() + 60.0

@@ -997,6 +997,7 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
     logicals = list(dict.fromkeys([fast] + ([smart] if smart else [])))
     assets = {}
     routes = {}
+    estimates = {_QWEN_4: 4.0, _MINI_IQ3: 8.0, _MINI_Q4: 10.0, _QWEN_27_IQ3: 12.5}
     for index, logical in enumerate(logicals):
         asset = MANAGED_MODEL_ASSETS.get(logical)
         if asset is None:
@@ -1020,8 +1021,9 @@ def native_only_text_profile(detected: dict[str, Any]) -> dict[str, Any]:
             "configuration": {"models": named_roles, "features": {"vision": False},
                 "llama_cpp": {"mode": "on", "backend": "cuda", "managed_with_ollama": False,
                     "managed_model_logicals": logicals, "models": routes, "fallback_to_ollama": False,
-                    "model_load_timeout_seconds": 600},
-                "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
+                    "lazy_load_models": True, "allow_cpu_fallback": False, "model_load_timeout_seconds": 600},
+                "scheduler": {"max_parallel": 1, "max_loaded_models": 1,
+                    "model_vram_estimates_bytes": {name: int(estimates[name] * 1024**3) for name in logicals}},
                 "model_execution": {role: dict(execution) for role in ("background", "fast", "smart", "generic", "opencode")},
                 "ollama_subagents": _advisory_profiles(fast, fast, smart)}}
 

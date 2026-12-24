@@ -217,3 +217,9 @@ def test_write_status_reuses_atomic_hub_owner_persistence(tmp_path, monkeypatch)
 
     assert messages == ["hub owner marker persistence failed"]
     assert json.loads(instance.status_path.read_text(encoding="utf-8"))["hub_pid"] == 123
+
+
+def test_lazy_native_supervisor_does_not_eagerly_start_router():
+    supervisor = Supervisor.__new__(Supervisor)
+    supervisor.config = {"ollama":{"enabled":False},"llama_cpp":{"mode":"on","backend":"cuda","lazy_load_models":True}}
+    supervisor._start_managed_llama_cpp()  # No runtime instance or worker accessed.

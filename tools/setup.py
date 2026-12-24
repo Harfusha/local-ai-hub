@@ -4975,6 +4975,13 @@ def ensure_llama_cpp_for_setup(cfg: dict[str, Any]) -> bool:
         return True
     runtime = LlamaCppManagedRuntime(cfg)
     try:
+        if llama.get("lazy_load_models") is True:
+            # An explicitly selected native-only policy provisions/verifies
+            # exact files, never starts a model or its server during setup.
+            allow_download = cfg.get("features", {}).get("pull_models_during_setup") is True
+            runtime.provision(allow_download=allow_download)
+            log("Managed CUDA assets verified; the scheduler will load models only on demand.")
+            return True
         if mixed:
             # Provision the exact selected native assets; the service owns GPU
             # residency and starts its router only when it needs a model.

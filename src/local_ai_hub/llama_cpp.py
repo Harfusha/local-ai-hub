@@ -7,7 +7,7 @@ and process lifecycle live in :mod:`llama_cpp_runtime`.
 
 from __future__ import annotations
 
-from .managed_routes import managed_model_names
+from .managed_routes import managed_model_names, managed_model_scope, managed_cuda_admission
 
 import base64
 import ipaddress
@@ -806,7 +806,7 @@ class LlamaCppRouter:
     def _entry(self, model: str) -> tuple[dict[str, Any], str] | None:
         if not self._hardware_allows():
             return None
-        if self.settings.get("managed_with_ollama") is True and model not in managed_model_names(self.settings):
+        if managed_model_scope(self.settings) and model not in managed_model_names(self.settings):
             return None
         models = self.settings.get("models", {})
         raw = models.get(str(model or "").strip()) if isinstance(models, dict) else None
@@ -862,7 +862,7 @@ class LlamaCppRouter:
                 self._generation_lock.release()
 
     def supports_model(self, model: str) -> bool:
-        if self.settings.get("managed_with_ollama") is True and model not in managed_model_names(self.settings):
+        if managed_model_scope(self.settings) and model not in managed_model_names(self.settings):
             return False
         models = self.settings.get("models", {})
         return isinstance(models, dict) and isinstance(models.get(str(model or "").strip()), dict)
@@ -1192,7 +1192,7 @@ class LlamaCppRouter:
             return {"complete": True, "models": [], "errors": {}, "endpoint_status": {}, "endpoints": {}}
         if not isinstance(models, dict):
             return {"complete": False, "models": [], "errors": {"configuration": "invalid model map"}, "endpoint_status": {}, "endpoints": {}}
-        if self.settings.get("managed_with_ollama") is True:
+        if managed_model_scope(self.settings):
             names = managed_model_names(self.settings)
             if not names or any(name not in models for name in names):
                 return {"complete": False, "models": [], "errors": {"configuration": "invalid managed model"}, "endpoint_status": {}, "endpoints": {}}
@@ -1239,7 +1239,7 @@ class LlamaCppRouter:
                         raise ValueError("llama.cpp model inventory omitted a usable load status")
                     if state in {"loaded", "loading"}:
                         logical_name = served_id
-                        if self.settings.get("managed_with_ollama") is True:
+                        if managed_cuda_admission(self.settings):
                             for logical in configured_names:
                                 entry = models.get(logical, {})
                                 if isinstance(entry, dict) and str(entry.get("served_model") or logical).strip() == served_id:

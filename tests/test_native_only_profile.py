@@ -51,3 +51,91 @@ def test_native_plan_contains_only_exact_registered_candidates(profile,vram,expe
 def test_unregistered_asset_returns_no_candidate():
     with patch.dict(MANAGED_MODEL_ASSETS, {}, clear=True):
         assert native_only_text_profile(inventory("balanced",8192)) == {}
+
+
+def test_lazy_native_candidate_uses_exact_installed_asset_without_start_or_hash_on_listing(tmp_path, monkeypatch):
+    import hashlib
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+    from local_ai_hub.llama_cpp import LlamaCppRouter
+    from local_ai_hub.config import validate_config
+    plan = native_only_text_profile(inventory("balanced",8192))["configuration"]
+    cfg = {**plan,"server":{"state_dir":str(tmp_path)},"ollama":{"enabled":False},
+           "_hardware":inventory("balanced",8192),"local_ai_hub":{"config_schema_version":1}}
+    name=plan["models"]["fast_code"]
+    entry=plan["llama_cpp"]["models"][name]
+    content=b"synthetic model artifact"
+    entry["model_sha256"]=hashlib.sha256(content).hexdigest()
+    runtime=LlamaCppManagedRuntime(cfg)
+    runtime.model_dir.mkdir(parents=True,exist_ok=True)
+    model=runtime.model_dir/entry["model_filename"]
+    assert runtime.lazy_model_listing()==[]
+    model.write_bytes(content)
+    runtime._write_preset()
+    assert "load-on-startup = true" not in (runtime.runtime_dir/"hub.models.ini").read_text()
+    assert [device for device,_ in runtime.device_attempts()] == ["CUDA0"]
+    monkeypatch.setattr(runtime,"_sha256",lambda *_: (_ for _ in ()).throw(AssertionError("listing must not hash")))
+    assert runtime.lazy_model_listing()==[{"name":name,"backend":"llama.cpp-cuda","installed":True,
+        "size":len(content),"digest":entry["model_sha256"],"context_length":entry["context_length"]}]
+    cfg["llama_cpp"]["models"]["stale"]={"url":"http://127.0.0.1:12438"}
+    router=LlamaCppRouter(cfg)
+    assert router.supports_model(name) and not router.supports_model("stale")
+    model.write_bytes(b"changed")
+    assert runtime.lazy_model_listing()==[]
+
+
+def test_lazy_native_config_rejects_unsafe_fallback():
+    from local_ai_hub.config import validate_config, ConfigError
+    plan=native_only_text_profile(inventory("balanced",8192))["configuration"]
+    cfg={**plan,"local_ai_hub":{"config_schema_version":1},"ollama":{"enabled":False}}
+    validate_config(cfg)
+    cfg["llama_cpp"]["allow_cpu_fallback"]=True
+    with pytest.raises(ConfigError,match="no CPU/Ollama fallback"):
+        validate_config(cfg)
+
+
+def test_lazy_native_preparation_and_transport_require_exact_admitted_cuda(tmp_path, monkeypatch):
+    from local_ai_hub.ollama import OllamaRuntime, ModelPreparationAdmissionRejected
+    from types import SimpleNamespace
+    plan=native_only_text_profile(inventory("balanced",8192))["configuration"]
+    cfg={**plan,"server":{"state_dir":str(tmp_path),"ollama_url":"http://127.0.0.1:11434"},
+         "ollama":{"enabled":False},"_hardware":inventory("balanced",8192)}
+    runtime=OllamaRuntime(cfg)
+    name=plan["models"]["fast_code"]
+    assert runtime.requires_post_unload_admission(name) and runtime.supports_post_unload_admission(name)
+    events=[]
+    monkeypatch.setattr(runtime.llama_cpp_managed,"status",lambda:{"online":False})
+    monkeypatch.setattr(runtime.llama_cpp_managed,"ensure_running",lambda **_:events.append("router") or True)
+    resident={"name":name,"backend":"llama.cpp-cuda","endpoint_url":"http://127.0.0.1:12438","status":"loaded"}
+    snapshots=iter([{"complete":True,"models":[]},{"complete":True,"models":[resident]}])
+    monkeypatch.setattr(runtime,"loaded_model_inventory",lambda **_:next(snapshots))
+    monkeypatch.setattr(runtime.llama_cpp,"ensure_model",lambda *_a,**_k:events.append("load") or True)
+    with pytest.raises(ModelPreparationAdmissionRejected):
+        runtime.prepare_model(name)
+    assert events==[]
+    assert runtime.prepare_model(name,post_unload_admission=lambda:events.append("admit") or {"state":"admitted"})==[]
+    assert events==["router","admit","load"]
+    runtime.llama_cpp=SimpleNamespace(request_stream=lambda *_a,**_k: events.append("dispatch") or {"done":True})
+    monkeypatch.setattr(runtime,"loaded_model_inventory",lambda **_:{"complete":True,"models":[]})
+    result=runtime.request_stream("/api/chat",{"model":name,"messages":[]},None,timeout=10)
+    assert result["operation_not_started"] and "dispatch" not in events
+    monkeypatch.setattr(runtime,"loaded_model_inventory",lambda **_:{"complete":True,"models":[resident]})
+    result=runtime.request_stream("/api/chat",{"model":name,"messages":[]},None,timeout=10)
+    assert result.get("done") and events[-1]=="dispatch"
+
+
+def test_lazy_runtime_never_downloads_a_missing_asset_on_request(tmp_path, monkeypatch):
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, CUDA_WINDOWS_X64
+    cfg={**native_only_text_profile(inventory("balanced",8192))["configuration"],
+         "server":{"state_dir":str(tmp_path)},"ollama":{"enabled":False},"_hardware":inventory("balanced",8192),
+         "features":{"pull_models_during_setup":True}}
+    runtime=LlamaCppManagedRuntime(cfg)
+    monkeypatch.setattr(runtime,"_host_platform",lambda:("win32","amd64"))
+    binary=runtime.runtime_dir/"bin"/"llama-server.exe"
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"not an executable; never launched")
+    (binary.parent/"cudart64_13.dll").write_bytes(b"test-only")
+    (runtime.runtime_dir/".runtime-sha256").write_text(":".join(asset[1] for asset in CUDA_WINDOWS_X64))
+    monkeypatch.setattr(runtime,"_download",lambda *_a,**_k: (_ for _ in ()).throw(AssertionError("unexpected download")))
+    with pytest.raises(RuntimeError,match="asset is missing"):
+        runtime.provision(allow_download=False)
+    assert runtime.lazy_model_listing()==[]

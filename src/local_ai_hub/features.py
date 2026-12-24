@@ -130,10 +130,8 @@ class FeatureSet:
         self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
         # In mixed mode the router deliberately rejects leftover mappings that
         # are not in its managed logical model list. Mirror that static scope.
-        from local_ai_hub.managed_routes import managed_model_names
-        managed_scope = (llama.get("managed_with_ollama") is True or (llama_mode == "on" and (
-            "managed_model_logical" in llama or "managed_model_logicals" in llama)))
-        llama_allowed = set(managed_model_names(llama)) if managed_scope else set(llama_models)
+        from local_ai_hub.managed_routes import managed_model_names, managed_model_scope
+        llama_allowed = set(managed_model_names(llama)) if managed_model_scope(llama) else set(llama_models)
         llama_routes = {name for name in llama_allowed if self.llama_cpp and isinstance(llama_models.get(name), dict)}
         basalt_cfg = _tbl("basalt")
         basalt_inventory = detected_hardware.get("basalt", {})

@@ -20,3 +20,17 @@ def managed_model_names(settings: Any) -> tuple[str, ...]:
     if len(set(raw)) != len(raw):
         return ()
     return tuple(raw)
+
+
+def managed_model_scope(settings: Any) -> bool:
+    """Whether only the explicitly selected managed names may be served."""
+    return isinstance(settings, Mapping) and (settings.get("managed_with_ollama") is True or (
+        str(settings.get("mode", "auto")).strip().lower() == "on" and (
+            "managed_model_logical" in settings or "managed_model_logicals" in settings)))
+
+
+def managed_cuda_admission(settings: Any) -> bool:
+    """Managed CUDA routes requiring exact post-unload admission (not legacy external routes)."""
+    return isinstance(settings, Mapping) and (settings.get("managed_with_ollama") is True or (
+        settings.get("lazy_load_models") is True and settings.get("mode") == "on"
+        and settings.get("backend") == "cuda" and bool(managed_model_names(settings))))

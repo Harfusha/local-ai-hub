@@ -102,6 +102,9 @@ class Supervisor:
             llama_cpp_managed_selected(self.config) or llama.get("managed_with_ollama") is True
         ):
             return
+        if llama.get("lazy_load_models") is True:
+            # The scheduler owns cold native-only requests and model admission.
+            return
         if self.stopping or self._stop_event.is_set():
             return
         if self._managed_llama_worker is not None and self._managed_llama_worker.is_alive():

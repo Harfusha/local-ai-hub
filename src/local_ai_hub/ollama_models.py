@@ -1,7 +1,7 @@
 # Ollama model preparation, admission, and unloading extracted from ollama.py
 from __future__ import annotations
 
-from .managed_routes import managed_model_names
+from .managed_routes import managed_model_names, managed_cuda_admission
 
 import json
 import logging
@@ -364,7 +364,7 @@ class OllamaModelsMixin:
                 })
         if execution_admission is not None:
             return self._prepare_cpu_model(model, execution_admission, should_stop=should_stop, deadline=deadline)
-        mixed = isinstance(self.config.get("llama_cpp"), dict) and self.config["llama_cpp"].get("managed_with_ollama") is True
+        mixed = managed_cuda_admission(self.config.get("llama_cpp"))
         if mixed or basalt is not None:
             limit = time.monotonic() + max(0.05, float(self.config.get("llama_cpp", {}).get("model_load_timeout_seconds", 90)))
             if deadline is not None:
@@ -564,7 +564,7 @@ class OllamaModelsMixin:
 
         check_active()
         llama_options = self.config.get("llama_cpp", {})
-        mixed_target = (isinstance(llama_options, dict) and llama_options.get("managed_with_ollama") is True
+        mixed_target = (managed_cuda_admission(llama_options)
                         and model in managed_model_names(llama_options))
         if mixed_target:
             if not callable(post_unload_admission):
@@ -579,7 +579,7 @@ class OllamaModelsMixin:
                 raise ModelPreparationAdmissionRejected({"state": "rejected", "reason": "mixed_cuda_device_unavailable"})
 
             def fallback_to_ollama(already_evicted: list[str]) -> list[str] | None:
-                if llama_options.get("fallback_to_ollama") is not True:
+                if llama_options.get("lazy_load_models") is True or llama_options.get("fallback_to_ollama") is not True:
                     return None
                 reused = self._mixed_fallback_model == model and self._mixed_fallback_guard is not None
                 guard = self._mixed_fallback_guard if reused else self._reserve_mixed_cuda_endpoint()
@@ -822,7 +822,7 @@ class OllamaModelsMixin:
             if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
                 return True
             llama = self.config.get("llama_cpp", {})
-            if isinstance(llama, dict) and llama.get("managed_with_ollama") is True and model in managed_model_names(llama):
+            if managed_cuda_admission(llama) and model in managed_model_names(llama):
                 return True
             if str(self.config.get("llama_cpp", {}).get("mode", "auto")).strip().lower() == "off":
                 return bool(self.config.get("ollama", {}).get("enabled", False))
@@ -834,7 +834,7 @@ class OllamaModelsMixin:
         if getattr(self, "basalt", None) is not None and self.basalt.supports(model):
             return True
         llama = self.config.get("llama_cpp", {})
-        return bool(isinstance(llama, dict) and llama.get("managed_with_ollama") is True
+        return bool(managed_cuda_admission(llama)
                     and model in managed_model_names(llama))
 
     def unload_model(
