@@ -1117,3 +1117,48 @@ def test_hybrid_fts_uses_same_bounded_candidate_budget(tmp_path, monkeypatch):
         assert observed[-1] == (expected, [c["path"] for c in full["candidates"][:expected]])
         assert len(result["results"]) <= expected
         assert (twentieth in observed[-1][1]) is (expected >= 20)
+
+
+def test_opt_in_rag_reranks_full_candidate_windows_without_replacing_evidence(tmp_path):
+    from local_ai_hub.reranker_contracts import WINDOW_PROTOCOL
+
+    store = _store(tmp_path)
+    store.config["features"]["reranker"] = True
+    workspace = "window-provenance"
+    text = "x" * 180 + " answer"
+    path = "src/long.py"
+    with closing(store._connect()) as con:
+        con.execute("INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
+                    (workspace, path, 0, "raw-hash", text, sqlite3.Binary(np.asarray([1.0, 0.0], dtype=np.float32).tobytes()), "quality-space"))
+        con.commit()
+    _register_files(store, workspace, [path])
+
+    class Rerank:
+        active_device = "cpu"
+        max_length = 128
+        calls = []
+        def rag_window_tokenizer(self):
+            return self
+        def rag_window_identity_matches(self):
+            return True
+        def encode(self, query, text_pair=None, add_special_tokens=True, truncation=False):
+            return list(range(len(query) + len(text_pair or "") + 4))
+        def __call__(self, value, **kwargs):
+            return {"offset_mapping": [(i, i+1) for i in range(len(value))]}
+        def rerank(self, query, documents, *, top_k, **kwargs):
+            self.calls.append((documents, top_k))
+            return {"success": True, "results": [{"index": i, "score": 1.0 if "answer" in d else 0.1} for i, d in enumerate(documents)]}
+
+    rr = Rerank()
+    store.reranker = rr
+    before = store._search_uncached("query", workspace, top_k=1, use_reranker=True)
+    assert before["reranked"] and rr.calls == [([text], 1)]
+    assert "rerank_window" not in before["results"][0]
+    store.config["rag"]["reranker_windowing"] = True
+    after = store._search_uncached("query", workspace, top_k=1, use_reranker=True)
+    assert after["reranked"] and len(rr.calls) == 2 and rr.calls[-1][1] is None
+    assert len(rr.calls[-1][0]) > 1
+    result = after["results"][0]
+    assert result["text"] == text and result["content_hash"] == "raw-hash" and result["path"] == path
+    winning = result["rerank_window"]
+    assert winning["protocol"] == WINDOW_PROTOCOL and "answer" in text[winning["start_char"]:winning["end_char"]]

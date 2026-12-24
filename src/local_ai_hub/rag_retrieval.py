@@ -935,7 +935,13 @@ class RAGRetrievalMixin:
                             # the optional cross-encoder exhausts its budget.
                             remaining = max(0.0, deadline - time.perf_counter())
                             rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
-                        rr = self.reranker.rerank(query, [c["text"] for c in candidates], **rerank_options)
+                        documents = [c["text"] for c in candidates]
+                        if rag_cfg.get("reranker_windowing") is True:
+                            from .reranker_contracts import windowed_rerank
+
+                            rr = windowed_rerank(self.reranker, query, documents, **rerank_options)
+                        else:
+                            rr = self.reranker.rerank(query, documents, **rerank_options)
                         if any(rr.get(flag) is True for flag in (
                             "outcome_unknown", "cleanup_unconfirmed", "in_progress",
                         )):
@@ -968,6 +974,8 @@ class RAGRetrievalMixin:
                             for item in rr["results"]:
                                 base = dict(candidates[item["index"]])
                                 base["rerank_score"] = item["score"]
+                                if isinstance(item.get("rerank_window"), dict):
+                                    base["rerank_window"] = item["rerank_window"]
                                 ordered.append(base)
                             candidates = ordered
                             reranked = True

@@ -1256,8 +1256,34 @@ class Reranker:
         self._execution_local.qualification_id = decision["qualification"].get("qualification_id", "")
         return decision
 
+    def rag_window_identity_matches(self) -> bool:
+        from .reranker_contracts import BGE_RERANKER, BGE_REVISION
+
+        return self.model_name == BGE_RERANKER and self._model is not None and self._loaded_model_revision() == BGE_REVISION
+
+    def rag_window_tokenizer(self) -> Any:
+        from .reranker_contracts import BGE_RERANKER, BGE_REVISION, local_bge_reranker_tokenizer
+
+        models = self.config.get("models", {})
+        if self.model_name != BGE_RERANKER or (self._model is None and models.get("reranker_revision") != BGE_REVISION):
+            return None
+        if self._model is not None and not self.rag_window_identity_matches():
+            return None
+        return local_bge_reranker_tokenizer()
+
     def _reranking_input_tokens(self, payload: dict[str, Any]) -> int:
-        return auxiliary_model_tokens(self._model, payload["input"], max_length=self.max_length)
+        model = self._model
+        if (getattr(model, "owned_process", False) is True
+                and not callable(getattr(getattr(model, "tokenizer", None), "encode", None))
+                and self.rag_window_identity_matches()):
+            from types import SimpleNamespace
+            try:
+                model = SimpleNamespace(tokenizer=self.rag_window_tokenizer())
+            except Exception:
+                # Preserve the conservative byte guard when the exact local
+                # tokenizer cannot be verified; never authorize guessed tokens.
+                model = self._model
+        return auxiliary_model_tokens(model, payload["input"], max_length=self.max_length)
 
     @request_budgeted
     def rerank(

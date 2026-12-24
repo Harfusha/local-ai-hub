@@ -333,6 +333,8 @@ class RAGSearchMixin:
             return stable_hash({
                 "workspace": workspace, "revision": revision, "generation": index_generation,
                 "query": clean_query, "top_k": top_k, "reranker": use_reranker,
+                **({"reranker_windowing": "exact-pair-windows-v1", "reranker_window_max_length": getattr(reranker, "max_length", None)}
+                   if use_reranker and self.config.get("rag", {}).get("reranker_windowing") is True else {}),
                 "allow_cpu_fallback": allow_cpu_fallback,
                 "semantic_only": semantic_only, "lexical_only": effective_lexical_only,
                 "language": language,
