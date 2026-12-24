@@ -357,9 +357,9 @@ def test_reranker_charges_actual_micro_batches_and_reuses_cache_without_receipts
     admissions = []
     admit_pairs = model._admit_pairs
 
-    def record_admission(pairs):
+    def record_admission(pairs, **kwargs):
         admissions.append(list(pairs))
-        return admit_pairs(pairs)
+        return admit_pairs(pairs, **kwargs)
 
     monkeypatch.setattr(model, "_admit_pairs", record_admission)
     qualification = {
@@ -396,6 +396,56 @@ def test_reranker_charges_actual_micro_batches_and_reuses_cache_without_receipts
         assert len(calls) == 2 and budget.snapshot()["usage"]["auxiliary_calls"] == 2
         assert len(admissions) == 2
         assert len(calls) == 2
+
+
+@pytest.mark.parametrize("backend,device,expected_pairs", [("torch", "cpu", 1), ("openvino", "NPU.0", 2)])
+def test_rerank_physical_admission_and_reservation_share_exact_tokenization(tmp_path, monkeypatch, backend, device, expected_pairs):
+    from contextlib import contextmanager
+    import local_ai_hub.reranker as module
+
+    model = Reranker({"server": {"state_dir": str(tmp_path)}, "models": {"reranker": "rank"},
+                      "cpu_retrieval": {"reranker_batch_size": 2, "reranker_max_length": 128}})
+    tokenized, predicted, admitted, reserved = [], [], [], []
+
+    def encode(text, *, text_pair=None, add_special_tokens=True, truncation=False):
+        assert add_special_tokens and not truncation
+        tokenized.append((text, text_pair))
+        return [1] * (len(text.split()) + len((text_pair or "").split()) + 2)
+
+    model._model = SimpleNamespace(tokenizer=SimpleNamespace(encode=encode),
+        predict=lambda pairs, **kwargs: predicted.append((pairs, kwargs)) or [0.75] * len(pairs),
+        config=SimpleNamespace(_commit_hash="a" * 40))
+    model.active_backend, model.active_device = backend, device
+    monkeypatch.setattr(model, "_ensure_model", lambda **kwargs: True)
+    def admit(_cfg, **kwargs):
+        admitted.append(kwargs)
+        return {"qualification": {"qualification_id": "same-admission"}}
+    monkeypatch.setattr(module, "admit_auxiliary", admit)
+    @contextmanager
+    def reserve(**kwargs):
+        reserved.append(kwargs)
+        yield
+    monkeypatch.setattr(module, "auxiliary_call", reserve)
+
+    pairs = [("one", "two three")]
+    assert model._predict(pairs, priority=3) == [0.75]
+    assert tokenized == pairs * expected_pairs  # one exact physical-input traversal, including padding
+    assert predicted[0][0] == pairs * expected_pairs
+    assert len(admitted) == len(reserved) == 1
+    assert admitted[0]["payload"]["input"] == predicted[0][0]
+    assert admitted[0]["input_tokens"] == reserved[0]["input_tokens"] == expected_pairs * 5
+    assert admitted[0]["resource_counts"] == {"candidates": expected_pairs}
+    assert model._execution_local.qualification_id == "same-admission"
+    with pytest.raises(AuxiliaryAdmissionError):
+        model._predict([("one", "word " * 128)], priority=3)
+    assert len(predicted) == len(admitted) == len(reserved) == 1
+
+    def malformed_tokenizer(*_args, **_kwargs):
+        raise ValueError("synthetic tokenizer failure")
+    model._model.tokenizer.encode = malformed_tokenizer
+    with pytest.raises(AuxiliaryAdmissionError):
+        model._predict([("one", "x" * 128)], priority=3)
+    assert len(predicted) == len(admitted) == len(reserved) == 1
 
 
 def test_short_embedding_subscriber_does_not_cancel_long_subscriber(tmp_path, monkeypatch):

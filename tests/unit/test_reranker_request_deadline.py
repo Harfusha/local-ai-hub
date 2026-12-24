@@ -116,7 +116,7 @@ def test_reranker_waits_past_short_gate_poll_until_actual_deadline(tmp_path, mon
     reranker = Reranker({"server": {"state_dir": str(tmp_path)}, "features": {"reranker": True}})
     reranker._ensure_model = lambda **_kwargs: True
     reranker._qualification_is_live = lambda _qualification: True
-    reranker._admit_pairs = lambda _pairs: {}
+    reranker._admit_pairs = lambda _pairs, **_kwargs: {}
     predicted = threading.Event()
 
     class Model:
@@ -197,7 +197,7 @@ def test_reranker_does_not_retry_after_dispatched_timeout(tmp_path, monkeypatch)
     reranker.active_device = "cpu"
     monkeypatch.setattr(reranker, "_ensure_model", lambda **_kwargs: True)
     monkeypatch.setattr(reranker, "_prediction_payload", lambda _pairs: {})
-    monkeypatch.setattr(reranker, "_admit_pairs", lambda _pairs: None)
+    monkeypatch.setattr(reranker, "_admit_pairs", lambda _pairs, **_kwargs: None)
     monkeypatch.setattr(reranker, "_reranking_input_tokens", lambda _payload: 1)
     with pytest.raises(AuxiliaryAdmissionError) as error:
         reranker._predict([("q", "d")], priority=0)

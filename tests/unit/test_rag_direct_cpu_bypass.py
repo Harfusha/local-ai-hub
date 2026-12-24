@@ -139,7 +139,7 @@ def _stub_openvino_reranker(tmp_path, monkeypatch, *, fail_gpu_load, fail_gpu_pr
 
     monkeypatch.setattr(reranker, "_load_candidate", load_candidate)
     # This unit test exercises device fallback with a synthetic predictor.
-    monkeypatch.setattr(reranker, "_admit_pairs", lambda pairs: {})
+    monkeypatch.setattr(reranker, "_admit_pairs", lambda pairs, **_kwargs: {})
     return reranker, attempts, cpu_predictions
 
 

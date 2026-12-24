@@ -1105,14 +1105,15 @@ class Reranker:
                         }
                     shape_options = {"static_sequence_length": width} if width is not None else {}
                     payload = self._prediction_payload(pairs, **shape_options)
-                    self._admit_pairs(pairs, **shape_options)
+                    input_tokens = self._reranking_input_tokens(payload)
+                    self._admit_pairs(pairs, **shape_options, payload=payload, input_tokens=input_tokens)
                     if shape is not None and width is not None:
                         check_auxiliary_budget("NPU reranker shape compilation")
                         shape.ensure(width)
                         check_auxiliary_budget("NPU reranker shape compilation completion")
                     if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                         return None
-                    with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=self._reranking_input_tokens(payload)):
+                    with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=input_tokens):
                         dispatched = True
                         scores = run_auxiliary_inference_attempt(
                             getattr(self, "telemetry", None), action="auxiliary.reranking", model=self.model_name,
@@ -1252,14 +1253,18 @@ class Reranker:
             "truncation": static_sequence_length is None,
             **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {})}}
 
-    def _admit_pairs(self, pairs: list[tuple[str, str]], *, static_sequence_length: int | None = None) -> dict[str, Any]:
-        payload = self._prediction_payload(pairs, **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {}))
+    def _admit_pairs(self, pairs: list[tuple[str, str]], *, static_sequence_length: int | None = None,
+                     payload: dict[str, Any] | None = None, input_tokens: int | None = None) -> dict[str, Any]:
+        if payload is None:
+            payload = self._prediction_payload(pairs, **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {}))
+        if input_tokens is None:
+            input_tokens = self._reranking_input_tokens(payload)
         execution = auxiliary_identity(model_digest=self._loaded_model_revision(),
             provider=self.active_backend or self.backend, device=str(self.active_device or self.device),
             payload=payload, contract="reranking-v1")
         decision = admit_auxiliary(self.config, kind="reranking", model=self.model_name,
             purpose="relevance", payload=payload, execution=execution,
-            input_tokens=self._reranking_input_tokens(payload), resource_counts={"candidates": len(payload["input"])})
+            input_tokens=input_tokens, resource_counts={"candidates": len(payload["input"])})
         self._execution_local.qualification_id = decision["qualification"].get("qualification_id", "")
         return decision
 

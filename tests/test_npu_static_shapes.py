@@ -150,7 +150,7 @@ def test_rerank_common_bucket_and_cache_uses_actual_shape_not_per_pair(tmp_path,
     monkeypatch.setattr(rr,"_cache_identity",lambda **_kw:"stable-cache-identity")
     monkeypatch.setattr(rr,"_execution_identity",lambda:"stable-model-identity")
     admitted=[]
-    monkeypatch.setattr(rr,"_admit_pairs",lambda pairs,**kw: admitted.append(rr._prediction_payload(pairs,**kw)))
+    monkeypatch.setattr(rr,"_admit_pairs",lambda pairs,**kw: admitted.append(kw["payload"]))
     first=rr._rerank_uncached("q",["a","b","c"])
     assert first["success"] and [item["score"] for item in first["results"]]==[.128]*3
     assert events==[(128,2),(128,1)]
@@ -194,7 +194,7 @@ def test_npu_compile_failure_falls_back_without_shape_or_wrong_cache(tmp_path, m
     monkeypatch.setattr(rr,"_execution_identity",lambda:rr.active_device)
     monkeypatch.setattr(rr,"_cache_identity",lambda **_kw:rr.active_device)
     admitted=[]
-    monkeypatch.setattr(rr,"_admit_pairs",lambda pairs,**kw:admitted.append((rr.active_device,kw)))
+    monkeypatch.setattr(rr,"_admit_pairs",lambda pairs,static_sequence_length=None,**kw:admitted.append((rr.active_device,{"static_sequence_length":static_sequence_length} if static_sequence_length is not None else {})))
     result=rr._rerank_uncached("q",["doc"])
     assert result["success"] and result["device"]=="GPU.0" and result["results"][0]["score"]==.9
     assert admitted[0]==("NPU",{"static_sequence_length":128}) and all(x==("GPU.0",{}) for x in admitted[1:])

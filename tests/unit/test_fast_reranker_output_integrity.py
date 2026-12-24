@@ -92,7 +92,7 @@ def test_budgeted_offline_evaluator_dispatches_without_runtime_qualification_or_
         "offline candidate evaluation has no qualified runtime route"
     ))
     monkeypatch.setattr(reranker, "_ensure_model", lambda **_kwargs: True)
-    monkeypatch.setattr(reranker, "_admit_pairs", lambda *_args: None)
+    monkeypatch.setattr(reranker, "_admit_pairs", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(reranker, "_rerank_uncached", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         reranker,

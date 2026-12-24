@@ -8,7 +8,7 @@ def test_cached_reranking_does_not_request_physical_admission(tmp_path, monkeypa
     model = _RevisionedCrossEncoder("a" * 40, 0.75)
     reranker = _reranker(tmp_path, model)
     admissions = []
-    monkeypatch.setattr(reranker, "_admit_pairs", lambda pairs: admissions.append(pairs) or {})
+    monkeypatch.setattr(reranker, "_admit_pairs", lambda pairs, **_kwargs: admissions.append(pairs) or {})
     first = reranker.rerank("query", ["document"])
     assert first["success"] and admissions and model.predict_calls == 1
 

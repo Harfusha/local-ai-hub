@@ -267,7 +267,7 @@ def test_embedding_openvino_falls_from_npu_to_gpu(monkeypatch: pytest.MonkeyPatc
 
 
 def test_reranker_openvino_npu_failure_attempts_configured_gpu(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs: {})
+    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs, **_kwargs: {})
     from contextlib import nullcontext
     monkeypatch.setattr("local_ai_hub.reranker.auxiliary_call", lambda **_kwargs: nullcontext())
     attempts: list[str] = []
@@ -479,7 +479,7 @@ def test_embedding_openvino_npu_accepts_mapping_preprocess_features() -> None:
 
 
 def test_reranker_device_switch_caches_only_actual_route(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs: {})
+    monkeypatch.setattr(Reranker, "_admit_pairs", lambda _self, _pairs, **_kwargs: {})
     from contextlib import nullcontext
     monkeypatch.setattr("local_ai_hub.reranker.auxiliary_call", lambda **_kwargs: nullcontext())
     class SwitchingModel:

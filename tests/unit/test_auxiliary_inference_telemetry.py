@@ -62,7 +62,7 @@ def test_reranker_records_physical_predict_attempt():
     reranker._model = Mock()
     reranker._model.predict.return_value = [0.8]
     reranker._ensure_model = Mock(return_value=True)
-    reranker._admit_pairs = lambda _pairs: None
+    reranker._admit_pairs = lambda _pairs, **_kwargs: None
     reranker._reranking_input_tokens = lambda _payload: 1
 
     scores = reranker._predict([("query", "candidate")], priority=3)
