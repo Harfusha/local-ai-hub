@@ -3014,13 +3014,14 @@ def test_removed_module_disappears_from_project_and_capsule(tmp_path, monkeypatc
         prep.close()
 
 
-def test_deterministic_card_is_saved_before_source_enrichment(tmp_path):
+@pytest.mark.parametrize("evidence_mode", ["matching", "missing", "wrong_quote", "wrong_value", "wrong_case"])
+def test_deterministic_card_is_saved_before_source_enrichment(tmp_path, evidence_mode):
     root = tmp_path / "project"
     root.mkdir()
     source = b"class Thing:\n    pass\n"
     (root / "thing.py").write_bytes(source)
     cfg = {"server": {"state_dir": str(tmp_path / "state")},
-           "preprocessing": {"model": "configured-model", "disable_llm_card_synthesis": False}}
+           "preprocessing": {"model": "qwen2.5-coder-prep-v3:1.5b", "disable_llm_card_synthesis": False}}
     calls = []
 
     class _Deterministic:
@@ -3035,7 +3036,11 @@ def test_deterministic_card_is_saved_before_source_enrichment(tmp_path):
             ).fetchone()
         assert row[0] == "deterministic"
         calls.extend(tasks)
-        return [{"success": True, "model": "configured-model", "data": _enriched_card()}]
+        card = _enriched_card()
+        quote = {"wrong_quote": "invented source", "wrong_case": "CLASS THING:"}.get(evidence_mode, "class Thing:")
+        value = "Unrelated purpose" if evidence_mode == "wrong_value" else card["purpose"]
+        card["evidence"] = [] if evidence_mode == "missing" else [{"field": "purpose", "value": value, "quote": quote}]
+        return [{"success": True, "model": "qwen2.5-coder-prep-v3:1.5b", "data": card}]
 
     gpu = SimpleNamespace(ready=lambda: True, generate_many=generate)
     prep = ProjectPreprocessor(cfg, _Noop(), SimpleNamespace(index_reset=False), _Noop(), _Noop(),
@@ -3053,8 +3058,18 @@ def test_deterministic_card_is_saved_before_source_enrichment(tmp_path):
                 "SELECT c.model,c.card_json FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?",
                 (str(root),),
             ).fetchone()
-        assert row[0] == "configured-model"
-        assert "Verified source summary" in row[1]
+        if evidence_mode == "matching":
+            assert row[0] == "qwen2.5-coder-prep-v3:1.5b"
+            card = json.loads(row[1])
+            assert card["purpose"] == "Verified source summary"
+            assert card["epistemic_class"] == "llm_draft"
+        else:
+            assert row[0] == "deterministic"
+            assert "Verified source summary" not in row[1]
+            with closing(prep._connect()) as con:
+                status = con.execute("SELECT status,last_error FROM file_card_enrichment WHERE content_hash=?", (digest,)).fetchone()
+            assert status[0] != "complete"
+            assert "source-grounded evidence" in status[1]
     finally:
         prep.close()
 

@@ -56,7 +56,7 @@ def test_preprocess_cards_retries_legacy_unqualified_row_without_quality_gate(tm
     def fake_generate_many(tasks, **kwargs):
         final_tasks.extend(tasks)
         return [
-            {"success": True, "model": "qwen2.5-coder-prep-v4:3b", "data": {"purpose": "final enriched", "symbols": ["CUSTOM_DATA"], "dependencies": [], "side_effects": [], "risks": [], "tests": [], "keywords": ["example"], "evidence": []}}
+            {"success": True, "model": "qwen2.5-coder-prep-v4:3b", "data": {"purpose": "final enriched", "symbols": ["CUSTOM_DATA"], "dependencies": [], "side_effects": [], "risks": [], "tests": [], "keywords": ["example"], "evidence": [{"field":"purpose", "value":"final enriched", "quote":"CUSTOM_DATA = 123"}]}}
             for _ in tasks
         ]
 

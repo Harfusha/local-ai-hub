@@ -33,6 +33,19 @@ def _normalize_generated_card(data: Any) -> Any:
     return result
 
 
+def _has_grounded_purpose_claim(data: Any, source_text: str) -> bool:
+    """Require exact provenance for a new purpose draft, not semantic proof."""
+    if not isinstance(data, dict):
+        return False
+    purpose = data.get("purpose")
+    evidence = data.get("evidence")
+    return bool(isinstance(purpose, str) and purpose.strip() and isinstance(evidence, list) and any(
+        isinstance(item, dict) and item.get("field") == "purpose" and item.get("value") == purpose
+        and isinstance(item.get("quote"), str) and item["quote"].strip() and item["quote"] in source_text
+        for item in evidence
+    ))
+
+
 def _decision_process_flow_omitted(
     guards: list[dict[str, Any]], process_evidence: list[dict[str, Any]],
 ) -> bool:
@@ -2324,13 +2337,17 @@ class PreprocessCardsMixin:
                 self._finish_file_card_enrichment(claim, success=False,
                                                   error="source changed during enrichment")
                 continue
+            latest_source = str(latest.get("text") or "")
             grounded_data = self._ground_card_data(
                 self._generated_card_data(generated),
                 str(item["path"]),
-                str(latest.get("text") or ""),
+                latest_source,
                 baseline,
             )
-            if not self._valid_grounded_file_card(grounded_data):
+            # New model enrichments must bind their actual purpose to a source
+            # quote. Historical cards are not invalidated by this write guard.
+            if (not self._valid_grounded_file_card(grounded_data)
+                    or not _has_grounded_purpose_claim(grounded_data, latest_source)):
                 self._finish_file_card_enrichment(
                     claim, success=False, error="model card claim is missing source-grounded evidence",
                 )
