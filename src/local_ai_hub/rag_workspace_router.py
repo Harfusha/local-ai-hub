@@ -1,0 +1,322 @@
+"""One registry-selected RAG facade over the retained legacy and managed store."""
+from __future__ import annotations
+
+from contextlib import closing
+from dataclasses import dataclass
+import re
+import sqlite3
+from typing import Any, Callable
+
+from .cache import stable_hash
+from .rag import RAGStore
+from .search_modes import stop_search
+
+
+class WorkspaceRouteError(ValueError):
+    """Unknown or changed selected route: do not fall back to another index."""
+
+
+class WorkspaceRouteChanged(WorkspaceRouteError):
+    pass
+
+
+@dataclass(frozen=True)
+class WorkspaceRoute:
+    profile: str = "legacy"
+    epoch: int = 0
+    record: dict[str,Any] | None = None
+
+    @property
+    def token(self) -> tuple:
+        return (self.profile,self.epoch,self.record["request_id"] if self.profile=="structural_e5" else None)
+
+
+class RAGWorkspaceRouter:
+    """No extra scheduler, embedding owner, legacy database, or default reindex."""
+
+    def __init__(self, legacy_store: RAGStore):
+        self.legacy_store=legacy_store
+        self._registry=None
+        self.reranker=legacy_store.reranker
+        self.config=legacy_store.config
+
+    @property
+    def db_path(self) -> Any:
+        # Existing derived-database maintenance owns the retained legacy file.
+        # Query/index routing never uses this path to choose a project store.
+        return self.legacy_store.db_path
+
+    @property
+    def index_reset(self) -> bool:
+        return self.legacy_store.index_reset
+
+    def bind_registry(self, registry: Any) -> None:
+        if self._registry is not None and self._registry is not registry:
+            raise WorkspaceRouteError("RAG registry already bound")
+        self._registry=registry
+
+    workspace_id=staticmethod(RAGStore.workspace_id)
+
+    def _route(self, workspace: str) -> WorkspaceRoute:
+        if self._registry is None:
+            raise WorkspaceRouteError("RAG registry unavailable")
+        try:
+            with closing(self._registry._connect(read_only=True)) as con:
+                con.execute("BEGIN")
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone() is None:
+                    return WorkspaceRoute()
+                row=con.execute("""SELECT r.*,p.workspace AS registered_workspace FROM structural_rag_routes r
+                    LEFT JOIN projects p ON p.root=r.root WHERE r.workspace=?""",(workspace,)).fetchone()
+                if row is None:
+                    return WorkspaceRoute()
+                record=dict(row)
+        except sqlite3.Error as exc:
+            raise WorkspaceRouteError("RAG route registry unreadable") from exc
+        root=record.get("root");profile=record.get("active_profile");epoch=record.get("route_epoch",0)
+        if (not isinstance(root,str) or not root or record.get("registered_workspace")!=workspace
+                or self.workspace_id(root)!=workspace or profile not in {"legacy","structural_e5"}
+                or type(epoch) is not int or epoch<0):
+            raise WorkspaceRouteError("RAG route registry scope differs")
+        if profile=="structural_e5" and (record.get("status")!="ready" or epoch<=0
+                or not isinstance(record.get("request_id"),str) or not re.fullmatch(r"[a-f0-9]{32}",record["request_id"])
+                or not isinstance(record.get("target_identity"),str) or not re.fullmatch(r"[a-f0-9]{64}",record["target_identity"])
+                or type(record.get("target_generation")) is not int or record["target_generation"]<=0
+                or not isinstance(record.get("target_space"),str) or not record["target_space"]):
+            raise WorkspaceRouteError("RAG active structural receipt invalid")
+        return WorkspaceRoute(profile,epoch,record)
+
+    def _store(self, workspace: str, route: WorkspaceRoute, *, verify_root: bool=True) -> RAGStore:
+        if route.profile=="legacy":
+            return self.legacy_store
+        from .preprocess_rag_routes import _target_publication, _target_store
+        try:
+            store=_target_store(self._registry,route.record,require_existing=True)
+            if verify_root:
+                store.require_workspace_root(workspace=workspace,root=route.record["root"])
+            generation,publication,space=_target_publication(store,workspace)
+            if (generation<route.record["target_generation"] or not publication or space!=route.record["target_space"]
+                    or (generation==route.record["target_generation"] and publication!=route.record["target_publication"])):
+                raise WorkspaceRouteError("RAG active structural publication differs")
+            return store
+        except (OSError,ValueError,RuntimeError,KeyError,sqlite3.Error) as exc:
+            raise WorkspaceRouteError("RAG active structural store unavailable") from exc
+
+    def store_for_workspace(self, workspace: str) -> RAGStore:
+        route=self._route(workspace)
+        return self._store(workspace,route)
+
+    def route_profile(self, workspace: str) -> dict[str,Any]:
+        route=self._route(workspace)
+        return {"active_profile":route.profile,"route_epoch":route.epoch}
+
+    def _read(self, workspace: str, action: Callable[[RAGStore],Any]) -> Any:
+        route=self._route(workspace)
+        result=action(self._store(workspace,route))
+        if self._route(workspace).token!=route.token:
+            raise WorkspaceRouteError("RAG route changed during read")
+        return result
+
+    def _write(self, workspace: str, action: Callable[[RAGStore],Any], *, index: bool=False,
+               should_yield: Any=None) -> Any:
+        route=self._route(workspace)
+        store=self._store(workspace,route)
+        lock=store._get_workspace_lock(workspace)
+        def dispatch() -> Any:
+            if self._route(workspace).token!=route.token:
+                raise WorkspaceRouteChanged("RAG route changed before write")
+            return action(store)
+        if index:
+            from .rag_index_wait import RAGIndexWait
+            waits=RAGIndexWait(should_yield,store._index_wait_timeout_seconds)
+            with waits.workspace_lock(lock) as stopped:
+                return stopped if stopped is not None else dispatch()
+        with lock:
+            return dispatch()
+
+    @staticmethod
+    def _rejected(workspace: str, code: str="structural_route_unavailable") -> dict[str,Any]:
+        return {"success":False,"workspace":workspace,"results":[],"fully_indexed":False,
+                "degraded":True,"status_code":409,"error_code":code,
+                "operation_not_started":True,"retryable":False,"terminal":True}
+
+    @staticmethod
+    def _revision(value: str, route: WorkspaceRoute) -> str:
+        if route.profile=="legacy" and route.epoch==0:
+            return value
+        return stable_hash({"revision":value,"profile":route.profile,"epoch":route.epoch})
+
+    def revision(self, *, workspace: str) -> str:
+        route=self._route(workspace)
+        value=self._store(workspace,route).revision(workspace=workspace)
+        if self._route(workspace).token!=route.token:
+            raise WorkspaceRouteError("RAG route changed during revision read")
+        return self._revision(value,route)
+
+    def search(self, query: str, *, workspace: str, **options: Any) -> dict[str,Any]:
+        try:
+            route=self._route(workspace)
+            store=self._store(workspace,route)
+        except WorkspaceRouteError:
+            return self._rejected(workspace)
+        result=store.search(query,workspace=workspace,**options)
+        # Never mask an unsettled physical outcome or resend it on another route.
+        if stop_search(result):
+            return result
+        try:
+            if self._route(workspace).token!=route.token:
+                return {**self._rejected(workspace,"rag_route_changed_during_search"),
+                        "operation_not_started":False,"retryable":True,"terminal":False}
+        except WorkspaceRouteError:
+            return {**self._rejected(workspace),"operation_not_started":False}
+        if route.record is not None:
+            result={**result,"active_profile":route.profile,"route_epoch":route.epoch}
+            if isinstance(result.get("index_revision"),str):
+                result["index_revision"]=self._revision(result["index_revision"],route)
+                if isinstance(result.get("search_cache"),dict):
+                    result["search_cache"]={**result["search_cache"],"revision":result["index_revision"]}
+        return result
+
+    def require_workspace_root(self, *, workspace: str, root: str) -> None:
+        route=self._route(workspace)
+        if route.profile=="structural_e5" and route.record["root"]!=root:
+            raise ValueError("RAG selected structural root differs")
+        self._read(workspace,lambda store:store.require_workspace_root(workspace=workspace,root=root))
+
+    def has_workspace_chunks(self, *, workspace: str) -> bool:
+        return self._read(workspace,lambda store:store.has_workspace_chunks(workspace=workspace))
+
+    def indexed_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
+        return self._read(workspace,lambda store:store.indexed_paths(workspace=workspace,paths=paths))
+
+    def indexed_lexical_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
+        return self._read(workspace,lambda store:store.indexed_lexical_paths(workspace=workspace,paths=paths))
+
+    def indexed_chunk_paths(self, *, workspace: str, paths: list[str]) -> set[str]:
+        return self._read(workspace,lambda store:store.indexed_chunk_paths(workspace=workspace,paths=paths))
+
+    def paths_needing_reindex(self, root: str, *, workspace: str, **options: Any) -> list[str]:
+        return self._read(workspace,lambda store:store.paths_needing_reindex(root,workspace=workspace,**options))
+
+    def chunker_migration_paths(self, root: str, *, workspace: str, **options: Any) -> list[str]:
+        return self._read(workspace,lambda store:store.chunker_migration_paths(root,workspace=workspace,**options))
+
+    def prune_missing(self, root: str, workspace: str, current_paths: list[str]) -> int:
+        return self._write(workspace,lambda store:store.prune_missing(root,workspace,current_paths))
+
+    def remove_paths(self, *, workspace: str, paths: list[str]) -> int:
+        return self._write(workspace,lambda store:store.remove_paths(workspace=workspace,paths=paths))
+
+    def remove_project(self, root: str, *, workspace: str, preserve_paths: set[str] | None=None) -> int:
+        """Existing explicit project cleanup owns both retained namespaces."""
+        route=self._route(workspace)
+        with self.legacy_store._get_workspace_lock(workspace):
+            current=self._route(workspace)
+            if current.token!=route.token or current.record!=route.record:
+                raise WorkspaceRouteError("RAG route changed before project cleanup")
+            target_count=0
+            if route.record is not None:
+                from .preprocess_rag_routes import _target_database_path,_target_store
+                if route.record["root"]!=root:
+                    raise WorkspaceRouteError("RAG cleanup root differs")
+                if _target_database_path(self._registry,route.record).exists():
+                    target=_target_store(self._registry,route.record,require_existing=True)
+                    with target._get_workspace_lock(workspace):
+                        target_count=target.remove_project(root,workspace=workspace,preserve_paths=preserve_paths)
+                elif route.record["target_generation"]>0:
+                    raise WorkspaceRouteError("RAG owned structural store missing during cleanup")
+            legacy_count=self.legacy_store.remove_project(root,workspace=workspace,preserve_paths=preserve_paths)
+            return max(legacy_count,target_count)
+
+    def index_paths_step(self, root: str, *, workspace: str, **options: Any) -> dict[str,Any]:
+        try:
+            return self._write(workspace,lambda store:store.index_paths_step(root,workspace=workspace,**options),
+                               index=True,should_yield=options.get("should_yield"))
+        except WorkspaceRouteChanged:
+            return {**self._rejected(workspace,"rag_route_changed_before_write"),"retryable":True,"terminal":False}
+        except WorkspaceRouteError:
+            return self._rejected(workspace)
+
+    def index(self, root: str, *, workspace: str | None=None, **options: Any) -> dict[str,Any]:
+        workspace=workspace or self.workspace_id(root)
+        try:
+            return self._write(workspace,lambda store:self._rejected(workspace,"structural_full_index_use_project_refresh")
+                               if store is not self.legacy_store else store.index(root,workspace=workspace,**options),
+                               index=True,should_yield=options.get("should_yield"))
+        except WorkspaceRouteError:
+            return self._rejected(workspace)
+
+    def _ingest(self, method: str, root: str, workspace: str, options: dict[str,Any]) -> dict[str,Any]:
+        effective=workspace or self.workspace_id(root)
+        try:
+            return self._write(effective,lambda store:self._rejected(effective,"structural_derived_ingest_unsupported")
+                               if store is not self.legacy_store else getattr(store,method)(root=root,workspace=workspace,**options))
+        except WorkspaceRouteError:
+            return self._rejected(effective)
+
+    def ingest_document(self, *, root: str, workspace: str, **options: Any) -> dict[str,Any]:
+        return self._ingest("ingest_document",root,workspace,options)
+
+    def ingest_diagram(self, *, root: str, workspace: str, **options: Any) -> dict[str,Any]:
+        return self._ingest("ingest_diagram",root,workspace,options)
+
+    def docset_index(self, name: str, **options: Any) -> dict[str,Any]:
+        return self.legacy_store.docset_index(name,**options)
+
+    def docset_search(self, name: str, **options: Any) -> dict[str,Any]:
+        return self.legacy_store.docset_search(name,**options)
+
+    def project_context(self, root: Any) -> Any:
+        return self.legacy_store.project_context(root)
+
+    def _project_path_decision(self, *args: Any, **options: Any) -> Any:
+        return self.legacy_store._project_path_decision(*args,**options)
+
+    def workspace_stats(self, workspaces: list[str], *, include_vector_coverage: bool=True) -> dict[str,Any]:
+        result={};groups={};routes={}
+        for workspace in workspaces:
+            route=None
+            try:
+                route=self._route(workspace)
+                store=self._store(workspace,route)
+                routes[workspace]=route
+                groups.setdefault(store,[]).append(workspace)
+            except WorkspaceRouteError:
+                result[workspace]={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False,
+                                   **({"active_profile":route.profile,"route_epoch":route.epoch} if route else {})}
+        for store,selected in groups.items():
+            stats=store.workspace_stats(selected,include_vector_coverage=include_vector_coverage)
+            for workspace in selected:
+                route=routes[workspace]
+                try:
+                    if self._route(workspace).token!=route.token:
+                        raise WorkspaceRouteError("RAG route changed")
+                    values=stats.get(workspace,{})
+                    if route.record is not None:
+                        values={**values,"active_profile":route.profile,"route_epoch":route.epoch}
+                    if values:
+                        result[workspace]=values
+                except WorkspaceRouteError:
+                    result[workspace]={"route_status":"unavailable","coverage_unknown":True,"fully_indexed":False}
+        return result
+
+    def list_workspaces(self, limit: int, offset: int, query: str="") -> tuple[list[dict[str,Any]],int]:
+        if self._registry is None:
+            raise WorkspaceRouteError("RAG registry unavailable")
+        try:
+            with closing(self._registry._connect(read_only=True)) as con:
+                if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='structural_rag_routes'").fetchone():
+                    active=[str(row[0]) for row in con.execute("SELECT workspace FROM structural_rag_routes WHERE active_profile='structural_e5'")
+                            if query.strip().casefold() in str(row[0]).casefold()]
+                else:
+                    active=[]
+        except sqlite3.Error as exc:
+            raise WorkspaceRouteError("RAG registry unavailable") from exc
+        if not active:
+            return self.legacy_store.list_workspaces(limit,offset,query)
+        _,total=self.legacy_store.list_workspaces(0,0,query)
+        legacy_rows,_=self.legacy_store.list_workspaces(total,0,query) if total else ([],0)
+        by_workspace={row["workspace"]:row for row in legacy_rows}
+        for workspace,stats in self.workspace_stats(active,include_vector_coverage=False).items():
+            by_workspace[workspace]={"workspace":workspace,"chunks":stats.get("chunks"),"files":stats.get("chunked_files"),**stats}
+        selected=sorted(by_workspace)
+        return [by_workspace[workspace] for workspace in selected[offset:offset+limit]],len(selected)

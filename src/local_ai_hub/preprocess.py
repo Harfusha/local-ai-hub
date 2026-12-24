@@ -652,6 +652,9 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         except sqlite3.DatabaseError as exc:
             if not is_busy_error(exc):
                 self._recover_db()
+        from .rag_workspace_router import RAGWorkspaceRouter
+        if isinstance(self.rag,RAGWorkspaceRouter):
+            self.rag.bind_registry(self)
         self._write_actor.start()
         if bool(getattr(self.rag, "index_reset", False)):
             self._invalidate_rag_sync_state()

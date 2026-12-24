@@ -253,7 +253,8 @@ class AppRuntimeMixin:
         self.services.set_consistency_guard(self.consistency_guard)
         self.swarm = SwarmCoordinator(state_dir / "agent_state.sqlite", leases=self.leases, blackboard=self.agent_blackboard, verifications=self.agent_verification)
         self.services.set_swarm(self.swarm)
-        self.rag = RAGStore(self.config, self.services, self.reranker)
+        from .rag_workspace_router import RAGWorkspaceRouter
+        self.rag = RAGWorkspaceRouter(RAGStore(self.config, self.services, self.reranker))
         self.services.set_rag(self.rag)
         self.preprocessor = ProjectPreprocessor(self.config, self.services, self.rag, self.scheduler, self.runtime, self.repo_tools, self.code_index, self.learner, self.deterministic, telemetry=self.telemetry, background_gpu=self.background_gpu, external_tools=self.external_tools, debug_traces=self.debug_traces)
         self.services.set_preprocessor(self.preprocessor)

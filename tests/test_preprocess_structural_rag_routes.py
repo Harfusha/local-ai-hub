@@ -19,7 +19,7 @@ def make_registry(db,svc,legacy):
     p._db_lock=threading.RLock();p._step_locks_guard=threading.Lock();p._step_locks={}
     p._yield=lambda:False;p._dirty_paths_pending=lambda root:False
     p._project_phase_allowed=lambda *a:True;p._invalidate_status_cache=lambda:None;p._wake_all=lambda:None
-    def connect():
+    def connect(**_options):
         con=sqlite3.connect(db);con.row_factory=sqlite3.Row;con.execute('PRAGMA foreign_keys=ON');return con
     p._connect=connect
     def write(operation,**kw):

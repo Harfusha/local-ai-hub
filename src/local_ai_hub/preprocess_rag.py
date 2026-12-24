@@ -88,6 +88,8 @@ class PreprocessRAGMixin:
                 getattr(self, "_rag_batch_successes", {}).pop(root, None)
             return False
         workspace = str(row["workspace"])
+        from .rag_workspace_router import RAGWorkspaceRouter
+        active_rag=self.rag.store_for_workspace(workspace) if isinstance(self.rag,RAGWorkspaceRouter) else self.rag
         # Audit even when every reference is marked complete. The RAG store
         # may have lost rows independently of the preprocessing database.
         audit_more = self._audit_rag_sync_batch(root, workspace)
@@ -175,9 +177,11 @@ class PreprocessRAGMixin:
                 self._set_project(root, phase="hash")
                 return True
             force = bool(row.get("force_refresh"))
-            rag_store = getattr(self, "rag", None)
+            rag_store = active_rag
             from .rag import RAGStore
-            if isinstance(rag_store, RAGStore) and self._project_phase_allowed(root, "rag"):
+            if (isinstance(rag_store, RAGStore)
+                    and not isinstance(getattr(rag_store,"_managed_structural_identity",None),dict)
+                    and self._project_phase_allowed(root, "rag")):
                 try:
                     authorized_workspace = rag_store.workspace_id(root) == workspace
                     if authorized_workspace:
@@ -198,7 +202,7 @@ class PreprocessRAGMixin:
                 count_row = con.execute("SELECT count(*) FROM file_refs WHERE root=?", (root,)).fetchone()
                 curr_count = int(count_row[0]) if count_row is not None else 0
                 rag_snapshot: tuple[int, int, int, int] | None = None
-                stats_provider = getattr(self.rag, "workspace_stats", None)
+                stats_provider = getattr(active_rag, "workspace_stats", None)
                 if callable(stats_provider):
                     try:
                         workspace_counts = stats_provider([workspace])
@@ -248,10 +252,10 @@ class PreprocessRAGMixin:
                 if not skip_declarative or self.deterministic.semantic_needed(root, str(item["path"] if isinstance(item, services_module.sqlite3.Row) else item[0]))
             ]
             if semantic_paths:
-                indexed_paths = self.rag.indexed_paths(workspace=workspace, paths=semantic_paths)
+                indexed_paths = active_rag.indexed_paths(workspace=workspace, paths=semantic_paths)
                 if not isinstance(indexed_paths, set):
                     raise RuntimeError("RAG indexed-path check returned an invalid result")
-                lexical_paths = getattr(self.rag, "indexed_lexical_paths", lambda **_kwargs: set())(
+                lexical_paths = getattr(active_rag, "indexed_lexical_paths", lambda **_kwargs: set())(
                     workspace=workspace, paths=semantic_paths,
                 )
                 if not isinstance(lexical_paths, set):
@@ -278,7 +282,7 @@ class PreprocessRAGMixin:
             with self._db_lock:
                 batch_limits.pop(root, None)
                 batch_successes.pop(root, None)
-            deleted = self.rag.prune_missing(root, workspace, all_paths)
+            deleted = active_rag.prune_missing(root, workspace, all_paths)
             if deleted:
                 with self._stats_lock:
                     self._stats["rag_deleted_files"] = self._stats.get("rag_deleted_files", 0) + deleted
@@ -302,8 +306,8 @@ class PreprocessRAGMixin:
                 if not needed:
                     skipped.append(rel)
         if skipped:
-            if callable(getattr(self.rag, "remove_paths", None)):
-                self.rag.remove_paths(workspace=workspace, paths=skipped)
+            if callable(getattr(active_rag, "remove_paths", None)):
+                active_rag.remove_paths(workspace=workspace, paths=skipped)
             now = services_module.time.time()
             with self._db_lock, services_module.closing(self._connect()) as con:
                 con.executemany(
@@ -424,7 +428,7 @@ class PreprocessRAGMixin:
                 batch_successes.pop(root, None)
 
         try:
-            result = self.rag.index_paths_step(
+            result = active_rag.index_paths_step(
                 root, workspace=workspace, paths=paths,
                 should_yield=self._yield,
                 content_overrides=content_overrides or None,
@@ -494,13 +498,13 @@ class PreprocessRAGMixin:
             self._stats["rag_embedded_chunks"] = self._stats.get("rag_embedded_chunks", 0) + embedded_chunks
             self._stats["rag_reused_chunks"] = self._stats.get("rag_reused_chunks", 0) + reused_chunks
         processed = set(str(x) for x in result.get("processed_paths", []))
-        if isinstance(getattr(self.rag,"_managed_structural_identity",None),dict) and processed:
+        if isinstance(getattr(active_rag,"_managed_structural_identity",None),dict) and processed:
             actual=result.get("processed_source_sha256")
             recorded={}
             ordered=sorted(processed)
             if isinstance(actual,dict) and set(actual)==processed:
                 for offset in range(0,len(ordered),512):
-                    recorded.update(self.rag.structural_source_receipts(root,workspace=workspace,paths=ordered[offset:offset+512]))
+                    recorded.update(active_rag.structural_source_receipts(root,workspace=workspace,paths=ordered[offset:offset+512]))
             if (not isinstance(actual,dict) or set(actual)!=processed
                     or any(actual[path]!=pending_hashes.get(path) for path in processed) or recorded!=actual):
                 # Never acknowledge expected inventory hashes from a different
@@ -575,8 +579,8 @@ class PreprocessRAGMixin:
                         self._delete_fts_rows(con, f"root=? AND path IN ({placeholders})", (root, *accepted))
                 con.commit()
         if missing:
-            if callable(getattr(self.rag, "remove_paths", None)):
-                self.rag.remove_paths(workspace=workspace, paths=missing)
+            if callable(getattr(active_rag, "remove_paths", None)):
+                active_rag.remove_paths(workspace=workspace, paths=missing)
             existence = {}
             for rel in missing:
                 existence[rel] = services_module.checked_relative_source(root, rel)

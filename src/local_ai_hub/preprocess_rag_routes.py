@@ -104,17 +104,39 @@ def _failed(preprocessor: Any, request: dict[str,Any], code: str) -> None:
     _update(preprocessor,request,status="error",error_code=code)
 
 
-def _target_store(preprocessor: Any, request: dict[str,Any]) -> Any:
+def _selected_target_owner(preprocessor: Any, request: dict[str,Any]) -> Any:
     owner=preprocessor.services.structural_e5_embedding(backend=request["backend"],device=request["device"])
     if _route_identity(owner)!=request["target_identity"]:
         raise ValueError("staged structural route identity changed")
-    cached=getattr(preprocessor,"_structural_rag_staging_store",None)
-    if cached is None or cached[0]!=request["target_identity"]:
-        store=create_managed_e5_structural_store(preprocessor.services,embedding_model=owner,
-                                               reranker=getattr(preprocessor.rag,"reranker",None))
-        cached=(request["target_identity"],store)
-        preprocessor._structural_rag_staging_store=cached
-    return cached[1]
+    return owner
+
+
+def _target_database_path(preprocessor: Any, request: dict[str,Any], *, owner: Any=None) -> Any:
+    from pathlib import Path
+    from .rag_structural_store import _check_shadow_directory
+    from .rag_structural_spans import STRUCTURAL_CONTEXT_PROTOCOL
+    owner=owner if owner is not None else _selected_target_owner(preprocessor,request)
+    identity={**_shadow_identity(owner.config),"storage_contract":"managed-structural-v1"}
+    base=Path(owner.config["server"]["state_dir"]).resolve()
+    directory=base/"rag-shadow"/STRUCTURAL_CONTEXT_PROTOCOL/stable_hash(identity)
+    _check_shadow_directory(base,directory)
+    return directory/"rag.sqlite3"
+
+
+def _target_store(preprocessor: Any, request: dict[str,Any], *, require_existing: bool=False) -> Any:
+    owner=_selected_target_owner(preprocessor,request)
+    with preprocessor._db_lock:
+        if require_existing:
+            path=_target_database_path(preprocessor,request,owner=owner)
+            if not path.is_file() or path.stat().st_size<=0:
+                raise ValueError("active structural database absent; no replacement created")
+        cached=getattr(preprocessor,"_structural_rag_staging_store",None)
+        if cached is None or cached[0]!=request["target_identity"]:
+            store=create_managed_e5_structural_store(preprocessor.services,embedding_model=owner,
+                                                   reranker=getattr(preprocessor.rag,"reranker",None))
+            cached=(request["target_identity"],store)
+            preprocessor._structural_rag_staging_store=cached
+        return cached[1]
 
 
 def _eligible(preprocessor: Any, root: str, path: str) -> bool:
@@ -349,7 +371,7 @@ def commit_structural_rag_activation(preprocessor: Any, root: str, *, request_id
     try:
         request,revision,expected=_activation_inventory(preprocessor,root,request_id,"legacy")
         workspace=request["workspace"]
-        legacy=preprocessor.rag
+        legacy=getattr(preprocessor.rag,"legacy_store",preprocessor.rag)
         target=_target_store(preprocessor,request)
         with legacy._get_workspace_lock(workspace),target._get_workspace_lock(workspace):
             with closing(legacy._connect()) as con:
@@ -409,7 +431,7 @@ def rollback_structural_rag_activation(preprocessor: Any, root: str, *, request_
     try:
         request,revision,expected=_activation_inventory(preprocessor,root,request_id,"structural_e5")
         workspace=request["workspace"]
-        legacy=preprocessor.rag
+        legacy=getattr(preprocessor.rag,"legacy_store",preprocessor.rag)
         with legacy._get_workspace_lock(workspace):
             prior=_target_publication(legacy,workspace)
             if prior!=(request.get("legacy_generation"),request.get("legacy_publication"),request.get("legacy_space")) or not prior[2]:
