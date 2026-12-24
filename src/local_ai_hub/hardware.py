@@ -437,7 +437,7 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
         profile_name = "integrated"
 
     has_fp4 = any(bool(g.get("has_fp4")) for g in gpus if isinstance(g, dict))
-    return {
+    inventory = {
         "platform": sys_platform(),
         "os": platform.system().lower(),
         "arch": platform.machine().lower(),
@@ -450,6 +450,10 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
         "openvino_gpu_devices": openvino_gpu_devices,
         "profile": profile_name,
     }
+    from .basalt_hardware import basalt_hardware_candidate
+
+    inventory["basalt"] = basalt_hardware_candidate(inventory, requested_profile=requested_profile)
+    return inventory
 
 
 # Foreground text defaults are separate from the pinned retrieval, preprocessing
