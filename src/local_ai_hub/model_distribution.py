@@ -21,39 +21,8 @@ import urllib.error
 
 from .process_utils import hidden_run_kwargs, run_hidden
 
-# Pinned distribution registry for Local AI Hub fine-tuned models
-DISTRIBUTION_REGISTRY: dict[str, dict[str, Any]] = {
-    "qwen2.5-coder-prep-v4:3b": {
-        "kind": "ollama_gguf",
-        "model_name": "qwen2.5-coder-prep-v4:3b",
-        "quantization": "Q4_K_M",
-        "base_family": "qwen2.5-coder",
-        "filename": "qwen25-coder-3b-prep-v4-q4_k_m.gguf",
-        "urls": ["https://huggingface.co/Harfusha/local-ai-hub-preprocess-qwen25-coder-3b/resolve/3e8c25fc7b6fd839701dad01dfe13a1ef4898543/qwen25-coder-3b-prep-v4-q4_k_m.gguf"],
-        "expected_sha256": "f8f815fc8d8992063c294c11a906c38899d2cd8150b5ccf2a1aeefab95983113",
-        "size_bytes": 1929902656,
-    },
-    "qwen2.5-coder-prep-v3:1.5b": {
-        "kind": "ollama_gguf",
-        "model_name": "qwen2.5-coder-prep-v3:1.5b",
-        "quantization": "Q4_K_M",
-        "base_family": "qwen2.5-coder",
-        "filename": "qwen25-coder-1.5b-prep-v3-q4_k_m.gguf",
-        "urls": ["https://huggingface.co/Harfusha/local-ai-hub-preprocess-qwen25-coder-1-5b/resolve/402474e54b881e2ade306a09afc81a29910e26ca/qwen25-coder-1.5b-prep-q4_k_m.gguf"],
-        "expected_sha256": "23c2a208cdd8fa33cc0d959f076f8b54d7021f0ce896e5323ce4df715bb2c96b",
-        "size_bytes": 986048160,
-    },
-    "qwen2.5-coder-prep-v3:0.5b": {
-        "kind": "ollama_gguf",
-        "model_name": "qwen2.5-coder-prep-v3:0.5b",
-        "quantization": "Q4_K_M",
-        "base_family": "qwen2.5-coder",
-        "filename": "qwen25-coder-0.5b-prep-v3-q4_k_m.gguf",
-        "urls": ["https://huggingface.co/Harfusha/local-ai-hub-preprocess-qwen25-coder-0-5b/resolve/00205f82897f6a18a6df8b12f27f33dfad82b1f5/qwen25-coder-0.5b-prep-q4_k_m.gguf"],
-        "expected_sha256": "1b4a1adc42693edd4c414cbee638706ab0768f5526ba7e37f694337f088d9b54",
-        "size_bytes": 397807584,
-    },
-}
+# Optional explicitly registered GGUF artifacts; native preprocessing uses the managed model catalog.
+DISTRIBUTION_REGISTRY: dict[str, dict[str, Any]] = {}
 
 _DISTRIBUTION_MINIMUM_BYTES_PER_SECOND = 1024 * 1024
 _DISTRIBUTION_STARTUP_GRACE_SECONDS = 120.0

@@ -14,11 +14,10 @@ hashes into another configuration or relying on an old documentation table.
 | Laya decisions | `Harfusha/local-ai-hub-laya-run-expanded` | Pinned local checkpoint, loaded lazily for an eligible typed decision; read-only runtime status does not load it. |
 | Embedding | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | SentenceTransformers model, resolved when the embedding backend loads. |
 | Reranker | `Harfusha/local-ai-hub-bge-reranker-v2-m3-code` | CrossEncoder model, resolved when the reranker loads. |
-| Preprocessing final, all profiles | `Harfusha/local-ai-hub-preprocess-qwen25-coder-3b` | `qwen2.5-coder-prep-v4:3b`, GGUF Q4_K_M, provisioned through the trained-model Ollama path. |
-| Preprocessing refinement, all profiles | `Harfusha/local-ai-hub-preprocess-qwen25-coder-1-5b` | `qwen2.5-coder-prep-v3:1.5b`, GGUF Q4_K_M, same provisioning path. |
-| Preprocessing draft, all profiles | `Harfusha/local-ai-hub-preprocess-qwen25-coder-0-5b` | `qwen2.5-coder-prep-v3:0.5b`, GGUF Q4_K_M, same provisioning path. |
+| Preprocessing, all profiles | `ggml-org/Qwen3.5-4B-GGUF` | `qwen3.5:4b-q4_K_M`, stock GGUF, direct compact source-grounded extraction via isolated native runtime. |
 
-These trained preprocessing tags are separate from foreground code models.
+The preprocessing model is not a fine-tuned Hub model and remains separate
+from foreground roles. Laya, embedding and reranking retain their own trained checkpoints.
 See [model capabilities](MODEL_CAPABILITIES.md) for hardware-profile defaults,
 provider gates and quality floors. Ollama is disabled by default; a configured
 tag does not enable or start it.

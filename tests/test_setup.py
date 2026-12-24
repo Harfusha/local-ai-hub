@@ -4166,5 +4166,5 @@ def test_disabled_profile_roles_are_not_provisioned():
         assert setup.configured_ollama_models(cfg) == selected
         cfg["features"]["tasks"] = False
         assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"]["model"]]
-        cfg["preprocessing"]["cascade_enabled"] = True
+        cfg["preprocessing"].update(cascade_enabled=True, draft_model="draft-fixture", refiner_model="refiner-fixture")
         assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"][role] for role in ("model", "draft_model", "refiner_model")]

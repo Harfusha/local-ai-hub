@@ -149,21 +149,17 @@ matches the host default. The project prompt still applies. Residency and
 Laya suggestions only affect automatic selection. The chosen model remains
 subject to its context and resource limits.
 
-The preprocessing route keys are `cpu=qwen2.5-coder-prep-v4:3b`,
-`integrated=qwen2.5-coder-prep-v4:3b`, `low=qwen2.5-coder-prep-v4:3b`,
-`balanced=qwen2.5-coder-prep-v4:3b`, `medium=qwen2.5-coder-prep-v4:3b`,
-`high=qwen2.5-coder-prep-v4:3b`, and `max=qwen2.5-coder-prep-v4:3b`.
+The preprocessing route keys are `cpu=qwen3.5:4b-q4_K_M`,
+`integrated=qwen3.5:4b-q4_K_M`, `low=qwen3.5:4b-q4_K_M`,
+`balanced=qwen3.5:4b-q4_K_M`, `medium=qwen3.5:4b-q4_K_M`,
+`high=qwen3.5:4b-q4_K_M`, and `max=qwen3.5:4b-q4_K_M`.
 
-Every hardware profile selects the same trained 0.5B draft, 1.5B refiner and 3B final model; these roles remain separate from the foreground model map. Device and admission depend on available hardware, not model identity. A profile named `cpu` does not guarantee acceptable latency for every
-configured foreground model.
-
-The optional `preprocessing.hierarchical_semantic_enabled=true` runs batched
-0.5B draft hints, then 1.5B refinement hints, then authoritative 3B file cards.
-It is semantic refinement, not native speculative token verification. A direct
-3B path uses `cascade_enabled=false` by default: initial measured direct,
-semantic and native draft configurations showed no semantic advantage from
-drafting and greater end-to-end latency on the same four held-out files.
-The optional hierarchy remains available for follow-up measurements.
+All profiles use the same direct source-grounded semantic preprocessing model.
+The compact extraction path preserves parsed facts and resolves evidence line
+ranges into exact source quotations. A compatible iGPU, dedicated GPU or CPU
+route is selected based on measured hardware capacity; no Vulkan by default.
+The optional cascade is disabled by default after matched comparisons showed
+additional latency without a material semantic improvement.
 
 File-card generation uses prompt contract `file-card-v13` with output schema
 `preprocess.file-card.v9`. The host assigns provenance and removes model confidence.
@@ -185,7 +181,7 @@ never mixed; lexical retrieval remains available when the runtime is unavailable
 
 ## Target hardware policy (planned, not an execution claim)
 
-The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the pinned trained embedding, reranker, preprocessing and Laya checkpoints. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
+The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the trained embedding, reranker and Laya checkpoints; use the configured stock preprocessing model. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
 
 | Effective profile | Dedicated VRAM | Proposed text models | Default capability ceiling |
 | --- | --- | --- | --- |

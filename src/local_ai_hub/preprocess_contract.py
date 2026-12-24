@@ -28,7 +28,7 @@ FILE_CARD_SYSTEM = (
 )
 
 # Optional compact model contract; canonical persisted cards remain unchanged.
-COMPACT_FILE_CARD_PROMPT_VERSION = "file-card-compact-v1"
+COMPACT_FILE_CARD_PROMPT_VERSION = "file-card-compact-v2"
 COMPACT_FILE_CARD_OUTPUT_SCHEMA_ID = "preprocess.file-card.compact.v1"
 COMPACT_FILE_CARD_SYSTEM = (
     "Summarize what CURRENT SOURCE actually does, not its name or signature. "
@@ -36,7 +36,11 @@ COMPACT_FILE_CARD_SYSTEM = (
     "List only explicit business rules or invariants with their separate supporting line ranges. "
     "Optionally describe one short contiguous process flow only if every step and transition is explicit. "
     "Omit uncertain claims and dynamic behavior; do not copy source code or invent facts. "
-    "Return only the JSON object. The host resolves evidence and preserves parser facts."
+    "Return only the JSON object. The host resolves evidence and preserves parser facts. "
+    "Each purpose and rule describes exact behavior with concrete conditions, constants, outcomes and state changes. "
+    "Each rule describes a complete branch in its full context: keep AND/OR together; include preceding guards for any success claim, and never split necessary conditions into individually sufficient ones. "
+    "Include explicitly stated exceptions and configuration values. Do not copy code or invent details. "
+    "Example (illustrative only): SOURCE 1: def alert(temp, muted): 2:     return temp >= 40 and not muted. A supported rule is: Returns true only if temperature is at least 40 and alerts are not muted; start_line 2, end_line 2. Never mention the example in the actual answer."
 )
 
 
