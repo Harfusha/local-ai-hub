@@ -233,6 +233,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         base = {"success": False, "context": "", "evidence": []}
     else:
         base = dict(base)
+    from .laya_usage import record_laya_usage
     laya_retrieval_choice = None
     laya_retrieval_fallback = None
     laya_cfg = getattr(self, "config", {}).get("laya", {})
@@ -311,6 +312,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                     if internal_strategy is not None and suggestion in options:
                         if suggestion == "hybrid":
                             laya_retrieval_choice = suggestion
+                            record_laya_usage(self, "retrieval_strategy", "accepted_unchanged", "same_as_baseline")
                         else:
                             rerun = self._hybrid_context(
                                 request.root,
@@ -334,8 +336,10 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                             if isinstance(rerun, dict) and rerun.get("success") is True:
                                 base = dict(rerun)
                                 laya_retrieval_choice = suggestion
+                                record_laya_usage(self, "retrieval_strategy", "applied", "selected_retrieval")
                             else:
                                 laya_retrieval_fallback = "retrieval_rerun_unavailable"
+                                record_laya_usage(self, "retrieval_strategy", "declined", "retrieval_failed")
             except Exception as exc:
                 laya_retrieval_fallback = "advisory_unavailable"
                 logger.debug("Laya adaptive context strategy fallback: %s", type(exc).__name__)

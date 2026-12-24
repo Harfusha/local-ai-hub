@@ -457,6 +457,7 @@ class LocalAgentPipeline:
             item.get("evidence_id") for item in (deterministic_evidence if isinstance(deterministic_evidence, (list, tuple)) else ())
             if isinstance(item, dict) and isinstance(item.get("evidence_id"), str) and item.get("evidence_id")
         ][:64]
+        from .laya_usage import record_laya_usage
         available_routes = getattr(self.services, "_available_laya_model_route_options", None)
         evaluate_laya = getattr(self.services, "evaluate_laya_advisory", None)
         if (
@@ -511,8 +512,15 @@ class LocalAgentPipeline:
                         mode != "quality" or laya_model_route in {"smart", baseline_suggestion}
                     ):
                         route["laya_model_route"] = laya_model_route
+                        record_laya_usage(self.services, "model_route",
+                            "accepted_unchanged" if laya_model_route == baseline_suggestion else "applied",
+                            "same_as_baseline" if laya_model_route == baseline_suggestion else "changed_route")
                         if laya_model_route == "smart":
                             route["laya_model_role"] = current_role if current_role in {"heavy_code", "reasoning"} else "heavy_code"
+                    elif laya_model_route in options:
+                        record_laya_usage(self.services, "model_route", "declined", "quality_policy")
+                else:
+                    record_laya_usage(self.services, "model_route", "not_eligible", "no_alternatives")
             except Exception as exc:
                 logger.debug("Laya model route fallback: %s", type(exc).__name__)
         checkpoint("routing advice", route=route)
@@ -584,6 +592,9 @@ class LocalAgentPipeline:
                     budget = compact_budget
                     route = dict(route)
                     route["laya_context_budget"] = "compact"
+                    record_laya_usage(self.services, "context_budget", "applied", "changed_budget")
+                elif suggestion == "standard":
+                    record_laya_usage(self.services, "context_budget", "accepted_unchanged", "same_as_baseline")
             except Exception as exc:
                 logger.debug("Laya context budget fallback: %s", type(exc).__name__)
         checkpoint("context budget")
@@ -667,6 +678,13 @@ class LocalAgentPipeline:
                 quality_first=True, laya_retrieval_strategy=laya_retrieval_strategy,
             )
             if isinstance(packed, dict): packed["context_source"] = "hybrid"
+            if laya_retrieval_strategy is not None:
+                if isinstance(packed, dict) and packed.get("success") is True:
+                    record_laya_usage(self.services, "retrieval_strategy",
+                                      "accepted_unchanged" if laya_retrieval_strategy == "hybrid" else "applied",
+                                      "same_as_baseline" if laya_retrieval_strategy == "hybrid" else "selected_retrieval")
+                else:
+                    record_laya_usage(self.services, "retrieval_strategy", "declined", "retrieval_failed")
         progress["repo_context"] = {
             "root": packed.get("root", root), "evidence": packed.get("evidence", []),
             "local_context_tokens": packed.get("estimated_tokens", 0),

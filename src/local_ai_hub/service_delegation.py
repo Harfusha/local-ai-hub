@@ -36,13 +36,16 @@ class ServiceDelegationMixin:
         cancel_event: Any = None,
     ) -> str | None:
         """Apply a safe typed model-route advisory to a repository request."""
+        from .laya_usage import record_laya_usage
         cancel_event = resolve_request_cancel_event(cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             return None
         if route.get("model_override") is True or str(args.get("model", "")).strip():
+            record_laya_usage(self, "model_route", "not_eligible", "explicit_model")
             return None
         root_value = args.get("root")
         if not isinstance(root_value, str) or not root_value.strip():
+            record_laya_usage(self, "model_route", "not_eligible", "no_repository")
             return None
         available_routes = getattr(self, "_available_laya_model_route_options", None)
         evaluate_laya = getattr(self, "evaluate_laya_advisory", None)
@@ -65,7 +68,11 @@ class ServiceDelegationMixin:
         else:
             evidence_ids = []
         # Optional advice must not initiate a new repository retrieval.
-        if not evidence_ids or not self.laya_advisory_available():
+        if not evidence_ids:
+            record_laya_usage(self, "model_route", "not_eligible", "no_evidence")
+            return None
+        if not self.laya_advisory_available():
+            record_laya_usage(self, "model_route", "not_eligible", "runtime_unavailable")
             return None
 
         evidence_store = getattr(self, "evidence_store", None)
@@ -75,6 +82,7 @@ class ServiceDelegationMixin:
         try:
             verified_rows = get_many(evidence_ids, verify=True, root=canonical_root)
             if type(verified_rows) is not list or len(verified_rows) != len(evidence_ids):
+                record_laya_usage(self, "model_route", "not_eligible", "unverified_evidence")
                 return None
             if not all(
                 type(row) is dict
@@ -84,8 +92,10 @@ class ServiceDelegationMixin:
                 and row.get("stale") is False
                 for row, evidence_id in zip(verified_rows, evidence_ids, strict=True)
             ):
+                record_laya_usage(self, "model_route", "not_eligible", "unverified_evidence")
                 return None
         except Exception:
+            record_laya_usage(self, "model_route", "not_eligible", "unverified_evidence")
             return None
 
         task_type = str(route.get("task_type", "general"))
@@ -102,6 +112,7 @@ class ServiceDelegationMixin:
             "reasoning": "smart", "general": "generic",
         }[current_role]
         if len(options) < 2 or baseline_suggestion not in options:
+            record_laya_usage(self, "model_route", "not_eligible", "no_alternatives")
             return None
 
         decision = {
@@ -170,9 +181,11 @@ class ServiceDelegationMixin:
         if not isinstance(selected_model, str) or not selected_model.strip():
             return None
         if selected_model == str(route.get("model", "")):
+            record_laya_usage(self, "model_route", "accepted_unchanged", "same_as_baseline")
             return None
         route["model"] = selected_model
         route["laya_model_route"] = suggestion
+        record_laya_usage(self, "model_route", "applied", "changed_route")
         return suggestion
 
     def _resolve_local_task_project(self, root: Any) -> tuple[Any | None, str, str, str]:

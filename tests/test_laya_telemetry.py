@@ -384,3 +384,23 @@ def test_laya_report_rejects_duplicate_json_keys():
 
     assert report["records"] == 0
     assert report["invalid_records"] == 1
+
+
+def test_laya_usage_distinguishes_suggestion_application_and_skip_without_payload(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.laya_usage import record_laya_usage
+    store = TelemetryStore(tmp_path)
+    try:
+        services = SimpleNamespace(telemetry=store)
+        record_laya_usage(services, "model_route", "suggested", "provider")
+        record_laya_usage(services, "model_route", "applied", "changed_route")
+        record_laya_usage(services, "model_route", "not_eligible", "no_evidence")
+        record_laya_usage(services, "retrieval_strategy", "declined", "retrieval_failed")
+        record_laya_usage(services, "model_route", "applied", "private arbitrary text")
+        store.flush(5)
+        report = store.report()["laya_decisions"]["application_usage"]
+        assert report["records"] == 4
+        assert report["by_category"]["model_route"] == {"suggested": 1, "applied": 1, "not_eligible": 1}
+        assert report["by_category"]["retrieval_strategy"] == {"declined": 1}
+    finally:
+        store.close()

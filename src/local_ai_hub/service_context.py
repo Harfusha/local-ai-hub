@@ -813,6 +813,10 @@ class ServiceContextMixin:
                                     settings=project_settings, role=target_role,
                                 )
                             payload["model"] = selected_model
+                            from .laya_usage import record_laya_usage
+                            record_laya_usage(self, "model_route",
+                                "accepted_unchanged" if laya_model_route == baseline_suggestion else "applied",
+                                "same_as_baseline" if laya_model_route == baseline_suggestion else "changed_route")
                         else:
                             laya_model_route = None
                 except Exception as exc:

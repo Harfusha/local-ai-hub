@@ -408,7 +408,11 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         self, operation: Mapping[str, Any], *, root: str, baseline: Mapping[str, str],
     ) -> str | None:
         """Return a validated active advisory choice; unavailable paths use deterministic routing."""
+        from .laya_usage import record_laya_usage
+        data = operation.get("decision") if isinstance(operation, Mapping) else None
+        category = data.get("category") if isinstance(data, Mapping) else ""
         if not self.laya_advisory_available():
+            record_laya_usage(self, category, "unavailable", "runtime_unavailable")
             return None
         evaluator = self.laya_decision_evaluator
         cache = getattr(self, "_laya_advisory_cache", None)
@@ -422,6 +426,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
                 })
                 cached = cache.get(cache_key)
                 if cached is not None:
+                    record_laya_usage(self, category, "cached", "cache")
                     return cached
             except (TypeError, ValueError, OSError):
                 cache_key = ""
@@ -429,6 +434,7 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             result = evaluator(operation, root=root, _server_baseline=baseline)
         except Exception as exc:
             logger.debug("Laya advisory unavailable: %s", type(exc).__name__)
+            record_laya_usage(self, category, "unavailable", "runtime_unavailable")
             return None
         decision = result.get("decision") if isinstance(result, Mapping) else None
         data = operation.get("decision") if isinstance(operation, Mapping) else None
@@ -443,7 +449,9 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
             or not isinstance(options, list)
             or suggestion not in options
         ):
+            record_laya_usage(self, category, "unavailable", "invalid_suggestion")
             return None
+        record_laya_usage(self, category, "suggested", "provider")
         if cache is not None and cache_key:
             cache.set(cache_key, suggestion)
         return suggestion

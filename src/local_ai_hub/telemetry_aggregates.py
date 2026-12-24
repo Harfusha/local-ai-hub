@@ -1472,6 +1472,10 @@ class TelemetryAggregateMixin:
                     (cutoff,),
                 ).fetchall()
             )
+            laya_usage_rows = con.execute(
+                "SELECT metrics_json FROM snapshots WHERE created_at>=? AND name='laya_advisory_usage' ORDER BY id DESC LIMIT 1001",
+                (cutoff,),
+            ).fetchall()
             evaluations = con.execute(
                 "SELECT created_at,metrics_json FROM snapshots WHERE created_at>=? AND name='agent_evaluation' ORDER BY created_at",
                 (cutoff,),
@@ -1497,6 +1501,8 @@ class TelemetryAggregateMixin:
             laya_decisions = _laya_decision_report(
                 laya_snapshot_rows, laya_eligible_rows, scope=scope,
             )
+            from .laya_usage import summarize_laya_usage
+            laya_decisions["application_usage"] = summarize_laya_usage(laya_usage_rows)
         hotspots: list[dict[str, Any]] = []
         summary_failure_rate = summary.get("failure_rate")
         if summary_failure_rate is not None and summary_failure_rate >= 0.02:

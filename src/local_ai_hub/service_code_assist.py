@@ -192,6 +192,11 @@ def compress(
                     if suggestion == "compact":
                         chunk_tokens = max(512, int(chunk_tokens * 0.75))
                         laya_context_budget = suggestion
+                        from .laya_usage import record_laya_usage
+                        record_laya_usage(services, "context_budget", "applied", "changed_budget")
+                    elif suggestion == "standard":
+                        from .laya_usage import record_laya_usage
+                        record_laya_usage(services, "context_budget", "accepted_unchanged", "same_as_baseline")
             except Exception:
                 laya_context_budget = None
     # Reserve room for the prompt and output against the configured model
