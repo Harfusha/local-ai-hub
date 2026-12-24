@@ -5,6 +5,12 @@ mod translations;
 
 const PROJECT_PAGE_SIZE: usize = 100;
 
+fn rag_stage_permitted(route: &Value) -> bool {
+    route["active_profile"] == "legacy" && (route["recorded_status"] == "not_requested"
+        || matches!(route["readiness"].as_str(), Some("stale" | "error")))
+}
+
+
 fn project_content_summary(snapshot: &Value, locale: crate::settings::Locale) -> Option<String> {
     let ready = snapshot["content_ready_projects"].as_u64()?;
     let empty = snapshot["empty_projects"].as_u64()?;
@@ -1777,7 +1783,98 @@ impl Desktop {
         ui.add_space(5.0);
     }
 
+    fn project_rag_route(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let (project, device_inventory) = self.snapshot.as_ref().filter(|v| self.snapshot_view == "Project config"
+            && v["root"].as_str() == Some(self.repo.as_str())).map(|v|
+            (v["rag_route_project"].clone(), v["rag_route_devices"].clone())).unwrap_or((Value::Null, Value::Null));
+        let route = &project["route"];
+        let ready = project["available"] == true && project["root"].as_str() == Some(self.repo.as_str());
+        let allowed = ready && project["eligible"] == true && self.can_edit_context()
+            && !self.operation_conflicts_in_scope("mutation:rag_route_action", true, &self.repo);
+        let stage = allowed && rag_stage_permitted(route);
+        let switch = allowed && route["source_revision_current"] == true;
+        theme::card(ui).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::section_heading(ui,
+                translations::text(self.locale, "Document search model (this computer)"),
+                translations::text(self.locale, "Only this registered project is affected. Repository settings and other projects remain unchanged."));
+            if !ready {
+                ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Project search route unavailable. Refresh before making changes."));
+            } else {
+                let profile = match route["active_profile"].as_str() {
+                    Some("legacy") => "Existing document search",
+                    Some("structural_e5") => "Structural E5 (selected)",
+                    _ => "Not reported",
+                };
+                ui.label(format!("{}: {}", translations::text(self.locale, "Selected search model"), translations::text(self.locale, profile)));
+                let coverage = match project["coverage_state"].as_str() {
+                    Some("available") => "Coverage available",
+                    Some("unavailable") => "Coverage unavailable",
+                    _ => "Coverage not reported",
+                };
+                ui.small(translations::text(self.locale, coverage));
+                let readiness = match (route["recorded_status"].as_str(), route["readiness"].as_str()) {
+                    (Some("not_requested"), _) => "No alternative index requested",
+                    (_, Some("pending")) => "Preparing alternative index; current search remains active",
+                    (_, Some("recorded_ready")) => "Preparation recorded; activation will verify current source and both indexes",
+                    (_, Some("stale")) => "Source changed; refresh or prepare again before activation",
+                    (_, Some("active")) => "Alternative index selected",
+                    (_, Some("error")) => "Preparation ended or was rolled back",
+                    _ => "Not reported",
+                };
+                ui.label(translations::text(self.locale, readiness));
+                if let (Some(device), Some(files)) = (route["device"].as_str(), route["target_files"].as_u64()) {
+                    ui.small(format!("{}: {device} · {}: {files}", translations::text(self.locale, "Requested device"), translations::text(self.locale, "Recorded prepared files")));
+                }
+                if let Some(code) = route["error_code"].as_str() {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale, "Route action needs attention"));
+                    ui.small(code);
+                }
+                if project["eligible"] != true {
+                    ui.small(translations::text(self.locale, "Project is paused, empty or unavailable for route changes."));
+                }
+                if stage {
+                    ui.small(translations::text(self.locale, "Detected OpenVINO devices are candidates; preparation verifies actual model support."));
+                    let devices = device_inventory.as_array();
+                    if devices.is_none() {
+                        ui.small(translations::text(self.locale, "Device inventory unavailable. Refresh the project."));
+                    } else if devices.is_some_and(|rows| rows.is_empty()) {
+                        ui.small(translations::text(self.locale, "No supported device reported. Refresh the project."));
+                    } else if let Some(devices) = devices {
+                        ui.horizontal_wrapped(|ui| {
+                            for device in devices.iter().filter_map(Value::as_str) {
+                                let label = format!("{} · {device}", translations::text(self.locale, "Prepare E5"));
+                                if theme::primary_button(ui, &label).clicked() {
+                                    self.submit(ctx, label, rag_route_stage_request(&self.repo, device));
+                                }
+                            }
+                        });
+                    }
+                }
+                if let Some(identity) = route["route_request_id"].as_str().filter(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
+                    if route["active_profile"] == "legacy" && route["readiness"] == "recorded_ready" {
+                        if ui.add_enabled_ui(switch, |ui| theme::primary_button(ui, translations::text(self.locale, "Verify and activate E5"))).inner.clicked() {
+                            self.confirm(&format!("{}: {}", translations::text(self.locale, "Verify and activate E5"), self.repo), rag_route_switch_request(&self.repo, "rag_route_activate", identity));
+                        }
+                    } else if route["active_profile"] == "structural_e5" && route["readiness"] == "active" {
+                        if ui.add_enabled_ui(switch, |ui| theme::quiet_button(ui, translations::text(self.locale, "Restore retained search index"))).inner.clicked() {
+                            self.confirm(&format!("{}: {}", translations::text(self.locale, "Restore retained search index"), self.repo), rag_route_switch_request(&self.repo, "rag_route_rollback", identity));
+                        }
+                        if route["source_revision_current"] != true {
+                            ui.small(translations::text(self.locale, "Source changed since activation; the retained index cannot be restored without new verification."));
+                        }
+                    }
+                }
+            }
+            if theme::quiet_button(ui, translations::text(self.locale, "Refresh project search route")).clicked() {
+                self.refresh(ctx);
+            }
+        });
+        ui.add_space(5.0);
+    }
+
     fn project_configuration(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.project_rag_route(ui, ctx);
         if let Some(snapshot) = self
             .snapshot
             .as_ref()
@@ -2036,6 +2133,24 @@ fn project_filter_label(locale: crate::settings::Locale, value: &str) -> &'stati
 mod project_context_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn structural_route_actions_are_selected_and_not_pending_or_active_stage() {
+        assert!(rag_stage_permitted(&json!({"active_profile":"legacy","recorded_status":"not_requested"})));
+        assert!(rag_stage_permitted(&json!({"active_profile":"legacy","recorded_status":"ready","readiness":"stale"})));
+        for route in [json!({"active_profile":"legacy","recorded_status":"pending","readiness":"pending"}),
+                      json!({"active_profile":"legacy","recorded_status":"ready","readiness":"recorded_ready"}),
+                      json!({"active_profile":"structural_e5","readiness":"error"}),Value::Null] {
+            assert!(!rag_stage_permitted(&route));
+        }
+        let stage = rag_route_stage_request("project-a", "NPU.0");
+        assert_eq!(stage["args"]["root"], "project-a");
+        assert_eq!(stage["args"]["device"], "NPU.0");
+        let switch = rag_route_switch_request("project-a", "rag_route_activate", &"a".repeat(32));
+        assert_eq!(switch["args"]["route_request_id"], "a".repeat(32));
+        assert_eq!(switch["args"]["confirmed"], true);
+        assert_eq!(crate::request_operation_key(&stage), crate::request_operation_key(&switch));
+    }
 
     #[test]
     fn content_summary_distinguishes_empty_aliases_and_unknown_counts() {

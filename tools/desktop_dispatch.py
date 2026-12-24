@@ -98,7 +98,7 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
               "plan_task_create", "plan_task_edit", "plan_task_move", "plan_task_delete",
               "lease_release", "semaphore_acquire", "semaphore_release", "worktree_prune",
               "worktree_release", "plans", "plan_board", "plan_detail", "plan_validate",
-              "worktrees", "project_config", "project_config_update", "semaphores"}:
+              "worktrees", "project_config", "project_config_update", "rag_route_action", "semaphores"}:
         from tools.desktop_dispatch_coordination import dispatch_coordination
 
         return dispatch_coordination(bridge, control, op, args)

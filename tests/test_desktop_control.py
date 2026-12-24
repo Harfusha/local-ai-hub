@@ -3823,3 +3823,70 @@ def test_work_center_knowledge_publication_apply_requires_confirmation_and_diges
         "task_id": "task-1", "problem_id": "issue-1", "expected_revision": "",
         "preview_digest": "d" * 64, "operation_id": "publish-1", "apply": True,
     }, timeout=120.0)
+
+
+
+def test_structural_route_project_config_read_is_scoped_and_keeps_settings(tmp_path):
+    root=str(tmp_path.resolve());control=MagicMock()
+    control.read.return_value={"dependency_status":{"accelerators":{"degraded":False}},
+        "accelerators":{"openvino":{"available":True,"devices":["NPU.0","GPU.0","CPU","AUTO","CUDA","npu.0"]}}}
+    config={"success":True,"root":root,"settings":{"model_profile":"high"},"config_revision":"missing"}
+    old={"root":root,"root_available":True,"paused":False,"content_state":"indexed","rag_coverage_state":"available",
+        "rag_active_profile":"legacy","rag_route_epoch":0,"rag_route_request":{"active_profile":"legacy","route_epoch":0,"recorded_status":"not_requested"}}
+    with patch.object(desktop,"scoped_read",side_effect=[config,{"projects":[old]}]) as read:
+        result=desktop.dispatch(control,{"op":"project_config","args":{"root":root}})
+    assert result["settings"]==config["settings"] and result["config_revision"]=="missing"
+    assert result["rag_route_project"]["eligible"] is True and result["rag_route_devices"]==["NPU.0","GPU.0","CPU"]
+    assert read.call_args_list==[call(control,"/api/project/config",root),call(control,"/api/preprocess/status",root)]
+    with patch.object(desktop,"scoped_read",side_effect=[config,{"projects":[{**old,"root":str(tmp_path.parent)}]}]):
+        result=desktop.dispatch(control,{"op":"project_config","args":{"root":root}})
+    assert result["settings"]==config["settings"] and result["rag_route_project"]=={"root":root,"available":False}
+    # Old server, paused/metadata-only and missing device inventory are not actions.
+    legacy={key:value for key,value in old.items() if key!="rag_route_request"}
+    control.read.return_value={"dependency_status":{"accelerators":{"degraded":True}}}
+    with patch.object(desktop,"scoped_read",side_effect=[config,{"projects":[legacy]}]):
+        result=desktop.dispatch(control,{"op":"project_config","args":{"root":root}})
+    assert not result["rag_route_project"]["available"] and result["rag_route_devices"] is None
+
+
+def test_structural_route_desktop_actions_use_fresh_exact_observed_request(tmp_path):
+    root=str(tmp_path.resolve());control=MagicMock();identity="a"*32
+    control.read.return_value={"dependency_status":{"accelerators":{"degraded":False}},
+        "accelerators":{"openvino":{"available":True,"devices":["NPU.0","CPU"]}}}
+    def recorded(profile="legacy",epoch=0,status="not_requested",readiness=None,current=True):
+        route={"active_profile":profile,"route_epoch":epoch,"recorded_status":status}
+        if readiness:
+            route.update(route_request_id=identity,readiness=readiness,source_revision_current=current,device="npu.0",target_files=2)
+        return {"projects":[{"root":root,"root_available":True,"paused":False,"content_state":"indexed",
+            "rag_active_profile":profile,"rag_route_epoch":epoch,"rag_route_request":route,"rag_coverage_state":"available"}]}
+    def request(action,**fields):return {"op":"rag_route_action","args":{"root":root,"action":action,"confirmed":True,**fields}}
+    stage=request("rag_route_stage",device="NPU.0");pending=recorded(status="pending",readiness="pending")
+    ready=recorded(status="ready",readiness="recorded_ready");active=recorded("structural_e5",1,"ready","active")
+    restored=recorded("legacy",2,"error","error")
+    stage_receipt={"success":True,"route_request_id":identity,"active_profile":"legacy","status":"pending"}
+    with patch.object(desktop,"scoped_read",side_effect=[recorded(),pending]),patch.object(desktop,"checked_post",return_value=stage_receipt) as post:
+        result=desktop.dispatch(control,stage)
+    post.assert_called_once_with(control,"/api/preprocess",{"root":root,"action":"rag_route_stage","device":"NPU.0","backend":"openvino"})
+    assert result["rag_route_project"]["route"]["readiness"]=="pending" and result["rag_route_receipt"]==stage_receipt
+    for action,before,after,profile,epoch in [("rag_route_activate",ready,active,"structural_e5",1),("rag_route_rollback",active,restored,"legacy",2)]:
+        with patch.object(desktop,"scoped_read",side_effect=[before,after]),patch.object(desktop,"checked_post",return_value={"success":True,"route_request_id":identity,"active_profile":profile,"route_epoch":epoch}) as post:
+            result=desktop.dispatch(control,request(action,route_request_id=identity))
+        post.assert_called_once_with(control,"/api/preprocess",{"root":root,"action":action,"route_request_id":identity})
+        assert result["rag_route_project"]["route"]["active_profile"]==profile
+    for operation,observation in [(request("rag_route_stage",device="GPU.0"),recorded()),(stage,pending),
+              (request("rag_route_activate",route_request_id="b"*32),ready),
+              (request("rag_route_activate",route_request_id=identity),recorded(status="ready",readiness="stale",current=False)),
+              (request("rag_route_rollback",route_request_id=identity),recorded("structural_e5",1,"ready","active",False))]:
+        with patch.object(desktop,"scoped_read",return_value=observation),patch.object(desktop,"checked_post") as post:
+            with pytest.raises(ValueError):desktop.dispatch(control,operation)
+            post.assert_not_called()
+    with patch.object(desktop,"scoped_read",side_effect=[ready,{"projects":[]}]),patch.object(desktop,"checked_post",return_value={"success":True,"route_request_id":identity,"active_profile":"structural_e5","route_epoch":1}) as post:
+        result=desktop.dispatch(control,request("rag_route_activate",route_request_id=identity))
+    assert result["rag_route_project"]=={"root":root,"available":False} and post.call_count==1
+    with patch.object(desktop,"scoped_read",return_value=ready),patch.object(desktop,"checked_post",side_effect=desktop.DesktopOutcomeUnknownError("lost receipt")) as post:
+        with pytest.raises(desktop.DesktopOutcomeUnknownError):desktop.dispatch(control,request("rag_route_activate",route_request_id=identity))
+        assert post.call_count==1
+    with patch.object(desktop,"checked_post") as post:
+        stage["args"]["confirmed"]=False
+        with pytest.raises(ValueError,match="Explicit confirmation"):desktop.dispatch(control,stage)
+        post.assert_not_called()

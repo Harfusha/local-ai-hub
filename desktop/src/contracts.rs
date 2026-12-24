@@ -146,6 +146,14 @@ pub(super) fn project_config_update_patch(
     Value::Object(patch)
 }
 
+pub(super) fn rag_route_stage_request(root: &str, device: &str) -> Value {
+    request("rag_route_action", json!({"action":"rag_route_stage","root":root,"device":device,"confirmed":true}))
+}
+
+pub(super) fn rag_route_switch_request(root: &str, action: &str, identity: &str) -> Value {
+    request("rag_route_action", json!({"action":action,"root":root,"route_request_id":identity,"confirmed":true}))
+}
+
 pub(super) fn project_config_update_request(root: &str, revision: &str, patch: Value) -> Value {
     request(
         "project_config_update",

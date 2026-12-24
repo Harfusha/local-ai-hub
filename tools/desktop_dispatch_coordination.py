@@ -8,7 +8,117 @@ from typing import Any
 from local_ai_hub.search_pagination import MAX_PAGE_WINDOW
 
 
+def _rag_route_project(bridge: Any, control: Any, root: str) -> dict[str, Any]:
+    """Only one exact registered project; a legacy server is not a ready route."""
+    unavailable = {"root": root, "available": False}
+    try:
+        status = bridge.scoped_read(control, "/api/preprocess/status", root)
+        projects = status.get("projects")
+        if (not isinstance(projects, list) or len(projects) != 1 or not isinstance(projects[0], dict)
+                or projects[0].get("root") != root):
+            return unavailable
+        row = projects[0]
+        route = row.get("rag_route_request")
+        profile, epoch = row.get("rag_active_profile"), row.get("rag_route_epoch")
+        if (not isinstance(route, dict) or profile not in {"legacy", "structural_e5"}
+                or type(epoch) is not int or epoch < 0 or route.get("active_profile") != profile
+                or route.get("route_epoch") != epoch or route.get("recorded_status") not in {"not_requested", "pending", "ready", "error"}):
+            return unavailable
+        if route["recorded_status"] != "not_requested":
+            identity = route.get("route_request_id")
+            if (not isinstance(identity, str) or re.fullmatch(r"[a-f0-9]{32}", identity) is None
+                    or route.get("readiness") not in {"pending", "recorded_ready", "stale", "error", "active"}
+                    or type(route.get("source_revision_current")) is not bool):
+                return unavailable
+        eligible = (row.get("root_available") is True and row.get("paused") is False
+                    and row.get("content_state") in {"indexed", "pending"})
+        return {"root": root, "available": True, "eligible": eligible,
+                "coverage_state": row.get("rag_coverage_state"),
+                "route": {key: route[key] for key in ("requested_profile", "route_request_id", "active_profile", "route_epoch",
+                    "recorded_status", "readiness", "source_revision_current", "backend", "device", "target_files", "error_code") if key in route}}
+    except (OSError, RuntimeError, TypeError, ValueError, AttributeError):
+        return unavailable
+
+
+def _rag_route_devices(control: Any) -> list[str] | None:
+    """Current Hub runtime inventory, not desktop guesses or model qualification."""
+    try:
+        status = control.read("Runtime health")
+        if status["dependency_status"]["accelerators"]["degraded"] is not False:
+            return None
+        ov = status["accelerators"]["openvino"]
+        if ov.get("available") is not True:
+            return [] if ov.get("available") is False else None
+        devices = ov.get("devices")
+        if not isinstance(devices, list) or len(devices) > 32:
+            return None
+        return list(dict.fromkeys(device.upper() for device in devices if isinstance(device, str)
+                                  and re.fullmatch(r"CPU|(?:NPU|GPU)(?:\.[0-9]{1,3})?", device, re.IGNORECASE)))
+    except (OSError, RuntimeError, TypeError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def _rag_can_stage(project: dict[str, Any]) -> bool:
+    route = project.get("route", {})
+    return (project.get("eligible") is True and route.get("active_profile") == "legacy"
+            and (route.get("recorded_status") == "not_requested" or route.get("readiness") in {"stale", "error"}))
+
+
+def _rag_route_action(bridge: Any, control: Any, args: dict[str, Any]) -> dict[str, Any]:
+    if args.get("confirmed") is not True:
+        raise ValueError("Explicit confirmation required")
+    root = bridge.explicit_root(args.get("root"))
+    action = args.get("action")
+    fields = {"root", "action", "confirmed", "device"} if action == "rag_route_stage" else {"root", "action", "confirmed", "route_request_id"}
+    if type(action) is not str or action not in {"rag_route_stage", "rag_route_activate", "rag_route_rollback"} or set(args) != fields:
+        raise ValueError("Invalid project search route action")
+    observed = _rag_route_project(bridge, control, root)
+    if observed.get("eligible") is not True:
+        raise ValueError("Selected registered project route unavailable; refresh first")
+    route = observed["route"]
+    payload = {"root": root, "action": action}
+    devices = None
+    if action == "rag_route_stage":
+        if not _rag_can_stage(observed):
+            raise ValueError("A stage is already recorded; refresh its state")
+        devices = _rag_route_devices(control)
+        device = args.get("device")
+        if not isinstance(device, str) or devices is None or device not in devices:
+            raise ValueError("Selected OpenVINO device is not reported by the Hub")
+        payload.update(backend="openvino", device=device)
+    else:
+        identity = args.get("route_request_id")
+        expected = ("legacy", "recorded_ready") if action == "rag_route_activate" else ("structural_e5", "active")
+        if (identity != route.get("route_request_id") or not isinstance(identity, str)
+                or re.fullmatch(r"[a-f0-9]{32}", identity) is None
+                or (route["active_profile"], route.get("readiness")) != expected
+                or route.get("source_revision_current") is not True):
+            raise ValueError("Selected project route changed or source revision is stale; refresh before retrying")
+        payload["route_request_id"] = identity
+    # No automatic repeat if the mutation's response is lost.
+    result = bridge.checked_post(control, "/api/preprocess", payload)
+    identity = result.get("route_request_id")
+    expected_profile = "structural_e5" if action == "rag_route_activate" else "legacy"
+    if (result.get("success") is not True or not isinstance(identity, str)
+            or re.fullmatch(r"[a-f0-9]{32}", identity) is None or result.get("active_profile") != expected_profile
+            or (action != "rag_route_stage" and (identity != payload["route_request_id"]
+                or type(result.get("route_epoch")) is not int or result["route_epoch"] <= route["route_epoch"]))):
+        raise bridge.DesktopOutcomeUnknownError("Project route operation receipt incomplete; refresh exact project")
+    readback = _rag_route_project(bridge, control, root)
+    current = readback.get("route", {})
+    if (current.get("route_request_id") != identity or current.get("active_profile") != expected_profile
+            or (action != "rag_route_stage" and current.get("route_epoch") != result["route_epoch"])):
+        readback = {"root": root, "available": False}
+    if action != "rag_route_stage" and _rag_can_stage(readback):
+        devices = _rag_route_devices(control)
+    return {"success": True, "root": root, "rag_route_receipt": result,
+            "rag_route_project": readback, "rag_route_devices": devices}
+
+
 def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, Any]) -> Any:
+    if op == "rag_route_action":
+        return _rag_route_action(bridge, control, args)
+
     if op == "session_briefing":
         root = bridge.explicit_root(args.get("root"))
         include = args.get("include", ["board", "plans", "active_tasks"])
@@ -274,8 +384,14 @@ def dispatch_coordination(bridge: Any, control: Any, op: str, args: dict[str, An
         if op in {"plan_detail", "plan_validate"}:
             return bridge.checked_post(control, "/api/coord/" + ("plan_get" if op == "plan_detail" else "plan_validate"),
                                 {"root": root, "plan_id": bridge.text_field(args, "id", 85)})
-        return bridge.scoped_read(control, "/api/coord/worktrees" if op == "worktrees"
-                           else "/api/project/config", root)
+        if op == "project_config":
+            result = bridge.scoped_read(control, "/api/project/config", root)
+            if result.get("root") != root:
+                raise ValueError("Project configuration root mismatch")
+            route_project = _rag_route_project(bridge, control, root)
+            return {**result, "rag_route_project": route_project,
+                    "rag_route_devices": _rag_route_devices(control) if _rag_can_stage(route_project) else None}
+        return bridge.scoped_read(control, "/api/coord/worktrees", root)
 
     if op == "project_config_update":
         if args.get("confirmed") is not True:

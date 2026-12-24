@@ -607,6 +607,8 @@ fn request_operation_key(payload: &Value) -> (String, bool) {
     let mutating = !read;
     let key = if operation == "change_transaction" && mutating {
         "mutation:git_transaction".into()
+    } else if operation == "rag_route_action" && mutating {
+        "mutation:rag_route_action".into()
     } else if operation == "task" && mutating {
         "mutation:agent_task".into()
     } else if operation.starts_with("execution_") && mutating {
@@ -2019,6 +2021,12 @@ impl Desktop {
                 live: false,
             };
             self.retain_background_result(unknown);
+            if operation.key == "mutation:rag_route_action" && operation.scope_id == self.scope_id
+                && operation_view_id == self.view_id && self.snapshot_view == "Project config" {
+                if let Some(snapshot) = self.snapshot.as_mut().filter(|v| v["root"].as_str() == Some(operation.conflict_scope.as_str())) {
+                    snapshot["rag_route_project"] = json!({"root":operation.conflict_scope,"available":false});
+                }
+            }
             self.status = identity_mismatch_status(self.locale, &label);
             return;
         }
@@ -2101,6 +2109,31 @@ impl Desktop {
                 Ok(_) => "returned a response",
                 Err(_) => "failed",
             };
+            self.status = retained_result_status(self.locale, &done.label, outcome, false);
+            self.retain_background_result(done);
+            return;
+        }
+        if operation.key == "mutation:rag_route_action" && self.current() == "Project config" {
+            // Preserve the unrelated TOML draft and only replace the scoped
+            // route observation with readback from this exact operation.
+            let root = operation.conflict_scope.as_str();
+            if self.snapshot_view == "Project config" {
+                if let Some(snapshot) = self.snapshot.as_mut().filter(|v| v["root"].as_str() == Some(root)) {
+                    let observed = done.result.as_ref().ok().filter(|v| v["success"] == true
+                        && v["root"].as_str() == Some(root) && v["rag_route_project"]["root"].as_str() == Some(root));
+                    snapshot["rag_route_project"] = observed.map(|v| v["rag_route_project"].clone())
+                        .unwrap_or_else(|| json!({"root":root,"available":false}));
+                    if let Some(devices) = observed.and_then(|v| v.get("rag_route_devices")) {
+                        snapshot["rag_route_devices"] = devices.clone();
+                    }
+                }
+            }
+            let outcome = match &done.result {
+                result if result_outcome_unknown(result) => "has unknown outcome",
+                Ok(value) if value["success"] == true => "completed successfully",
+                _ => "failed",
+            };
+            self.response_error = done.result.as_ref().err().map(|error| feedback::Failure::new(&done.label, error));
             self.status = retained_result_status(self.locale, &done.label, outcome, false);
             self.retain_background_result(done);
             return;
@@ -3925,6 +3958,56 @@ mod async_status_tests {
             ),
             None,
         );
+    }
+
+    #[test]
+    fn structural_route_receipt_updates_only_scoped_status_and_keeps_unsaved_toml() {
+        for mode in ["success", "unknown", "other_scope"] {
+            let mut app = Desktop::ready_for_test();
+            app.repo = "/fixture/a".into();
+            let (page, view) = view_destination("Project config").unwrap();
+            app.navigate(page, view);
+            let root = app.repo.clone();
+            let config = json!({"success":true,"root":root,"config_revision":"r1",
+                "settings":{"exclude_paths":["existing"],"force_include_paths":[],"model_profile":"balanced"},
+                "rag_route_project":{"root":root,"available":true,"route":{"recorded_status":"not_requested"}},
+                "rag_route_devices":["NPU.0"]});
+            app.observe_project_settings(&config);
+            app.snapshot = Some(config.clone());
+            app.snapshot_view = "Project config".into();
+            app.project_config_exclude_paths = "unsaved".into();
+            let baseline = app.project_config_baseline.clone();
+            let scope = app.scope_id;
+            let view_id = app.view_id;
+            let (sender, receiver) = mpsc::channel();
+            app.operation_views.insert(1, view_id);
+            app.operations.push(RunningOperation {request_id:1,scope_id:scope,
+                key:"mutation:rag_route_action".into(),conflict_scope:root.clone(),label:"Prepare E5".into(),
+                mutating:true,lifecycle_restart:false,receiver});
+            if mode == "other_scope" {
+                app.scope_id = app.scope_id.wrapping_add(1);
+                app.repo = "/fixture/b".into();
+                app.snapshot.as_mut().unwrap()["root"] = json!(app.repo);
+            }
+            sender.send(Completed {request_id:1,scope_id:scope,view_id,label:"Prepare E5".into(),
+                result: if mode == "unknown" {Err("outcome unknown: receipt lost".into())} else {
+                    Ok(json!({"success":true,"root":root,"rag_route_project":{"root":root,"available":true,
+                        "route":{"recorded_status":"pending","route_request_id":"a".repeat(32)}}}))
+                },probe:false,live:false}).unwrap();
+            app.receive();
+            assert_eq!(app.project_config_exclude_paths, "unsaved");
+            assert_eq!(app.project_config_baseline, baseline);
+            assert_eq!(app.project_config_revision, "r1");
+            let observed = app.snapshot.as_ref().unwrap();
+            assert_eq!(observed["settings"], config["settings"]);
+            assert_eq!(app.snapshot_view,"Project config");
+            match mode {
+                "success" => assert_eq!(observed["rag_route_project"]["route"]["recorded_status"], "pending"),
+                "unknown" => assert_eq!(observed["rag_route_project"]["available"], false),
+                _ => assert_eq!(observed["rag_route_project"], config["rag_route_project"]),
+            }
+            assert!(app.background_results.contains_key(&1));
+        }
     }
 
     #[test]
