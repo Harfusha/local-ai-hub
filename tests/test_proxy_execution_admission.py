@@ -232,3 +232,35 @@ def test_native_proxy_default_uses_context_and_operator_ceiling(tmp_path):
     assert seen[0]["max_output_tokens"] == 3000
     assert seen[0]["timeout_seconds"] == 300
     assert runtime.calls[0]["payload"]["options"]["num_predict"] == 3000
+
+
+@pytest.mark.parametrize("resident,expected_context", [(True,32768),(False,8192)])
+@pytest.mark.parametrize("think,effort,expected_effort", [(True,"xhigh","xhigh"),(False,"xhigh","none"),(True,"none","none")])
+def test_native_basalt_proxy_preserves_loaded_context_and_explicit_effort(tmp_path, resident, expected_context, think, effort, expected_effort):
+    from types import SimpleNamespace
+    from local_ai_hub.basalt_transport import build_chat_payload
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    name = "basalt:qwen4-35b-a3b"
+    service.config["models"]["general"] = name
+    service.config["basalt"] = {"enabled": True, "model": name, "pack": "fixture.basalt",
+                                "alias": "Qwen4-35B-A3B", "executable": "basalt.exe",
+                                "python": "python.exe", "context_tokens": 32768}
+    service.config["model_execution"]["generic"] = {"context_tokens":32768,"max_context_tokens":32768,"reasoning_effort":"high"}
+    service.model_policy = ModelExecutionPolicy(service.config)
+    service._available_vram_mb = lambda: 2500
+    runtime.basalt = SimpleNamespace(supports=lambda target: target == name, inventory=lambda: {
+        "complete": resident, "models":[{"name":name,"model":name,"backend":"basalt-cuda",
+                                          "status":"loaded","context_length":32768,"placement_observed":False}]})
+    request = {"model":name,"messages":[{"role":"user","content":"Compare the local options."}],
+               "options":{"num_ctx":32768,"num_predict":512},"think":think,"reasoning_effort":effort}
+    result = service.proxy_request("/api/chat",request,source="proxy:agent")
+    assert result.get("response") == "ERROR", result
+    execution = result["_local_ai_execution"]
+    assert execution["num_ctx"] == expected_context and execution["max_ctx"] == 32768
+    assert execution["think"] == (expected_effort != "none") and execution["reasoning_effort"] == expected_effort
+    assert len(runtime.calls) == len(scheduler.calls) == 1
+    sent = runtime.calls[0]["payload"]
+    assert sent["options"]["num_ctx"] == expected_context
+    native = build_chat_payload("/api/chat",sent,"Qwen4-35B-A3B",context=32768,effort=sent["reasoning_effort"])
+    assert native["reasoning_effort"] == expected_effort

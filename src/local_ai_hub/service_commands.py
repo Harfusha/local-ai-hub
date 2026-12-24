@@ -30,7 +30,7 @@ from .repository_scope import (
     reject_retired_tenancy_fields,
 )
 from .service_cancellation import resolve_request_cancel_event
-from .model_policy import observed_resident_context, resource_device_for_model
+from .model_policy import observed_basalt_context, observed_resident_context, resource_device_for_model
 from .service_helpers import (
     _active_sqlite_databases,
     _generation_cache_dispatch,
@@ -545,6 +545,7 @@ class ServiceCommandMixin:
             resident_ctx = (observed_resident_context(self.runtime, model, task_strategy="opencode")
                             if proxy_role == "opencode" and type(vram_free) is int
                             and 2048 <= vram_free < 8192 and not model_load else None)
+            fixed_basalt_ctx = observed_basalt_context(self.runtime, model) if not model_load else None
             clean, proxy_profile = self.model_policy.apply_payload(
                 model, clean, role=proxy_role, input_tokens=input_tokens, output_tokens=output_tokens,
                 preserve_explicit_think=True,
@@ -552,6 +553,7 @@ class ServiceCommandMixin:
                 context_budget_factor=self._battery_context_budget_factor(),
                 resource_device=resource_device_for_model(self.runtime, model),
                 resident_context_tokens=resident_ctx,
+                fixed_resident_context_tokens=fixed_basalt_ctx,
             )
             clean["model"] = model
             if model_load:

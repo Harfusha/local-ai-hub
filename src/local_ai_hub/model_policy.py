@@ -73,6 +73,28 @@ def observed_resident_context(runtime: Any, model: str, *, task_strategy: str) -
     return None
 
 
+def observed_basalt_context(runtime: Any, model: str) -> int | None:
+    """Fixed context of the exact native loaded process, not estimated placement bytes."""
+    basalt = getattr(runtime, "basalt", None)
+    if basalt is None:
+        return None
+    try:
+        if not basalt.supports(model):
+            return None
+        snapshot = basalt.inventory()
+        rows = snapshot.get("models")
+        if snapshot.get("complete") is not True or not isinstance(rows, list) or len(rows) != 1:
+            return None
+        row = rows[0]
+        if (row.get("name") == row.get("model") == model and row.get("backend") == "basalt-cuda"
+                and row.get("status") == "loaded" and type(row.get("context_length")) is int
+                and row["context_length"] >= 4096):
+            return row["context_length"]
+    except (AttributeError, TypeError, RuntimeError, OSError):
+        pass
+    return None
+
+
 def task_strategy_for_role(role: str, *, background: bool = False) -> str:
     """Map request intent to execution strategy without inspecting model identity."""
     role_key = _clean_str(role).strip().lower()
@@ -322,6 +344,8 @@ class ModelExecutionPolicy:
         context_budget_factor: float = 1.0,
         resource_device: str | None = None,
         resident_context_tokens: int | None = None,
+        fixed_resident_context_tokens: int | None = None,
+        requested_reasoning_effort: str | None = None,
     ) -> ExecutionProfile:
         role_l = _clean_str(role).strip().lower()
         tier = self.resolve_task_strategy(model, role=role_l, task_strategy=task_strategy, background=background)
@@ -376,7 +400,9 @@ class ModelExecutionPolicy:
 
         cpu_only = _clean_str(resource_device).strip().lower() in {"cpu", "none"}
         safe_vram = None if cpu_only else _safe_optional_nonnegative_int(vram_free_mb)
-        if not cpu_only:
+        if not cpu_only and type(fixed_resident_context_tokens) is int and fixed_resident_context_tokens >= 4096:
+            target = min(target, fixed_resident_context_tokens)
+        elif not cpu_only:
             if safe_vram is not None:
                 if safe_vram < 2048:
                     target = min(target, 8192)
@@ -419,6 +445,8 @@ class ModelExecutionPolicy:
         effort = raw_effort if raw_effort in {"none", "low", "medium", "high", "max"} and not background and role_l != "complete_code" else ""
         if effort not in ("", "none") and tier == "fast" and role_l == "classify" and safe_in <= 512 and safe_out <= 256:
             effort = "low"
+        if requested_reasoning_effort in {"none", "low", "medium", "high", "xhigh", "max"}:
+            effort = requested_reasoning_effort
         default_think = effort != "none" if effort else bool(cfg.get("thinking", False))
         raw_think_roles = cfg.get("thinking_roles", ["reasoning", "critic", "second-opinion"])
         if isinstance(raw_think_roles, str):
@@ -430,6 +458,8 @@ class ModelExecutionPolicy:
         think = default_think if effort else default_think or role_l in think_roles
         if force_think is not None:
             think = bool(force_think)
+        if requested_reasoning_effort == "none":
+            think = False
         # A short advisory response must leave room for visible output.
         # Longer reasoning and explicit thinking retain their usual behavior.
         if 0 < safe_out < 768 and (
@@ -447,7 +477,9 @@ class ModelExecutionPolicy:
         return ExecutionProfile(
             tier, target, max_ctx, parallel, think, prompt_budget,
             pre_resource_target, tuple(dict.fromkeys(adjustment_reasons)), safe_vram, safe_context_factor,
-            effort if effort in {"low", "medium", "high", "max"} and force_think is not False else ("medium" if think else "none"),
+            effort if effort in {"low", "medium", "high", "xhigh", "max"}
+            and (think or (requested_reasoning_effort is None and force_think is not False))
+            else ("medium" if think else "none"),
         )
 
     def parallel_limit(self, model: str) -> int:
@@ -481,12 +513,18 @@ class ModelExecutionPolicy:
         context_budget_factor: float = 1.0,
         resource_device: str | None = None,
         resident_context_tokens: int | None = None,
+        fixed_resident_context_tokens: int | None = None,
     ) -> tuple[dict[str, Any], ExecutionProfile]:
         clean = dict(payload) if isinstance(payload, Mapping) else {}
         raw_options = clean.get("options")
         options = dict(raw_options) if isinstance(raw_options, Mapping) else {}
         requested_ctx = _safe_optional_nonnegative_int(options.get("num_ctx"))
         explicit_think = clean.get("think") if "think" in clean else None
+        from .basalt_routes import configured_basalt_model_ids
+        is_basalt = model in configured_basalt_model_ids(self.config)
+        explicit_effort = clean.get("reasoning_effort") if is_basalt else None
+        if not isinstance(explicit_effort, str):
+            explicit_effort = None
         cpu_only = _clean_str(resource_device).strip().lower() in {"cpu", "none"}
         safe_vram = None if cpu_only else _safe_optional_nonnegative_int(vram_free_mb)
         profile = self.profile(
@@ -502,6 +540,8 @@ class ModelExecutionPolicy:
             context_budget_factor=context_budget_factor,
             resource_device=resource_device,
             resident_context_tokens=resident_context_tokens,
+            fixed_resident_context_tokens=fixed_resident_context_tokens if is_basalt else None,
+            requested_reasoning_effort=explicit_effort,
         )
         llama_options = self.config.get("llama_cpp", {})
         llama_models = llama_options.get("models", {}) if isinstance(llama_options, Mapping) else {}
@@ -570,9 +610,11 @@ class ModelExecutionPolicy:
             clean["think"] = (native_effort if profile.think and "gpt-oss" in model.lower() else profile.think)
         # Preserve the resolved native effort across the scheduler/transport boundary.
         # In particular, short classifications may lower a Fast effort to Low.
-        if profile.think and clean.get("think") is True and "reasoning_effort" not in clean:
-            from .basalt_routes import configured_basalt_model_ids
-            if model in configured_basalt_model_ids(self.config):
+        if is_basalt and self._supports_thinking(model):
+            if clean.get("think") is False or explicit_effort == "none":
+                clean["think"] = False
+                clean["reasoning_effort"] = "none"
+            elif profile.think and (explicit_effort is None or explicit_effort in {"low", "medium", "high", "xhigh", "max"}):
                 clean["reasoning_effort"] = profile.reasoning_effort
         # Apply to semantic generation only, never raw completions or trained preprocessing.
         has_generation = bool(clean.get("prompt") or clean.get("messages"))
