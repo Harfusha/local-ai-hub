@@ -630,6 +630,34 @@ def test_uncertain_batch_does_not_dispatch_later_batches(monkeypatch):
     assert worker._stats["failed"] == 1
 
 
+@pytest.mark.parametrize("fallback,cpu_delayed,stop_unconfirmed,expected", [
+    (True, False, False, True),
+    (True, True, False, False),
+    (False, False, False, False),
+    (True, False, True, False),
+])
+def test_gpu_cooldown_does_not_block_independent_cpu_readiness(
+        monkeypatch, fallback, cpu_delayed, stop_unconfirmed, expected):
+    import local_ai_hub.operational_mode as mode
+
+    worker, _released = make_worker(monkeypatch)
+    worker.config = {"server": {"state_dir": "unused"}}
+    worker.model = "local"
+    worker.enabled = True
+    worker.cpu_fallback_enabled = fallback
+    worker._startup_circuit_open = False
+    worker._stop_unconfirmed = stop_unconfirmed
+    worker._retry_after = 20.0
+    worker._cpu_retry_after = 20.0 if cpu_delayed else 0.0
+    worker._lease = False
+    worker.scheduler = SimpleNamespace(foreground_busy=lambda: False,
+                                       status=lambda: {"gpu_admission_state": "available"})
+    monkeypatch.setattr("local_ai_hub.background_gpu.time.monotonic", lambda: 10.0)
+    monkeypatch.setattr(mode, "load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    monkeypatch.setattr(mode, "preprocessing_mode_ready", lambda *_: False)
+    assert worker.ready() is expected
+
+
 @pytest.mark.parametrize("allowed", [False, True])
 def test_foreground_busy_uses_only_explicitly_enabled_cpu_fallback(monkeypatch, allowed):
     import local_ai_hub.operational_mode as mode

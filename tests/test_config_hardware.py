@@ -348,6 +348,32 @@ def test_small_hardware_profiles_select_single_sized_text_model(profile, vram, r
     assert effective["preprocessing"]["model"] == PROFILE_OVERRIDES[profile]["preprocessing"]["model"]
 
 
+@pytest.mark.parametrize("gpus,ram,gpu_enabled", [
+    ([{"vendor": "nvidia", "vram_mb": 1024}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 2048}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 4096}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 5120}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 5632}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 5662}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 5663, "vram_free_mb": 1}], 12, True),
+    ([{"vendor": "nvidia", "vram_mb": 5760}, {"vendor": "intel", "integrated": True}], 16, True),
+    ([{"vendor": "nvidia", "vram_mb": 5760}], 8, False),
+    ([{"vendor": "amd", "vram_mb": 5760}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 5760, "integrated": True}], 16, False),
+    ([{"vendor": "nvidia", "vram_mb": 5760}, {"vendor": "nvidia", "vram_mb": 4096}], 16, False),
+    ([], 32, False),
+    ([{"vendor": "nvidia", "vram_mb": 5760}], 0, False),
+])
+def test_low_preprocessing_uses_only_capacity_qualified_discrete_gpu(gpus, ram, gpu_enabled):
+    cfg = profile_overrides("low", {"gpus": gpus, "ram": {"total_gb": ram}})
+    assert cfg["preprocessing"]["model"] == (
+        "qwen3.5:4b-q4_K_M" if gpu_enabled else "gemma4:e2b-it-qat-q4_0")
+    assert cfg["background_gpu"]["enabled"] is gpu_enabled
+    assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
+    assert cfg["preprocessing"]["cascade_enabled"] is False
+    assert cfg["background_gpu"].get("cpu_context_tokens", 32768) == 32768
+
+
 @pytest.mark.parametrize("profile", ("cpu", "integrated", "low", "balanced", "medium", "high", "max"))
 def test_hardware_profiles_do_not_use_preprocess_model_for_inference(profile: str) -> None:
     models = PROFILE_OVERRIDES[profile]["models"]
@@ -606,7 +632,7 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     path.write_text('[local_ai_hub]\nconfig_schema_version = 1\n[hardware]\nprofile = "' + profile + '"\nauto_tune = true\n', encoding="utf-8")
     cfg = load_config(path)
     prep = cfg["preprocessing"]
-    expected_prep = "gemma4:e2b-it-qat-q4_0" if profile in {"cpu", "integrated"} else "qwen3.5:4b-q4_K_M"
+    expected_prep = "gemma4:e2b-it-qat-q4_0" if profile in {"cpu", "integrated", "low"} else "qwen3.5:4b-q4_K_M"
     assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == ("", "", expected_prep)
     assert prep["compact_semantic"]
     assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
@@ -615,12 +641,12 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
     assert cfg["features"]["preprocessing"] and cfg["features"]["rag"] and cfg["features"]["reranker"]
     assert FeatureSet.from_config(cfg).preprocessing
-    assert cfg["background_gpu"]["enabled"] is (profile != "cpu")
+    assert cfg["background_gpu"]["enabled"] is (profile not in {"cpu", "low"})
     assert cfg["background_gpu"]["cpu_fallback_enabled"]
     assert not cfg["ollama"]["enable_vulkan"]
 
 
-@pytest.mark.parametrize("profile", ("cpu", "integrated"))
+@pytest.mark.parametrize("profile", ("cpu", "integrated", "low"))
 def test_stock_preprocessing_profile_preserves_explicit_model_override(tmp_path, monkeypatch, profile):
     from local_ai_hub import hardware as hw
     detected = {"profile": profile, "platform": "win32", "arch": "AMD64",
@@ -629,6 +655,9 @@ def test_stock_preprocessing_profile_preserves_explicit_model_override(tmp_path,
     config = tmp_path / "config.toml"
     config.write_text(f'[local_ai_hub]\nconfig_schema_version=1\n[hardware]\nprofile="{profile}"\nauto_tune=true\n[preprocessing]\nmodel="qwen3.5:4b-q4_K_M"\n', encoding="utf-8")
     assert load_config(config)["preprocessing"]["model"] == "qwen3.5:4b-q4_K_M"
+    with config.open("a", encoding="utf-8") as handle:
+        handle.write('[background_gpu]\nenabled=true\n')
+    assert load_config(config)["background_gpu"]["enabled"] is True
 
 
 @pytest.mark.parametrize("value", [True, 1, [], {}])

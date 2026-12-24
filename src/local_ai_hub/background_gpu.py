@@ -719,7 +719,7 @@ class IdleGPUWorker:
             return False
         with self._lock:
             if time.monotonic() < self._retry_after:
-                return False
+                return cpu_available and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0)
             leased = self._lease
             if leased:
                 if admission != "background_lease":

@@ -463,6 +463,9 @@ _QWEN_2 = "qwen3.5:2b-q4_K_M"
 _QWEN_4 = "qwen3.5:4b-q4_K_M"
 _QWEN_9 = "qwen3.5:9b-q4_K_M"
 _GEMMA_E2B_PREPROCESS = "gemma4:e2b-it-qat-q4_0"
+# Exact pinned Qwen4B Q4_K_M full-weight + conservative FP16 KV/8192 context
+# estimate (1 slot), plus the native preprocessing guard's 1 GiB reserve.
+_LOW_PREPROCESS_CUDA_MIN_MIB = (4_863_856_304 + 1024**3 + 1024**2 - 1) // 1024**2
 _GEMMA_12 = "gemma4:12b-it-q4_K_M"
 _QWEN_27 = "qwen3.8:27b-q4_K_M"
 _MINI_Q4 = "minicpm5:15b-a2.5b-q4-k-m"
@@ -594,12 +597,13 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     },
     "low": {
         "features": {"reranker": True, "vision": False},
-        "preprocessing": {"model": _QWEN_4, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
+        "preprocessing": {"model": _GEMMA_E2B_PREPROCESS, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
         "models": _text_roles(""),
         "scheduler": {"max_parallel": 1},
         "ollama": {"num_parallel": 1, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
-        "background_gpu": {"parallel": 2, "file_batch_size": 1, "module_batch_size": 1},
+        "background_gpu": {"enabled": False, "cpu_fallback_enabled": True,
+                           "parallel": 2, "file_batch_size": 1, "module_batch_size": 1},
         "cpu_retrieval": {"embedding_batch_size": 6, "reranker_batch_size": 2},
         "model_execution": {
             "background": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
@@ -796,6 +800,15 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
             if 4 * 1024 <= dedicated_mb < 6 * 1024 and ram_gb >= 8:
                 model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
             models = _text_roles(model)
+            discrete = [gpu for gpu in gpus if not gpu.get("integrated")]
+            # Select the measured GPU candidate only when this one adapter can
+            # fit the complete model/context even before current usage. Actual
+            # free VRAM and host memory are still checked at admission.
+            if (ram_gb >= 12 and len(discrete) == 1 and discrete[0].get("vendor") == "nvidia"
+                    and type(discrete[0].get("vram_mb")) is int
+                    and discrete[0]["vram_mb"] >= _LOW_PREPROCESS_CUDA_MIN_MIB):
+                result["preprocessing"]["model"] = _QWEN_4
+                result["background_gpu"]["enabled"] = True
         elif profile_name == "balanced":
             model = (_QWEN_9 if dedicated_mb >= 9 * 1024 and ram_gb >= 16
                      else _QWEN_4 if (dedicated_mb >= 6 * 1024 or unified_mb >= 16 * 1024) and ram_gb >= 12

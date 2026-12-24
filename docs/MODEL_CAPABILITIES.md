@@ -157,7 +157,7 @@ Laya suggestions only affect automatic selection. The chosen model remains
 subject to its context and resource limits.
 
 The preprocessing route keys are `cpu=gemma4:e2b-it-qat-q4_0`,
-`integrated=gemma4:e2b-it-qat-q4_0`, `low=qwen3.5:4b-q4_K_M`,
+`integrated=gemma4:e2b-it-qat-q4_0`, `low=gemma4:e2b-it-qat-q4_0`,
 `balanced=qwen3.5:4b-q4_K_M`, `medium=qwen3.5:4b-q4_K_M`,
 `high=qwen3.5:4b-q4_K_M`, and `max=qwen3.5:4b-q4_K_M`.
 
@@ -165,6 +165,12 @@ All profiles use the same direct source-grounded semantic preprocessing workflow
 The compact extraction path preserves parsed facts and resolves evidence line
 ranges into exact source quotations. A compatible iGPU, dedicated GPU or CPU
 route is selected based on measured hardware capacity; no Vulkan by default.
+The low profile defaults to E2B on CPU. One observed dedicated NVIDIA adapter
+with at least 5663 MiB total VRAM and 12 GiB installed RAM may retain Qwen3.5 4B
+Q4 on GPU (estimated full weights plus 8192-token context and 1 GiB reserve).
+Current free capacity must still pass admission; explicit settings win. The
+separate CPU lane remains eligible during a GPU-only cooldown, with its own
+resource and retry guards. The broader CPU context is unchanged at 32768 tokens.
 The optional cascade is disabled by default after matched comparisons showed
 additional latency without a material semantic improvement.
 
