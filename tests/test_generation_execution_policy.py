@@ -1623,6 +1623,9 @@ def test_opt_in_relevance_uses_only_exact_bounded_resident_lane(tmp_path, mode):
         assert runtime.calls[0]["payload"]["think"] is False
     else:
         assert result["success"] is False and not runtime.calls
+        if mode == "late":
+            assert result["error_code"] != "request_deadline_exceeded"
+            assert result["request_not_sent"] is True and result["operation_not_started"] is True
 
 
 @pytest.mark.parametrize("model", ["basalt:fixture", "basalt:unknown", "legacy-alias"])

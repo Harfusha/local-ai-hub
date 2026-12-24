@@ -1,6 +1,8 @@
 """Owned, scheduler-started native Basalt v0.11 provider (one local pack)."""
 from __future__ import annotations
 
+from .monotonic_deadline import resident_relevance_stage
+
 import json
 import os
 import re
@@ -361,6 +363,7 @@ class BasaltRuntime:
             child = parent
         return False
 
+    @resident_relevance_stage("listener_identity")
     def _owns_listener(self) -> bool:
         process = self._process
         if process is None or process.poll() is not None:

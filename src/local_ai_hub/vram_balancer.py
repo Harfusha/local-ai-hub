@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .monotonic_deadline import resident_relevance_stage
+
 import threading
 import time
 import math
@@ -94,6 +96,7 @@ class VRAMBalancer:
         self._pinned_model: str | None = None
         self._pin_expires: float = 0.0
 
+    @resident_relevance_stage("resource_status")
     def status(self, force: bool = False, *, max_wait_seconds: float | None = None,
                after_unload: bool = False, cancel_event: threading.Event | None = None) -> dict[str, Any]:
         """Read cached pressure without waiting; force explicitly requests a bounded refresh."""

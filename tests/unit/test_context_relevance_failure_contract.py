@@ -532,6 +532,9 @@ def test_warm_relevance_exact_uncached_bounded_opt_in():
     assert seen[0][1]["resident_basalt_only"] is True and seen[0][1]["internal"] is True
     assert seen[0][1]["use_cache"] is False and seen[0][1]["allow_model_fallback"] is False
     assert 0 < seen[0][1]["request_timeout_seconds"] <= 3
+    timings = result["relevance_timing"]
+    assert timings["available"] is True and timings["stages"]["generation"]["started"] == 1
+    assert timings["stages"]["generation"]["completed"] == 1 and timings["stages"]["worker"]["completed"] == 1
 
 
 def test_warm_relevance_timeout_has_single_worker_and_ignores_late_result(monkeypatch):
@@ -554,7 +557,10 @@ def test_warm_relevance_timeout_has_single_worker_and_ignores_late_result(monkey
     service._generate = generation
     try:
         start = time.monotonic()
-        assert call()["degraded_reason"] == "backend_timeout"
+        timed_out = call()
+        assert timed_out["degraded_reason"] == "backend_timeout"
+        timings = timed_out["relevance_timing"]
+        assert timings["stages"]["generation"]["started"] == 1 and timings["stages"]["generation"]["completed"] == 0
         assert time.monotonic() - start < 0.5 and entered.is_set()
         start = time.monotonic()
         assert call()["degraded_reason"] == "backend_busy"
@@ -563,6 +569,8 @@ def test_warm_relevance_timeout_has_single_worker_and_ignores_late_result(monkey
         finish.set()
         assert exited.wait(1)
     assert not sent
+    # The caller snapshot cannot be mutated by late completion.
+    assert timings["stages"]["generation"]["completed"] == 0
 
 
 def test_warm_relevance_undefined_alias_does_not_send():
@@ -579,3 +587,52 @@ def test_implicit_basalt_relevance_never_cold_loads(fallback, configured):
     service.config["models"] = {fallback: "basalt:fixture" if configured else "basalt:unknown"}
     service._generate = lambda *_a, **_kw: pytest.fail("implicit or unconfigured Basalt cannot dispatch")
     assert call()["degraded_reason"] == "model_unavailable"
+
+
+def test_warm_relevance_timing_only_fixed_stage_reason_and_detached_snapshot():
+    import json
+    from contextvars import copy_context
+    from local_ai_hub.monotonic_deadline import (MonotonicDeadline, ResidentRelevanceTimings,
+        resident_relevance_deadline_scope, resident_relevance_stage, record_resident_relevance_reason)
+    timings = ResidentRelevanceTimings()
+    assert timings.begin("PRIVATE_PROMPT_CANARY") is None
+    with resident_relevance_deadline_scope(MonotonicDeadline(3), timings=timings):
+        def nested():
+            with resident_relevance_stage("provider_inventory"):
+                pass
+        with resident_relevance_stage("resident_hint"):
+            copy_context().run(nested)
+            with resident_relevance_stage("PRIVATE_ENDPOINT_CANARY"):
+                pass
+        copy_context().run(nested)
+        record_resident_relevance_reason("PRIVATE_REASON_CANARY")
+        first = timings.snapshot()
+        record_resident_relevance_reason("vram_telemetry_unavailable")
+    second = timings.snapshot()
+    assert first["predispatch_reason"] == "other" and second["predispatch_reason"] == "vram_telemetry_unavailable"
+    assert first["stages"]["provider_inventory"]["started"] == 2 and first["stages"]["provider_inventory"]["completed"] == 2
+    assert first["stages"]["resident_hint"]["completed"] == 1
+    assert "PRIVATE" not in json.dumps(first) and "PRIVATE" not in json.dumps(second)
+    with resident_relevance_stage("resident_hint"):
+        pass
+    assert timings.snapshot()["stages"]["resident_hint"]["started"] == 1
+
+
+def test_warm_relevance_stage_exact_elapsed_and_ongoing_counters(monkeypatch):
+    from local_ai_hub import monotonic_deadline as module
+    clock = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    metrics = module.ResidentRelevanceTimings()
+    begin = metrics.begin("gpu_sample_wait")
+    clock[0] += 0.125
+    ongoing = metrics.snapshot()["stages"]["gpu_sample_wait"]
+    assert ongoing["started"] == 1 and ongoing["completed"] == 0
+    metrics.finish("gpu_sample_wait", begin)
+    begin = metrics.begin("gpu_sample_wait")
+    clock[0] += 0.250
+    metrics.finish("gpu_sample_wait", begin)
+    completed = metrics.snapshot()["stages"]["gpu_sample_wait"]
+    assert completed["started"] == completed["completed"] == 2
+    assert completed["total_ms"] == 375 and completed["max_ms"] == 250
+    assert completed["first_start_ms"] == 0 and completed["last_finish_ms"] == 375
+    assert ongoing["completed"] == 0

@@ -343,7 +343,7 @@ def test_warm_relevance_scheduler_hint_fails_closed_on_lock_contention(scheduler
 
 
 def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler):
-    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope, current_resident_relevance_deadline
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, ResidentRelevanceTimings, resident_relevance_deadline_scope, current_resident_relevance_deadline
     manager, runtime = scheduler
     original = runtime.inventory
     seen = []
@@ -352,8 +352,12 @@ def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler)
         return original()
     runtime.basalt.inventory = inventory
     deadline = MonotonicDeadline(3)
-    with resident_relevance_deadline_scope(deadline):
+    timings = ResidentRelevanceTimings()
+    with resident_relevance_deadline_scope(deadline, timings=timings):
         result = manager.submit_resident_basalt(MODEL, source="context-relevance", context_tokens=4096,
             wait_timeout=3, execute=lambda: {"success": current_resident_relevance_deadline() is deadline})
     assert result["success"] is True, result
     assert seen.count(deadline) >= 2 and runtime.operations == []
+    stages = timings.snapshot()["stages"]
+    assert stages["resident_submit"]["started"] == stages["resident_submit"]["completed"] == 1
+    assert stages["dispatch_verify"]["started"] == stages["dispatch_verify"]["completed"] == 1

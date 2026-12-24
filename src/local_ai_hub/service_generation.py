@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from .trace_context import current as current_trace_context, observer
-from .monotonic_deadline import DeadlineExceededError, current_deadline, current_resident_relevance_deadline
+from .monotonic_deadline import (DeadlineExceededError, current_deadline, current_resident_relevance_deadline,
+                                 resident_relevance_stage, record_resident_relevance_reason)
 from .basalt_routes import configured_basalt_model_ids
 from .service_context import explicit_relevance_model
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
@@ -361,7 +362,8 @@ class ServiceGenerationMixin:
 
         explicit_model = effective_route.get("model_override") is True
         try:
-            prepared, base_payload, execution_profile = prepare_candidate(model)
+            with resident_relevance_stage("candidate_prepare"):
+                prepared, base_payload, execution_profile = prepare_candidate(model)
         except ValueError as error:
             return {"success": False, "error_code": "context_budget_exceeded", "error": str(error),
                     "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
@@ -1455,11 +1457,12 @@ class ServiceGenerationMixin:
                 raw = compute_inner(skip_primary=True, initial_error=str(raw.get("error") or "primary failed"))
                 cache_hit = coalesced = False
         else:
-            raw, cache_hit, coalesced = _generation_cache_dispatch(
-                self.generation_cache, cache_key, compute, compute_inner,
-                use_cache=use_cache and not independent, request_cancel_event=request_cancel_event,
-                wait_timeout_seconds=parent_deadline.remaining_seconds if parent_deadline is not None else None,
-            )
+            with resident_relevance_stage("generation_body"):
+                raw, cache_hit, coalesced = _generation_cache_dispatch(
+                    self.generation_cache, cache_key, compute, compute_inner,
+                    use_cache=use_cache and not independent, request_cancel_event=request_cancel_event,
+                    wait_timeout_seconds=parent_deadline.remaining_seconds if parent_deadline is not None else None,
+                )
         if mode_pause_result is not None:
             return mode_pause_result
         raw = unresolved_result(raw) or raw
@@ -1467,7 +1470,16 @@ class ServiceGenerationMixin:
             raw.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")
         )
         if parent_deadline is not None and not uncertain:
-            parent_deadline.check("model generation")
+            known_unstarted = (warm_relevance and isinstance(raw, dict) and raw.get("success") is False
+                               and (raw.get("request_not_sent") is True or (raw.get("operation_not_started") is True
+                                    and raw.get("request_not_sent") is not False)))
+            if known_unstarted:
+                # Preserve the typed no-send rejection; a generic deadline error
+                # must not erase definitive predispatch authority. Late success
+                # remains unusable, and unknown outcomes retain their fence.
+                record_resident_relevance_reason(raw.get("error_code"))
+            else:
+                parent_deadline.check("model generation")
         origin = str(raw.get("_lah_cache_origin", "")) if isinstance(raw, dict) else ""
         if not use_cache:
             cache_layer = "disabled"

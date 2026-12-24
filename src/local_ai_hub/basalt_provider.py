@@ -1,7 +1,7 @@
 """Scheduler-facing Basalt route. No automatic external endpoint adoption."""
 from __future__ import annotations
 
-from .monotonic_deadline import current_resident_relevance_deadline
+from .monotonic_deadline import current_resident_relevance_deadline, resident_relevance_stage
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -136,6 +136,7 @@ class BasaltProvider:
             raise RuntimeError("Basalt requires fresh scheduler resource admission")
         self.runtime.start(cancelled=should_stop, timeout=max(0.01, deadline - time.monotonic()))
 
+    @resident_relevance_stage("provider_inventory")
     def inventory(self) -> dict[str, Any]:
         ready = self.runtime.ready
         if ready is None:
@@ -198,6 +199,7 @@ class BasaltProvider:
         snapshot = self.inventory()
         return snapshot.get("complete") is True and not snapshot.get("models")
 
+    @resident_relevance_stage("provider_request")
     def request_stream(self, endpoint: str, payload: dict[str, Any], *, deadline: float,
                        should_stop: Callable[[], bool] | None = None, on_chunk=None,
                        on_thinking=None, on_dispatch=None, effort: str | None = None) -> dict[str, Any]:
@@ -284,6 +286,7 @@ class BasaltProviderRouter:
     def supports(self, model: str) -> bool:
         return model in self._providers
 
+    @resident_relevance_stage("router_inventory")
     def inventory(self) -> dict[str, Any]:
         deadline = current_resident_relevance_deadline()
         if deadline is not None and deadline.is_expired:

@@ -21,7 +21,7 @@ from .external_gpu_reservation import ExternalGpuReservationStore, GPU_CAPACITY_
 from .gpu_monitor import is_battery_saver_active
 from .inference_route import scoped_required_inference_device
 from .model_policy import ModelExecutionPolicy, observed_basalt_context
-from .monotonic_deadline import current_resident_relevance_deadline
+from .monotonic_deadline import current_resident_relevance_deadline, resident_relevance_stage
 from .opencode_priority import is_opencode_proxy, opencode_has_priority
 from .state_paths import configured_state_dir
 from .trace_context import observer
@@ -1055,6 +1055,7 @@ class AffinityScheduler:
             result["reason"] = "vram_budget_after_unload"
         return result
 
+    @resident_relevance_stage("gpu_sample_wait")
     def _wait_for_pending_gpu_sample(
         self, resource: dict[str, Any], max_wait: float, *, cancel_event: threading.Event | None = None,
         refresh_stale: bool = False,
@@ -1522,6 +1523,7 @@ class AffinityScheduler:
         owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
         return observed_basalt_context(owner, model)
 
+    @resident_relevance_stage("resident_hint")
     def resident_basalt_context_hint(self, model: str) -> int | None:
         """Scheduling hint only; never authorizes or reserves a backend call."""
         deadline = current_resident_relevance_deadline()
@@ -1567,6 +1569,7 @@ class AffinityScheduler:
             self._resident_basalt_last_admission = {"model": model, "context_tokens": context_tokens,
                 "state": state, "reason": reason, "observed_at": time.time(), **fields}
 
+    @resident_relevance_stage("resident_submit")
     def submit_resident_basalt(self, model: str, *, source: str, execute: Callable[[], dict[str, Any]],
                                context_tokens: int, wait_timeout: float | None = None,
                                cancel_event: threading.Event | None = None) -> dict[str, Any]:
@@ -4006,6 +4009,7 @@ class AffinityScheduler:
                 self._stats["prewarms"] += 1
         return success
 
+    @resident_relevance_stage("dispatch_verify")
     def _verify_resident_basalt_dispatch(self, job: Job) -> bool:
         context = self._resident_basalt_context(job.model)
         details: dict[str, Any] = {}

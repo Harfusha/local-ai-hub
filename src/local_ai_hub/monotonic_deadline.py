@@ -72,7 +72,87 @@ class MonotonicDeadline:
         return min(rem, default)
 
 
+# Fixed internal timings: never serialize a prompt, model ID, endpoint, or user input.
+_RELEVANCE_STAGES = frozenset({"worker", "generation", "candidate_prepare", "generation_body",
+    "resident_hint", "resident_submit", "dispatch_verify", "gpu_sample_wait", "resource_status",
+    "router_inventory", "provider_inventory", "listener_identity", "provider_request"})
+_RELEVANCE_REASONS = frozenset({"resident_basalt_unavailable", "resource_pressure", "vram_telemetry_unavailable",
+    "vram_telemetry_stale", "battery_saver", "queue_limit", "scheduler_caller_timeout",
+    "scheduler_caller_cancelled", "model_request_timeout", "request_deadline_exceeded", "cancelled",
+    "context_budget_exceeded", "local_backend_transport", "execution_budget_exceeded",
+    "execution_contract_mismatch", "execution_scope_missing", "execution_scope_blocked", "other"})
+
+
+class ResidentRelevanceTimings:
+    """One optional request's bounded, aggregate stage timing across copied contexts."""
+
+    def __init__(self) -> None:
+        self._start = time.monotonic()
+        self._lock = threading.Lock()
+        self._stages: dict[str, dict[str, int | float]] = {}
+        self._reason: str | None = None
+
+    def begin(self, name: str) -> float | None:
+        if name not in _RELEVANCE_STAGES:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            row = self._stages.setdefault(name, {"started": 0, "completed": 0, "total_ms": 0.0,
+                                                 "max_ms": 0.0, "first_start_ms": round((now-self._start)*1000, 3)})
+            row["started"] += 1
+            row["last_start_ms"] = round((now-self._start)*1000, 3)
+        return now
+
+    def finish(self, name: str, started: float | None) -> None:
+        if started is None or name not in _RELEVANCE_STAGES:
+            return
+        now = time.monotonic()
+        elapsed = (now-started)*1000
+        with self._lock:
+            row = self._stages[name]
+            row["completed"] += 1
+            row["total_ms"] = round(row["total_ms"] + elapsed, 3)
+            row["max_ms"] = round(max(row["max_ms"], elapsed), 3)
+            row["last_finish_ms"] = round((now-self._start)*1000, 3)
+
+    def reason(self, reason: object) -> None:
+        with self._lock:
+            self._reason = reason if isinstance(reason, str) and reason in _RELEVANCE_REASONS else "other"
+
+    def snapshot(self) -> dict:
+        # Never contend with the worker at the caller's hard timeout. Detached
+        # copies cannot change after return even if the worker completes later.
+        if not self._lock.acquire(blocking=False):
+            return {"available": False}
+        try:
+            return {"available": True, "elapsed_ms": round((time.monotonic()-self._start)*1000, 3),
+                    "stages": {name: dict(row) for name, row in self._stages.items()},
+                    **({"predispatch_reason": self._reason} if self._reason is not None else {})}
+        finally:
+            self._lock.release()
+
+
 _RESIDENT_RELEVANCE_DEADLINE: ContextVar[MonotonicDeadline | None] = ContextVar("resident_relevance_deadline", default=None)
+_RESIDENT_RELEVANCE_TIMINGS: ContextVar[ResidentRelevanceTimings | None] = ContextVar("resident_relevance_timings", default=None)
+
+
+@contextmanager
+def resident_relevance_stage(name: str) -> Iterator[None]:
+    timings = _RESIDENT_RELEVANCE_TIMINGS.get()
+    if timings is None or name not in _RELEVANCE_STAGES:
+        yield
+        return
+    started = timings.begin(name)
+    try:
+        yield
+    finally:
+        timings.finish(name, started)
+
+
+def record_resident_relevance_reason(reason: object) -> None:
+    timings = _RESIDENT_RELEVANCE_TIMINGS.get()
+    if timings is not None:
+        timings.reason(reason)
 
 
 def current_resident_relevance_deadline() -> MonotonicDeadline | None:
@@ -80,12 +160,14 @@ def current_resident_relevance_deadline() -> MonotonicDeadline | None:
 
 
 @contextmanager
-def resident_relevance_deadline_scope(deadline: MonotonicDeadline) -> Iterator[MonotonicDeadline]:
+def resident_relevance_deadline_scope(deadline: MonotonicDeadline, *, timings: ResidentRelevanceTimings | None = None) -> Iterator[MonotonicDeadline]:
     with deadline_scope(deadline) as effective:
         token = _RESIDENT_RELEVANCE_DEADLINE.set(effective)
+        timing_token = _RESIDENT_RELEVANCE_TIMINGS.set(timings)
         try:
             yield effective
         finally:
+            _RESIDENT_RELEVANCE_TIMINGS.reset(timing_token)
             _RESIDENT_RELEVANCE_DEADLINE.reset(token)
 
 

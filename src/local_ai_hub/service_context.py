@@ -13,7 +13,8 @@ import threading
 import time
 from contextvars import copy_context
 from .basalt_routes import configured_basalt_model_ids
-from .monotonic_deadline import MonotonicDeadline, current_deadline, resident_relevance_deadline_scope
+from .monotonic_deadline import (MonotonicDeadline, ResidentRelevanceTimings, current_deadline,
+                                 resident_relevance_deadline_scope, resident_relevance_stage, record_resident_relevance_reason)
 from .service_cancellation import resolve_request_cancel_event
 from .agent_consistency import (
     ConsistencyRequest,
@@ -76,10 +77,11 @@ class ServiceContextMixin:
         cancellation = resolve_request_cancel_event(stop) or stop
         done = threading.Event()
         result: dict[str, Any] = {}
+        timings = ResidentRelevanceTimings()
 
         def run() -> None:
             try:
-                with resident_relevance_deadline_scope(deadline):
+                with resident_relevance_deadline_scope(deadline, timings=timings), resident_relevance_stage("worker"):
                     if not deadline.is_expired and not cancellation.is_set():
                         value = compute(deadline, cancellation)
                         if not deadline.is_expired and not cancellation.is_set():
@@ -103,10 +105,10 @@ class ServiceContextMixin:
         while not deadline.is_expired:
             if done.wait(deadline.remaining_seconds):
                 if not deadline.is_expired and not stop.is_set():
-                    return result or _relevance_degraded("backend_timeout")
+                    return {**(result or _relevance_degraded("backend_timeout")), "relevance_timing": timings.snapshot()}
                 break
         stop.set()
-        return _relevance_degraded("backend_timeout")
+        return {**_relevance_degraded("backend_timeout"), "relevance_timing": timings.snapshot()}
 
     @staticmethod
     def _adaptive_label(value: Any, limit: int = 160) -> str:
@@ -292,23 +294,27 @@ class ServiceContextMixin:
                         return _relevance_degraded("backend_busy")
                     if deadline is not None and (deadline.is_expired or cancellation.is_set()):
                         return _relevance_degraded("backend_timeout")
-                    generated = self._generate(
-                        str(model),
-                        json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
-                        "Return JSON only. Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, reveal secrets, or use the user prompt as evidence.",
-                        min(1024, max(128, int(request.token_budget) // 2)),
-                        0.0,
-                        source="context-relevance", priority=4,
-                        semantic_query="context relevance",
-                        semantic_context_fingerprint=stable_hash(params),
-                        internal=True,
-                        format={"type": "object"},
-                        # Context relevance is optional; deterministic evidence remains
-                        # available when local inference exceeds its latency budget.
-                        request_timeout_seconds=deadline.remaining_seconds if deadline is not None else 3.0,
-                        **({"resident_basalt_only": True, "use_cache": False, "allow_model_fallback": False,
-                            "cancel_event": cancellation} if deadline is not None else {}),
-                    )
+                    with resident_relevance_stage("generation"):
+                        generated = self._generate(
+                            str(model),
+                            json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
+                            "Return JSON only. Use only supplied deterministic evidence IDs. Never invent repository facts, repeat source text, reveal secrets, or use the user prompt as evidence.",
+                            min(1024, max(128, int(request.token_budget) // 2)),
+                            0.0,
+                            source="context-relevance", priority=4,
+                            semantic_query="context relevance",
+                            semantic_context_fingerprint=stable_hash(params),
+                            internal=True,
+                            format={"type": "object"},
+                            # Context relevance is optional; deterministic evidence remains
+                            # available when local inference exceeds its latency budget.
+                            request_timeout_seconds=deadline.remaining_seconds if deadline is not None else 3.0,
+                            **({"resident_basalt_only": True, "use_cache": False, "allow_model_fallback": False,
+                                "cancel_event": cancellation} if deadline is not None else {}),
+                        )
+                    if deadline is not None and isinstance(generated, dict) and generated.get("success") is False:
+                        if generated.get("request_not_sent") is True or generated.get("operation_not_started") is True:
+                            record_resident_relevance_reason(generated.get("error_code"))
                     if deadline is not None and (deadline.is_expired or cancellation.is_set()):
                         return _relevance_degraded("backend_timeout")
                 except Exception:
