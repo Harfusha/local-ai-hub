@@ -195,3 +195,41 @@ def test_exact_e5_contract_rejects_observed_wrong_revision():
         model._embedding_prompt(True)
     with pytest.raises(RuntimeError, match="checkpoint revision mismatch"):
         model.embedding_space_id(dimension=384)
+
+
+def test_owned_e5_exact_tokenizer_admits_valid_inputs_and_rejects_overlength(monkeypatch):
+    import pytest
+    import local_ai_hub.embeddings as module
+    from local_ai_hub.auxiliary_execution import AuxiliaryAdmissionError
+    from local_ai_hub.owned_model import OwnedNLPModel
+
+    name = "intfloat/multilingual-e5-small"
+    revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+    model = _embedding_model(_Cache(), provider="sentence-transformers", model_name=name, dimension=384)
+    model.config["models"]["embedding_revision"] = revision
+    model._record_model_provenance(model._active_cache_identity, revision=revision)
+    model._model = OwnedNLPModel.__new__(OwnedNLPModel)
+    model._model.max_seq_length = 512
+    model.max_seq_length = 512
+    observed = []
+
+    class Tokenizer:
+        def encode(self, text, *, text_pair=None, add_special_tokens=True, truncation=False):
+            assert truncation is False and text_pair is None
+            observed.append(text)
+            return list(range(len(text.split()) + 2))
+
+    monkeypatch.setattr(module, "_local_e5_tokenizer", lambda: Tokenizer(), raising=False)
+    valid = "word " * 375
+    assert model._embedding_input_tokens([valid], False) == 378
+    assert model._embedding_input_tokens([valid], True) == 378
+    assert observed == ["passage: " + valid, "query: " + valid]
+    with pytest.raises(AuxiliaryAdmissionError):
+        model._embedding_input_tokens(["word " * 512], False)
+    # Missing exact local tokenizer reverts to the conservative byte guard, not
+    # an optimistic count or permission bypass.
+    def missing():
+        raise FileNotFoundError("missing synthetic tokenizer")
+    monkeypatch.setattr(module, "_local_e5_tokenizer", missing)
+    with pytest.raises(AuxiliaryAdmissionError):
+        model._embedding_input_tokens([valid], True)

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, TieredCache, stable_hash
+from .embedding_contracts import _E5_MODEL, _E5_REVISION, local_e5_tokenizer as _local_e5_tokenizer
 from .priority_gate import CooperativePriorityGate
 from .accelerators import (
     automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
@@ -1644,8 +1645,8 @@ class EmbeddingModel:
         modules on both Torch and OpenVINO. Only the role-specific input prompt
         is supplied here; raw caller text and other model contracts are untouched.
         """
-        name = "intfloat/multilingual-e5-small"
-        revision = "614241f622f53c4eeff9890bdc4f31cfecc418b3"
+        name = _E5_MODEL
+        revision = _E5_REVISION
         models = self.config.get("models", {})
         if (getattr(self, "model_name", None) != name or models.get("embedding_revision") != revision
                 or not identity.endswith(":" + name)
@@ -1678,7 +1679,19 @@ class EmbeddingModel:
         packed = [str(prefix) + text for text in texts]
         if getattr(self, "_model", None) is not None:
             actual_max = getattr(self._model, "max_seq_length", self.max_seq_length)
-            return auxiliary_model_tokens(self._model, packed, max_length=actual_max if type(actual_max) is int and actual_max > 0 else self.max_seq_length)
+            token_owner = self._model
+            identity = f"{getattr(self, 'active_backend', None) or self.backend}:{getattr(self, 'active_device', None) or self.device}:{getattr(self, '_loaded_model_name', '')}"
+            if (self._embedding_input_protocol(identity)
+                    and not callable(getattr(getattr(token_owner, "tokenizer", None), "encode", None))):
+                # Owned CUDA workers expose prompt/max length but not tokenizer.
+                # Exact local E5 tokenizer provides the same count without loading
+                # another model; missing evidence still uses the safe byte guard.
+                try:
+                    from types import SimpleNamespace
+                    token_owner = SimpleNamespace(tokenizer=_local_e5_tokenizer())
+                except Exception:
+                    pass
+            return auxiliary_model_tokens(token_owner, packed, max_length=actual_max if type(actual_max) is int and actual_max > 0 else self.max_seq_length)
         return auxiliary_tokens(packed)
 
     def _admit_embedding_batch(self, texts: list[str], *, query: bool, input_tokens: int | None = None) -> dict[str, Any]:

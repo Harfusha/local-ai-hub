@@ -218,3 +218,22 @@ def test_exact_cold_e5_missing_tokenizer_stops_full_and_incremental_index(tmp_pa
         assert result["error_code"] == "embedding_chunk_limit_unavailable"
         assert result["request_not_sent"] is True
     assert not store.has_workspace_chunks(workspace=workspace)
+
+
+def test_exact_e5_loaded_owned_worker_preserves_cold_tokenizer_chunks(monkeypatch):
+    import local_ai_hub.rag_index as module
+    from local_ai_hub.owned_model import OwnedNLPModel
+
+    class WordTokenizer:
+        def encode(self, text, **_kwargs):
+            return list(range(len(text.split()) + 2))
+
+    monkeypatch.setattr(module, "_local_e5_tokenizer", lambda: WordTokenizer())
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+             "backend": "sentence-transformers", "device": "cuda:0"}
+    source = "word " * 750 + "answer = 17"
+    cold = RAGIndexMixin._embedding_safe_chunks(_owner(), [source], route)
+    owned = OwnedNLPModel.__new__(OwnedNLPModel)
+    owned.max_seq_length = 512
+    warm = RAGIndexMixin._embedding_safe_chunks(_owner(model=owned, model_name=route["model"]), [source], route)
+    assert cold == warm and "".join(warm) == source and "answer = 17" in warm[-1]
