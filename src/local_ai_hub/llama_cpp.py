@@ -1253,6 +1253,9 @@ class LlamaCppRouter:
             if type(port) is not int or url != f"http://127.0.0.1:{port}":
                 return None
             identity = managed.process_identity()
+            if identity is None:
+                sibling_identity = getattr(managed, "supervisor_inventory_identity", None)
+                identity = sibling_identity(url) if callable(sibling_identity) else None
             if (not isinstance(identity, tuple) or len(identity) != 2
                     or any(type(value) is not int or value <= 0 for value in identity)):
                 return None

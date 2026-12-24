@@ -11,6 +11,7 @@ import platform
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -1378,7 +1379,7 @@ class LlamaCppManagedRuntime:
                 return False
         return True
 
-    def _native_vision_owner_matches(self, native: Any, supervisor: dict[str, Any]) -> bool:
+    def _native_supervisor_owner_matches(self, native: Any, supervisor: dict[str, Any], device: str) -> bool:
         if (not isinstance(native, dict) or type(native.get("pid")) is not int
                 or type(native.get("creation_identity")) is not int or type(supervisor.get("creation_identity")) is not int
                 or native.get("creation_identity_type") != supervisor.get("creation_identity_type")
@@ -1391,10 +1392,127 @@ class LlamaCppManagedRuntime:
             return False
         exe.resolve(strict=True).relative_to(self.runtime_dir.resolve(strict=True))
         return (int(self.pid_path.read_text(encoding="utf-8").strip()) == pid
-                and self.mode_path.read_text(encoding="utf-8").strip() == "CUDA0"
+                and self.mode_path.read_text(encoding="utf-8").strip() == device
                 and process_parent_pid(pid) == supervisor.get("pid")
                 and find_listening_pid(self._port_and_url()[0]) == pid
                 and read_process_identity(pid) == native)
+
+    def _native_vision_owner_matches(self, native: Any, supervisor: dict[str, Any]) -> bool:
+        return self._native_supervisor_owner_matches(native, supervisor, "CUDA0")
+
+    def _verified_hub_sibling(self, supervisor: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        hub = self._read_vision_owner(self.state_dir / "hub.owner.json")
+        if (hub is None or process_owner_state(hub, self.state_dir, "hub") != "owned"
+                or int((self.state_dir / "hub.pid").read_text(encoding="utf-8").strip()) != hub.get("pid")
+                or type(hub.get("creation_identity")) is not int or type(supervisor.get("creation_identity")) is not int
+                or hub.get("creation_identity_type") != supervisor.get("creation_identity_type")
+                or hub["creation_identity"] < supervisor["creation_identity"]
+                or process_parent_pid(hub["pid"]) != supervisor["pid"]):
+            return None
+        own = read_process_identity(os.getpid())
+        if not isinstance(own, dict) or type(own.get("creation_identity")) is not int:
+            return None
+        if hub["pid"] != os.getpid():
+            # Windows venv launcher may own the actual HTTP interpreter.
+            executable = Path(str(hub.get("executable", ""))).name.casefold()
+            if (os.name != "nt" or executable not in {"python.exe", "pythonw.exe"}
+                    or Path(str(own.get("executable", ""))).name.casefold() != executable
+                    or own.get("creation_identity_type") != hub.get("creation_identity_type")
+                    or own["creation_identity"] < hub["creation_identity"]
+                    or process_parent_pid(os.getpid()) != hub["pid"]):
+                return None
+        return hub, own
+
+    def _supervisor_inventory_enabled(self) -> bool:
+        return (llama_cpp_managed_selected(self.config)
+                and self.llama_config.get("managed_with_ollama") is not True
+                and all(marker is None for marker in (self._preprocessing_igpu, self._preprocessing_cuda,
+                                                       self._preprocessing_cpu)))
+
+    def _inventory_artifact_proof(self, native: dict[str, Any]) -> dict[str, Any] | None:
+        preset = self.runtime_dir / "hub.models.ini"
+        executable = Path(str(native.get("executable", "")))
+        for path in (preset, executable):
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_size <= 0
+                    or getattr(info, "st_file_attributes", 0) & 0x400):
+                return None
+        if preset.stat().st_size > 1024 * 1024:
+            return None
+        executable.resolve(strict=True).relative_to(self.runtime_dir.resolve(strict=True))
+        before = self._lazy_asset_stat(preset)
+        executable_stat = self._lazy_asset_stat(executable)
+        sha = self._sha256(preset)
+        if self._lazy_asset_stat(preset) != before or self._lazy_asset_stat(executable) != executable_stat:
+            return None
+        return {"route": self._vision_route_digest(), "preset_sha256": sha, "executable_stat": executable_stat}
+
+    def publish_supervisor_inventory_owner(self) -> bool:
+        """Publish read-only alias inventory authority from the launching supervisor."""
+        try:
+            if not self._supervisor_inventory_enabled():
+                return False
+            supervisor = self._verified_supervisor_owner()
+            identity = self.process_identity()
+            native = self._managed_process_identity
+            device = self.current_device()
+            port, url = self._port_and_url()
+            argv = getattr(self._managed_process, "args", None)
+            if (supervisor is None or supervisor.get("pid") != os.getpid() or identity is None
+                    or device not in {"none", "SYCL0", "CUDA0", "Vulkan0"} or not isinstance(native, dict)
+                    or not isinstance(argv, (list, tuple)) or not argv
+                    or Path(str(argv[0])).resolve(strict=True) != Path(str(native.get("executable", ""))).resolve(strict=True)):
+                return False
+            def argument(flag: str) -> str | None:
+                index = argv.index(flag) if argv.count(flag) == 1 else -1
+                return str(argv[index + 1]) if 0 <= index < len(argv) - 1 else None
+            preset_arg = argument("--models-preset")
+            if (preset_arg is None or Path(preset_arg).resolve(strict=True) != (self.runtime_dir / "hub.models.ini").resolve(strict=True)
+                    or argument("--host") != "127.0.0.1" or argument("--port") != str(port)
+                    or argument("--device") != device):
+                return False
+            proof = self._inventory_artifact_proof(native)
+            if (proof is None or not self._native_supervisor_owner_matches(native, supervisor, device)
+                    or self.process_identity() != identity or self._verified_supervisor_owner() != supervisor):
+                return False
+            receipt = {"schema_version": 1, "supervisor": supervisor, "native": native,
+                       "artifacts": proof, "url": url, "device": device}
+            atomic_write_file(self.state_dir / "llama.cpp.inventory-owner.json", json.dumps(receipt, sort_keys=True))
+            return True
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return False
+
+    def supervisor_inventory_identity(self, url: str) -> tuple[int, int] | None:
+        """Attest an owned sibling listener for inventory only, never process control."""
+        try:
+            if not self._supervisor_inventory_enabled() or url != self._port_and_url()[1]:
+                return None
+            receipt_path = self.state_dir / "llama.cpp.inventory-owner.json"
+            receipt = self._read_vision_owner(receipt_path)
+            supervisor = self._verified_supervisor_owner()
+            if (receipt is None or type(receipt.get("schema_version")) is not int
+                    or receipt.get("schema_version") != 1 or supervisor is None
+                    or receipt.get("supervisor") != supervisor or receipt.get("url") != url
+                    or receipt.get("device") not in {"none", "SYCL0", "CUDA0", "Vulkan0"}):
+                return None
+            sibling = self._verified_hub_sibling(supervisor)
+            if sibling is None:
+                return None
+            hub, own = sibling
+            native = receipt.get("native")
+            device = receipt["device"]
+            if not self._native_supervisor_owner_matches(native, supervisor, device):
+                return None
+            proof = self._inventory_artifact_proof(native)
+            if (proof is None or proof != receipt.get("artifacts")
+                    or self._verified_supervisor_owner() != supervisor
+                    or self._verified_hub_sibling(supervisor) != (hub, own)
+                    or self._read_vision_owner(receipt_path) != receipt
+                    or not self._native_supervisor_owner_matches(native, supervisor, device)):
+                return None
+            return native["pid"], native["creation_identity"]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return None
 
     def publish_supervisor_vision_owner(self) -> bool:
         """Publish only a launching supervisor's strictly verified Popen/preset proof."""
@@ -1432,26 +1550,10 @@ class LlamaCppManagedRuntime:
                     or receipt.get("device") != "CUDA0" or receipt.get("url") != self._port_and_url()[1]
                     or not self._vision_preset_matches(receipt.get("preset"))):
                 return None
-            hub = self._read_vision_owner(self.state_dir / "hub.owner.json")
-            if (hub is None or process_owner_state(hub, self.state_dir, "hub") != "owned"
-                    or int((self.state_dir / "hub.pid").read_text(encoding="utf-8").strip()) != hub.get("pid")
-                    or type(hub.get("creation_identity")) is not int or type(supervisor.get("creation_identity")) is not int
-                    or hub.get("creation_identity_type") != supervisor.get("creation_identity_type")
-                    or hub["creation_identity"] < supervisor["creation_identity"]
-                    or process_parent_pid(hub["pid"]) != supervisor["pid"]):
+            sibling = self._verified_hub_sibling(supervisor)
+            if sibling is None:
                 return None
-            own = read_process_identity(os.getpid())
-            if not isinstance(own, dict) or type(own.get("creation_identity")) is not int:
-                return None
-            if hub["pid"] != os.getpid():
-                # Windows venv launcher may own the actual HTTP interpreter.
-                executable = Path(str(hub.get("executable", ""))).name.casefold()
-                if (os.name != "nt" or executable not in {"python.exe", "pythonw.exe"}
-                        or Path(str(own.get("executable", ""))).name.casefold() != executable
-                        or own.get("creation_identity_type") != hub.get("creation_identity_type")
-                        or own["creation_identity"] < hub["creation_identity"]
-                        or process_parent_pid(os.getpid()) != hub["pid"]):
-                    return None
+            hub, own = sibling
             native = receipt.get("native")
             if (not self._native_vision_owner_matches(native, supervisor)
                     or self._verified_supervisor_owner() != supervisor

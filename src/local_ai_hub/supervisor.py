@@ -124,6 +124,9 @@ class Supervisor:
                     should_stop=lambda: self.stopping or self._stop_event.is_set()
                 )
                 if started:
+                    publish_inventory = getattr(owner, "publish_supervisor_inventory_owner", None)
+                    if callable(publish_inventory):
+                        publish_inventory()
                     publish_vision = getattr(owner, "publish_supervisor_vision_owner", None)
                     if callable(publish_vision):
                         publish_vision()
