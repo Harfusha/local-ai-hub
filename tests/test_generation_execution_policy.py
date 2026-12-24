@@ -1582,3 +1582,44 @@ def test_resident_preprocessing_uses_available_role_context_or_proves_no_send(tm
         assert calls == [(model, 16384)]
         assert runtime.calls[0]["payload"]["prompt"] == prompt
         assert runtime.calls[0]["payload"]["options"]["num_ctx"] == 16384
+
+
+@pytest.mark.parametrize("mode", ["warm", "cold", "race", "no_scope", "cache", "fallback", "late", "wrong"])
+def test_opt_in_relevance_uses_only_exact_bounded_resident_lane(tmp_path, mode):
+    from local_ai_hub.scheduler import AffinityScheduler
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    from contextlib import nullcontext
+    service, runtime, scheduler = _service(tmp_path)
+    model = "basalt:fixture"
+    service.config["models"]["context_relevance_model"] = model
+    service.config["basalt"] = {"enabled": True, "model": model, "pack": "fixture", "alias": "fixture",
+                                "executable": "fixture", "python": "fixture", "context_tokens": 32768}
+    scheduler.resident_basalt_context_hint = lambda selected: None if mode == "cold" else 32768
+    scheduler._resident_basalt_unstarted = AffinityScheduler._resident_basalt_unstarted
+    deadline = MonotonicDeadline(3)
+    calls = []
+    def submit(selected, **kwargs):
+        calls.append(selected)
+        if mode == "race":
+            return scheduler._resident_basalt_unstarted()
+        if mode == "late":
+            deadline.shorten_to(MonotonicDeadline(0))
+        return kwargs["execute"]()
+    scheduler.submit_resident_basalt = submit
+    with (nullcontext() if mode == "no_scope" else resident_relevance_deadline_scope(deadline)):
+        params = dict(source="context-relevance", priority=4, internal=True, use_cache=mode == "cache",
+                      format={"type": "object"}, allow_model_fallback=mode == "fallback", resident_basalt_only=True,
+                      request_timeout_seconds=3.0, cancel_event=threading.Event())
+        if mode in {"no_scope", "cache", "fallback"}:
+            with pytest.raises(ValueError, match="bounded resident-only"):
+                service._generate(model, PROMPT, SYSTEM, 64, 0.0, **params)
+            result = {"success": False}
+        else:
+            result = service._generate("wrong" if mode == "wrong" else model, PROMPT, SYSTEM, 64, 0.0, **params)
+    assert not scheduler.calls
+    if mode == "warm":
+        assert result["success"] is True, result
+        assert calls == [model] and len(runtime.calls) == 1
+        assert runtime.calls[0]["payload"]["think"] is False
+    else:
+        assert result["success"] is False and not runtime.calls

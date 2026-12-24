@@ -161,3 +161,46 @@ def test_native_http_failure_exposes_only_numeric_status_no_body_or_retry(status
     assert result["backend_status_code"] == status and result["error_code"] == f"basalt_http_{status}"
     assert result["outcome_unknown"] and not result["request_not_sent"] and not result["retryable"]
     assert "private" not in str(result) and "127.0.0.1" not in str(result)
+
+
+def test_warm_relevance_inventory_contended_or_expired_never_queries_provider():
+    import threading
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    fake = Fake()
+    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"), Path("py"), Path("pack.basalt"), "native")), runtime=fake)
+    fake.ready = SimpleNamespace(alias="native", context=32768, plan={})
+    fake.request_json = lambda *_a, **_kw: pytest.fail("must not probe contended or expired registry")
+    router = BasaltProviderRouter([provider])
+    held, release = threading.Event(), threading.Event()
+    def own():
+        with router._lock:
+            held.set()
+            release.wait(2)
+    thread = threading.Thread(target=own)
+    thread.start()
+    try:
+        assert held.wait(1)
+        with resident_relevance_deadline_scope(MonotonicDeadline(3)):
+            start = time.monotonic()
+            assert router.inventory()["complete"] is False
+            assert time.monotonic() - start < 0.1
+    finally:
+        release.set()
+        thread.join(1)
+    with resident_relevance_deadline_scope(MonotonicDeadline(0)):
+        assert router.inventory()["complete"] is False
+
+
+def test_warm_relevance_inventory_health_uses_remaining_deadline():
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    fake = Fake()
+    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"), Path("py"), Path("pack.basalt"), "native")), runtime=fake)
+    fake.ready = SimpleNamespace(alias="native", context=32768, plan={})
+    def health(path, **kwargs):
+        assert path == "/health" and 0 < kwargs["timeout"] <= 0.5
+        assert not kwargs["should_stop"]()
+        return {"loaded": True, "model": "native"}
+    fake.request_json = health
+    with resident_relevance_deadline_scope(MonotonicDeadline(0.5)):
+        assert provider.inventory()["complete"] is True

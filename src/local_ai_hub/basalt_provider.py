@@ -1,6 +1,8 @@
 """Scheduler-facing Basalt route. No automatic external endpoint adoption."""
 from __future__ import annotations
 
+from .monotonic_deadline import current_resident_relevance_deadline
+
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -144,7 +146,14 @@ class BasaltProvider:
                 return {"complete": False, "models": [], "error": "Basalt owned process not confirmed stopped"}
             return {"complete": True, "models": []}
         try:
-            health = self.runtime.request_json("/health", timeout=2)
+            deadline = current_resident_relevance_deadline()
+            if deadline is not None:
+                deadline.check("resident relevance inventory")
+                health = self.runtime.request_json("/health", timeout=deadline.remaining_or_default(2),
+                                                   should_stop=lambda: deadline.is_expired)
+                deadline.check("resident relevance inventory")
+            else:
+                health = self.runtime.request_json("/health", timeout=2)
             if health.get("loaded") is not True or health.get("model") != ready.alias:
                 raise RuntimeError("Basalt resident identity changed")
             if self.route.allow_images and not native_image_metadata(health, getattr(ready, "model", None)):
@@ -276,7 +285,12 @@ class BasaltProviderRouter:
         return model in self._providers
 
     def inventory(self) -> dict[str, Any]:
-        with self._lock:
+        deadline = current_resident_relevance_deadline()
+        if deadline is not None and deadline.is_expired:
+            return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
+        if not self._lock.acquire(blocking=deadline is None):
+            return {"complete": False, "models": [], "error": "Basalt inventory busy"}
+        try:
             rows: list[dict[str, Any]] = []
             for provider in self._providers.values():
                 try:
@@ -294,6 +308,8 @@ class BasaltProviderRouter:
             if len(rows) > 1:
                 return {"complete": False, "models": [], "error": "Basalt exclusive residency violated"}
             return {"complete": True, "models": rows}
+        finally:
+            self._lock.release()
 
     def ready_for_model(self, model: str) -> bool:
         snapshot = self.inventory()

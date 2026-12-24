@@ -21,6 +21,7 @@ from .external_gpu_reservation import ExternalGpuReservationStore, GPU_CAPACITY_
 from .gpu_monitor import is_battery_saver_active
 from .inference_route import scoped_required_inference_device
 from .model_policy import ModelExecutionPolicy, observed_basalt_context
+from .monotonic_deadline import current_resident_relevance_deadline
 from .opencode_priority import is_opencode_proxy, opencode_has_priority
 from .state_paths import configured_state_dir
 from .trace_context import observer
@@ -1523,16 +1524,30 @@ class AffinityScheduler:
 
     def resident_basalt_context_hint(self, model: str) -> int | None:
         """Scheduling hint only; never authorizes or reserves a backend call."""
-        with self._cond:
-            reason = self._resident_basalt_idle_reason_locked(model)
+        deadline = current_resident_relevance_deadline()
+        if deadline is not None and deadline.is_expired:
+            return None
+        if not self._cond.acquire(blocking=deadline is None):
+            return None
+        try:
+            reason = ("pending_other_work" if deadline is not None and self._pending
+                      else self._resident_basalt_idle_reason_locked(model))
+        finally:
+            self._cond.release()
         context = None if reason else self._resident_basalt_context(model)
+        if deadline is not None and deadline.is_expired:
+            return None
         if not reason and context is None:
             reason = "native_resident_inventory_unavailable"
-        with self._cond:
+        if not self._cond.acquire(blocking=deadline is None):
+            return None
+        try:
             # Diagnostic of an observed attempt only, never admission authority.
             self._resident_basalt_last_hint = {"model": model, "eligible": context is not None,
                                                 "reason": reason or "resident_available", "context_tokens": context,
                                                 "observed_at": time.time()}
+        finally:
+            self._cond.release()
         return context
 
     def _record_resident_basalt_admission(self, model: str, context_tokens: int, state: str,
@@ -1560,7 +1575,14 @@ class AffinityScheduler:
             raise ValueError("context_tokens must be positive")
         # A fresh native inventory is repeated by the worker immediately before
         # execution; this first check only avoids unnecessary queue admission.
+        deadline = current_resident_relevance_deadline()
         observed = self._resident_basalt_context(model)
+        if deadline is not None:
+            if deadline.is_expired or (cancel_event is not None and cancel_event.is_set()):
+                return self._resident_basalt_unstarted()
+            wait_timeout = min(wait_timeout, deadline.remaining_seconds) if wait_timeout is not None else deadline.remaining_seconds
+            if wait_timeout <= 0:
+                return self._resident_basalt_unstarted()
         if observed is None or observed < context_tokens:
             self._record_resident_basalt_admission(model, context_tokens, "rejected", "resident_context_unavailable")
             return self._resident_basalt_unstarted()
@@ -1762,6 +1784,9 @@ class AffinityScheduler:
                 raise SchedulerAdmissionTimeoutError("async request completion reserve exhausted before scheduler admission")
             effective_wait_timeout = min(effective_wait_timeout, request_budget_remaining)
         request_deadline = time.monotonic() + effective_wait_timeout
+        relevance_deadline = current_resident_relevance_deadline()
+        if relevance_deadline is not None:
+            request_deadline = min(request_deadline, relevance_deadline.deadline)
         if background:
             # Background work cannot smuggle itself above foreground work through a
             # caller-supplied priority.
@@ -1790,7 +1815,10 @@ class AffinityScheduler:
                     stale_resource = resource
         preempt_hook: Callable[[], bool | None] | None = None
         with self._cond:
-            if resident_basalt_context is not None and not self._resident_basalt_idle_locked(model):
+            relevance_deadline = current_resident_relevance_deadline()
+            if resident_basalt_context is not None and (not self._resident_basalt_idle_locked(model)
+                    or (relevance_deadline is not None and (self._pending or relevance_deadline.is_expired
+                        or (cancel_event is not None and cancel_event.is_set())))):
                 return self._resident_basalt_unstarted()
             try:
                 job = self._queue_job_locked(
@@ -4070,7 +4098,9 @@ class AffinityScheduler:
                     "error": "caller cancelled before execution" if cancelled else "caller timed out before execution",
                     "error_code": "scheduler_caller_cancelled" if cancelled else "scheduler_caller_timeout",
                 }
-            elif job.resident_basalt_context is not None and not self._verify_resident_basalt_dispatch(job):
+            elif job.resident_basalt_context is not None and not (
+                    job.context.run(self._verify_resident_basalt_dispatch, job) if job.source == "context-relevance"
+                    else self._verify_resident_basalt_dispatch(job)):
                 job.result = self._resident_basalt_unstarted()
             else:
                 execute_started = True

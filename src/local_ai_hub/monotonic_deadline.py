@@ -72,6 +72,23 @@ class MonotonicDeadline:
         return min(rem, default)
 
 
+_RESIDENT_RELEVANCE_DEADLINE: ContextVar[MonotonicDeadline | None] = ContextVar("resident_relevance_deadline", default=None)
+
+
+def current_resident_relevance_deadline() -> MonotonicDeadline | None:
+    return _RESIDENT_RELEVANCE_DEADLINE.get()
+
+
+@contextmanager
+def resident_relevance_deadline_scope(deadline: MonotonicDeadline) -> Iterator[MonotonicDeadline]:
+    with deadline_scope(deadline) as effective:
+        token = _RESIDENT_RELEVANCE_DEADLINE.set(effective)
+        try:
+            yield effective
+        finally:
+            _RESIDENT_RELEVANCE_DEADLINE.reset(token)
+
+
 _REQUEST_DEADLINE: ContextVar[MonotonicDeadline | None] = ContextVar("request_deadline", default=None)
 
 

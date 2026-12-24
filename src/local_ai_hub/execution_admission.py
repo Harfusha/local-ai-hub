@@ -263,6 +263,12 @@ def admit_transport(runtime: Any, endpoint: str, payload: Mapping[str, Any], *,
     owns_basalt = (provider == "basalt-cuda" and basalt is not None
                     and basalt.supports(str(payload.get("model", "")))
                     and basalt.ready_for_model(str(payload.get("model", ""))))
+    if source == "context-relevance":
+        from .monotonic_deadline import current_resident_relevance_deadline
+        deadline = current_resident_relevance_deadline()
+        if deadline is not None and (deadline.is_expired or not owns_basalt):
+            return {**reject("resident_basalt_unavailable", "Exact resident Basalt is unavailable."),
+                    "request_not_sent": True}
     if route.get("local_only") is True and not (provider == "ollama" or provider.startswith("llama.cpp") or owns_basalt):
         return reject("external_dispatch_not_allowed", "This operation is configured for the local inference backend.")
     if (advisory_local_vision_generation(source, route)

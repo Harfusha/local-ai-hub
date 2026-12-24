@@ -484,6 +484,11 @@ def _open_interruptible_response(
                 before_send(current_url, connection.sock.getpeername())
             if callable(on_dispatch):
                 on_dispatch(time.time())
+            from .monotonic_deadline import current_resident_relevance_deadline
+            relevance_deadline = current_resident_relevance_deadline()
+            if relevance_deadline is not None:
+                relevance_deadline.check("resident relevance HTTP write")
+                connection.sock.settimeout(min(remaining(), relevance_deadline.remaining_seconds, _HTTP_WRITE_TIMEOUT_SECONDS))
             phase = "write"
             connection.request(method, request_target, body=body, headers=request_headers)
             phase = "response"

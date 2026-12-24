@@ -379,6 +379,10 @@ class BasaltRuntime:
     def _open(self, path: str, body: dict[str, Any] | None, deadline: float, should_stop: Any, on_dispatch: Any = None):
         if path not in ('/health', '/v1/models', '/v1/chat/completions', '/v1/completions'):
             raise ValueError('Unsupported Basalt endpoint')
+        from .monotonic_deadline import current_resident_relevance_deadline
+        relevance_deadline = current_resident_relevance_deadline()
+        if relevance_deadline is not None:
+            deadline = min(deadline, relevance_deadline.deadline)
         self._check_resource_guard()
         original_stop = should_stop
         should_stop = lambda: self._guard_failed.is_set() or bool(original_stop and original_stop())

@@ -11,6 +11,10 @@ import json
 import re
 import threading
 import time
+from contextvars import copy_context
+from .basalt_routes import configured_basalt_model_ids
+from .monotonic_deadline import MonotonicDeadline, current_deadline, resident_relevance_deadline_scope
+from .service_cancellation import resolve_request_cancel_event
 from .agent_consistency import (
     ConsistencyRequest,
     GuardWarning,
@@ -41,7 +45,69 @@ from typing import (
 from .command_redaction import redact_secrets
 
 
+_WARM_RELEVANCE_TIMEOUT_SECONDS = 3.0
+
+
+def explicit_relevance_model(config: dict[str, Any]) -> Any:
+    models = config.get("models", {})
+    return config.get("context_relevance_model") or (models.get("context_relevance_model") if isinstance(models, dict) else None)
+
+
+def _relevance_degraded(reason: str) -> dict[str, Any]:
+    return {"success": False, "degraded": True, "degraded_reason": reason, "warnings": []}
+
+
 class ServiceContextMixin:
+    def _bounded_warm_relevance(self, compute: Any) -> dict[str, Any]:
+        deadline = MonotonicDeadline(_WARM_RELEVANCE_TIMEOUT_SECONDS)
+        parent = current_deadline()
+        if parent is not None and parent.deadline < deadline.deadline:
+            deadline = parent
+        state = self._adaptive_relevance_queue_state()
+        if deadline.is_expired or not state["lock"].acquire(blocking=False):
+            return _relevance_degraded("backend_busy")
+        try:
+            if state.get("warm_inflight"):
+                return _relevance_degraded("backend_busy")
+            state["warm_inflight"] = True
+        finally:
+            state["lock"].release()
+        stop = threading.Event()
+        cancellation = resolve_request_cancel_event(stop) or stop
+        done = threading.Event()
+        result: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                with resident_relevance_deadline_scope(deadline):
+                    if not deadline.is_expired and not cancellation.is_set():
+                        value = compute(deadline, cancellation)
+                        if not deadline.is_expired and not cancellation.is_set():
+                            result.update(value)
+            except Exception:
+                result.update(_relevance_degraded("model_error"))
+            finally:
+                with state["lock"]:
+                    state["warm_inflight"] = False
+                done.set()
+
+        try:
+            context = copy_context()
+            threading.Thread(target=lambda: context.run(run), name="hub-warm-relevance", daemon=True).start()
+        except Exception:
+            with state["lock"]:
+                state["warm_inflight"] = False
+            return _relevance_degraded("model_error")
+        # A stuck provider or OS lock cannot hold the caller beyond its deadline.
+        # The single worker stays occupied until it really exits; nothing queues.
+        while not deadline.is_expired:
+            if done.wait(deadline.remaining_seconds):
+                if not deadline.is_expired and not stop.is_set():
+                    return result or _relevance_degraded("backend_timeout")
+                break
+        stop.set()
+        return _relevance_degraded("backend_timeout")
+
     @staticmethod
     def _adaptive_label(value: Any, limit: int = 160) -> str:
         text = str(value or "")[:limit]
@@ -179,10 +245,13 @@ class ServiceContextMixin:
             }
             models = getattr(self, "config", {}).get("models", {})
             models = models if isinstance(models, dict) else {}
-            model = (getattr(self, "config", {}).get("context_relevance_model")
-                     or models.get("context_relevance_model") or models.get("fast_code") or models.get("general"))
+            selected = explicit_relevance_model(getattr(self, "config", {}))
+            model = selected or models.get("fast_code") or models.get("general")
             if not isinstance(model, str) or not model.strip():
                 return {"success": False, "skipped": True, "degraded_reason": "model_unconfigured", "warnings": []}
+            warm = (selected == model and model in configured_basalt_model_ids(getattr(self, "config", {})))
+            if selected == model and model.startswith("basalt:") and not warm:
+                return _relevance_degraded("model_unavailable")
             params = {
                 "repository_revision": str(revision)[:200],
                 "task_id": request.task_id,
@@ -206,7 +275,7 @@ class ServiceContextMixin:
                 "evidence_ids": tuple(str(item["evidence_id"])[:200] for item in structured),
             }
 
-            def compute() -> dict[str, Any]:
+            def compute(deadline: MonotonicDeadline | None = None, cancellation: Any = None) -> dict[str, Any]:
                 queue_state = self._adaptive_relevance_queue_state()
                 with queue_state["lock"]:
                     if queue_state["until"] > time.monotonic():
@@ -218,8 +287,10 @@ class ServiceContextMixin:
                         }
                 try:
                     pending_count = getattr(getattr(self, "scheduler", None), "pending_count", None)
-                    if callable(pending_count) and pending_count() > 0:
-                        return {"success": False, "degraded": True, "degraded_reason": "backend_busy", "warnings": []}
+                    if deadline is None and callable(pending_count) and pending_count() > 0:
+                        return _relevance_degraded("backend_busy")
+                    if deadline is not None and (deadline.is_expired or cancellation.is_set()):
+                        return _relevance_degraded("backend_timeout")
                     generated = self._generate(
                         str(model),
                         json.dumps(payload, ensure_ascii=True, separators=(",", ":")),
@@ -233,8 +304,12 @@ class ServiceContextMixin:
                         format={"type": "object"},
                         # Context relevance is optional; deterministic evidence remains
                         # available when local inference exceeds its latency budget.
-                        request_timeout_seconds=3.0,
+                        request_timeout_seconds=deadline.remaining_seconds if deadline is not None else 3.0,
+                        **({"resident_basalt_only": True, "use_cache": False, "allow_model_fallback": False,
+                            "cancel_event": cancellation} if deadline is not None else {}),
                     )
+                    if deadline is not None and (deadline.is_expired or cancellation.is_set()):
+                        return _relevance_degraded("backend_timeout")
                 except Exception:
                     return {"success": False, "degraded": True, "degraded_reason": "model_error", "warnings": []}
                 if not isinstance(generated, dict) or not _completed_cache_result(generated):
@@ -302,7 +377,7 @@ class ServiceContextMixin:
                     "warnings": warning_dicts[:24],
                 }
 
-            return self._repo_cached("adaptive-relevance", request.root, params, compute)
+            return self._bounded_warm_relevance(compute) if warm else self._repo_cached("adaptive-relevance", request.root, params, compute)
         except Exception:
             return {"success": False, "degraded": True, "degraded_reason": "relevance_error", "warnings": []}
 

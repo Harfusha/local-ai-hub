@@ -502,3 +502,71 @@ def test_adaptive_relevance_does_not_invent_an_unconfigured_model():
     )
     assert result["skipped"] is True
     assert result["degraded_reason"] == "model_unconfigured"
+
+
+def _warm_relevance_service():
+    service = LocalAIServices.__new__(LocalAIServices)
+    service.consistency_guard = _Guard()
+    model = "basalt:fixture"
+    service.config = {"models": {"context_relevance_model": model, "fast_code": "legacy"},
+                      "basalt": {"enabled": True, "model": model, "pack": "fixture", "alias": "fixture",
+                                 "executable": "fixture", "python": "fixture"}}
+    service._repo_cached = lambda *_a: pytest.fail("warm relevance must not use a cached output")
+    request = SimpleNamespace(root="C:/repo", task_id="task", session_id="session", phase="edit",
+        preload_profile="default", focus=(), changed_paths=(), query="inspect code", token_budget=512)
+    return service, lambda: service._adaptive_relevance(request, ({"evidence_id": "evidence-1"},), "rev", "mem")
+
+
+def test_warm_relevance_exact_uncached_bounded_opt_in():
+    from local_ai_hub.monotonic_deadline import current_resident_relevance_deadline
+    service, call = _warm_relevance_service()
+    seen = []
+    def generate(model, *_args, **kwargs):
+        seen.append((model, kwargs))
+        assert current_resident_relevance_deadline() is not None
+        return {"success": True, "text": '{"claims": [], "selected_evidence_ids": ["invented"]}'}
+    service._generate = generate
+    result = call()
+    assert result["success"] is True and result["selected_evidence_ids"] == []
+    assert len(seen) == 1 and seen[0][0] == "basalt:fixture"
+    assert seen[0][1]["resident_basalt_only"] is True and seen[0][1]["internal"] is True
+    assert seen[0][1]["use_cache"] is False and seen[0][1]["allow_model_fallback"] is False
+    assert 0 < seen[0][1]["request_timeout_seconds"] <= 3
+
+
+def test_warm_relevance_timeout_has_single_worker_and_ignores_late_result(monkeypatch):
+    import threading
+    import time
+    from local_ai_hub.monotonic_deadline import current_resident_relevance_deadline
+    from local_ai_hub import service_context
+    service, call = _warm_relevance_service()
+    monkeypatch.setattr(service_context, "_WARM_RELEVANCE_TIMEOUT_SECONDS", 0.06)
+    entered, finish, exited = threading.Event(), threading.Event(), threading.Event()
+    sent = []
+    def generation(*_args, **kwargs):
+        entered.set()
+        assert finish.wait(2)
+        deadline = current_resident_relevance_deadline()
+        if not deadline.is_expired and not kwargs["cancel_event"].is_set():
+            sent.append(True)
+        exited.set()
+        return {"success": True, "text": '{"wording": "LATE"}'}
+    service._generate = generation
+    try:
+        start = time.monotonic()
+        assert call()["degraded_reason"] == "backend_timeout"
+        assert time.monotonic() - start < 0.5 and entered.is_set()
+        start = time.monotonic()
+        assert call()["degraded_reason"] == "backend_busy"
+        assert time.monotonic() - start < 0.05
+    finally:
+        finish.set()
+        assert exited.wait(1)
+    assert not sent
+
+
+def test_warm_relevance_undefined_alias_does_not_send():
+    service, call = _warm_relevance_service()
+    service.config["context_relevance_model"] = "basalt:wrong"
+    service._generate = lambda *_a, **_kw: pytest.fail("unknown alias cannot dispatch")
+    assert call()["degraded_reason"] == "model_unavailable"

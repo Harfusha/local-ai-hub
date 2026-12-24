@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from .trace_context import current as current_trace_context, observer
-from .monotonic_deadline import DeadlineExceededError, current_deadline
+from .monotonic_deadline import DeadlineExceededError, current_deadline, current_resident_relevance_deadline
+from .basalt_routes import configured_basalt_model_ids
+from .service_context import explicit_relevance_model
 from .prompt_contracts import MODEL_SUBSTITUTION_CONTRACT_VERSION
 from .execution_admission import (advisory_text_generation, generation_boundary,
                                  measured_usage, model_input_tokens, request_budgeted)
@@ -126,10 +128,28 @@ class ServiceGenerationMixin:
         if type(raw) is not bool or (stop is not None and (not isinstance(stop, list) or len(stop) > 16
                                     or any(type(value) is not str or not 1 <= len(value) <= 256 for value in stop))):
             raise ValueError("raw must be boolean and stop must contain at most 16 bounded strings")
-        if resident_basalt_only and (source != "preprocess:file-card" or not internal or allow_model_fallback or use_cache):
+        selected_relevance = explicit_relevance_model(self.config) if source == "context-relevance" else None
+        configured_basalt_relevance = (isinstance(selected_relevance, str)
+                                      and selected_relevance in configured_basalt_model_ids(self.config))
+        if configured_basalt_relevance and model != selected_relevance:
+            return self.scheduler._resident_basalt_unstarted()
+        warm_relevance = configured_basalt_relevance and model == selected_relevance
+        relevance_deadline = current_resident_relevance_deadline() if warm_relevance else None
+        if warm_relevance:
+            if (not resident_basalt_only or not internal or allow_model_fallback or use_cache
+                    or format != {"type": "object"} or raw or stop is not None or project_settings is not None
+                    or relevance_deadline is None or cancel_event is None
+                    or type(request_timeout_seconds) not in (int, float)
+                    or not 0 < request_timeout_seconds <= 3):
+                raise ValueError("Basalt context relevance requires an internal bounded resident-only request")
+            if relevance_deadline.is_expired or cancel_event.is_set():
+                return self.scheduler._resident_basalt_unstarted()
+        elif resident_basalt_only and (source != "preprocess:file-card" or not internal or allow_model_fallback or use_cache):
             raise ValueError("resident-only generation is restricted to internal, uncached file cards")
+        background_generation = source.startswith("preprocess:") or warm_relevance
         resident_context = self.scheduler.resident_basalt_context_hint(model) if resident_basalt_only else None
-        if resident_basalt_only and resident_context is None:
+        if resident_basalt_only and (resident_context is None or (warm_relevance and
+                (relevance_deadline.is_expired or cancel_event.is_set()))):
             return self.scheduler._resident_basalt_unstarted()
         raw_mode = raw
         parent_deadline = current_deadline()
@@ -164,7 +184,8 @@ class ServiceGenerationMixin:
         trace_system = system if trace_system_override is None else str(trace_system_override)
         from .request_budget import current_request_budget, remaining_request_seconds, reserve_request_call
         mode_pause_result: dict[str, Any] | None = None
-        effective_route = dict(route) if isinstance(route, Mapping) else {}
+        effective_route = ({"model": model, "model_override": True, "local_only": True} if warm_relevance
+                           else dict(route) if isinstance(route, Mapping) else {})
         request_cancel_event = resolve_request_cancel_event(cancel_event)
         # Timeouts stop this invocation without cancelling its caller.
         cancel_event = (_LinkedCancelEvent(threading.Event(), request_cancel_event.is_set)
@@ -280,7 +301,7 @@ class ServiceGenerationMixin:
             model, role=role,
             task_strategy=route_strategy if route_strategy in ("fast", "smart", "generic", "vision", "background", "opencode") else None,
             complexity=effective_route.get("complexity", ""),
-            background=source.startswith("preprocess:"),
+            background=background_generation,
         )
 
         fixed_input_tokens = estimate_tokens(system)
@@ -304,7 +325,7 @@ class ServiceGenerationMixin:
             hint = self.model_policy.profile(
                 candidate, role=role, task_strategy=task_strategy,
                 input_tokens=estimate_tokens(candidate_prompt) + candidate_fixed_tokens,
-                output_tokens=max_tokens, background=source.startswith("preprocess:"), vram_free_mb=vram_free,
+                output_tokens=max_tokens, background=background_generation, vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                 fixed_resident_context_tokens=resident_context,
@@ -318,14 +339,14 @@ class ServiceGenerationMixin:
                 candidate, {"model": candidate, "prompt": candidate_prepared.text, "system": candidate_system,
                             "stream": False, "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                             **({"raw": True} if raw_mode else {}),
-                            **({"think": False} if raw_mode or source.startswith("preprocess:") else {}),
+                            **({"think": False} if raw_mode or background_generation else {}),
                             "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                         **dict(resource_options or {}),
                                         **({"stop": list(stop)} if stop is not None else {})}},
                 role=role, task_strategy=task_strategy,
                 input_tokens=candidate_prepared.estimated_tokens + candidate_fixed_tokens,
-                output_tokens=max_tokens, background=source.startswith("preprocess:"),
-                preserve_explicit_think=raw_mode or source.startswith("preprocess:"), vram_free_mb=vram_free,
+                output_tokens=max_tokens, background=background_generation,
+                preserve_explicit_think=raw_mode or background_generation, vram_free_mb=vram_free,
                 context_budget_factor=context_budget_factor,
                 resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                 fixed_resident_context_tokens=resident_context,
@@ -576,7 +597,7 @@ class ServiceGenerationMixin:
                 candidate_hint = self.model_policy.profile(
                     candidate, role=candidate_role, task_strategy=task_strategy,
                     input_tokens=estimate_tokens(attempt_prompt) + attempt_fixed_tokens,
-                    output_tokens=max_tokens, background=source.startswith("preprocess:"),
+                    output_tokens=max_tokens, background=background_generation,
                     vram_free_mb=vram_free, context_budget_factor=context_budget_factor,
                     resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate),
                     fixed_resident_context_tokens=resident_context,
@@ -630,7 +651,7 @@ class ServiceGenerationMixin:
                         {"model": candidate_model, "prompt": candidate_prepared.text, "system": attempt_system, "stream": False,
                          "keep_alive": self.config.get("ollama", {}).get("keep_alive", "-1"),
                          **({"raw": True} if raw_mode else {}),
-                         **({"think": False} if raw_mode or source.startswith("preprocess:") else {}),
+                         **({"think": False} if raw_mode or background_generation else {}),
                          "options": {"num_predict": max_tokens, "temperature": float(temperature),
                                      **({key: value for key, value in base_payload.get("options", {}).items()
                                          if key in {"num_gpu", "num_thread", "native_backend_settings_hash"}}
@@ -639,7 +660,7 @@ class ServiceGenerationMixin:
                         role=candidate_role, task_strategy=task_strategy,
                         input_tokens=candidate_prepared.estimated_tokens + attempt_fixed_tokens,
                         output_tokens=max_tokens,
-                        background=source.startswith("preprocess:"), preserve_explicit_think=raw_mode or source.startswith("preprocess:"),
+                        background=background_generation, preserve_explicit_think=raw_mode or background_generation,
                         vram_free_mb=vram_free,
                         context_budget_factor=context_budget_factor,
                         resource_device=resource_device_for_model(getattr(self, "runtime", None), candidate_model),
@@ -672,6 +693,10 @@ class ServiceGenerationMixin:
                         )
 
                     def invoke_backend(call: Any, *, record_handoff: bool = False) -> dict[str, Any]:
+                        if warm_relevance and (relevance_deadline.is_expired or cancel_event.is_set()):
+                            return {"success": False, "error_code": "model_request_timeout", "timed_out": True,
+                                    "operation_not_started": True, "request_not_sent": True,
+                                    "terminal": True, "retryable": False}
                         attempt_started_at = time.time() if record_handoff else None
                         try:
                             response = call()

@@ -161,3 +161,34 @@ def test_routine_ollama_adapter_skips_native_identity_probe(monkeypatch):
     monkeypatch.setattr(ollama, "admit_transport", lambda *_args, **_kwargs: {"stopped": True})
     with generation_boundary(runtime.config, "reason", {"local_only": True, "model": "small"}):
         assert runtime._request_stream_impl("/api/generate", payload(), None) == {"stopped": True}
+
+
+@pytest.mark.parametrize("provider,ready,accept", [("basalt-cuda", True, True), ("basalt-cuda", False, False),
+                                                     ("ollama", True, False), ("llama.cpp-cuda", True, False)])
+def test_warm_relevance_physical_provider_exact_or_no_send(provider, ready, accept):
+    from local_ai_hub.execution_admission import generation_boundary, admit_transport
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    runtime = SimpleNamespace(basalt=SimpleNamespace(supports=lambda model: model == "small", ready_for_model=lambda _: ready))
+    with resident_relevance_deadline_scope(MonotonicDeadline(3)), generation_boundary({}, "context-relevance", {"local_only": True, "model_override": True, "model": "small"}):
+        rejection = admit_transport(runtime, "/api/generate", payload(), provider=provider)
+    if accept:
+        assert rejection is None
+    else:
+        assert rejection["error_code"] == "resident_basalt_unavailable" and rejection["request_not_sent"]
+
+
+def test_relevance_final_http_write_rechecks_deadline_after_dispatch_callback(monkeypatch):
+    from urllib.request import Request
+    from unittest.mock import MagicMock
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    from local_ai_hub import llama_cpp
+    deadline = MonotonicDeadline(3)
+    connection = MagicMock()
+    monkeypatch.setattr(llama_cpp, "HTTPConnection", lambda *_a, **_kw: connection)
+    monkeypatch.setattr(llama_cpp, "_connect_interruptibly", lambda *_a: None)
+    monkeypatch.setattr(llama_cpp, "_http_proxy_for_url", lambda _: None)
+    with resident_relevance_deadline_scope(deadline), pytest.raises(TimeoutError):
+        with llama_cpp._open_interruptible_response(Request("http://127.0.0.1:12345/v1/chat/completions", data=b"{}"),
+                deadline.deadline, None, on_dispatch=lambda _: deadline.shorten_to(MonotonicDeadline(0))):
+            pytest.fail("late request must never receive a response")
+    connection.request.assert_not_called()

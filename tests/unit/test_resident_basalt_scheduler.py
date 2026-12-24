@@ -318,3 +318,42 @@ def test_resident_dispatch_joins_one_refresh_outside_scheduler_lock(scheduler, m
     if mode == "pending":
         proof = manager.status()["resident_basalt_last_admission"]
         assert proof["resident_dispatch_reason"] == "dispatch_verified" and proof["dispatch_gpu_refresh"] == "fresh"
+
+
+def test_warm_relevance_scheduler_hint_fails_closed_on_lock_contention(scheduler):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    held, release = threading.Event(), threading.Event()
+    def own():
+        with manager._cond:
+            held.set()
+            release.wait(2)
+    thread = threading.Thread(target=own)
+    thread.start()
+    try:
+        assert held.wait(1)
+        with resident_relevance_deadline_scope(MonotonicDeadline(3)):
+            started = time.monotonic()
+            assert manager.resident_basalt_context_hint(MODEL) is None
+            assert time.monotonic() - started < 0.1
+        assert runtime.inventory_reads == 0
+    finally:
+        release.set()
+        thread.join(1)
+
+
+def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope, current_resident_relevance_deadline
+    manager, runtime = scheduler
+    original = runtime.inventory
+    seen = []
+    def inventory():
+        seen.append(current_resident_relevance_deadline())
+        return original()
+    runtime.basalt.inventory = inventory
+    deadline = MonotonicDeadline(3)
+    with resident_relevance_deadline_scope(deadline):
+        result = manager.submit_resident_basalt(MODEL, source="context-relevance", context_tokens=4096,
+            wait_timeout=3, execute=lambda: {"success": current_resident_relevance_deadline() is deadline})
+    assert result["success"] is True, result
+    assert seen.count(deadline) >= 2 and runtime.operations == []
