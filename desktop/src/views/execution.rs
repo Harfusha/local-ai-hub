@@ -22,6 +22,60 @@ fn matches_execution(snapshot: &Value, id: &str) -> bool {
         && snapshot["completion"]["execution"].is_object()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct PlanPage {
+    first: i64,
+    last: i64,
+    total: i64,
+    previous: Option<i64>,
+    next: Option<i64>,
+}
+
+fn checked_plan_page(
+    offset: i64, total: i64, rows: usize, has_more: bool, next_offset: Option<i64>,
+    requested: i64, read_ready: bool,
+) -> Option<PlanPage> {
+    if !(0..=i32::MAX as i64).contains(&offset) || total < 0 || rows > 64 {
+        return None;
+    }
+    let rows = rows as i64;
+    let remaining = total.saturating_sub(offset).min(64).max(0);
+    let end = offset + rows;
+    if rows != remaining || has_more != (end < total)
+        || next_offset != has_more.then_some(end) {
+        return None;
+    }
+    let current = read_ready && offset == requested;
+    Some(PlanPage {
+        first: if rows == 0 { 0 } else { offset + 1 },
+        last: if rows == 0 { 0 } else { end },
+        total,
+        previous: (current && offset >= 64).then_some(offset.saturating_sub(64)),
+        next: next_offset.filter(|&value| current && value <= i32::MAX as i64),
+    })
+}
+
+fn plan_page(snapshot: &Value, id: &str, requested: i64, read_ready: bool) -> Option<PlanPage> {
+    let execution = &snapshot["execution"];
+    if snapshot["success"] != true || snapshot["plan_id"].as_str() != Some(id)
+        || execution["execution_snapshot_id"].as_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    let page = &execution["task_page"];
+    if page["limit"].as_i64() != Some(64) {
+        return None;
+    }
+    let next_offset = match page.get("next_offset")? {
+        Value::Null => None,
+        value => Some(value.as_i64()?),
+    };
+    checked_plan_page(
+        page["offset"].as_i64()?, page["total"].as_i64()?,
+        execution["tasks"].as_array()?.len(), page["has_more"].as_bool()?, next_offset,
+        requested, read_ready && execution["status"] == "snapshot",
+    )
+}
+
 #[derive(Clone)]
 pub(crate) struct State {
     part: Part,
@@ -634,46 +688,47 @@ impl Desktop {
                 .as_ref()
                 .filter(|_| self.snapshot_view == "Plan execution")
                 .cloned();
+            let pending = self.current_read_is_pending();
             if let Some(snapshot) = snapshot.as_ref() {
+                if snapshot["plan_id"].as_str() != Some(self.plan_execution_id.as_str()) {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                        "Cannot verify the selected plan. Reload its status."));
+                    return;
+                }
                 crate::execution::render_plan(ui, snapshot, self.locale);
-                let page = &snapshot["execution"]["task_page"];
-                let offset = self.execution.plan_task_offset;
-                let total = page["total"].as_i64().filter(|n| *n >= 0);
-                let has_more = page["has_more"].as_bool().unwrap_or(false);
+                let requested = self.execution.plan_task_offset;
+                let ready = !pending && self.response_error.is_none() && self.service != Some(false);
+                let page = plan_page(snapshot, &self.plan_execution_id, requested, ready);
+                let page_valid = page.is_some();
+                let mut target = None;
                 ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            offset >= 64,
-                            egui::Button::new(translations::text(self.locale, "Previous 64 tasks")),
-                        )
-                        .clicked()
-                    {
-                        self.execution.plan_task_offset = offset.saturating_sub(64);
-                        self.refresh(ctx);
+                    let previous = page.as_ref().and_then(|page| page.previous);
+                    let next = page.as_ref().and_then(|page| page.next);
+                    if ui.add_enabled(previous.is_some(), egui::Button::new(translations::text(self.locale, "Previous 64 tasks"))).clicked() {
+                        target = previous;
                     }
-                    if ui
-                        .add_enabled(
-                            has_more,
-                            egui::Button::new(translations::text(self.locale, "Next 64 tasks")),
-                        )
-                        .clicked()
-                    {
-                        self.execution.plan_task_offset =
-                            offset.saturating_add(64).min(i32::MAX as i64);
-                        self.refresh(ctx);
+                    if ui.add_enabled(next.is_some(), egui::Button::new(translations::text(self.locale, "Next 64 tasks"))).clicked() {
+                        target = next;
                     }
-                    let Some(total) = total else {
+                    if let Some(page) = page {
+                        ui.label(translations::text(self.locale, "Tasks {first}–{} of {total}")
+                            .replace("{first}", &page.first.to_string())
+                            .replace("{}", &page.last.to_string())
+                            .replace("{total}", &page.total.to_string()));
+                    } else {
                         ui.small(translations::text(self.locale, "Task count unavailable"));
-                        return;
-                    };
-                    let first = if total <= offset { 0 } else { offset + 1 };
-                    ui.label(
-                        translations::text(self.locale, "Tasks {first}–{} of {total}")
-                            .replace("{first}", &first.to_string())
-                            .replace("{}", &(offset + 64).min(total).to_string())
-                            .replace("{total}", &total.to_string()),
-                    );
+                    }
                 });
+                if let Some(target) = target {
+                    self.execution.plan_task_offset = target;
+                    self.refresh(ctx);
+                } else if pending {
+                    ui.small(translations::text(self.locale, "Loading requested task page; showing last reported rows."));
+                } else if !ready || !page_valid || snapshot["execution"]["status"] != "snapshot"
+                    || snapshot["execution"]["task_page"]["offset"].as_i64() != Some(requested) {
+                    ui.colored_label(ui.visuals().warn_fg_color, translations::text(self.locale,
+                        "Requested task page unavailable. Refresh to retry; showing last reported rows."));
+                }
             }
         }
     }
@@ -1012,6 +1067,43 @@ impl Desktop {
 mod integration_tests {
     use super::*;
     use crate::read_order_tests::{begin_read, finish_read};
+
+    #[test]
+    fn plan_page_keeps_reported_range_and_gates_next_until_matching_read() {
+        let first = checked_plan_page(0, 130, 64, true, Some(64), 0, true).unwrap();
+        assert_eq!((first.first, first.last, first.total), (1, 64, 130));
+        assert_eq!((first.previous, first.next), (None, Some(64)));
+        let retained = checked_plan_page(0, 130, 64, true, Some(64), 64, false).unwrap();
+        assert_eq!((retained.first, retained.last, retained.total), (1, 64, 130));
+        assert_eq!((retained.previous, retained.next), (None, None));
+        let failed_or_wrong = checked_plan_page(0, 130, 64, true, Some(64), 64, true).unwrap();
+        assert_eq!((failed_or_wrong.previous, failed_or_wrong.next), (None, None));
+        let second = checked_plan_page(64, 130, 64, true, Some(128), 64, true).unwrap();
+        assert_eq!((second.first, second.last, second.total), (65, 128, 130));
+        assert_eq!((second.previous, second.next), (Some(0), Some(128)));
+        let final_page = checked_plan_page(128, 130, 2, false, None, 128, true).unwrap();
+        assert_eq!((final_page.first, final_page.last), (129, 130));
+        assert_eq!((final_page.previous, final_page.next), (Some(64), None));
+        assert!(checked_plan_page(0, 130, 64, true, Some(128), 0, true).is_none());
+        assert!(checked_plan_page(64, 130, 1, true, Some(65), 64, true).is_none());
+        let empty = checked_plan_page(0, 0, 0, false, None, 0, true).unwrap();
+        assert_eq!((empty.first, empty.last, empty.total), (0, 0, 0));
+    }
+
+    #[test]
+    fn plan_page_requires_exact_wire_identity_and_available_snapshot() {
+        let mut result = json!({"success":true,"plan_id":"plan-a","execution":{
+            "status":"snapshot","execution_snapshot_id":"receipt-a","tasks":[{},{}],
+            "task_page":{"offset":64,"limit":64,"total":66,"has_more":false,"next_offset":null}}});
+        let page = plan_page(&result, "plan-a", 64, true).unwrap();
+        assert_eq!((page.first, page.last, page.previous, page.next), (65, 66, Some(0), None));
+        assert!(plan_page(&result, "plan-b", 64, true).is_none());
+        result["execution"]["status"] = json!("snapshot_changed");
+        let changed = plan_page(&result, "plan-a", 64, true).unwrap();
+        assert_eq!((changed.previous, changed.next), (None, None));
+        result["execution"].as_object_mut().unwrap().remove("execution_snapshot_id");
+        assert!(plan_page(&result, "plan-a", 64, true).is_none());
+    }
 
     #[test]
     fn execution_pages_require_the_same_snapshot_and_restart_when_it_changes() {
