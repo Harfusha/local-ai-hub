@@ -16,6 +16,7 @@ from typing import Any
 
 from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, TieredCache, stable_hash
 from .priority_gate import CooperativePriorityGate
+from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
     automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
     openvino_device_candidates, verify_pinned_onnx_device,
@@ -235,6 +236,7 @@ class Reranker:
         self._loaded_onnx_artifact_sha256: str | None = None
         self._load_lock = threading.Lock()
         self._predict_lock = threading.Lock()
+        self._npu_rank_lock = threading.Lock()
         self._cpu_gate = CooperativePriorityGate(_safe_int(cpu_cfg.get("foreground_priority"), 3))
         self._load_error: str | None = None
         self._load_error_time: float = 0.0
@@ -307,6 +309,13 @@ class Reranker:
     def active_runtime_fingerprint(self) -> str | None:
         return self._runtime_fingerprint_value if self.is_loaded() else None
 
+    def _static_batch_size(self, backend: str, device: str) -> int:
+        ov = self.config.get("openvino", {})
+        configured = ov.get("npu_reranker_batch_size") if isinstance(ov, dict) else None
+        if backend == "openvino" and str(device).upper().startswith("NPU") and type(configured) is int and configured == 1:
+            return 1
+        return self.batch_size
+
     def _runtime_fingerprint(self, backend: str, device: str) -> str:
         packages = ["sentence-transformers", "transformers"]
         if backend == "torch":
@@ -321,7 +330,7 @@ class Reranker:
             packages.append("optimum")
         identity = {
             "backend": backend, "device": str(device).casefold(),
-            "max_length": self.max_length, "batch_size": self.batch_size,
+            "max_length": self.max_length, "batch_size": self._static_batch_size(backend, device),
             "packages": {name: _package_version(name) for name in packages},
         }
         payload = json.dumps(identity, sort_keys=True, separators=(",", ":"))
@@ -884,8 +893,12 @@ class Reranker:
                     ov_model = getattr(model, "transformers_model", None)
                     if ov_model is None:
                         raise RuntimeError("OpenVINO NPU reranker does not expose a reshapeable transformer")
-                    ov_model.reshape(self.batch_size, self.max_length)
-                    ov_model.compile()
+                    batch = self._static_batch_size(backend, device)
+                    ov_model.reshape(batch, self.max_length)
+                    if cache_dir is not None and sequence_buckets_enabled(self.config, backend, device, role="reranker") and callable(getattr(ov_model, "clear_requests", None)):
+                        model._lah_npu_static_shape = NpuStaticShape(ov_model, max_length=self.max_length, batch_size=batch)
+                    else:
+                        ov_model.compile()
                 return model
 
             self._model = load_model(
@@ -997,6 +1010,9 @@ class Reranker:
                 return False
             if getattr(model, "owned_process", False) is True:
                 model.close()
+            shape = model_static_shape(model)
+            if shape is not None:
+                shape.release()
             used_cuda = uses_torch_cuda(self.active_backend, self.active_device)
             self._model = None
             self._snapshot_path = None
@@ -1025,6 +1041,7 @@ class Reranker:
         self, pairs: list[tuple[str, str]], *, priority: int, allow_cpu_fallback: bool = True,
         qualification: dict[str, Any] | None = None,
         deadline: float | None = None, cancel_event: Any | None = None,
+        static_sequence_length: int | None = None,
     ) -> Any | None:
         while True:
             if ((cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline)):
@@ -1070,16 +1087,29 @@ class Reranker:
                         and str(self.active_device or "").upper().startswith("NPU")
                     )
                     predict_pairs = pairs
-                    predict_kwargs: dict[str, Any] = {"batch_size": self.batch_size}
+                    batch = self._static_batch_size(self.active_backend or self.backend, str(self.active_device or self.device))
+                    predict_kwargs: dict[str, Any] = {"batch_size": batch}
+                    shape = model_static_shape(model) if is_openvino_npu else None
+                    width = None
                     if is_openvino_npu:
-                        remainder = len(pairs) % self.batch_size
+                        remainder = len(pairs) % batch
                         if pairs and remainder:
-                            predict_pairs = pairs + [pairs[-1]] * (self.batch_size - remainder)
+                            predict_pairs = pairs + [pairs[-1]] * (batch - remainder)
+                        if shape is not None:
+                            exact = exact_token_max(model, pairs)
+                            width = static_sequence_length if static_sequence_length is not None else shape.plan(exact)
+                            if (exact is None and width != self.max_length) or (exact is not None and exact > width):
+                                raise RuntimeError("NPU reranking input exceeds its frozen shape without exact token evidence")
                         predict_kwargs["processing_kwargs"] = {
-                            "text": {"padding": "max_length", "max_length": self.max_length, "truncation": True}
+                            "text": {"padding": "max_length", "max_length": width if width is not None else self.max_length, "truncation": width is None}
                         }
-                    payload = self._prediction_payload(pairs)
-                    self._admit_pairs(pairs)
+                    shape_options = {"static_sequence_length": width} if width is not None else {}
+                    payload = self._prediction_payload(pairs, **shape_options)
+                    self._admit_pairs(pairs, **shape_options)
+                    if shape is not None and width is not None:
+                        check_auxiliary_budget("NPU reranker shape compilation")
+                        shape.ensure(width)
+                        check_auxiliary_budget("NPU reranker shape compilation completion")
                     if (cancel_event is not None and cancel_event.is_set()) or _deadline_expired(deadline):
                         return None
                     with auxiliary_call(model=self.model_name, kind="rerank", input_tokens=self._reranking_input_tokens(payload)):
@@ -1204,17 +1234,19 @@ class Reranker:
         except (OSError, ValueError):
             return False
 
-    def _prediction_payload(self, pairs: list[tuple[str, str]]) -> dict[str, Any]:
+    def _prediction_payload(self, pairs: list[tuple[str, str]], *, static_sequence_length: int | None = None) -> dict[str, Any]:
         npu = self.active_backend == "openvino" and str(self.active_device or "").upper().startswith("NPU")
+        batch = self._static_batch_size(self.active_backend or self.backend, str(self.active_device or self.device))
         padded = pairs
-        if npu and pairs and len(pairs) % self.batch_size:
-            padded = pairs + [pairs[-1]] * (self.batch_size - len(pairs) % self.batch_size)
-        return {"input": padded, "options": {"batch_size": self.batch_size,
+        if npu and pairs and len(pairs) % batch:
+            padded = pairs + [pairs[-1]] * (batch - len(pairs) % batch)
+        return {"input": padded, "options": {"batch_size": batch,
             "max_length": self.max_length, "padding": "max_length" if npu else "longest",
-            "truncation": True}}
+            "truncation": static_sequence_length is None,
+            **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {})}}
 
-    def _admit_pairs(self, pairs: list[tuple[str, str]]) -> dict[str, Any]:
-        payload = self._prediction_payload(pairs)
+    def _admit_pairs(self, pairs: list[tuple[str, str]], *, static_sequence_length: int | None = None) -> dict[str, Any]:
+        payload = self._prediction_payload(pairs, **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {}))
         execution = auxiliary_identity(model_digest=self._loaded_model_revision(),
             provider=self.active_backend or self.backend, device=str(self.active_device or self.device),
             payload=payload, contract="reranking-v1")
@@ -1631,6 +1663,35 @@ class Reranker:
         *, cache_only: bool = False, qualification: dict[str, Any] | None = None,
         cancel_event: Any | None = None, deadline: float | None = None,
     ) -> dict[str, Any] | None:
+        args = (query, documents, top_k, priority, allow_cpu_fallback)
+        kwargs = dict(cache_only=cache_only, qualification=qualification, cancel_event=cancel_event, deadline=deadline)
+        if model_static_shape(self._model) is None:
+            return self._rerank_uncached_impl(*args, **kwargs)
+        # Preserve one score shape across every microbatch and cache lookup.
+        # An interleaved request cannot change the active compiled shape.
+        until = deadline if deadline is not None else time.perf_counter() + auxiliary_timeout(120.0)
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return _cancelled_result()
+            if _deadline_expired(deadline):
+                return _deadline_failure()
+            remaining = max(0.0, until - time.perf_counter())
+            with acquire_locks((self._npu_rank_lock,), min(remaining, 0.05)) as acquired:
+                if acquired:
+                    return self._rerank_uncached_impl(*args, **kwargs)
+            if remaining <= 0:
+                return None if cache_only else {"success": False, "error": "NPU ranking shape is busy", "retryable": True, "results": []}
+
+    def _rerank_uncached_impl(
+        self,
+        query: str,
+        documents: list[str],
+        top_k: int | None = None,
+        priority: int = 3,
+        allow_cpu_fallback: bool = True,
+        *, cache_only: bool = False, qualification: dict[str, Any] | None = None,
+        cancel_event: Any | None = None, deadline: float | None = None,
+    ) -> dict[str, Any] | None:
 
         def stopped() -> dict[str, Any] | None:
             if cancel_event is not None and cancel_event.is_set():
@@ -1653,6 +1714,17 @@ class Reranker:
                 return result
             execution_identity = self._execution_identity()
             cache_identity = self._cache_identity(allow_cpu_fallback=allow_cpu_fallback)
+            shape = model_static_shape(self._model)
+            width = None
+            if shape is not None:
+                all_pairs = [(query, doc) for doc in documents]
+                exact = exact_token_max(self._model, all_pairs)
+                if exact is not None and exact > self.max_length:
+                    # Preserve the existing structured overlength rejection.
+                    auxiliary_model_tokens(self._model, all_pairs, max_length=self.max_length)
+                width = shape.plan(exact)
+                if cache_identity is not None:
+                    cache_identity = stable_hash({"identity": cache_identity, "sequence_protocol": BUCKET_PROTOCOL, "static_sequence_length": width})
             use_cache = self.cache_enabled and cache_identity is not None
             scores: list[float | None] = [None] * len(documents)
             missing_pairs: list[tuple[str, str]] = []
@@ -1712,6 +1784,7 @@ class Reranker:
                             qualification=qualification,
                             deadline=deadline,
                             cancel_event=cancel_event,
+                            **({"static_sequence_length": width} if width is not None else {}),
                         )
                     except TimeoutError:
                         return _deadline_failure() if _deadline_expired(deadline) else {
@@ -1805,6 +1878,9 @@ class Reranker:
             "cache_hits_runtime": self._cache_hits,
             "computed_runtime": self._computed,
             "batch_size": self.batch_size,
+            "effective_batch_size": self._static_batch_size(self.active_backend or self.backend, str(self.active_device or self.device)) if self.active_device else None,
+            "npu_static_sequence_length": shape.compiled_width if (shape := model_static_shape(self._model)) is not None else None,
+            "npu_static_compile_pending": shape.compiled_width is None if shape is not None else None,
             "max_length": self.max_length,
             "priority_gate": self._cpu_gate.status(),
         }

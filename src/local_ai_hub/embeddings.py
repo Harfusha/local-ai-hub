@@ -24,6 +24,7 @@ from typing import Any
 from .cache import SQLiteCache, SingleFlightGroup, TieredCache, stable_hash
 from .embedding_contracts import _E5_MODEL, _E5_REVISION, local_e5_tokenizer as _local_e5_tokenizer
 from .priority_gate import CooperativePriorityGate
+from .npu_static_shapes import BUCKET_PROTOCOL, NpuStaticShape, exact_token_max, model_static_shape, sequence_buckets_enabled
 from .accelerators import (
     automatic_embedding_candidates, onnx_model_kwargs, openvino_cache_dir,
     openvino_device_candidates, verify_pinned_onnx_device,
@@ -901,6 +902,10 @@ class EmbeddingModel:
         protocol = self._embedding_input_protocol(identity)
         if protocol is not None:
             space["input_protocol"] = protocol
+        if sequence_buckets_enabled(self.config, provider, remainder.partition(":")[0], role="embedding"):
+            # Opt-in research must not silently reuse the full-shape index until
+            # cross-shape numerical equivalence has been qualified.
+            space["npu_static_sequence_protocol"] = BUCKET_PROTOCOL
         if instance_epoch is not None:
             space["instance_epoch"] = instance_epoch
         return stable_hash({
@@ -1151,7 +1156,10 @@ class EmbeddingModel:
                         if ov_model is None:
                             raise RuntimeError("OpenVINO NPU model does not expose a reshapeable transformer")
                         ov_model.reshape(1, int(model.max_seq_length))
-                        ov_model.compile()
+                        if cache_dir is not None and sequence_buckets_enabled(self.config, backend, device, role="embedding") and callable(getattr(ov_model, "clear_requests", None)):
+                            model._lah_npu_static_shape = NpuStaticShape(ov_model, max_length=int(model.max_seq_length), batch_size=1)
+                        else:
+                            ov_model.compile()
                 if backend == "onnx-directml" and ":" in str(device):
                     verify_pinned_onnx_device(getattr(model[0], "auto_model", None), str(device))
                 if backend == "openvino" and export_cache_path is not None and not loaded_from_export_cache:
@@ -1245,6 +1253,9 @@ class EmbeddingModel:
                 return False
             if getattr(model, "owned_process", False) is True:
                 model.close()
+            shape = model_static_shape(model)
+            if shape is not None:
+                shape.release()
             used_cuda = uses_torch_cuda(self.active_backend, self.active_device)
             self._model = None
             self.active_backend = None
@@ -1359,7 +1370,10 @@ class EmbeddingModel:
                     # The gate may wait while a model is replaced or its receipt
                     # expires. Re-read the exact payload at the physical handoff.
                     input_tokens = self._embedding_input_tokens(batch_texts, query)
-                    self._admit_embedding_batch(batch_texts, query=query, input_tokens=input_tokens)
+                    shape = model_static_shape(model)
+                    width = shape.plan(exact_token_max(model, [self._embedding_prompt(query) + text for text in batch_texts])) if shape is not None else None
+                    self._admit_embedding_batch(batch_texts, query=query, input_tokens=input_tokens,
+                                                **({"static_sequence_length": width} if width is not None else {}))
                     with auxiliary_call(model=model_name, kind="embedding", input_tokens=input_tokens):
                         if self.active_backend == "openvino" and str(self.active_device or "").upper().startswith("NPU"):
                             encoded = run_auxiliary_inference_attempt(
@@ -1367,6 +1381,7 @@ class EmbeddingModel:
                                 operation=lambda: self._encode_static_npu_batch(
                                     model, batch_texts, prompts=prompts, query=query,
                                     prompt_override=self._embedding_prompt(query),
+                                    **({"static_sequence_length": width} if width is not None else {}),
                                 ),
                             )
                         else:
@@ -1423,12 +1438,14 @@ class EmbeddingModel:
     @staticmethod
     def _encode_static_npu_batch(
         model: Any, batch_texts: list[str], *, prompts: dict[str, Any], query: bool,
-        prompt_override: str | None = None,
+        prompt_override: str | None = None, static_sequence_length: int | None = None,
     ) -> Any:
         """Run one fixed-shape OpenVINO NPU batch through SentenceTransformers."""
         import torch
 
-        sequence_length = int(getattr(model, "max_seq_length", 512) or 512)
+        max_length = int(getattr(model, "max_seq_length", 512) or 512)
+        shape = model_static_shape(model)
+        sequence_length = static_sequence_length if shape is not None and static_sequence_length is not None else max_length
         prompt = prompt_override if prompt_override is not None else prompts.get("query") if query and isinstance(prompts, dict) else None
         preprocess = getattr(model, "preprocess", None)
         if callable(preprocess):
@@ -1444,6 +1461,7 @@ class EmbeddingModel:
 
         tokenizer = getattr(model[0], "tokenizer", None)
         pad_token_id = int(getattr(tokenizer, "pad_token_id", 0) or 0)
+        mask = features.get("attention_mask")
         for name, value in list(features.items()):
             if not torch.is_tensor(value) or value.ndim != 2:
                 continue
@@ -1454,8 +1472,17 @@ class EmbeddingModel:
                     value, (0, sequence_length - width), value=pad_value
                 )
             elif width > sequence_length:
+                # A tokenizer may return pre-padded features. Remove only
+                # verified masked padding, never a real source token.
+                if (shape is None or not torch.is_tensor(mask) or mask.ndim != 2
+                        or mask.shape != value.shape or torch.any(mask[:, sequence_length:] != 0)):
+                    raise RuntimeError("NPU features exceed the admitted sequence without verified padding")
                 features[name] = value[:, :sequence_length]
 
+        if shape is not None:
+            check_auxiliary_budget("NPU embedding shape compilation")
+            shape.ensure(sequence_length)
+            check_auxiliary_budget("NPU embedding shape compilation completion")
         with torch.inference_mode():
             output = model(features)
         embeddings = output.get("sentence_embedding") if isinstance(output, dict) else None
@@ -1694,7 +1721,8 @@ class EmbeddingModel:
             return auxiliary_model_tokens(token_owner, packed, max_length=actual_max if type(actual_max) is int and actual_max > 0 else self.max_seq_length)
         return auxiliary_tokens(packed)
 
-    def _admit_embedding_batch(self, texts: list[str], *, query: bool, input_tokens: int | None = None) -> dict[str, Any]:
+    def _admit_embedding_batch(self, texts: list[str], *, query: bool, input_tokens: int | None = None,
+                               static_sequence_length: int | None = None) -> dict[str, Any]:
         backend = self.active_backend or self.backend
         device = str(self.active_device or self.device)
         model_name = self._loaded_model_name
@@ -1717,6 +1745,7 @@ class EmbeddingModel:
                 "batch_size": self.batch_size, "max_seq_length": getattr(self._model, "max_seq_length", self.max_seq_length),
                 "normalize_embeddings": True, "prompt": prefix,
                 "static_batch_size": 1 if backend == "openvino" and device.upper().startswith("NPU") else None,
+                **({"static_sequence_length": static_sequence_length} if static_sequence_length is not None else {}),
             }}
             identity = f"{backend}:{device}:{model_name}"
             provenance = self._model_provenance(identity)
@@ -2638,5 +2667,8 @@ class EmbeddingModel:
             "batch_deduplicated_runtime": self._batch_deduplicated,
             "batch_size": self.batch_size,
             "max_seq_length": self.max_seq_length,
+            "effective_max_seq_length": getattr(self._model, "max_seq_length", None),
+            "npu_static_sequence_length": shape.compiled_width if (shape := model_static_shape(self._model)) is not None else None,
+            "npu_static_compile_pending": shape.compiled_width is None if shape is not None else None,
             "priority_gate": self._cpu_gate.status(),
         }

@@ -189,6 +189,11 @@ device_priority = ["NPU", "GPU", "CPU"]
 cpu_fallback = false
 auto_install = true
 cache_dir = "~/.local-ai-hub/state/openvino-cache"
+# Experimental verified NPU only: one compiled 128 or model-max sequence.
+npu_embedding_sequence_buckets = false
+npu_reranker_sequence_buckets = false
+# 0 preserves the configured reranker batch; 1 selects NPU-only batch one.
+npu_reranker_batch_size = 0
 
 
 [model_execution.background]
