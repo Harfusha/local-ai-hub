@@ -342,6 +342,7 @@ class Job:
     model_switch_receipt: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
     resident_basalt_context: int | None = None
+    request_dependent_resident_relevance: bool = False
 
 
 class QueueFullError(RuntimeError):
@@ -1714,6 +1715,8 @@ class AffinityScheduler:
             execution_resource=execution_resource,
             cpu_memory_estimate=cpu_memory_estimate,
             task_strategy=task_strategy, resident_basalt_context=resident_basalt_context,
+            request_dependent_resident_relevance=(background and resident_basalt_context is not None
+                and source == "context-relevance" and current_resident_relevance_deadline() is not None),
         )
         self._pending.append(job)
         if trace_observer is not None and trace_id:
@@ -3095,7 +3098,11 @@ class AffinityScheduler:
         if foreground:
             return foreground
         if now - self._last_foreground_activity < self.background_idle_grace:
-            return []
+            # This exact warm-only dependency belongs to the current request,
+            # unlike autonomous preprocessing. Foreground priority and the
+            # resident-only admission/dispatch guards above and below remain.
+            return [job for job in ready if job.request_dependent_resident_relevance
+                    and not (job.cancel_event is not None and job.cancel_event.is_set())]
         return ready
 
     def _claim_idle_unload(self, now: float) -> str | None:
@@ -3613,7 +3620,14 @@ class AffinityScheduler:
         if foreground:
             candidates = foreground
         elif not self.background_allowed(require_switch_idle=False):
-            return None
+            # The scoped request dependency may skip only idle grace, never
+            # the real foreground/reservation or resident-identity barriers.
+            candidates = [job for job in candidates if job.request_dependent_resident_relevance
+                          and self._resident_basalt_idle_locked(job.model)
+                          and (job.deadline is None or now < job.deadline)
+                          and not (job.cancel_event is not None and job.cancel_event.is_set())]
+            if not candidates:
+                return None
 
         def effective_priority(job: Job) -> int:
             return self._effective_job_priority(job, now)

@@ -361,3 +361,76 @@ def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler)
     stages = timings.snapshot()["stages"]
     assert stages["resident_submit"]["started"] == stages["resident_submit"]["completed"] == 1
     assert stages["dispatch_verify"]["started"] == stages["dispatch_verify"]["completed"] == 1
+
+
+@pytest.mark.parametrize("grace", [15.0, 30.0])
+def test_scoped_context_relevance_does_not_wait_for_autonomous_idle_grace(scheduler, grace):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    manager.background_idle_grace = grace
+    manager._last_foreground_activity = time.monotonic()
+    started = time.monotonic()
+    with resident_relevance_deadline_scope(MonotonicDeadline(3)):
+        result = manager.submit_resident_basalt(MODEL, source="context-relevance", context_tokens=4096,
+            wait_timeout=3, cancel_event=threading.Event(), execute=lambda: {"success": True})
+    assert result["success"] is True and time.monotonic() - started < 1
+    assert runtime.operations == []
+
+
+@pytest.mark.parametrize("source,scoped", [("context-relevance", False), ("preprocess:warm", False), ("preprocess:warm", True)])
+def test_untrusted_or_autonomous_resident_work_keeps_grace(scheduler, source, scoped):
+    from contextlib import nullcontext
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    manager.background_idle_grace = 30
+    manager._last_foreground_activity = time.monotonic()
+    with manager._cond:
+        with resident_relevance_deadline_scope(MonotonicDeadline(3)) if scoped else nullcontext():
+            job = manager._queue_job_locked(MODEL, source=source, execute=lambda: pytest.fail("must wait"),
+                priority=0, background=True, deadline=time.monotonic()+3, resident_basalt_context=4096)
+        assert manager._eligible_jobs(time.monotonic()) == []
+        manager._pending.remove(job)
+    assert runtime.operations == []
+
+
+def test_scoped_relevance_still_yields_to_pending_foreground(scheduler):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    manager.background_idle_grace = 30
+    manager._last_foreground_activity = time.monotonic()
+    with manager._cond:
+        with resident_relevance_deadline_scope(MonotonicDeadline(3)):
+            job = manager._queue_job_locked(MODEL, source="context-relevance", execute=lambda: pytest.fail("foreground wins"),
+                priority=0, background=True, deadline=time.monotonic()+3, resident_basalt_context=4096)
+        foreground = Job(id=999, model="foreground", source="user", priority=9, execute=lambda: {"success": True})
+        manager._pending.append(foreground)
+        assert manager._eligible_jobs(time.monotonic()) == [foreground]
+        assert job.done.is_set() and job.result["request_not_sent"]
+        manager._pending.remove(foreground)
+    assert runtime.operations == []
+
+
+@pytest.mark.parametrize("blocker", ["cancelled", "expired", "inflight", "dedicated_lease", "switching", "foreign_reservation", "wrong_active"])
+def test_scoped_relevance_grace_exception_never_overrides_dispatch_barriers(scheduler, blocker, monkeypatch):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    manager.background_idle_grace = 30
+    manager._last_foreground_activity = time.monotonic()
+    cancelled = threading.Event()
+    with manager._cond:
+        with resident_relevance_deadline_scope(MonotonicDeadline(3)):
+            job = manager._queue_job_locked(MODEL, source="context-relevance", execute=lambda: pytest.fail("must not dispatch"),
+                priority=0, background=True, deadline=time.monotonic()+3, cancel_event=cancelled, resident_basalt_context=4096)
+        assert job.request_dependent_resident_relevance
+        if blocker == "cancelled": cancelled.set()
+        elif blocker == "expired": job.deadline = time.monotonic()-1
+        elif blocker == "inflight": monkeypatch.setattr(manager, "_inflight", 1)
+        elif blocker == "dedicated_lease": monkeypatch.setattr(manager, "_background_gpu_lease", True)
+        elif blocker == "switching": monkeypatch.setattr(manager, "_switching", True)
+        elif blocker == "foreign_reservation": monkeypatch.setattr(manager, "_external_gpu_reserved", lambda: True)
+        elif blocker == "wrong_active": monkeypatch.setattr(manager, "_active_model", "other")
+        now = time.monotonic()
+        assert job not in manager._eligible_jobs(now)
+        if job in manager._pending:
+            manager._pending.remove(job)
+    assert runtime.operations == []
