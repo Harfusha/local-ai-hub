@@ -17,13 +17,17 @@ from torch.utils.data import Dataset
 from sentence_transformers import CrossEncoder
 
 from tools.model_training.train_reranker import RerankerTrainer
+from tools.model_training.reranker_judged import (
+    evaluation_identity, judged_candidate_lists, judged_triplets, load_anchored_candidate_lists, load_public_candidate_lists,
+    ranking_metrics, split_judged_triplets,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 BASE_MODEL_PATH = str(Path.home() / ".cache/huggingface/hub/models--BAAI--bge-reranker-v2-m3/snapshots/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e")
 DATASET_PATH = Path("state/retrieval_triplets.jsonl")
-OUTPUT_DIR = Path("state/experiments/model-training/runs/reranker/run_bge_reranker_v2_m3")
+OUTPUT_DIR = Path("state/experiments/model-training/runs/reranker/run_bge_reranker_v2_m3_grouped")
 
 
 class TripletDataset(Dataset):
@@ -77,10 +81,10 @@ def measure_triplet_lengths(
 def evaluate_reranker(
     model: CrossEncoder,
     eval_triplets: list[dict[str, Any]],
-    eval_sample_size: int = 1000,
+    eval_sample_size: int | None = None,
     margin: float = 0.5,
 ) -> dict[str, Any]:
-    sample = eval_triplets[:eval_sample_size]
+    sample = eval_triplets if eval_sample_size is None else eval_triplets[:eval_sample_size]
     trainer = RerankerTrainer(margin=margin)
 
     # Score function for evaluate_batch
@@ -131,6 +135,16 @@ def evaluate_reranker(
     }
 
 
+def evaluate_rankings(model: CrossEncoder, datasets: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
+    model.eval()
+
+    def score(pairs: list[tuple[str, str]]) -> list[float]:
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            return model.predict(pairs, batch_size=16, show_progress_bar=False).tolist()
+
+    return {name: ranking_metrics(cases, score) for name, cases in datasets.items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train the BGE reranker with BF16 and resumable checkpoints.")
     parser.add_argument("--method", choices=("full", "lora"), default="lora")
@@ -139,34 +153,53 @@ def main() -> None:
     parser.add_argument("--checkpoint-every", type=int, default=100)
     parser.add_argument("--max-length", type=int, default=512)
     parser.add_argument("--allow-length-change-on-resume", action="store_true")
-    parser.add_argument("--eval-samples", type=int, default=1000)
+    parser.add_argument("--eval-samples", type=int, help="Optional cap only for supplementary pair metrics; ranking always uses all judged candidates")
+    parser.add_argument("--dataset", type=Path, default=DATASET_PATH)
+    parser.add_argument("--heldout-eval", type=Path, help="Separate shared source-anchored holdout candidate lists")
+    parser.add_argument("--validation-eval", type=Path, help="Separate shared source-anchored validation candidate lists")
+    parser.add_argument("--public-eval", type=Path, required=True, help="Frozen public source-qrels candidate lists")
     parser.add_argument("--output-dir", type=Path, help="Write this run to a separate directory.")
     parser.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        raise RuntimeError("Optimized reranker requires a CUDA GPU with BF16 support")
-    if min(args.epochs, args.batch_size, args.checkpoint_every, args.max_length, args.eval_samples) < 1:
+    if min(args.epochs, args.batch_size, args.checkpoint_every, args.max_length) < 1 or (args.eval_samples is not None and args.eval_samples < 1):
         raise ValueError("Training arguments must be positive")
 
     seed = 20261110
+    # Model predictions captured by the runtime are observations, not relevance judgments.
+    # Validate labels and all independent evaluation groups before touching output/GPU.
+    logger.info("Loading independently judged triplets from %s", args.dataset)
+    with args.dataset.open("r", encoding="utf-8") as f:
+        all_triplets = [json.loads(line) for line in f if line.strip()]
+    accepted, excluded = judged_triplets(all_triplets)
+    if args.heldout_eval:
+        if any(row.get("split") not in (None, "", "train") for row in accepted):
+            raise ValueError("Separate holdout requires a train-only triplet input")
+        train_triplets = accepted
+        heldout_cases, eval_triplets = load_anchored_candidate_lists(args.heldout_eval, train_triplets, "holdout")
+    else:
+        train_triplets, eval_triplets = split_judged_triplets(accepted, seed=seed)
+        heldout_cases = judged_candidate_lists(eval_triplets)
+    internal = train_triplets + eval_triplets
+    datasets = {"held_out": heldout_cases}
+    if args.validation_eval:
+        validation_cases, validation_triplets = load_anchored_candidate_lists(args.validation_eval, internal, "validation")
+        internal += validation_triplets
+        datasets["validation"] = validation_cases
+    public_cases = load_public_candidate_lists(args.public_eval, internal)
+    datasets["public_qrels"] = public_cases
+    split_identity = evaluation_identity(train_triplets, eval_triplets, datasets)
+    logger.info("Judged split: %d train, %d held-out; excluded %d unreviewed rows", len(train_triplets), len(eval_triplets), excluded)
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("Optimized reranker requires a CUDA GPU with BF16 support")
     random.seed(seed)
     torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-
+    torch.cuda.manual_seed_all(seed)
     output_dir = args.output_dir or (OUTPUT_DIR if args.method == "full" else OUTPUT_DIR.with_name(f"{OUTPUT_DIR.name}_{args.method}"))
+    if (output_dir / "train_report.json").exists():
+        raise ValueError("Preserving completed model; choose a fresh --output-dir for another candidate")
+    if (output_dir / "training_state.pt").exists() and not args.resume:
+        raise ValueError("Preserving prior checkpoint; choose a fresh --output-dir")
     output_dir.mkdir(parents=True, exist_ok=True)
-
-    # 1. Load data
-    logger.info("Loading triplets from %s", DATASET_PATH)
-    with open(DATASET_PATH, "r", encoding="utf-8") as f:
-        all_triplets = [json.loads(line) for line in f if line.strip()]
-
-    random.shuffle(all_triplets)
-    split_idx = int(len(all_triplets) * 0.8)
-    train_triplets = all_triplets[:split_idx]
-    eval_triplets = all_triplets[split_idx:]
-    logger.info("Dataset split: %d train, %d eval", len(train_triplets), len(eval_triplets))
 
     # 2. Load Base Model
     logger.info("Loading base reranker: %s", BASE_MODEL_PATH)
@@ -177,6 +210,20 @@ def main() -> None:
         max_length=args.max_length,
         model_kwargs={"attn_implementation": "sdpa"},
     )
+    # True stock baseline, prior to attaching trainable adapters. Preserve the receipt on resume.
+    baseline_path = output_dir / "baseline_metrics.json"
+    if baseline_path.exists():
+        before_metrics = json.loads(baseline_path.read_text(encoding="utf-8"))
+        if before_metrics.get("evaluation_identity") != split_identity or before_metrics.get("evaluation_max_length") != args.max_length:
+            raise ValueError("Existing stock baseline differs from this dataset/context; choose a fresh output directory")
+    else:
+        logger.info("Evaluating stock reranker against unchanged judged candidate lists")
+        before_metrics = evaluate_reranker(model, eval_triplets, eval_sample_size=args.eval_samples)
+        before_metrics["ranking"] = evaluate_rankings(model, datasets)
+        before_metrics["evaluation_identity"] = split_identity
+        before_metrics["evaluation_max_length"] = args.max_length
+        baseline_path.write_text(json.dumps(before_metrics, indent=2), encoding="utf-8")
+    logger.info("BASELINE METRICS: %s", json.dumps(before_metrics, indent=2))
     if args.method == "lora":
         from peft import LoraConfig, TaskType, get_peft_model
 
@@ -195,12 +242,6 @@ def main() -> None:
         )
         trainable_count = sum(p.numel() for p in transformer_module.model.parameters() if p.requires_grad)
         logger.info("LoRA trainable parameters: %d", trainable_count)
-
-    # 3. Benchmark BEFORE training
-    logger.info("Running baseline benchmark on held-out eval set...")
-    before_metrics = evaluate_reranker(model, eval_triplets, eval_sample_size=args.eval_samples)
-    logger.info("BASELINE METRICS: %s", json.dumps(before_metrics, indent=2))
-    (output_dir / "baseline_metrics.json").write_text(json.dumps(before_metrics, indent=2), encoding="utf-8")
 
     # 4. Train Model
     logger.info("Starting CrossEncoder fine-tuning on CUDA...")
@@ -221,6 +262,8 @@ def main() -> None:
     resume_indices: list[int] | None = None
     if args.resume and state_path.exists():
         state = torch.load(state_path, map_location="cpu", weights_only=False)
+        if state.get("evaluation_identity") != split_identity:
+            raise ValueError("Checkpoint predates or differs from leakage-safe judged split; use a fresh output directory")
         checkpoint_length = int(state.get("max_length", 512))
         if checkpoint_length != args.max_length and not args.allow_length_change_on_resume:
             raise ValueError(
@@ -303,6 +346,7 @@ def main() -> None:
                     "next_batch": next_batch if next_batch < steps_per_epoch else 0,
                     "epoch_indices": indices if next_batch < steps_per_epoch else None,
                     "max_length": args.max_length,
+                    "evaluation_identity": split_identity,
                     "method": args.method,
                     "global_step": global_step, "python_rng": random.getstate(),
                     "torch_rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state_all(),
@@ -324,6 +368,7 @@ def main() -> None:
     # 5. Benchmark AFTER training
     logger.info("Running post-training benchmark on held-out eval set...")
     after_metrics = evaluate_reranker(model, eval_triplets, eval_sample_size=args.eval_samples)
+    after_metrics["ranking"] = evaluate_rankings(model, datasets)
     logger.info("POST-TRAINING METRICS: %s", json.dumps(after_metrics, indent=2))
 
     # 6. Save Model and Artifacts
@@ -343,6 +388,10 @@ def main() -> None:
         "base_model": BASE_MODEL_PATH,
         "dataset": {
             "total_triplets": len(all_triplets),
+            "excluded_unreviewed": excluded,
+            "evaluation_identity": split_identity,
+            "held_out_ranked_queries": len(heldout_cases),
+            "public_ranked_queries": len(public_cases),
             "train_triplets": len(train_triplets),
             "eval_triplets": len(eval_triplets),
         },
@@ -365,6 +414,9 @@ def main() -> None:
             "before": before_metrics,
             "after": after_metrics,
             "delta": {
+                "ranking": {split: {key: after_metrics["ranking"][split][key] - before_metrics["ranking"][split][key]
+                                    for key in before_metrics["ranking"][split] if key not in {"queries", "candidates"}}
+                            for split in datasets},
                 "margin_accuracy": round(after_metrics["margin_accuracy"] - before_metrics["margin_accuracy"], 4),
                 "loss": round(after_metrics["loss"] - before_metrics["loss"], 4),
                 "avg_pos_score": round(after_metrics["avg_pos_score"] - before_metrics["avg_pos_score"], 4),

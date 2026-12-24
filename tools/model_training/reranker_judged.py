@@ -1,0 +1,221 @@
+"""Independent judged reranker data, leakage-safe partitions and list ranking metrics."""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import random
+import unicodedata
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Callable
+
+
+def _identity(text: str) -> str:
+    # Conservative duplicate detection: ignore only case/whitespace/Unicode normalization.
+    return hashlib.sha256(" ".join(unicodedata.normalize("NFC", text).casefold().split()).encode()).hexdigest()
+
+
+def _field(row: dict[str, Any], key: str) -> Any:
+    return row.get(key) or (row.get("metadata") or {}).get(key)
+
+
+def judged_triplets(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    accepted = []
+    excluded = 0
+    judgments: dict[tuple[str, str], bool] = {}
+    for row in rows:
+        if _field(row, "label_source") not in {"human_judged", "human_reviewed", "public_qrels", "source_anchored"}:
+            excluded += 1
+            continue
+        for key in ("query", "positive", "negative", "project_id", "source_id", "judgment_id"):
+            value = _field(row, key)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"Independently judged triplet requires {key}")
+        if _field(row, "label_source") == "source_anchored":
+            for key in ("label_reference", "query_group_id", "negative_group_id", "positive_source_sha256", "negative_source_sha256"):
+                if not isinstance(_field(row, key), str) or not _field(row, key).strip():
+                    raise ValueError(f"Source-anchored triplet requires {key}")
+        if _identity(row["positive"]) == _identity(row["negative"]):
+            raise ValueError("Judged triplet labels the same document both ways")
+        for key in ("positive", "negative"):
+            identity = (_identity(row["query"]), _identity(row[key]))
+            relevance = key == "positive"
+            if judgments.setdefault(identity, relevance) != relevance:
+                raise ValueError("Conflicting independent labels for a query/document pair")
+        accepted.append(row)
+    if not accepted:
+        raise ValueError(f"No independently judged triplets; {excluded} unreviewed/model-predicted rows excluded")
+    return accepted, excluded
+
+
+def _keys(row: dict[str, Any]) -> set[tuple[str, str]]:
+    keys = {("query", _identity(row["query"])), ("document", _identity(row["positive"])),
+            ("document", _identity(row["negative"])), ("project", _identity(_field(row, "project_id"))),
+            ("source", _identity(_field(row, "source_id")))}
+    for key, category in (("negative_group_id", "project"), ("query_group_id", "query_group"),
+                          ("positive_source_sha256", "source"), ("negative_source_sha256", "source")):
+        value = _field(row, key)
+        if value:
+            keys.add((category, _identity(value)))
+    return keys
+
+
+def split_judged_triplets(rows: list[dict[str, Any]], *, seed: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Connected components keep repeated queries, both labels and project/source together."""
+    parent = list(range(len(rows)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    seen: dict[tuple[str, str], int] = {}
+    for i, row in enumerate(rows):
+        for key in _keys(row):
+            other = seen.setdefault(key, i)
+            a, b = find(i), find(other)
+            if a != b:
+                parent[a] = b
+    groups: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        groups[find(i)].append(row)
+    if len(groups) < 2:
+        raise ValueError("Need at least two disjoint query/document/project/source groups")
+    train, heldout, unassigned = [], [], []
+    for group in groups.values():
+        splits = {row.get("split") for row in group} - {None, ""}
+        if splits - {"train", "val", "test", "heldout"}:
+            raise ValueError("Unknown independently judged data split")
+        if "train" in splits and splits & {"val", "test", "heldout"}:
+            raise ValueError("Connected judged group spans train and held-out labels")
+        if "train" in splits:
+            train.extend(group)
+        elif splits:
+            heldout.extend(group)
+        else:
+            unassigned.append(group)
+    random.Random(seed).shuffle(unassigned)
+    target = max(1, round(len(rows) * .2))
+    for i, group in enumerate(unassigned):
+        if len(heldout) < target and (train or i < len(unassigned) - 1):
+            heldout.extend(group)
+        else:
+            train.extend(group)
+    if not train or not heldout:
+        raise ValueError("Need disjoint training and held-out judged groups")
+    return train, heldout
+
+
+def judged_candidate_lists(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Combine only actual judged candidates for each query, never label unrelated docs."""
+    queries: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        key = _identity(row["query"])
+        case = queries.setdefault(key, {"query": row["query"], "candidates": {}})
+        for field in ("positive", "negative"):
+            doc = row[field]
+            doc_id = _identity(doc)
+            relevance = field == "positive"
+            candidate = {"id": doc_id, "text": doc, "relevant": relevance}
+            old = case["candidates"].setdefault(doc_id, candidate)
+            if old["relevant"] != relevance:
+                raise ValueError("Conflicting independent labels for a query/document pair")
+    cases = [{"query_id": qid, "query": case["query"], "candidates": list(case["candidates"].values())}
+             for qid, case in sorted(queries.items()) if len(case["candidates"]) >= 3]
+    if not cases:
+        raise ValueError("Held-out judgments need actual candidate lists of at least three documents per query")
+    return cases
+
+
+def load_anchored_candidate_lists(path: Path, internal: list[dict[str, Any]], role: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    provenance = raw.get("provenance", {})
+    if raw.get("schema") != "embedding_retrieval_dataset.v1" or raw.get("dataset_role") != role or raw.get("held_out") is not (role == "holdout"):
+        raise ValueError(f"Expected separate {role} dataset")
+    if provenance.get("label_source") not in {"source_anchored", "human_reviewed", "public_qrels"} or not provenance.get("label_reference"):
+        raise ValueError("Candidate labels lack independent source provenance")
+    documents = {doc["document_id"]: doc for doc in raw["documents"]}
+    if len(documents) != len(raw["documents"]):
+        raise ValueError("Duplicate document identity")
+    cases, triplets = [], []
+    for case in raw["cases"]:
+        ids = case["candidate_document_ids"]
+        relevant = set(case["relevant_document_ids"])
+        if len(ids) < 3 or len(set(ids)) != len(ids) or not relevant or not relevant < set(ids):
+            raise ValueError("Candidate list requires positive and negative judgments")
+        candidates = [{"id": doc_id, "text": documents[doc_id]["text"], "relevant": doc_id in relevant} for doc_id in ids]
+        cases.append({"query_id": case["case_id"], "query": case["text"], "candidates": candidates})
+        for p in (documents[i] for i in ids if i in relevant):
+            for n in (documents[i] for i in ids if i not in relevant):
+                triplets.append({"query": case["text"], "positive": p["text"], "negative": n["text"],
+                                 "project_id": p["group_id"], "source_id": p["source_sha256"],
+                                 "negative_group_id": n["group_id"], "query_group_id": case["query_group_id"],
+                                 "positive_source_sha256": p["source_sha256"], "negative_source_sha256": n["source_sha256"],
+                                 "judgment_id": case["case_id"], "label_source": provenance["label_source"],
+                                 "label_reference": provenance["label_reference"]})
+    triplets, _ = judged_triplets(triplets)
+    existing = set().union(*(_keys(row) for row in internal))
+    if any(existing & _keys(row) for row in triplets):
+        raise ValueError(f"{role} leaks query, document, project or source from another partition")
+    return cases, triplets
+
+
+def load_public_candidate_lists(path: Path, internal: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read frozen public qrels, with original query/candidate lists and source revision."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    revision = raw.get("dataset_revision")
+    hashes = raw.get("partition_sha256")
+    if not isinstance(revision, str) or not revision or not isinstance(hashes, dict) or not hashes:
+        raise ValueError("Public candidate lists require dataset revision and partition provenance")
+    if any(not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value.lower())
+           for value in hashes.values()):
+        raise ValueError("Invalid public partition provenance")
+    keys = set().union(*(_keys(row) for row in internal))
+    cases = raw.get("cases", [])
+    if not isinstance(cases, list) or not cases:
+        raise ValueError("Missing public candidate lists")
+    for case in cases:
+        if not isinstance(case.get("query"), str) or not case["query"].strip() or not case.get("query_id"):
+            raise ValueError("Invalid public query")
+        candidates = case.get("candidates", [])
+        if len(candidates) < 3 or len({c["id"] for c in candidates}) != len(candidates):
+            raise ValueError("Public candidate lists require distinct source candidates")
+        if any(not isinstance(c.get("text"), str) or not c["text"].strip() or type(c.get("relevant")) is not bool
+               for c in candidates) or not any(c["relevant"] for c in candidates) or all(c["relevant"] for c in candidates):
+            raise ValueError("Public qrels must have judged relevant and nonrelevant candidates")
+        if ("query", _identity(case["query"])) in keys or any(("document", _identity(c["text"])) in keys for c in candidates):
+            raise ValueError("Public candidate list overlaps internal training/held-out query or document")
+    return cases
+
+
+def ranking_metrics(cases: list[dict[str, Any]], score_pairs: Callable[[list[tuple[str, str]]], list[float]]) -> dict[str, Any]:
+    if not cases:
+        raise ValueError("No judged candidate lists to evaluate")
+    totals = defaultdict(float)
+    pairs_count = 0
+    for case in cases:
+        candidates = case["candidates"]
+        scores = score_pairs([(case["query"], c["text"]) for c in candidates])
+        if len(scores) != len(candidates) or any(not math.isfinite(score) for score in scores):
+            raise ValueError("Invalid candidate ranking scores")
+        ranked = sorted(zip(candidates, scores), key=lambda x: (-x[1], str(x[0]["id"])))
+        relevance = [bool(c["relevant"]) for c, _ in ranked]
+        if not any(relevance):
+            raise ValueError("No relevant judged candidate")
+        totals["mrr"] += 1 / (relevance.index(True) + 1)
+        for k in (1, 3, 5, 10):
+            totals[f"hit_at_{k}"] += any(relevance[:k])
+            totals[f"recall_at_{k}"] += sum(relevance[:k]) / sum(relevance)
+        ideal = sum(1 / math.log2(i + 2) for i in range(min(10, sum(relevance))))
+        totals["ndcg_at_10"] += sum(1 / math.log2(i + 2) for i, rel in enumerate(relevance[:10]) if rel) / ideal
+        pairs_count += len(candidates)
+    return {"queries": len(cases), "candidates": pairs_count,
+            **{metric: value / len(cases) for metric, value in totals.items()}}
+
+
+def evaluation_identity(train: list[dict[str, Any]], heldout: list[dict[str, Any]], public: Any) -> str:
+    # Recorded split/data identity prevents resuming old leaked or changed checkpoints.
+    raw = json.dumps([train, heldout, public], sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode()).hexdigest()
