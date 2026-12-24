@@ -437,3 +437,23 @@ def test_linux_focus_activates_window_through_window_manager(monkeypatch):
     desktop_smoke.focus_window(SimpleNamespace(poll=lambda: None), "0x200003")
 
     assert run.call_args.args[0] == ["xdotool", "windowactivate", "--sync", "0x200003"]
+
+
+def test_isolated_smoke_disables_external_native_provider_discovery(tmp_path, monkeypatch):
+    from local_ai_hub.config import load_config
+    from local_ai_hub.llama_cpp import LlamaCppRouter
+    from local_ai_hub.basalt_routes import configured_basalt_model_ids
+
+    path = tmp_path / "isolated.toml"
+    path.write_text(desktop_smoke._isolated_config_text(tmp_path, 19000), encoding="utf-8")
+    config = load_config(path, probe_hardware=False)
+    assert config["llama_cpp"]["mode"] == "off"
+    assert config["basalt"]["enabled"] is False
+    assert config["ollama"]["enabled"] is config["smart_ollama"]["enabled"] is False
+    assert configured_basalt_model_ids(config) == frozenset()
+    router = LlamaCppRouter(config)
+    def unexpected_probe(*_args, **_kwargs):
+        pytest.fail("isolated smoke must not probe existing native models")
+    monkeypatch.setattr(router, "_healthy", unexpected_probe)
+    assert router.available_models() == []
+    assert router.loaded_model_details() == []

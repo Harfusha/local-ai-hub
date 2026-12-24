@@ -40,6 +40,22 @@ def _peek_returncode(process):
     return status.si_status if status.si_code == os.CLD_EXITED else -status.si_status
 
 
+def _isolated_config_text(temp: Path, port: int) -> str:
+    """Explicitly isolate every text provider from existing loopback runtimes."""
+    return (
+        "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
+        + "port = " + str(port) + "\n"
+        + "state_dir = " + json.dumps(str(temp / "state"))
+        + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
+        + "\n[llama_cpp]\nmode = \"off\"\n[basalt]\nenabled = false"
+        + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
+        + "\n[preprocessing]\nenabled = false"
+        + "\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false"
+        + "\n[setup]\ninstall_optional_tools = false\ninstall_dir = " + json.dumps(str(temp / "installation"))
+        + "\n[prewarm]\nenabled = false\n[models]\nallow_hf_downloads = false\n"
+    )
+
+
 @contextmanager
 def isolated_hub(
     temp: Path,
@@ -142,17 +158,7 @@ def isolated_hub(
     port = server.server_address[1]
     ready_url = f"http://127.0.0.1:{port}/ready"
     try:
-        config_text = (
-            "[local_ai_hub]\nconfig_schema_version = 1\n[server]\n"
-            + "port = " + str(port) + "\n"
-            + "state_dir = " + json.dumps(str(temp / "state"))
-            + "\nauto_start_ollama = false\n[ollama]\nenabled = false\n[smart_ollama]\nenabled = false"
-            + "\n[observability]\nenabled = false\n[background_gpu]\nenabled = false"
-            + "\n[preprocessing]\nenabled = false"
-            + "\n[code_intelligence]\nenabled = false\nserena_enabled = false\npreprocess_serena = false"
-            + "\n[setup]\ninstall_optional_tools = false\ninstall_dir = " + json.dumps(str(temp / "installation"))
-            + "\n[prewarm]\nenabled = false\n[models]\nallow_hf_downloads = false\n"
-        )
+        config_text = _isolated_config_text(temp, port)
         if health or requests or activity_fixture:
             config_text = enable_detailed_telemetry(config_text)
         if projects:
