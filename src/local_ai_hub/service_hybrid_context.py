@@ -209,6 +209,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         "approval": request.approval,
         "override_reason": request.override_reason,
     }
+    baseline_started = time.monotonic()
     if mode == "adaptive":
         base = self._hybrid_context(
             request.root,
@@ -229,6 +230,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
         base = self.fast_context(ContextRequest(
             task_id=request.task_id, root=request.root, token_budget=request.token_budget, phase="fast",
         ))
+    baseline_seconds = time.monotonic() - baseline_started
     if not isinstance(base, dict):
         base = {"success": False, "context": "", "evidence": []}
     else:
@@ -294,9 +296,11 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                             },
                         },
                     }
+                    observation: dict[str, str] = {}
                     suggestion = evaluate_laya(
                         operation,
                         root=root_value,
+                        observation=observation,
                         baseline={
                             "method": "adaptive_context_hybrid_default",
                             "suggestion": "hybrid",
@@ -314,6 +318,7 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                             laya_retrieval_choice = suggestion
                             record_laya_usage(self, "retrieval_strategy", "accepted_unchanged", "same_as_baseline")
                         else:
+                            rerun_started = time.monotonic()
                             rerun = self._hybrid_context(
                                 request.root,
                                 request.query,
@@ -333,7 +338,14 @@ def adaptive_context_pack(self, request: ConsistencyRequest, *, mode: str = "ada
                                 retrieval_weights=retrieval_weights,
                                 laya_retrieval_strategy=internal_strategy,
                             )
+                            rerun_seconds = time.monotonic() - rerun_started
                             if isinstance(rerun, dict) and rerun.get("success") is True:
+                                from .laya_usage import record_verified_retrieval_receipt
+                                record_verified_retrieval_receipt(
+                                    self, observation, root=root_value, request_identity=context_cache_identity,
+                                    baseline=base, applied=rerun, baseline_seconds=baseline_seconds,
+                                    applied_seconds=rerun_seconds,
+                                )
                                 base = dict(rerun)
                                 laya_retrieval_choice = suggestion
                                 record_laya_usage(self, "retrieval_strategy", "applied", "selected_retrieval")

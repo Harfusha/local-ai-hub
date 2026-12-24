@@ -46,3 +46,20 @@ def test_failed_or_unavailable_advisory_is_not_cached(tmp_path):
     services.laya_advisory_available = lambda: False
     assert services.evaluate_laya_advisory(operation, root=str(tmp_path), baseline={}) is None
     assert len(calls) == 2
+
+
+def test_fresh_advisory_identity_not_reused_for_cache_hit(tmp_path):
+    services = LocalAIServices.__new__(LocalAIServices)
+    services.config = {"laya": {"enabled": True}}
+    services.laya_advisory_available = lambda: True
+    decision_id = "laya_" + "b" * 32
+    services.set_laya_decision_evaluator(lambda *args, **kwargs: {
+        "success": True, "decision": {"decision_id": decision_id, "mode": "advisory", "status": "success",
+                                        "category": "retrieval_strategy", "suggestion": "lexical_bm25"},
+    })
+    operation = {"decision": {"category": "retrieval_strategy", "options": ["lexical_bm25", "hybrid"]}}
+    observation = {}
+    assert services.evaluate_laya_advisory(operation, root=str(tmp_path), baseline={}, observation=observation) == "lexical_bm25"
+    assert observation["decision_id"] == decision_id
+    assert services.evaluate_laya_advisory(operation, root=str(tmp_path), baseline={}, observation=observation) == "lexical_bm25"
+    assert observation == {}

@@ -2100,3 +2100,59 @@ def test_authoritative_deterministic_evidence_gets_stable_evidence_id():
     assert result["evidence"][0]["evidence_id"]
 
 
+
+
+def test_adaptive_applied_laya_records_verified_paired_evidence_not_gold(tmp_path):
+    import hashlib
+    import json
+    from types import SimpleNamespace
+    from local_ai_hub.evidence import EvidenceStore
+    from local_ai_hub.process_utils import canonical_root
+
+    services = _guarded_services(_Guard())
+    root = canonical_root(str(_TEST_ROOT))
+    file = _TEST_ROOT / "source.py"
+    content = "def fixture(): return 42\n"
+    file.write_text(content, encoding="utf-8")
+    store = EvidenceStore(tmp_path / "receipt-evidence")
+    eid = store.put(root, {"path": "source.py", "text": content.strip(), "start_line": 1,
+                           "end_line": 1, "file_sha256": hashlib.sha256(file.read_bytes()).hexdigest()})
+    assert eid and store.get(eid, root=root, verify=True)["source_verified"]
+    services.evidence_store = store
+    services.config["laya"] = {"enabled": True}
+    services.laya_advisory_available = lambda: True
+    decision_id = "laya_" + "a" * 32
+    services.laya_decision_evaluator = lambda *a, **kw: {
+        "success": True, "decision": {"decision_id": decision_id, "mode": "advisory", "status": "success",
+                                        "suggestion": "lexical_bm25", "category": "retrieval_strategy"},
+    }
+    measurements = []
+    services.telemetry = SimpleNamespace(record_snapshot=lambda name, payload: measurements.append((name, payload)))
+    calls = []
+    def retrieve(_root, query, **kwargs):
+        calls.append(kwargs.get("laya_retrieval_strategy"))
+        return {"success": True, "root": root, "query": query, "context": content,
+                "evidence": [{"evidence_id": eid, "path": "source.py", "text": content}], "estimated_tokens": 9,
+                "cache_hit": False}
+    services._hybrid_context = retrieve
+    result = services.adaptive_context_pack(_request(task_id="", session_id="", phase=""), mode="adaptive")
+    assert result["success"] is True
+    assert calls == [None, "lexical_bm25"]
+    receipts = [payload for name, payload in measurements if name == "laya_verified_retrieval_receipt"]
+    assert len(receipts) == 1
+    receipt = receipts[0]
+    assert receipt["decision_id"] == decision_id and receipt["applied_strategy"] == "lexical_bm25"
+    assert receipt["same_ordered_evidence"] and receipt["same_context"]
+    assert receipt["gold_eligible"] is False
+    assert receipt["baseline_ms"] >= 0 and receipt["applied_ms"] >= 0
+    assert content.strip() not in json.dumps(receipt) and root not in json.dumps(receipt)
+    # Concurrent source mutation invalidates both packs, so no additional independently verified receipt.
+    measurements.clear()
+    def stale_after_choice(_root, query, **kwargs):
+        result = retrieve(_root, query, **kwargs)
+        if kwargs.get("laya_retrieval_strategy"):
+            file.write_text("def fixture(): return 43\n", encoding="utf-8")
+        return result
+    services._hybrid_context = stale_after_choice
+    services.adaptive_context_pack(_request(task_id="", session_id="", phase=""), mode="adaptive")
+    assert not [name for name, _ in measurements if name == "laya_verified_retrieval_receipt"]

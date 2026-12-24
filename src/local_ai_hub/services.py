@@ -406,9 +406,12 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
 
     def evaluate_laya_advisory(
         self, operation: Mapping[str, Any], *, root: str, baseline: Mapping[str, str],
+        observation: dict[str, str] | None = None,
     ) -> str | None:
         """Return a validated active advisory choice; unavailable paths use deterministic routing."""
         from .laya_usage import record_laya_usage
+        if observation is not None:
+            observation.clear()
         data = operation.get("decision") if isinstance(operation, Mapping) else None
         category = data.get("category") if isinstance(data, Mapping) else ""
         if not self.laya_advisory_available():
@@ -451,6 +454,11 @@ class LocalAIServices(ServiceGenerationMixin, ServiceBoundedAssistMixin, Service
         ):
             record_laya_usage(self, category, "unavailable", "invalid_suggestion")
             return None
+        # A receipt is only bound to an executed, fresh advisory. Cache reuse is
+        # not a new inference and carries no fresh decision identity.
+        if observation is not None:
+            from .laya_usage import bind_laya_observation
+            bind_laya_observation(observation, result, category, suggestion)
         record_laya_usage(self, category, "suggested", "provider")
         if cache is not None and cache_key:
             cache.set(cache_key, suggestion)
