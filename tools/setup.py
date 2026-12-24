@@ -5038,10 +5038,14 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
         append(model_cfg.get("embedding"))
     if features.preprocessing:
         prep = cfg.get("preprocessing", {})
-        append(prep.get("model"))
-        if prep.get("cascade_enabled", True):
-            append(prep.get("draft_model"))
-            append(prep.get("refiner_model"))
+        from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
+        # Registered native preprocessing is provisioned separately even with
+        # foreground Ollama enabled; do not download another model/tag here.
+        if prep.get("model") not in MANAGED_MODEL_ASSETS:
+            append(prep.get("model"))
+            if prep.get("cascade_enabled", True):
+                append(prep.get("draft_model"))
+                append(prep.get("refiner_model"))
     from local_ai_hub.managed_routes import managed_model_names
     llama = cfg.get("llama_cpp", {})
     if (llama.get("mode") == "on" and llama.get("backend") == "cuda"
@@ -5104,6 +5108,77 @@ def pull_ollama_models(cfg: dict[str, Any]) -> dict[str, Any]:
         "skipped": [],
         "unavailable": unavailable,
     }
+
+
+def provision_native_preprocessing_models(cfg: dict[str, Any], *, skip_download: bool = False) -> dict[str, Any]:
+    """Provision independently selected preprocessing artifacts, with no foreground model or Ollama registration."""
+    from local_ai_hub.features import FeatureSet
+    from local_ai_hub.background_gpu import preprocessing_asset_specs, preprocessing_model_roots
+    from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS
+    prep = cfg.get("preprocessing", {})
+    gpu = cfg.get("background_gpu", {})
+    model = prep.get("model")
+    native_selected = cfg.get("ollama", {}).get("enabled") is not True or model in MANAGED_MODEL_ASSETS
+    if (not native_selected or not FeatureSet(cfg).preprocessing or prep.get("enabled") is False
+            or prep.get("disable_llm_card_synthesis") is True or not model
+            or not (gpu.get("enabled", True) or gpu.get("cpu_fallback_enabled", False))):
+        return {"status": "not_selected", "ready": [], "skipped": [], "unavailable": []}
+    specs = preprocessing_asset_specs(cfg, model)
+    if not specs:
+        return {"status": "unavailable", "ready": [], "skipped": [], "unavailable": [model]}
+    roots = preprocessing_model_roots(cfg)
+    allow_download = not skip_download and cfg.get("features", {}).get("pull_models_during_setup") is True
+    ready, unavailable, skipped = [], [], []
+    def valid(path: Path, size: int, digest: str) -> bool:
+        try:
+            return (path.is_file() and not path.is_symlink() and path.stat().st_size == size
+                    and LlamaCppManagedRuntime._sha256(path) == digest)
+        except OSError:
+            return False
+    found = {name: next((root / filename for root in roots if valid(root / filename, size, digest)), None)
+             for name, (filename, size, digest) in specs.items()}
+    common = next((root for root in roots if all(path is not None and path.parent == root for path in found.values())), None)
+    if common is not None:
+        return {"status": "ready", "ready": list(specs), "skipped": [], "unavailable": []}
+    # Reuse an existing model directory (normally the one canonical store), not
+    # a duplicate copy. The direct role needs only a single selected artifact.
+    target_root = next((path.parent for path in found.values() if path is not None), roots[0])
+    for name, (filename, size, digest) in specs.items():
+        path = target_root / filename
+        if found[name] is not None and found[name] == path:
+            ready.append(name)
+            continue
+        if not allow_download:
+            skipped.append(name)
+            continue
+        try:
+            if path.exists() or path.is_symlink():
+                raise RuntimeError("existing preprocessing artifact does not match registered identity")
+            target_root.mkdir(parents=True, exist_ok=True)
+            if found[name] is not None:
+                # A split cache may contain the same artifact on this volume.
+                # Link it, never copy or re-download an already valid weight.
+                os.link(found[name], path)
+            else:
+                if shutil.disk_usage(target_root).free < size + 1024**3:
+                    raise RuntimeError("insufficient free disk for preprocessing model")
+                registered = DISTRIBUTION_REGISTRY.get(name)
+                if registered:
+                    url = registered["urls"][0]
+                else:
+                    repo, revision, _filename, _size, _digest = MANAGED_MODEL_ASSETS[name]
+                    url = f"https://huggingface.co/{repo}/resolve/{revision}/{filename}?download=true"
+                LlamaCppManagedRuntime._download(url, path, digest, size, timeout=60)
+            if not valid(path, size, digest):
+                raise RuntimeError("preprocessing artifact failed verification")
+            ready.append(name)
+        except Exception as exc:
+            unavailable.append(name)
+            log(f"WARNING: native preprocessing model provisioning failed: {name}: {exc}")
+    return {"status": "unavailable" if unavailable and not ready else "partial" if unavailable or (ready and skipped)
+            else "skipped" if skipped else "ready",
+            "ready": ready, "skipped": skipped, "unavailable": unavailable}
 
 
 def write_generated_agent_manifests(install_dir: Path, hub_python: Path, serena: Path | None, cfg: dict[str, Any]) -> None:
@@ -6442,6 +6517,7 @@ def install_managed_runtime(
     external_setup_started = False
     ollama_setup_ok: bool | None = None
     ollama_model_report: dict[str, Any] = {}
+    native_preprocessing_report: dict[str, Any] = {}
     managed_llama_cpp_selected = False
     managed_llama_cpp_ok: bool | None = None
     service_ok = True
@@ -6599,7 +6675,7 @@ def install_managed_runtime(
 
     def activate_candidate_after_swap() -> tuple[bool, str]:
         nonlocal activation_error, candidate_service_registration_attempted
-        nonlocal candidate_service_may_be_running, ollama_setup_ok, ollama_model_report
+        nonlocal candidate_service_may_be_running, ollama_setup_ok, ollama_model_report, native_preprocessing_report
         nonlocal managed_llama_cpp_selected, managed_llama_cpp_ok, service_ok
         nonlocal external_setup_started
         migrated, detail = migrate_state_after_swap()
@@ -6613,6 +6689,9 @@ def install_managed_runtime(
                 cfg, install_dir, allow_install=not args.skip_ollama_install
             )
             ollama_model_report = pull_ollama_models(cfg)
+            native_preprocessing_report = provision_native_preprocessing_models(
+                cfg, skip_download=bool(args.skip_model_pull),
+            )
             managed_llama_cpp_selected = (llama_cpp_managed_selected(cfg)
                                           or llama_cpp_backend_selection(cfg) == "ollama + llama.cpp (managed)")
             managed_llama_cpp_ok = ensure_llama_cpp_for_setup(cfg)
@@ -7184,6 +7263,8 @@ def install_managed_runtime(
             + ", ".join(ollama_model_report["unavailable"])
             + ". See the recovery guide."
         )
+    if native_preprocessing_report.get("unavailable"):
+        manual_actions.append("Native preprocessing model unavailable: " + ", ".join(native_preprocessing_report["unavailable"]))
     if not args.skip_token_economy:
         if token_economy_result.get("error"):
             manual_actions.append(
@@ -7387,6 +7468,7 @@ def install_managed_runtime(
         "model_provisioning": {
             "ollama_setup_ok": ollama_setup_ok,
             "ollama_models": ollama_model_report,
+            "native_preprocessing_models": native_preprocessing_report,
             "ollama_model_pull_failures": ollama_model_report["unavailable"],
             "fp4_model_catalog": fp4_model_catalog,
             "managed_llama_cpp_selected": managed_llama_cpp_selected,

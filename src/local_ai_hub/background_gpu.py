@@ -95,8 +95,8 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
                                      for name, entry in entries.items()}}}
 
 
-def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[Path, dict[str, tuple]] | None:
-    """Resolve the active role graph using only registered, available local weights."""
+def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, tuple] | None:
+    """Return registered metadata for the active preprocessing role graph."""
     from .model_distribution import DISTRIBUTION_REGISTRY
     from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
     prep = config.get("preprocessing", {})
@@ -114,6 +114,11 @@ def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[
             entries[name] = asset[2:]
         else:
             return None
+    return entries
+
+
+def preprocessing_model_roots(config: dict[str, Any]) -> list[Path]:
+    prep = config.get("preprocessing", {})
     state_models = Path(config["server"]["state_dir"]) / "models"
     roots = [state_models / "llama.cpp", state_models]
     explicit = prep.get("models_dir")
@@ -122,6 +127,14 @@ def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[
     if os.name == "nt":
         roots += [Path("C:/AI/models/local-ai-hub/preprocessing"),
                   Path("C:/AI/models/local-ai-hub/trained/preprocessing"), Path("C:/AI/models/research")]
+    return roots
+
+
+def _local_preprocessing_artifacts(config: dict[str, Any], model: str) -> tuple[Path, dict[str, tuple]] | None:
+    entries = preprocessing_asset_specs(config, model)
+    if not entries:
+        return None
+    roots = preprocessing_model_roots(config)
     def available(root, entry):
         filename, size, _digest = entry
         try:

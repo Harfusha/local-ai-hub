@@ -525,3 +525,50 @@ def test_linked_runtime_metadata_is_refused_before_any_rebuild(installed_runtime
     assert not transaction.recovery.exists()
     assert outside.is_file()
     assert (transaction.venv / "package.py").read_text() == "previous dependency"
+
+
+def test_native_preprocessing_setup_independent_of_general_models_and_download_opt_out(tmp_path, monkeypatch):
+    import hashlib
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS, LlamaCppManagedRuntime
+    from tools.setup import provision_native_preprocessing_models
+    model = "qwen3.5:4b-test-fixture"
+    data = b"synthetic fixture"
+    digest = hashlib.sha256(data).hexdigest()
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "revision", "test.gguf", len(data), digest))
+    root = tmp_path / "central"
+    cfg = {"server": {"state_dir": str(tmp_path / "state")}, "ollama": {"enabled": False},
+           "llama_cpp": {"mode": "off"}, "features": {"tasks": False, "preprocessing": True, "pull_models_during_setup": True},
+           "preprocessing": {"enabled": True, "model": model, "models_dir": str(root), "cascade_enabled": False,
+                             "draft_model": "not-installed"}, "background_gpu": {"enabled": False, "cpu_fallback_enabled": True}}
+    calls = []
+    def fake_download(url, path, sha, max_bytes, timeout):
+        calls.append((url, path, sha, max_bytes))
+        path.write_bytes(data)
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_download", staticmethod(fake_download))
+    assert provision_native_preprocessing_models(cfg, skip_download=True)["skipped"] == [model]
+    assert not calls and not root.exists()
+    assert provision_native_preprocessing_models(cfg)["ready"] == [model]
+    assert len(calls) == 1 and calls[0][1] == root / "test.gguf"
+    assert provision_native_preprocessing_models(cfg)["ready"] == [model]
+    assert len(calls) == 1
+    assert not (tmp_path / "state" / "models").exists()
+    cfg["features"]["preprocessing"] = False
+    assert provision_native_preprocessing_models(cfg)["status"] == "not_selected"
+
+
+def test_native_setup_never_overwrites_wrong_registered_artifact(tmp_path, monkeypatch):
+    import hashlib
+    from local_ai_hub.llama_cpp_runtime import MANAGED_MODEL_ASSETS, LlamaCppManagedRuntime
+    from tools.setup import provision_native_preprocessing_models
+    model = "qwen3.5:4b-test-fixture"
+    monkeypatch.setitem(MANAGED_MODEL_ASSETS, model, ("test", "rev", "test.gguf", 4, hashlib.sha256(b"good").hexdigest()))
+    root = tmp_path / "central"
+    root.mkdir()
+    target = root / "test.gguf"
+    target.write_bytes(b"evil")
+    cfg = {"server": {"state_dir": str(tmp_path)}, "ollama": {"enabled": False},
+           "features": {"preprocessing": True, "pull_models_during_setup": True},
+           "preprocessing": {"model": model, "models_dir": str(root), "cascade_enabled": False}}
+    monkeypatch.setattr(LlamaCppManagedRuntime, "_download", staticmethod(lambda *_a, **_kw: pytest.fail("must not overwrite")))
+    assert provision_native_preprocessing_models(cfg)["unavailable"] == [model]
+    assert target.read_bytes() == b"evil"
