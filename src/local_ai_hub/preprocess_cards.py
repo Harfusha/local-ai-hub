@@ -2001,6 +2001,25 @@ class PreprocessCardsMixin:
             if not enrich_cards:
                 continue
 
+            compact = bool(self.cfg.get("compact_semantic", False))
+            if compact:
+                # Offer exactly the complete numbered source lines the claim
+                # validator will later resolve. A partial slice tail is not evidence.
+                source_lines = _compact_source_lines(file_text)
+                if not any(line.strip() and len(line) <= 500 for line in source_lines.values()):
+                    # No valid purpose quote can be formed from this bounded slice.
+                    # Keep parser facts; record the known unstarted failure once.
+                    claim = self._claim_file_card_enrichment(source_hash, background_model)
+                    if claim is not None and self._finish_file_card_enrichment(
+                        claim, success=False, terminal_failure=True,
+                        error="compact_source_no_citable_complete_line",
+                    ):
+                        progressed = True
+                    else:
+                        deferred_enrichment = True
+                    continue
+                file_text = "\n".join(f"{number}: {line}" for number, line in source_lines.items())
+
             # Optional draft and primary passes share the durable claim and request budget below.
 
             item_model = background_model
@@ -2040,7 +2059,6 @@ class PreprocessCardsMixin:
                                 ]
                                 diff_section = "\n".join(diff_lines[:40])
 
-            file_text = slice_result.get("text", "")
             neighborhood_section = ""
             try:
                 from .preprocess_context import find_file_neighbors, format_neighborhood_prompt_section
@@ -2058,7 +2076,6 @@ class PreprocessCardsMixin:
                                    if key in services_module.FILE_CARD_GENERATION_SCHEMA["properties"]}
                 prompt_text = f"FILE: {item['path']}\n\n{neighborhood_section}DETERMINISTIC BASELINE (preserve valid parsed facts and complement with semantic details):\n{services_module.json_dumps(prompt_baseline, ensure_ascii=False)[:1800] if prompt_baseline else 'none'}\n\nCURRENT SOURCE (authority):\n{file_text}"
 
-            compact = bool(self.cfg.get("compact_semantic", False))
             if compact:
                 # The parser baseline remains authoritative at the host; do not
                 # spend model tokens reproducing it. Preserve numbered source.

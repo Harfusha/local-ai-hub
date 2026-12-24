@@ -1072,7 +1072,10 @@ class IdleGPUWorker:
         prepared = fit_text(prompt, prompt_budget)
         original_tokens = prepared.original_tokens
         source_excerpt = False
-        if prepared.truncated and preprocessing and task.get("source") == "preprocess:file-card":
+        if (prepared.truncated and preprocessing and task.get("source") == "preprocess:file-card"
+                and not task.get("_compact_semantic")):
+            # Compact line IDs must refer to the exact complete numbered source
+            # sent to the model. Generic head/tail excerpts are unsafe there.
             # Only repack a verified source slice. Generic truncation could leave
             # the baseline or a draft as the only evidence for a generated card.
             path = task.get("_file_card_path")

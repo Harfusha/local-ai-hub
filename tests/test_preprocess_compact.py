@@ -345,3 +345,103 @@ def test_warm_context_rejection_defers_one_file_and_continues_other_due_cards(tm
         assert claims["a.py"] == ("pending", 0) and claims["z.py"] == ("complete", 1)
     finally:
         prep.close()
+
+
+@pytest.mark.parametrize("source_case", ["partial_tail", "no_complete", "long_only"])
+def test_compact_dispatch_uses_only_complete_citable_lines(tmp_path, monkeypatch, source_case):
+    root, state = tmp_path / "project", tmp_path / "state"
+    root.mkdir()
+    if source_case == "partial_tail":
+        raw = b"def can_book(limit, used):\n    return used < limit\n# " + b"x" * 600 + b"\n"
+        max_chars = len(SOURCE) + len("\n3: # xxxx")
+    else:
+        raw = b"# " + b"x" * 600 + b"\n"
+        max_chars = 40 if source_case == "no_complete" else 1000
+    path = root / "slot.py"
+    path.write_bytes(raw)
+    set_operational_mode(state, "active")
+    model = "qwen3.5:4b-q4_K_M"
+    cfg = {"server": {"state_dir": str(state)}, "preprocessing": {
+        "enabled": False, "model": model, "cascade_enabled": False, "compact_semantic": True,
+        "disable_llm_card_synthesis": False, "prefer_deterministic_cards": True,
+        "file_card_max_chars": max_chars,
+    }}
+    calls = []
+    def generate_many(tasks, **_kwargs):
+        calls.extend(tasks)
+        return [{"success": True, "model": model, "data": {
+            "purpose": PURPOSE, "business_rules": [RULE]}} for task in tasks]
+    gpu = SimpleNamespace(enabled=True, ready=lambda: True, model=model,
+                          generate_many=generate_many, cpu_fallback_enabled=False)
+    scheduler = SimpleNamespace(background_allowed=lambda: True, foreground_busy=lambda: False)
+    rag = SimpleNamespace(workspace_id=lambda _root: "workspace")
+    baseline = {"purpose": "Python source", "symbols": [], "dependencies": [], "side_effects": [],
+                "risks": [], "tests": [], "keywords": []}
+    repo = RepositoryTools(cfg)
+    prep = ProjectPreprocessor(cfg, SimpleNamespace(_battery_context_budget_factor=lambda: 1.0),
+                               rag, scheduler, None, repo, background_gpu=gpu)
+    try:
+        prep.enabled = True  # Explicit single synthetic step, no worker threads.
+        monkeypatch.setattr(prep, "_yield", lambda: False)
+        assert prep.register(str(root))["success"]
+        prep.deterministic = SimpleNamespace(file_card=lambda *_: {"success": True, "card": baseline})
+        resolved = prep._root(str(root))
+        initial = repo.file_slice(resolved, "slot.py", 1, 900, max_chars)
+        assert initial["truncated"] is (source_case != "long_only")
+        with closing(prep._connect()) as con, con:
+            con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (resolved, "slot.py", hashlib.sha256(raw).hexdigest(), len(raw), 1, None, 0))
+        prep._step_file_card({"root": resolved, "phase": "file_card_enrichment"})
+        with closing(prep._connect()) as con:
+            claim = con.execute("SELECT status,last_error,attempts FROM file_card_enrichment").fetchone()
+            row = con.execute("SELECT c.model,c.card_json FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key WHERE f.root=?", (resolved,)).fetchone()
+        if source_case == "partial_tail":
+            assert len(calls) == 1
+            request = calls[0]
+            assert request["prompt"].endswith("CURRENT SOURCE (authority):\n" + SOURCE)
+            assert request["_file_card_source"] == SOURCE
+            assert "slice truncated" not in request["prompt"] and "3: #" not in request["prompt"]
+            assert "500 raw characters" in request["system"] and "inclusive" in request["system"]
+            assert claim["status"] == "complete" and row["model"] == model
+            assert json.loads(row["card_json"])["evidence"][0]["quote"] in "\n".join(_compact_source_lines(initial["text"]).values())
+        else:
+            assert not calls
+            assert claim["status"] == "terminal_failure" and claim["last_error"] == "compact_source_no_citable_complete_line"
+            assert row["model"] == "deterministic"
+            assert prep._pending_stub_cards(resolved) == 0
+    finally:
+        prep.close()
+
+
+def test_compact_background_rejects_context_excerpt_instead_of_sending_partial_lines(monkeypatch):
+    from local_ai_hub import background_gpu
+    monkeypatch.setattr(background_gpu, "_host_memory_admission", lambda: None)
+    source = "\n".join(f"{n}: " + "x" * 80 for n in range(1, 200))
+    packed = []
+    def apply(_model, payload, **_kwargs):
+        packed.append(payload["prompt"])
+        return payload, SimpleNamespace(prompt_budget_tokens=1)
+    worker = SimpleNamespace(config={}, _bg_config={}, model="fixture", runtime=SimpleNamespace(),
+                             supports_preprocessing_model=lambda _model: True,
+                             _foreground_requested=lambda: False,
+                             policy=SimpleNamespace(profile=lambda *a, **k: SimpleNamespace(prompt_budget_tokens=400),
+                                                    apply_payload=apply))
+    result = background_gpu.IdleGPUWorker._generate_one_admitted(worker, {
+        "model": "fixture", "source": "preprocess:file-card", "_compact_semantic": True,
+        "_file_card_path": "fixture.py", "_file_card_source": source,
+        "prompt": "FILE: fixture.py\n\nCURRENT SOURCE (authority):\n" + source,
+        "system": "Cite only whole source lines.", "schema": {"type": "object"}, "max_tokens": 128,
+    }, preprocessing=True)
+    assert not packed
+    assert result["success"] is False and result["error_code"] == "context_budget_exceeded"
+
+
+def test_compact_evidence_range_keeps_exact_500_character_limit():
+    lines = {1: "x" * 250, 2: "y" * 250}
+    intent = {"text": "Synthetic behavior", "start_line": 1, "end_line": 2}
+    # The newline counts; a combined 501-character quote cannot be published.
+    assert _expand_compact_file_card({"purpose": intent, "business_rules": []}, lines) is None
+    lines[2] = "y" * 249
+    expanded = _expand_compact_file_card({"purpose": intent, "business_rules": []}, lines)
+    assert expanded["evidence"][0]["quote"] == "\n".join(lines.values())
+    assert len(expanded["evidence"][0]["quote"]) == 500
