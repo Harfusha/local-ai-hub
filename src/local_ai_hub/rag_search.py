@@ -320,9 +320,27 @@ class RAGSearchMixin:
         retrieval_options = {"lexical_only": True} if lexical_only else (
             {"semantic_only": True, "embedding_query": embedding_query} if semantic_only else {}
         )
+        variant_identity = {}
         if managed and not lexical_only:
             embedding_query = query
             retrieval_options["embedding_query"] = query
+            # Explicit internal experiment only; normal managed queries keep
+            # the previous single-input/cache contract until qualification.
+            if getattr(self, "_experimental_structural_query_variants", False) is True:
+                from .rag_structural_retrieval import SEMANTIC_VARIANT_PROTOCOL, managed_question_variant
+
+                alternate = managed_question_variant(query, language)
+                if alternate is not None:
+                    try:
+                        managed_query(self, alternate, lexical_only=False)
+                    except (RuntimeError, ValueError, OSError):
+                        # Optional variant must meet the same tokenizer cap.
+                        alternate = None
+                if alternate is not None:
+                    variants = (query, alternate)
+                    retrieval_options["embedding_query_variants"] = variants
+                    variant_identity = {"semantic_variant_protocol": SEMANTIC_VARIANT_PROTOCOL,
+                                        "semantic_query_variants": variants}
         if language is not None:
             retrieval_options["embedding_language"] = language
         document_route_identity = "none"
@@ -364,6 +382,7 @@ class RAGSearchMixin:
                 "embedding_retrieval_route": embedding_route_identity,
                 "document_route_evidence": document_route_identity,
                 "semantic_query": embedding_query,
+                **variant_identity,
                 "scope_path": scope_path,
                 "chunker_version": self._rag_chunker_version() if managed else RAG_CHUNKER_VERSION,
                 "stored_chunker_version": stored_chunker_version,

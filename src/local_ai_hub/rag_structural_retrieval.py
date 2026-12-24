@@ -297,6 +297,50 @@ def managed_query(store: Any, query: str, *, lexical_only: bool) -> str:
     return normalized
 
 
+SEMANTIC_VARIANT_PROTOCOL = "structural-natural-question-maxcos-v1"
+_QUESTION_START = {
+    "cs": frozenset({"jak", "jaký", "jaká", "jaké", "jakou", "jakým", "který", "která", "které", "kterou",
+                     "co", "kdo", "kde", "kdy", "proč", "kolik"}),
+    "en": frozenset({"how", "what", "which", "who", "where", "when", "why", "is", "are", "does", "do", "can", "could", "would", "should"}),
+}
+
+
+def managed_question_variant(query: str, language: str | None) -> str | None:
+    """Experimental alternate only for plain natural-language questions.
+
+    Retain the raw query. A single terminal question mark is the only
+    difference; never normalize paths, code/operator punctuation or symbols.
+    """
+    if not isinstance(language, str) or not isinstance(query, str):
+        return None
+    starts = _QUESTION_START.get(language)
+    if not starts or not re.fullmatch(r"[^\W_]+(?:[ \t]+[^\W_]+){2,}\?", query):
+        return None
+    if query.split(maxsplit=1)[0].casefold() not in starts:
+        return None
+    return query[:-1]
+
+
+def managed_variant_vectors(value: Any, dimension: int) -> list[list[float]] | None:
+    """Both vectors must be complete, finite, normalized and same dimension."""
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        return None
+    result = []
+    try:
+        for vector in value:
+            if (not isinstance(vector, (tuple, list)) or len(vector) != dimension
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in vector)):
+                return None
+            values = [float(v) for v in vector]
+            norm = math.sqrt(sum(v * v for v in values))
+            if not math.isfinite(norm) or not math.isclose(norm, 1.0, rel_tol=.01):
+                return None
+            result.append(values)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    return result
+
+
 def managed_candidates(store: Any, workspace: str, items: list[dict[str, Any]]) -> list[tuple[_Candidate, Path]]:
     """Verify only bounded candidate rows; no whole-index content hash pass."""
     from .rag_structural_index import managed_chunk_hash

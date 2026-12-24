@@ -136,3 +136,112 @@ def test_context_only_rerank_never_claims_raw_window(prepared,monkeypatch):
     assert result['success'] and result['reranked'],result
     hit=result['results'][0]
     assert hit['rerank_context_only'] and hit['rerank_window'] is None and hit['text']=='def work(): return 42'
+
+def test_question_variant_policy_preserves_code_and_raw():
+    from local_ai_hub.rag_structural_retrieval import managed_question_variant
+
+    for raw, language in (("Jaký je limit výpůjček při poruše čteček?", "cs"),
+                          ("What does a library allow?", "en")):
+        assert managed_question_variant(raw, language) == raw[:-1]
+    for raw, lang in (("What does x?.method do?", "en"), ("How does SELECT ? work?", "en"),
+                      ("What is the C# nullable type?", "en"), ("Is bool? valid?", "en"),
+                      ("How does Rust ? work?", "en"), ("What is x??", "en"),
+                      ("What is /api/path?", "en"), ("Jaký je regex a?b?", "cs"),
+                      ("foo?", "en"), ("is a?", "en"), ("What is the question?", None),
+                      ("What is the question?!", "en"), ("What is the question?", "de")):
+        assert managed_question_variant(raw, lang) is None
+
+
+def test_managed_question_fusion_same_batch_cache_rank_and_fallback(prepared, monkeypatch):
+    import sys
+    from local_ai_hub.rag_structural_retrieval import SEMANTIC_VARIANT_PROTOCOL
+
+    a,b,store,svc,owner,legacy,legacy_hashes=prepared
+    original_encode=owner.encode
+    def vec(x,y):
+        return [x,y]+[0.0]*382
+    def encode(texts,*,query=False,**kw):
+        result=original_encode(texts,query=query,**kw)
+        result["embeddings"]=[(vec(.8,.6) if text.endswith("?") else vec(0,1))
+                              if query else (vec(1,0) if "alpha witness" in text else vec(0,1))
+                              for text in texts]
+        return result
+    monkeypatch.setattr(owner,"encode",encode)
+    (a/"a.py").write_text("# alpha witness",encoding="utf-8")
+    (a/"b.py").write_text("# beta witness",encoding="utf-8")
+    assert update(store,a,"a.py")["success"] and update(store,a,"b.py")["success"]
+    ws=store.workspace_id(str(a))
+    raw="What does a library allow?"
+    default=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    assert default["success"] and default["results"][0]["path"]=="a.py",default
+    assert owner.calls[-1]==([raw],True)
+    assert "semantic_variant_protocol" not in default
+
+    store._experimental_structural_query_variants=True
+    fused=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    assert fused["success"] and fused["results"][0]["path"]=="b.py",fused
+    assert fused["vector_rows_scored"]==2 and fused["vector_scan_complete"] and len(fused["results"])==1
+    assert fused["semantic_variant_protocol"]==SEMANTIC_VARIANT_PROTOCOL and fused["semantic_query_variant_count"]==2
+    assert not fused["search_cache"]["hit"] and owner.calls[-1]==([raw,raw[:-1]],True)
+    before=len(owner.calls)
+    cached=store.search(raw,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    assert cached["search_cache"]["hit"] and len(owner.calls)==before
+    # Code requests remain exactly one raw vector even in the experiment.
+    code="What does x?.method do?"
+    result=store.search(code,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    assert result["success"] and owner.calls[-1]==([code],True) and "semantic_variant_protocol" not in result
+    # The pure Python fallback visits the same rows and yields the same fused ranking.
+    monkeypatch.setitem(sys.modules,"numpy",None)
+    raw2="What else can a library allow?"
+    fallback=store.search(raw2,workspace=ws,semantic_only=True,use_reranker=False,language="en",top_k=1)
+    assert fallback["success"] and fallback["results"][0]["path"]==fused["results"][0]["path"],fallback
+    assert fallback["vector_rows_scored"]==fused["vector_rows_scored"] and owner.calls[-1]==([raw2,raw2[:-1]],True)
+    assert abs(fallback["results"][0]["embedding_score"]-fused["results"][0]["embedding_score"])<1e-6
+    assert snapshot(legacy.db_path.parent)==legacy_hashes
+
+
+def test_managed_question_fusion_rejects_bad_second_vector(prepared,monkeypatch):
+    a,b,store,svc,owner,legacy,_=prepared
+    (a/"a.py").write_text("# one source",encoding="utf-8")
+    assert update(store,a,"a.py")["success"]
+    ws=store.workspace_id(str(a))
+    store._experimental_structural_query_variants=True
+    original=owner.encode
+    def broken(texts,*,query=False,**kw):
+        result=original(texts,query=query,**kw)
+        if query and len(texts)==2:
+            result["embeddings"][1]=[0.0]*384
+        return result
+    monkeypatch.setattr(owner,"encode",broken)
+    result=store.search("What does this source do?",workspace=ws,language="en",use_reranker=False)
+    assert result["success"] is False and not result["results"],result
+    assert result["error_code"] in {"invalid_structural_query_variants","embedding_route_identity_mismatch"}
+
+def test_managed_fusion_keeps_raw_rerank_and_sixteen_candidate_budget(prepared,monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub.rag_structural_store import create_managed_e5_structural_store
+    a,b,store,svc,owner,legacy,_=prepared
+    for i in range(20):
+        (a/f"file_{i}.py").write_text(f"# witness {i}", encoding="utf-8")
+    ws=store.workspace_id(str(a))
+    assert store.index_paths_step(str(a),workspace=ws,paths=[f"file_{i}.py" for i in range(20)])["success"]
+    rr=SimpleNamespace(config={"models":{"reranker":reranker_contracts.BGE_RERANKER,
+                       "reranker_revision":reranker_contracts.BGE_REVISION,
+                       "reranker_backend":"openvino","reranker_device":"NPU.0"}},
+                       model_name=reranker_contracts.BGE_RERANKER,max_length=512,backend="openvino",device="NPU.0")
+    reopened=create_managed_e5_structural_store(svc,embedding_model=owner,reranker=rr)
+    reopened._experimental_structural_query_variants=True
+    raw="What does a library allow?"
+    seen=[]
+    def rerank(model,query,docs,**options):
+        assert query==raw and len(docs)==16 and options["allow_cpu_fallback"] is False
+        seen.append((query,len(docs)))
+        return {"success":True,"model":rr.model_name,"backend":"openvino","device":"NPU.0",
+                "results":[{"index":i,"score":1-i/10,"rerank_window":{"start_char":0,"end_char":1,
+                           "coordinate_space":"stored_candidate_text","protocol":reranker_contracts.WINDOW_PROTOCOL}}
+                           for i in range(8)]}
+    monkeypatch.setattr(reranker_contracts,"windowed_rerank",rerank)
+    result=reopened.search(raw,workspace=ws,language="en",semantic_only=True)
+    assert result["success"] and result["reranked"] and len(result["results"])==8,result
+    assert result["vector_rows_scored"]==20 and seen==[(raw,16)]
+    assert owner.calls[-1]==([raw,raw[:-1]],True)

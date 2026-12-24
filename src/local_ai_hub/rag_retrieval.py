@@ -303,8 +303,20 @@ class RAGRetrievalMixin:
                 return None
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
-    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True) -> dict[str, Any]:
+    def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True, embedding_query_variants: tuple[str, str] | None = None) -> dict[str, Any]:
         managed = getattr(self, "_managed_structural_identity", None) is not None
+        embedding_inputs = [embedding_query if embedding_query is not None else query]
+        if embedding_query_variants is not None:
+            from .rag_structural_retrieval import managed_question_variant
+
+            expected = managed_question_variant(embedding_inputs[0], embedding_language)
+            if (not managed or lexical_only or getattr(self, "_experimental_structural_query_variants", False) is not True
+                    or expected is None or embedding_query_variants != (embedding_inputs[0], expected)):
+                return {"success": False, "workspace": workspace, "results": [],
+                        "error_code": "invalid_structural_query_variants", "operation_not_started": True}
+            embedding_inputs = list(embedding_query_variants)
+        variant_vectors = None
+        variant_protocol = None
         query_route = None
         if not lexical_only:
             route_options = {"language": embedding_language} if embedding_language is not None else {}
@@ -375,7 +387,7 @@ class RAGRetrievalMixin:
                     embed_options["language"] = embedding_language
                 operation_options = {"_embedding_operation": "query"} if query_route is not None else {}
                 query_result = self.services.embed(
-                    [embedding_query if embedding_query is not None else query],
+                    embedding_inputs,
                     priority=priority, query=True, **embed_options, **operation_options,
                 )
             except Exception as exc:
@@ -454,6 +466,18 @@ class RAGRetrievalMixin:
                     **query_result, "success": False,
                     "error_code": "invalid_query_embedding",
                 }
+        if embedding_query_variants is not None:
+            from .rag_structural_retrieval import SEMANTIC_VARIANT_PROTOCOL, managed_variant_vectors
+
+            variant_protocol = SEMANTIC_VARIANT_PROTOCOL
+            if query_result.get("success") is True:
+                variant_vectors = managed_variant_vectors(query_result.get("embeddings"),
+                                                           self._managed_structural_identity["dimension"])
+            if variant_vectors is None:
+                # The experiment is all-or-nothing. Never emit a partial raw
+                # or lexical result as if the two-variant rank succeeded.
+                return {"success": False, "workspace": workspace, "results": [], "degraded": True,
+                        "error_code": query_result.get("error_code") or "invalid_structural_query_variants"}
         if managed and query_result.get("success"):
             space = self._embedding_space_id(query_result)
             with closing(self._connect()) as con:
@@ -481,6 +505,9 @@ class RAGRetrievalMixin:
                 document_route_mismatch=True
                 query_result={"success":False,"error_code":"structural_embedding_space_mismatch"}
         if not query_result.get("success"):
+            if variant_protocol is not None:
+                return {"success": False, "workspace": workspace, "results": [], "degraded": True,
+                        "error_code": query_result.get("error_code") or "invalid_structural_query_variants"}
             failure_fields = _embedding_failure_fields(query_result)
             failure_code = failure_fields["embedding_error_code"]
             if semantic_only:
@@ -556,7 +583,8 @@ class RAGRetrievalMixin:
                 **({"reindex_required": True} if document_route_mismatch else {}),
                 **failure_fields,
             }
-        query_vec = query_result["embeddings"][0]
+        query_vec = variant_vectors[0] if variant_vectors is not None else query_result["embeddings"][0]
+        alternate_vec = variant_vectors[1] if variant_vectors is not None else None
         embedding_space = self._embedding_space_id(query_result)
         embedding_space_resolved = self._embedding_space_is_resolved(query_result)
         stored_embedding_space: str | None = None
@@ -613,6 +641,9 @@ class RAGRetrievalMixin:
                 q = q / q_norm
             else:
                 q = np.zeros(dimension, dtype=np.float32)
+            if alternate_vec is not None:
+                alternate_q = np.asarray(alternate_vec, dtype=np.float32)
+                alternate_q /= float(np.linalg.norm(alternate_q))
 
         def offer(row: Any, score: float) -> None:
             if "*" in uncertain_paths or str(row[0]) in uncertain_paths:
@@ -733,6 +764,9 @@ class RAGRetrievalMixin:
                         return {"success":False,"workspace":workspace,"results":[],"degraded":True,
                                 "fully_indexed":False,"error_code":"structural_vector_invalid"}
                     scores = _fine_cosine_scores(matrix, q)
+                    if alternate_vec is not None:
+                        # Two scores per row in the same bounded keyset scan.
+                        scores = np.maximum(scores, _fine_cosine_scores(matrix, alternate_q))
                     local_count = min(candidate_limit, len(batch))
                     if local_count < len(batch):
                         kth = len(batch) - local_count
@@ -770,6 +804,8 @@ class RAGRetrievalMixin:
                             else:
                                 vector = []
                             score = self._cosine(query_vec, vector) if len(vector) == len(query_vec) else 0.0
+                            if alternate_vec is not None and len(vector) == len(alternate_vec):
+                                score = max(score, self._cosine(alternate_vec, vector))
                         except (TypeError, ValueError, OverflowError, struct.error, json.JSONDecodeError):
                             score = 0.0
                         if managed and (len(vector)!=len(query_vec) or not all(math.isfinite(v) for v in vector)
@@ -1154,6 +1190,8 @@ class RAGRetrievalMixin:
             "reindex_required": has_stale_embedding_rows,
             **({"embedding_space_id": embedding_space} if has_stale_embedding_rows and embedding_space_resolved else {}),
             **({"vector_rows_scored":rows_seen,"vector_scan_complete":not bool(uncertain_paths) and not has_stale_embedding_rows} if managed else {}),
+            **({"semantic_query_variant_count": 2, "semantic_variant_protocol": variant_protocol}
+               if alternate_vec is not None else {}),
             "hybrid": is_hybrid,
             "graphrag_enriched": graphrag_enriched,
             "results": candidates[:top_k],
