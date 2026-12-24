@@ -66,6 +66,9 @@ class TieredOllamaRuntime:
     def _smart_config(self) -> dict[str, Any]:
         smart_cfg = self.config.get("smart_ollama", {})
         cfg = copy.deepcopy(self.config)
+        # Only the fast runtime owns the native Basalt router. A second
+        # sidecar must never start another copy of the same pack.
+        cfg["basalt"] = {**cfg.get("basalt", {}), "enabled": False}
         cfg.setdefault("server", {})["ollama_url"] = str(smart_cfg.get("url", "http://127.0.0.1:11437")).rstrip("/")
         cfg.setdefault("headless", {})["autostart_ollama"] = True
         cfg.setdefault("scheduler", {})["max_parallel"] = 1
@@ -89,6 +92,9 @@ class TieredOllamaRuntime:
         return cfg
 
     def _runtime_for_model(self, model: str, task_strategy: str | None = None) -> tuple[str, Any, Any]:
+        basalt = getattr(self.fast, "basalt", None)
+        if basalt is not None and basalt.supports(model):
+            return "fast", self.fast, self.smart
         strategy = str(task_strategy or "").strip().lower()
         if (strategy == "smart" if strategy else self.policy.tier_for(model) == "smart"):
             # Keep one physical runner for shared foreground roles when its

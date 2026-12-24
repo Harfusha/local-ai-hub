@@ -16,7 +16,7 @@ def make_runtime(*, ready=True, configured=True):
         calls.append((endpoint, payload))
         kw["on_dispatch"](100)
         return {"done": True, "response": "ok", "_lah_provider": "basalt-cuda"}
-    runtime.basalt = SimpleNamespace(supports=lambda model: model == "basalt:qwen4", runtime=SimpleNamespace(ready=object() if ready else None), request_stream=request) if configured else None
+    runtime.basalt = SimpleNamespace(supports=lambda model: model == "basalt:qwen4", ready_for_model=lambda model: ready and model == "basalt:qwen4", request_stream=request) if configured else None
     return runtime, calls
 
 
@@ -42,3 +42,14 @@ def test_context_bound_for_explicit_basalt_only():
     policy = ModelExecutionPolicy({"basalt": {"enabled": True, "model": "basalt:qwen4", "context_tokens": 32768}})
     assert policy._configured_runtime_context_limit("basalt:qwen4") == 32768
     assert policy._configured_runtime_context_limit("other") is None
+
+
+def test_tiered_sidecar_keeps_one_basalt_owner():
+    from local_ai_hub.tiered_ollama import TieredOllamaRuntime
+    runtime = object.__new__(TieredOllamaRuntime)
+    runtime.config = {"basalt": {"enabled": True}, "smart_ollama": {}}
+    runtime.fast = SimpleNamespace(basalt=SimpleNamespace(supports=lambda model: model == "basalt:qwen4"))
+    runtime.smart = object()
+    assert runtime._runtime_for_model("basalt:qwen4", "smart") == ("fast", runtime.fast, runtime.smart)
+    assert runtime._smart_config()["basalt"]["enabled"] is False
+    assert runtime.config["basalt"]["enabled"] is True

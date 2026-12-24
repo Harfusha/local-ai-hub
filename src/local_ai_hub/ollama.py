@@ -333,13 +333,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         self._managed_owner: dict[str, Any] | None = None
         self._managed_process: subprocess.Popen[Any] | None = None
         self.model_policy = ModelExecutionPolicy(config)
-        from .basalt_provider import BasaltProvider, BasaltRoute
+        from .basalt_provider import BasaltProviderRouter
         self.basalt = None
         self.basalt_error = None
         try:
-            basalt_route = BasaltRoute.from_config(config)
-            if basalt_route is not None:
-                self.basalt = BasaltProvider(basalt_route)
+            self.basalt = BasaltProviderRouter.from_config(config)
         except (ValueError, OSError) as exc:
             self.basalt_error = str(exc)
         self.llama_cpp_managed = LlamaCppManagedRuntime(config)
@@ -1908,7 +1906,7 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         basalt = getattr(self, "basalt", None)
         if basalt is not None:
             try:
-                basalt.runtime.close()
+                basalt.close()
             except RuntimeError:
                 return False
         if llama_cpp_managed_selected(self.config):
@@ -2120,16 +2118,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         basalt = getattr(self, "basalt", None)
         if basalt is None:
             return
-        route = basalt.route
-        try:
-            size = route.native.pack.stat().st_size
-        except OSError:
-            return
-        if route.logical_model not in names:
-            names.append(route.logical_model)
-        details[route.logical_model.casefold()] = {"installed": True, "backend": "basalt-cuda",
-            "size_bytes": size, "context_length": route.native.context, "digest": None,
-            "qualification": "unverified"}
+        for row in basalt.listing():
+            model = row["name"]
+            if model not in names:
+                names.append(model)
+            details[model.casefold()] = {**row, "installed": True, "size_bytes": row["pack_size_bytes"]}
 
     def model_listing_inventory(self) -> dict[str, Any]:
         """Return installed rows with whether the active provider answered completely."""
