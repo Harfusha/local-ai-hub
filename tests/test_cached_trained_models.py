@@ -82,7 +82,7 @@ def test_reranker_finds_cached_trained_model(tmp_path, monkeypatch):
     from local_ai_hub.reranker import Reranker
 
     model = object.__new__(Reranker)
-    model.model_name = "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"
+    model.model_name = "BAAI/bge-reranker-v2-m3"
     model.config = {"models": {}}
     calls = []
 

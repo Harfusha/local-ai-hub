@@ -291,7 +291,7 @@ def test_resolve_laya_checkpoint_passes_configured_pin_hashes_and_download_opt_i
 @pytest.mark.parametrize("embedding", [True, False])
 def test_pinned_bge_runtime_prefers_complete_verified_cache(tmp_path, monkeypatch, embedding):
     repo = ("Harfusha/local-ai-hub-bge-small-en-v1-5-code" if embedding
-            else "Harfusha/local-ai-hub-bge-reranker-v2-m3-code")
+            else "BAAI/bge-reranker-v2-m3")
     calls = []
 
     def snapshot_download(**options):
@@ -304,6 +304,10 @@ def test_pinned_bge_runtime_prefers_complete_verified_cache(tmp_path, monkeypatc
     for filename in ("config.json", "modules.json", "tokenizer.json", "tokenizer_config.json",
                      "config_sentence_transformers.json", "sentence_bert_config.json"):
         (tmp_path / filename).write_text("{}")
+    if not embedding:
+        for filename in ("sentencepiece.bpe.model", "special_tokens_map.json"):
+            (tmp_path / filename).write_text("{}")
+        (tmp_path / "modules.json").unlink()  # Stock BGE has no modules bundle.
     if embedding:
         (tmp_path / "1_Pooling").mkdir()
         (tmp_path / "1_Pooling/config.json").write_text("{}")
@@ -344,3 +348,23 @@ def test_pinned_runtime_rechecks_local_bytes_on_reload(tmp_path, monkeypatch):
     os.utime(weight, ns=(before.st_atime_ns, before.st_mtime_ns))
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         trained_models.resolve_runtime_trained_model(model, "a" * 40, expected)
+
+
+def test_stock_reranker_requires_complete_native_cache_without_download(tmp_path, monkeypatch):
+    calls = []
+
+    def snapshot_download(**options):
+        calls.append(options["local_files_only"])
+        return str(tmp_path)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=snapshot_download))
+    (tmp_path / "model.safetensors").write_bytes(b"stock weights")
+    for filename in ("config.json", "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json"):
+        (tmp_path / filename).write_text("{}")
+    repo = "BAAI/bge-reranker-v2-m3"
+    with pytest.raises(FileNotFoundError, match="sentencepiece.bpe.model"):
+        trained_models.resolve_runtime_trained_model(repo, _REVISION, _digest(b"stock weights"), allow_download=False)
+    assert calls == [True]
+    (tmp_path / "sentencepiece.bpe.model").write_bytes(b"tokenizer")
+    assert trained_models.resolve_runtime_trained_model(repo, _REVISION, _digest(b"stock weights"), allow_download=False) == tmp_path
+    assert calls == [True, True]  # No modules.json is necessary for stock BGE.

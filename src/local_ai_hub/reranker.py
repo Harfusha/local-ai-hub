@@ -402,7 +402,7 @@ class Reranker:
         configured_path = Path(self.model_name).expanduser()
         if configured_path.is_dir():
             candidates.append(configured_path)
-        if self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code":
+        if self.model_name == "BAAI/bge-reranker-v2-m3":
             models_cfg = self.config.get("models", {}) if isinstance(self.config, dict) else {}
             try:
                 from .trained_models import download_trained_model
@@ -468,7 +468,7 @@ class Reranker:
         configured_path = Path(self.model_name).expanduser()
         if configured_path.is_dir() and not configured_path.is_symlink():
             return configured_path.resolve(strict=True)
-        if self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code":
+        if self.model_name == "BAAI/bge-reranker-v2-m3":
             models_cfg = self.config.get("models", {}) if isinstance(self.config, dict) else {}
             try:
                 from .trained_models import resolve_runtime_trained_model
@@ -702,7 +702,7 @@ class Reranker:
                              _snapshot_digest(qualified_snapshot) if qualified_snapshot is not None else None)
             if qualified_snapshot is not None and before_digest is None:
                 raise ValueError("reranker snapshot digest unavailable within the bounded hash limit")
-            if (self.model_name == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"
+            if (self.model_name == "BAAI/bge-reranker-v2-m3"
                     and qualified_snapshot is None):
                 models_cfg = self.config.get("models", {})
                 from .trained_models import resolve_runtime_trained_model

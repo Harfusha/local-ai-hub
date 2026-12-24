@@ -85,7 +85,7 @@ Canonical sources are [defaults.toml](../src/local_ai_hub/defaults.toml),
 | `llama_cpp.mode` | `"auto"` | Discover configured existing loopback endpoints; `"on"` selects the managed setup path. |
 | `models.allow_hf_downloads` | `false` | Missing Hugging Face artifacts stay cache-only unless explicitly enabled for provisioning. Inference never provisions models. |
 | `models.embedding` | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | Configured embedding artifact; provider, dimensions and vector-space identity are checked at use. |
-| `models.reranker` | `Harfusha/local-ai-hub-bge-reranker-v2-m3-code` | Configured reranker artifact; runtime/provider availability is checked when used. |
+| `models.reranker` | `BAAI/bge-reranker-v2-m3` | Configured reranker artifact; runtime/provider availability is checked when used. |
 | `features.pull_models_during_setup` | `false` | Explicit setup download permission. Configured models do not require a quality receipt; availability is checked at runtime. |
 | `features.bounded_local_work` | `true` | The flag exposes bounded submission; runtime still checks the executor, task/path scope, applicable authorization and request/resource limits. Quality evaluations do not gate submission. |
 | `background_gpu.enabled` | `false` | Idle background GPU work requires explicit enabling and scheduler admission. |

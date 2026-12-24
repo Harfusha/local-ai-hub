@@ -9,7 +9,7 @@ def test_reranker_reads_revision_from_actual_loaded_snapshot_path(tmp_path):
     snapshot.mkdir(parents=True)
     reranker = object.__new__(Reranker)
     reranker._model = SimpleNamespace(config=SimpleNamespace(
-        _commit_hash=None, _name_or_path="Harfusha/local-ai-hub-bge-reranker-v2-m3-code",
+        _commit_hash=None, _name_or_path="BAAI/bge-reranker-v2-m3",
     ))
     reranker._snapshot_path = None
     reranker._loaded_model_path = str(snapshot)

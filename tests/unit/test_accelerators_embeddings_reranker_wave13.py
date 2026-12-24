@@ -342,7 +342,7 @@ def test_onnx_candidate_does_not_retry_remote_when_downloads_allowed(kind, monke
 @pytest.mark.parametrize("kind", ["embedding", "reranker"])
 def test_onnx_trained_model_resolution_does_not_download(kind):
     names = {"embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
-             "reranker": "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"}
+             "reranker": "BAAI/bge-reranker-v2-m3"}
     model = (EmbeddingModel if kind == "embedding" else Reranker)(
         {"models": {kind: names[kind], "allow_hf_downloads": True,
                     f"{kind}_revision": "a" * 40, f"{kind}_sha256": "b" * 64}}
@@ -356,7 +356,7 @@ def test_onnx_trained_model_resolution_does_not_download(kind):
 @pytest.mark.parametrize("kind", ["embedding", "reranker"])
 def test_non_onnx_trained_model_respects_download_setting(kind):
     names = {"embedding": "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
-             "reranker": "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"}
+             "reranker": "BAAI/bge-reranker-v2-m3"}
     model = (EmbeddingModel if kind == "embedding" else Reranker)(
         {"models": {kind: names[kind], "allow_hf_downloads": True,
                     f"{kind}_revision": "a" * 40, f"{kind}_sha256": "b" * 64}}

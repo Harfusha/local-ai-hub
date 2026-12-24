@@ -90,7 +90,7 @@ def test_default_download_policy_and_trained_model_pins_are_consistent(tmp_path)
     assert set(TRAINED_MODEL_FILES) == {
         "Harfusha/local-ai-hub-laya-run-expanded",
         "Harfusha/local-ai-hub-bge-small-en-v1-5-code",
-        "Harfusha/local-ai-hub-bge-reranker-v2-m3-code",
+        "BAAI/bge-reranker-v2-m3",
     }
 
 

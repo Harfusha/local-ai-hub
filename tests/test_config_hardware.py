@@ -564,7 +564,7 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
     assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == "Harfusha/local-ai-hub-laya-run-expanded"
     assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
-    assert cfg["models"]["reranker"] == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"
+    assert cfg["models"]["reranker"] == "BAAI/bge-reranker-v2-m3"
     assert cfg["features"]["preprocessing"] and cfg["features"]["rag"] and cfg["features"]["reranker"]
     assert FeatureSet.from_config(cfg).preprocessing
     assert cfg["background_gpu"]["enabled"] is (profile != "cpu")

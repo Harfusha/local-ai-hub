@@ -1,4 +1,4 @@
-# Trained model distribution
+# Model distribution
 
 The repository configures the inference artifacts below. Treat repository names
 as configured sources, not proof that downloads are reachable or weights are
@@ -13,11 +13,11 @@ hashes into another configuration or relying on an old documentation table.
 |---|---|---|
 | Laya decisions | `Harfusha/local-ai-hub-laya-run-expanded` | Pinned local checkpoint, loaded lazily for an eligible typed decision; read-only runtime status does not load it. |
 | Embedding | `Harfusha/local-ai-hub-bge-small-en-v1-5-code` | SentenceTransformers model, resolved when the embedding backend loads. |
-| Reranker | `Harfusha/local-ai-hub-bge-reranker-v2-m3-code` | CrossEncoder model, resolved when the reranker loads. |
+| Reranker | `BAAI/bge-reranker-v2-m3` | Official stock BGE v2 M3 CrossEncoder, resolved when the reranker loads. |
 | Preprocessing, all profiles | `ggml-org/Qwen3.5-4B-GGUF` | `qwen3.5:4b-q4_K_M`, stock GGUF, direct compact source-grounded extraction via isolated native runtime. |
 
 The preprocessing model is not a fine-tuned Hub model and remains separate
-from foreground roles. Laya, embedding and reranking retain their own trained checkpoints.
+from foreground roles. Laya and embedding retain their own trained checkpoints. The retired Hub reranker was less accurate on matched code candidate lists; stock BGE is the interim default while smaller alternatives are evaluated.
 See [model capabilities](MODEL_CAPABILITIES.md) for hardware-profile defaults,
 provider gates and quality floors. Ollama is disabled by default; a configured
 tag does not enable or start it.
