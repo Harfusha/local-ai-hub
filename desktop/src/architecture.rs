@@ -460,7 +460,10 @@ impl Desktop {
                     ui.label(tr(locale, "Coverage unknown", "Pokrytí neznámé"));
                     return;
                 };
-                let state_label = match entry["index_state"].as_str() {
+                let state_label = match entry["recorded_index_state"]
+                    .as_str()
+                    .or_else(|| entry["index_state"].as_str())
+                {
                     Some("recorded") => tr(locale, "Recorded", "Evidováno"),
                     Some("partial") => tr(locale, "Partial", "Neúplné"),
                     Some("unrecorded") => tr(locale, "Not recorded", "Neevidováno"),

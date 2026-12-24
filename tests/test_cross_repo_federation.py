@@ -246,6 +246,13 @@ def test_cross_project_graph_uses_actual_parser_route_names_not_http_methods(tmp
         roots[0]: ("api.py", "GET"), roots[1]: ("api.py", "POST")}
     assert graph["coverage"]["observation_complete"] is True
     assert graph["coverage"]["route_semantics"] == "literal_path_only"
+    from local_ai_hub.agent_diagnostics import project_agent_response
+    # HTTP projects ordinary responses twice; public graph coverage must survive both.
+    wire = project_agent_response(project_agent_response(graph, enabled=False), enabled=False)
+    assert all(row["recorded_index_state"] == "recorded" and "index_state" not in row
+               and isinstance(row["index_updated_at"], (int, float)) for row in wire["coverage"]["roots"])
+    assert all(row["index_state"] == row["recorded_index_state"] == "recorded" for row in graph["coverage"]["roots"])
+    assert project_agent_response({"success": True, "index_state": "private"}, enabled=False) == {"success": True}
     with engine._lock, closing(engine._connect()) as con:
         con.executemany("INSERT INTO facts(root,path,kind,name,value,line) VALUES (?, 'legacy.py', 'route', '', ?, 1)",
                         [(root, value) for root in roots for value in ("/legacy-shared", "GET", "")])

@@ -395,6 +395,9 @@ class DeterministicAnalysisMixin:
 
         for raw_root, _ in unique_roots:
             receipt = coverage[raw_root]
+            # This is public graph coverage, distinct from generic internal search/index diagnostics.
+            # Keep the older key for direct/full responses; ordinary wire projection preserves this explicit alias.
+            receipt["recorded_index_state"] = receipt["index_state"]
             metadata_read = receipt["index_state"] != "unknown"
             observed = sum(item["returned"] is not None for item in receipt["collections"].values())
             if snapshot_error is not None:
