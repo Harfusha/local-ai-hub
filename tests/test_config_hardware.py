@@ -561,7 +561,7 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     prep = cfg["preprocessing"]
     assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == (
         "qwen2.5-coder-prep-v3:0.5b", "qwen2.5-coder-prep-v3:1.5b", "qwen2.5-coder-prep-v4:3b")
-    assert prep["enabled"] and prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
+    assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
     assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == "Harfusha/local-ai-hub-laya-run-expanded"
     assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
     assert cfg["models"]["reranker"] == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"

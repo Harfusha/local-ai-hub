@@ -920,7 +920,9 @@ model = "qwen2.5-coder-prep-v4:3b"
 # All hardware profiles use the same trained draft, refinement and final models.
 draft_model = "qwen2.5-coder-prep-v3:0.5b"
 refiner_model = "qwen2.5-coder-prep-v3:1.5b"
-cascade_enabled = true
+# Measured on identical held-out files: neither the semantic nor native
+# draft combinations improved the trained target; keep direct preprocessing.
+cascade_enabled = false
 # Optional batched semantic hints, not token-level speculative decoding.
 hierarchical_semantic_enabled = false
 # Optional bounded task-goal prediction; normal cache/freshness gates still apply.

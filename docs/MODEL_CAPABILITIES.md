@@ -160,8 +160,10 @@ configured foreground model.
 The optional `preprocessing.hierarchical_semantic_enabled=true` runs batched
 0.5B draft hints, then 1.5B refinement hints, then authoritative 3B file cards.
 It is semantic refinement, not native speculative token verification. A direct
-3B comparison uses `cascade_enabled=false`; the hierarchy is disabled by
-default pending measured quality and end-to-end throughput.
+3B path uses `cascade_enabled=false` by default: initial measured direct,
+semantic and native draft configurations showed no semantic advantage from
+drafting and greater end-to-end latency on the same four held-out files.
+The optional hierarchy remains available for follow-up measurements.
 
 File-card generation uses prompt contract `file-card-v13` with output schema
 `preprocess.file-card.v9`. The host assigns provenance and removes model confidence.

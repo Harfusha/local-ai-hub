@@ -4160,9 +4160,11 @@ def test_disabled_profile_roles_are_not_provisioned():
         cfg = deep_merge({"ollama": {"enabled": True}, "_hardware": {"profile": name},
                           "features": {"pull_models_during_setup": True}}, profile_overrides(name))
         selected = setup.configured_ollama_models(cfg)
-        assert selected == [cfg["models"]["fast_code"], cfg["preprocessing"]["model"], cfg["preprocessing"]["draft_model"], cfg["preprocessing"]["refiner_model"]]
+        assert selected == [cfg["models"]["fast_code"], cfg["preprocessing"]["model"]]
         cfg["models"].update({"heavy_code": "unused-heavy", "reasoning": "unused-reasoning",
                               "vision": "unused-vision", "draft_code": "unused-draft", "opencode": "unused-opencode"})
         assert setup.configured_ollama_models(cfg) == selected
         cfg["features"]["tasks"] = False
+        assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"]["model"]]
+        cfg["preprocessing"]["cascade_enabled"] = True
         assert setup.configured_ollama_models(cfg) == [cfg["preprocessing"][role] for role in ("model", "draft_model", "refiner_model")]
