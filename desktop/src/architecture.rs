@@ -60,6 +60,17 @@ fn count(locale: settings::Locale, value: &Value) -> String {
         .map(|n| n.to_string())
         .unwrap_or_else(|| tr(locale, "Unknown", "Neznámé").into())
 }
+fn index_age(locale: settings::Locale, value: &Value, now: Option<f64>) -> String {
+    if value
+        .as_f64()
+        .is_some_and(|epoch| epoch.is_finite() && epoch > 0.0)
+    {
+        if let Some(age) = records::localized_relative_time(locale, "updated_at", value, now) {
+            return age;
+        }
+    }
+    tr(locale, "Unknown", "Neznámé").into()
+}
 fn same_scope(graph: &Value, roots: &[String]) -> bool {
     let nodes = rows(graph, "nodes");
     let actual: BTreeSet<_> = nodes
@@ -415,6 +426,10 @@ impl Desktop {
                 );
             }
         }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|time| time.as_secs_f64());
         for root in &roots {
             ui.group(|ui| {
                 ui.strong(name(root));
@@ -456,13 +471,11 @@ impl Desktop {
                     tr(locale, "Index generation", "Generace indexu"),
                     count(locale, &entry["generation"])
                 ));
-                if let Some(updated) = entry["index_updated_at"].as_str() {
-                    ui.weak(format!(
-                        "{}: {}",
-                        tr(locale, "Index updated", "Index aktualizován"),
-                        updated
-                    ));
-                }
+                ui.weak(format!(
+                    "{}: {}",
+                    tr(locale, "Index updated", "Index aktualizován"),
+                    index_age(locale, &entry["index_updated_at"], now)
+                ));
                 ui.horizontal_wrapped(|ui| {
                     for (field, label) in [
                         ("packages", tr(locale, "Packages", "Balíčky")),
@@ -585,6 +598,33 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn numeric_index_timestamp_displays_age_or_explicit_unknown() {
+        assert_eq!(
+            index_age(settings::Locale::English, &json!(940.0), Some(1000.0)),
+            "1 min ago"
+        );
+        assert_eq!(
+            index_age(settings::Locale::Czech, &json!(940.0), Some(1000.0)),
+            records::localized_relative_time(
+                settings::Locale::Czech,
+                "updated_at",
+                &json!(940.0),
+                Some(1000.0)
+            )
+            .unwrap()
+        );
+        for value in [Value::Null, json!(0), json!(-10), json!("invalid")] {
+            assert_eq!(
+                index_age(settings::Locale::English, &value, Some(1000.0)),
+                "Unknown"
+            );
+        }
+        assert_eq!(
+            index_age(settings::Locale::Czech, &json!(940.0), None),
+            "Neznámé"
+        );
+    }
     #[test]
     fn recorded_scope_and_unknown_coverage() {
         let roots = vec!["a".to_owned(), "b".to_owned()];
