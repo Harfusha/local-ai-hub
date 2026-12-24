@@ -102,9 +102,9 @@ for pinned artifacts and [configuration](CONFIGURATION.md) for overrides.
 
 | Profile | `background_code` | `fast_code` | `heavy_code` | `reasoning` | `general` | `vision` |
 | --- | --- | --- | --- | --- | --- | --- |
-| `cpu` | `qwen3.5:2b-q4_K_M` | `qwen3.5:2b-q4_K_M` | — | — | `qwen3.5:2b-q4_K_M` | — |
-| `integrated` | `qwen3.5:2b-q4_K_M` | `qwen3.5:2b-q4_K_M` | — | — | `qwen3.5:2b-q4_K_M` | — |
-| `low` | `qwen3.5:2b-q4_K_M` | `qwen3.5:2b-q4_K_M` | — | — | `qwen3.5:2b-q4_K_M` | — |
+| `cpu` | — | — | — | — | — | — |
+| `integrated` | — | — | — | — | — | — |
+| `low` | — | — | — | — | — | — |
 | `balanced` | `qwen3.5:4b-q4_K_M` | `qwen3.5:4b-q4_K_M` | `qwen3.5:4b-q4_K_M` | — | `qwen3.5:4b-q4_K_M` | — |
 | `medium` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` | `qwen3.5:9b-q4_K_M` |
 | `high` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `gemma4:12b-it-q4_K_M` | `qwen3.5:9b-q4_K_M` |
@@ -181,13 +181,13 @@ never mixed; lexical retrieval remains available when the runtime is unavailable
 
 ## Target hardware policy (planned, not an execution claim)
 
-The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the trained embedding, reranker and Laya checkpoints; use the configured stock preprocessing model. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
+The 2026-12-23 device-routing decision separates accelerator roles from the text capability ceiling. Preserve the current embedding and Laya identities until paired evidence supports a change. Stock BGE v2 M3 is the selected reranker replacement, pending verified installation; retire the degraded trained checkpoint after successful switching. Preprocessing is selected independently per hardware. Retrieval prefers a usable, compatible NPU, then an explicitly identified iGPU, then other supported providers/CPU. Preprocessing and Laya prefer an explicitly identified iGPU; do not treat an unpinned GPU alias, an unsupported runtime or a CPU fallback as proof of iGPU use. Dedicated GPU or CPU fallback is reported honestly, and unsupported Vulkan is not automatically enabled. These preferences do not qualify a previously unverified runtime.
 
 | Effective profile | Dedicated VRAM | Proposed text models | Default capability ceiling |
 | --- | --- | --- | --- |
-| `cpu` | None | Optional Qwen 3.5 2B Q4 if RAM permits | Deterministic/indexed tools, retrieval, simple extraction/classification; no complex local reasoning or autonomous coding |
-| `integrated` | Shared RAM, not dedicated VRAM | Optional Qwen 3.5 4B Q4; Gemma E4B QAT is an alternative, not a Smart qualification | Simple bounded assistance only, no complex coding; use actual shared-memory reserve |
-| `low` | <6 GiB | Qwen 3.5 2B or 4B Q4 according to actual fit | Simple extraction/classification/short summaries, no complex reasoning/delegation/scaffolding or autonomous work |
+| `cpu` | None | No foreground model by default; optional explicit bounded model | Deterministic/indexed tools and auxiliary processing; no general local reasoning or autonomous coding by default |
+| `integrated` | Shared RAM, not dedicated VRAM | Auxiliary preprocessing candidate only by default; no foreground LLM | Deterministic/indexed tools, NPU/iGPU retrieval/preprocessing/Laya, no general coding by default |
+| `low` | <6 GiB | <4 GiB auxiliary-only; 4–<6 GiB bounded Qwen 2B or 4B Q4 only on actual fit | Limited simple tasks only when supported; no complex reasoning/delegation/scaffolding or autonomous work |
 | `balanced` | 6–<10 GiB | Qwen 3.5 4B or 9B Q4 if genuinely resident with context/reserve | Simple + bounded medium assistance; no autonomous complex coding |
 | `medium` | 10–<15 GiB | MiniCPM5 15B Q4/IQ3 according to actual fit; Gemma 12B Q4 alternative for role-specific needs | Fast + Smart advisory work, scoped code proposals; no default Max autonomous route |
 | `high` | 15–<20 GiB | MiniCPM5 15B Q4 + Qwen 3.8 27B IQ3 (reference RTX 5070 Ti measured) | Fast/Smart/Max, complex and standalone coding as permitted by the caller |
