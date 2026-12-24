@@ -23,7 +23,7 @@ import psutil
 
 from .llama_cpp import _cancel_response_on_stop, _open_interruptible_response
 from .process_utils import popen_managed, terminate_tree
-from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceTelemetryError, sample_resources
+from .basalt_resource_guard import ResourceGuard, ResourceIdentityError, ResourceSample, ResourceTelemetryError, sample_resources
 from .basalt_transport import native_chat_request_id
 from .basalt_profiles import MINICPM_PROFILE, mini_native_ready, valid_prefill_chunk
 
@@ -141,11 +141,17 @@ _RESOURCE_REASONS = frozenset({
 
 
 def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
-    # Preserve deadline/cancellation categories used by callers.
+    # Preserve exception classes and expose only the existing safe fixed categories.
+    def classified(kind: type[Exception], reason: str) -> Exception:
+        error = kind(f"Basalt preparation stage={stage} reason={reason}")
+        error.preparation_stage = stage
+        error.preparation_reason = reason
+        return error
+
     if isinstance(exc, InterruptedError):
-        return InterruptedError(f"Basalt preparation stage={stage} reason=cancelled")
+        return classified(InterruptedError, "cancelled")
     if isinstance(exc, TimeoutError):
-        return TimeoutError(f"Basalt preparation stage={stage} reason=deadline_expired")
+        return classified(TimeoutError, "deadline_expired")
     detail = str(exc)
     reason = _PREPARATION_REASONS.get(detail)
     if isinstance(exc, ResourceIdentityError):
@@ -162,7 +168,7 @@ def _safe_preparation_error(stage: str, exc: Exception) -> Exception:
                 break
     if reason is None:
         reason = "os_error" if isinstance(exc, OSError) else "invalid_configuration" if isinstance(exc, ValueError) else "unclassified_failure"
-    return RuntimeError(f"Basalt preparation stage={stage} reason={reason}")
+    return classified(RuntimeError, reason)
 
 
 class BasaltRuntime:
@@ -181,6 +187,8 @@ class BasaltRuntime:
         self._guard_failed = threading.Event()
         self._guard_reason: str | None = None
         self._resource_guard: ResourceGuard | None = None
+        self._guard_failure_owner: tuple[Any, float | None, int | None] | None = None
+        self._guard_failure_data: dict[str, Any] | None = None
 
     @property
     def ready(self) -> BasaltReadiness | None:
@@ -190,6 +198,16 @@ class BasaltRuntime:
     @property
     def resource_guard_reason(self) -> str | None:
         return self._guard_reason
+
+    def guard_failure_diagnostic(self, owner: tuple[Any, float | None, int | None]) -> dict[str, Any] | None:
+        """Safe last failure of this exact stream generation, including after owned teardown."""
+        with self._guard_state_lock:
+            recorded = self._guard_failure_owner
+            data = self._guard_failure_data
+            if (not isinstance(owner, tuple) or len(owner) != 3 or recorded is None or data is None
+                    or owner[0] is not recorded[0] or owner[1:] != recorded[1:]):
+                return None
+            return {**data, "sample": dict(data["sample"]) if data["sample"] is not None else None}
 
     def resident_capacity_diagnostic(self, context_tokens: int) -> dict[str, Any]:
         """Recent exact owned monitor measurement, never cold baseline or grace."""
@@ -224,6 +242,9 @@ class BasaltRuntime:
 
     def _prepare_resource_guard(self) -> ResourceGuard:
         cfg = self.config
+        with self._guard_state_lock:
+            self._guard_failure_owner = None
+            self._guard_failure_data = None
         baseline = sample_resources(cfg.gpu_index)
         guard = ResourceGuard(baseline, ram_cap_bytes=cfg.ram_cap_bytes, vram_cap_bytes=cfg.vram_cap_bytes,
                               ram_reserve_bytes=cfg.ram_reserve_mib * MIB,
@@ -247,6 +268,7 @@ class BasaltRuntime:
         with self._guard_state_lock:
             self._guard_stop = stop
         owner = (process.pid, created)
+        stream_owner = (process, created, self._port)
 
         def watch() -> None:
             while not stop.is_set() and process.poll() is None:
@@ -256,6 +278,19 @@ class BasaltRuntime:
                         return
                     if reason:
                         self._guard_reason = reason
+                        if reason in _RESOURCE_REASONS:
+                            sample = guard.last_sample
+                            measured = isinstance(sample, ResourceSample)
+                            fields = ("owned_rss_bytes", "physical_available_bytes", "commit_available_bytes",
+                                      "vram_used_bytes", "vram_free_bytes", "vram_total_bytes")
+                            self._guard_failure_owner = stream_owner
+                            self._guard_failure_data = {
+                                "reason": reason, "owned_generation_verified": True, "cleanup_confirmed": False,
+                                "sample_is_trigger": bool(measured and guard.last_error is None and guard.violation(sample) == reason),
+                                "sample": ({key: getattr(sample, key) for key in fields} | {
+                                    "age_ms_at_failure": max(0, int((time.monotonic() - sample.sampled_at) * 1000)),
+                                }) if measured else None,
+                            }
                         self._guard_failed.set()
                 if reason:
                     # Only stop this exact owned generation, even if a different
@@ -267,6 +302,10 @@ class BasaltRuntime:
                             except RuntimeError:
                                 # Keep the owned handle fenced for later cleanup.
                                 pass
+                            else:
+                                with self._guard_state_lock:
+                                    if self._guard_failure_owner is stream_owner and self._guard_failure_data is not None:
+                                        self._guard_failure_data["cleanup_confirmed"] = self._process is None
                     return
                 stop.wait(1.0)
 

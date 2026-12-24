@@ -83,6 +83,20 @@ class BasaltRoute:
         return cls(logical.strip(), native, settings.get("allow_tools") is True, native.vision, proof_path)
 
 
+def _native_request_failure(result: dict[str, Any], *, sent: bool, guard: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Do not fence a proven predispatch refusal; preserve post-dispatch uncertainty."""
+    terminal = result.get("_lah_backend_completed") is True
+    result = {**result, "native_transport_phase": "terminal" if terminal else "dispatched" if sent else "predispatch",
+              "request_not_sent": not sent, "retryable": False}
+    if not sent:
+        result.update(operation_not_started=True, outcome_unknown=False, terminal=True)
+    elif not terminal:
+        result.update(outcome_unknown=True)
+    if guard is not None:
+        result["native_guard"] = guard
+    return result
+
+
 class BasaltProvider:
     """One logical model and one owned process. Scheduler owns all load permission."""
     def __init__(self, route: BasaltRoute, *, runtime: BasaltRuntime | None = None):
@@ -240,19 +254,25 @@ class BasaltProvider:
                        should_stop: Callable[[], bool] | None = None, on_chunk=None,
                        on_thinking=None, on_dispatch=None, effort: str | None = None) -> dict[str, Any]:
         if not self.supports(str(payload.get("model", ""))) or self.runtime.ready is None:
-            return {"error": "Basalt model is not scheduler-resident", "request_not_sent": True,
-                    "retryable": False, "_lah_provider": PROVIDER}
+            return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
         if not self.native_admission_valid():
-            return {"error": "Experimental MiniCPM native identity proof invalid", "request_not_sent": True,
-                    "retryable": False, "_lah_provider": PROVIDER}
+            return _native_request_failure({"error": "Experimental MiniCPM native identity proof invalid", "_lah_provider": PROVIDER}, sent=False)
         try:
             body = build_chat_payload(endpoint, payload, self.route.native.alias,
                                       context=self.route.native.context, effort=effort,
                                       allow_tools=self.route.allow_tools, allow_images=self._native_images_ready(),
                                       native_profile=self.route.native.native_profile)
         except ValueError as exc:
-            return {"error": str(exc), "request_not_sent": True, "retryable": False, "_lah_provider": PROVIDER}
+            return _native_request_failure({"error": str(exc), "_lah_provider": PROVIDER}, sent=False)
         sent = False
+        capture = getattr(self.runtime, "_stream_owner", None)
+        owner = capture() if callable(capture) else None
+
+        def failure(result: dict[str, Any]) -> dict[str, Any]:
+            snapshot = getattr(self.runtime, "guard_failure_diagnostic", None)
+            guard = snapshot(owner) if owner is not None and callable(snapshot) else None
+            return _native_request_failure(result, sent=sent, guard=guard)
+
         def dispatch(started: float) -> None:
             nonlocal sent
             sent = True
@@ -271,9 +291,8 @@ class BasaltProvider:
                                          request_id=request_id, answer_now=answer_now)
                 if (self.route.native.native_profile == MINICPM_PROFILE and
                         isinstance(result.get("message"), dict) and result["message"].get("tool_calls")):
-                    return {"error": "Experimental MiniCPM returned an unqualified tool call", "request_not_sent": False,
-                            "retryable": False, "_lah_provider": PROVIDER}
-                return result
+                    return failure({"error": "Experimental MiniCPM returned an unqualified tool call", "_lah_provider": PROVIDER})
+                return failure(result) if "error" in result or result.get("success") is False else result
         except HTTPError as exc:
             # Never include the native message/body/URL: it can contain prompt data.
             status = exc.code if type(exc.code) is int and 100 <= exc.code <= 599 else None
@@ -281,13 +300,11 @@ class BasaltProvider:
                 exc.close()
             except OSError:
                 pass
-            return {"error": f"Basalt native HTTP {status}" if status is not None else "Basalt native HTTP failure",
-                    "error_code": f"basalt_http_{status}" if status is not None else "basalt_http_error",
-                    "backend_status_code": status, "request_not_sent": not sent,
-                    "outcome_unknown": sent, "retryable": False, "_lah_provider": PROVIDER}
+            return failure({"error": f"Basalt native HTTP {status}" if status is not None else "Basalt native HTTP failure",
+                            "error_code": f"basalt_http_{status}" if status is not None else "basalt_http_error",
+                            "backend_status_code": status, "_lah_provider": PROVIDER})
         except Exception as exc:
-            return {"error": f"Basalt native stream failed: {type(exc).__name__}", "request_not_sent": not sent,
-                    "outcome_unknown": sent, "retryable": False, "_lah_provider": PROVIDER}
+            return failure({"error": f"Basalt native stream failed: {type(exc).__name__}", "_lah_provider": PROVIDER})
 
 
 class BasaltProviderRouter:
@@ -418,8 +435,7 @@ class BasaltProviderRouter:
         model = payload.get("model")
         provider = self.provider_for_model(model) if isinstance(model, str) else None
         if provider is None or not self.ready_for_model(model):
-            return {"error": "Basalt model is not scheduler-resident", "request_not_sent": True,
-                    "retryable": False, "_lah_provider": PROVIDER}
+            return _native_request_failure({"error": "Basalt model is not scheduler-resident", "_lah_provider": PROVIDER}, sent=False)
         return provider.request_stream(endpoint, payload, **kwargs)
 
     def model_capability_metadata(self, model: str) -> dict[str, Any] | None:
