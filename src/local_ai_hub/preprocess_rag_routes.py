@@ -53,8 +53,50 @@ def _update(preprocessor: Any, request: dict[str,Any], **values: Any) -> bool:
     return preprocessor._write_retry(apply,actor_priority=0)
 
 
+STRUCTURAL_RAG_OPERATOR_ACTIONS = frozenset({"rag_route_stage", "rag_route_activate", "rag_route_rollback"})
+
+
+def structural_rag_request_status(preprocessor: Any, con: Any, root: str, workspace: str) -> dict[str,Any] | None:
+    """Read the durable request, not a new verification or native model probe."""
+    reader = getattr(preprocessor, "_structural_rag_route", None)
+    if reader is None:
+        return None
+    try:
+        request = reader(con, root)
+        if request is None:
+            return {"active_profile": "legacy", "route_epoch": 0, "recorded_status": "not_requested"}
+        request_id = request["request_id"]
+        profile, recorded = request["active_profile"], request["status"]
+        epoch = request.get("route_epoch", 0)
+        if (request["workspace"] != workspace or not isinstance(request_id, str)
+                or re.fullmatch(r"[a-f0-9]{32}", request_id) is None
+                or profile not in {"legacy", "structural_e5"} or recorded not in {"pending", "ready", "error"}
+                or type(epoch) is not int or epoch < 0
+                or type(request["target_files"]) is not int or request["target_files"] < 0
+                or type(request["source_revision"]) is not int
+                or request["backend"] != "openvino" or not isinstance(request["device"], str)
+                or re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]{1,3})?", request["device"], re.IGNORECASE) is None):
+            return {"recorded_status": "unknown"}
+        source_revision = request["source_revision"]
+        revision_current = (source_revision >= 0 and source_revision == _revision(con, root)
+                            and _inventory_current(con, root, workspace)
+                            and not preprocessor._dirty_paths_pending(root))
+        # Even a recorded ready request must pass activation's full publication
+        # and source verification. Current revision alone is not that proof.
+        readiness = ("active" if profile == "structural_e5" else
+                     "recorded_ready" if recorded == "ready" and revision_current else
+                     "stale" if recorded == "ready" else recorded)
+        return {"requested_profile": "structural_e5", "route_request_id": request_id,
+                "active_profile": profile, "route_epoch": epoch, "recorded_status": recorded,
+                "readiness": readiness, "source_revision_current": bool(revision_current),
+                "backend": request["backend"], "device": request["device"],
+                "target_files": request["target_files"], "error_code": request["error_code"]}
+    except (sqlite3.Error, KeyError, TypeError, ValueError, AttributeError):
+        return {"recorded_status": "unknown"}
+
+
 def request_structural_rag_stage(preprocessor: Any, root: str, *, backend: str, device: str) -> dict[str,Any]:
-    """Internal future selector entrypoint; only registered canonical roots."""
+    """Explicit local operator request; only registered canonical roots."""
     resolved=preprocessor._root(root)
     if resolved!=root or not preprocessor.enabled:
         return {"success":False,"error_code":"structural_project_unavailable"}
@@ -81,6 +123,15 @@ def request_structural_rag_stage(preprocessor: Any, root: str, *, backend: str, 
             existing=preprocessor._structural_rag_route(con,root)
             if existing and existing["active_profile"]!="legacy":
                 return {"success":False,"error_code":"structural_route_already_active"}
+            if (existing and existing["workspace"] == workspace
+                    and existing["target_identity"] == identity
+                    and existing["backend"] == selected["backend"] and existing["device"] == selected["device"]
+                    and (existing["status"] == "pending" or (existing["status"] == "ready"
+                        and existing["source_revision"] == _revision(con, root)
+                        and _inventory_current(con, root, workspace)
+                        and not preprocessor._dirty_paths_pending(root)))):
+                return {"success": True, "request_id": existing["request_id"], "workspace": workspace,
+                        "active_profile": "legacy", "status": existing["status"], "reused_request": True}
             request_id=uuid4().hex
             con.execute("""INSERT INTO structural_rag_routes(root,workspace,request_id,backend,device,target_identity,status)
                 VALUES(?,?,?,?,?,?,'pending') ON CONFLICT(root) DO UPDATE SET workspace=excluded.workspace,
@@ -361,7 +412,7 @@ def _write_pointer(preprocessor: Any, request: dict[str,Any], desired: str, writ
 
 
 def commit_structural_rag_activation(preprocessor: Any, root: str, *, request_id: str) -> dict[str,Any]:
-    """Internal compare-and-switch; product routing must consume this before use."""
+    """Explicit compare-and-switch; verify current source and both publications."""
     if (not isinstance(root,str) or not isinstance(request_id,str) or re.fullmatch(r"[a-f0-9]{32}",request_id) is None
             or preprocessor._root(root)!=root or not preprocessor.enabled):
         return _activation_failure("structural_project_unavailable")

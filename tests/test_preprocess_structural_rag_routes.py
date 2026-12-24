@@ -282,3 +282,55 @@ def test_activation_refuses_legacy_derived_documents(prepared,tmp_path):
     result=pre.commit_structural_rag_activation(str(a),request_id=request)
     assert not result['success'] and result['error_code']=='structural_derived_documents_unsupported',result
     assert status(pre,a)['active_profile']=='legacy' and snapshot(legacy.db_path.parent)==old
+
+
+
+def test_local_operator_explicit_stage_status_activation_and_rollback(prepared,tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.preprocess_rag_routes import structural_rag_request_status
+    from local_ai_hub.rag_workspace_router import RAGWorkspaceRouter
+    from local_ai_hub.service_review import ServiceReviewMixin
+    a,b,store,svc,owner,legacy,_=prepared
+    pre=make_registry(tmp_path/'registry.sqlite',svc,legacy)
+    files={'a.py':b'def a(): pass'}
+    ws=register(pre,a,files);wb=register(pre,b,{'b.py':b'def b(): pass'})
+    seed_complete_legacy(legacy,a,ws,files);seed_complete_legacy(legacy,b,wb,{'b.py':b'def b(): pass'})
+    router=RAGWorkspaceRouter(legacy);router.bind_registry(pre);pre.rag=router
+    service=SimpleNamespace(config={'security':{'allowed_roots':[str(a)]}},preprocessor=pre)
+    post=lambda payload,**kw:ServiceReviewMixin.preprocess(service,payload,**kw)
+    def recorded(root,workspace):
+        with closing(pre._connect()) as con:return structural_rag_request_status(pre,con,str(root),workspace)
+    assert recorded(a,ws)=={'active_profile':'legacy','route_epoch':0,'recorded_status':'not_requested'}
+    request={'action':'rag_route_stage','root':str(a),'backend':'openvino','device':'NPU.0'}
+    assert post(request)['status_code']==403
+    assert post({**request,'local_operator':True},local_operator=True)['status_code']==400
+    assert post({**request,'root':str(b)},local_operator=True)['status_code']==403
+    assert post({**request,'device':'AUTO'},local_operator=True)['status_code']==400
+    assert status(pre,a) is None and status(pre,b) is None
+    old=snapshot(legacy.db_path.parent);other=rows(store,b,'chunks')
+    first=post(request,local_operator=True);assert first['success'] and first['status_code']==200,first
+    rid=first['route_request_id'];assert recorded(a,ws)['readiness']=='pending'
+    stage(pre,a,ws);stage(pre,a,ws)
+    pending=status(pre,a)
+    replay=post(request,local_operator=True)
+    assert replay['route_request_id']==rid and replay['reused_request'] and status(pre,a)==pending
+    assert router.store_for_workspace(ws) is legacy
+    assert finish(pre,a,ws)['status']=='ready'
+    ready=recorded(a,ws)
+    assert ready['readiness']=='recorded_ready' and ready['source_revision_current'] and ready['target_files']==1
+    assert post(request,local_operator=True)['route_request_id']==rid
+    pre._dirty_paths_pending=lambda root:root==str(a)
+    assert recorded(a,ws)['readiness']=='stale' and not recorded(a,ws)['source_revision_current']
+    activate={'action':'rag_route_activate','root':str(a),'route_request_id':rid}
+    assert not post(activate,local_operator=True)['success'] and router.store_for_workspace(ws) is legacy
+    pre._dirty_paths_pending=lambda root:False
+    assert post({**activate,'route_request_id':'0'*32},local_operator=True)['status_code']==409
+    assert post({**activate,'route_request_id':'not-a-request'},local_operator=True)['status_code']==400
+    result=post(activate,local_operator=True)
+    assert result['success'] and result['route_epoch']==1 and router.store_for_workspace(ws) is pre._structural_rag_staging_store[1],result
+    assert recorded(a,ws)['readiness']=='active' and recorded(a,ws)['route_epoch']==1
+    assert router.store_for_workspace(wb) is legacy and recorded(b,wb)['recorded_status']=='not_requested'
+    rollback=post({**activate,'action':'rag_route_rollback'},local_operator=True)
+    assert rollback['success'] and rollback['route_epoch']==2 and router.store_for_workspace(ws) is legacy,rollback
+    assert recorded(a,ws)['error_code']=='structural_route_rolled_back'
+    assert snapshot(legacy.db_path.parent)==old and rows(store,b,'chunks')==other

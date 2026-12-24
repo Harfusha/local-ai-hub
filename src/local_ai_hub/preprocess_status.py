@@ -696,6 +696,22 @@ def derive_preprocess_status(
             rag_epoch = rag_workspace.get("route_epoch") if isinstance(rag_workspace, dict) else None
             rag_profile = rag_profile if rag_profile in ("legacy", "structural_e5") else None
             rag_epoch = rag_epoch if type(rag_epoch) is int and rag_epoch >= 0 else None
+            from .preprocess_rag_routes import structural_rag_request_status
+            rag_request = structural_rag_request_status(preprocessor, con, str(row["root"]), str(row["workspace"] or ""))
+            if rag_request is not None and rag_request.get("recorded_status") != "unknown":
+                if rag_profile is None and rag_epoch is None:
+                    rag_profile, rag_epoch = rag_request.get("active_profile"), rag_request.get("route_epoch")
+                    if rag_profile == "structural_e5":
+                        # No selected-store identity accompanied the measurements.
+                        rag_indexed_files = rag_chunked_files = rag_chunks = rag_read_uncertain_files = None
+                        if rag_coverage_state != "unavailable":
+                            rag_coverage_state = "unknown"
+                elif (rag_profile, rag_epoch) != (rag_request.get("active_profile"), rag_request.get("route_epoch")):
+                    # Route changed across the independent index/status reads.
+                    rag_request = {"recorded_status": "unknown"}
+                    rag_profile = rag_epoch = None
+                    rag_indexed_files = rag_chunked_files = rag_chunks = rag_read_uncertain_files = None
+                    rag_coverage_state = "unknown"
 
             # Phase progress percentage
             if status_str == "complete" or phase_str == "complete":
@@ -941,6 +957,7 @@ def derive_preprocess_status(
                 "rag_read_uncertain_files": rag_read_uncertain_files,
                 "rag_coverage_state": rag_coverage_state,
                 "rag_active_profile": rag_profile, "rag_route_epoch": rag_epoch,
+                "rag_route_request": rag_request,
                 "lexical_files": source_count,
                 "deterministic_files": det_count if status_str != "complete" else None,
                 "module_cards": module_count, "project_cards": project_card_count,

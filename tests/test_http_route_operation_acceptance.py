@@ -3758,3 +3758,65 @@ def test_http_background_admission_hold_owned_roundtrip(running_http_hub):
     code, released = post({"action": "release_admissions", "hold_id": acquired["hold_id"]})
     assert code == 200 and not released["held"]
     assert app.preprocessor._background_work_allowed()
+
+
+
+def test_http_structural_route_operator_dispatch_is_explicit_local_and_scoped(running_http_hub,monkeypatch,tmp_path):
+    base,app=running_http_hub
+    root=tmp_path.resolve(); calls=[]
+    # The actual service/HTTP auth and validation remain in path; only the
+    # isolated preprocessor mutation methods are replaced by synthetic receipts.
+    def stage(root,**kw):
+        calls.append(('stage',root,kw));return {'success':True,'request_id':'a'*32,'active_profile':'legacy','status':'pending'}
+    def mutate(root,**kw):
+        calls.append(('mutate',root,kw));return {'success':True,'route_epoch':1}
+    monkeypatch.setattr(app.preprocessor,'request_structural_rag_stage',stage)
+    monkeypatch.setattr(app.preprocessor,'commit_structural_rag_activation',mutate)
+    monkeypatch.setattr(app.preprocessor,'rollback_structural_rag_activation',mutate)
+    def post(payload,headers=None):
+        req=urllib_request.Request(base+'/api/preprocess',data=json.dumps(payload).encode(),headers={'Content-Type':'application/json',**(headers or {})})
+        try:
+            with urllib_request.urlopen(req,timeout=5) as response:return response.status,json.load(response)
+        except HTTPError as exc:return exc.code,json.load(exc)
+    request={'action':'rag_route_stage','root':str(root),'backend':'openvino','device':'NPU.0'}
+    assert app.services.preprocess(request)['status_code']==403
+    assert post({**request,'local_operator':True})[0]==400
+    assert post({**request,'root':str(root.parent)})[0]==403
+    assert post({**request,'device':'AUTO'})[0]==400
+    assert post(request,{'Origin':'https://example.invalid'})[0]==403
+    assert not calls
+    code,result=post(request);assert code==200 and result['route_request_id']=='a'*32 and result.get('request_id')!='a'*32,(code,result)
+    activate={'action':'rag_route_activate','root':str(root),'route_request_id':'a'*32}
+    assert post({**activate,'route_request_id':'garbage'})[0]==400
+    for operation in (activate,{**activate,'action':'rag_route_rollback'}):
+        code,result=post(operation)
+        assert code==200 and result['route_request_id']=='a'*32 and result.get('request_id')!='a'*32,(code,result)
+    assert calls==[('stage',str(root),{'backend':'openvino','device':'NPU.0'}),('mutate',str(root),{'request_id':'a'*32}),('mutate',str(root),{'request_id':'a'*32})]
+
+
+
+def test_http_structural_route_status_reports_recorded_not_verified_and_stale(running_http_hub,tmp_path):
+    from contextlib import closing
+    from urllib.parse import urlencode
+    base,app=running_http_hub
+    root=tmp_path/'route-status-fixture';root.mkdir();(root/'README.md').write_text('Synthetic project')
+    other=tmp_path/'route-status-other';other.mkdir();(other/'README.md').write_text('Other project')
+    pre=app.preprocessor;ws=app.rag.workspace_id(str(root));other_ws=app.rag.workspace_id(str(other))
+    with closing(pre._connect()) as con,con:
+        con.executemany("INSERT INTO projects(root,workspace,status,phase,registered_at,updated_at) VALUES(?,?,'complete','complete',0,0)",[(str(root),ws),(str(other),other_ws)])
+        pre._ensure_structural_rag_routes(con)
+        con.execute("""INSERT INTO structural_rag_routes(root,workspace,request_id,backend,device,target_identity,status,source_revision,target_files)
+                       VALUES(?,?,?,?,?,?,'ready',0,2)""",(str(root),ws,'a'*32,'openvino','npu.0','b'*64))
+    def get(scoped):
+        pre._invalidate_status_cache()
+        with urllib_request.urlopen(base+'/api/preprocess/status?'+urlencode({'root':str(scoped)}),timeout=5) as response:
+            projects=json.load(response)['projects']
+        assert len(projects)==1 and projects[0]['root']==str(scoped)
+        return projects[0]
+    row=get(root);request=row['rag_route_request']
+    assert row['rag_active_profile']=='legacy' and request['recorded_status']=='ready' and request['readiness']=='recorded_ready',row
+    assert request['source_revision_current'] and request['route_request_id']=='a'*32 and request['target_files']==2
+    assert get(other)['rag_route_request']['recorded_status']=='not_requested'
+    with closing(pre._connect()) as con,con:
+        con.execute('UPDATE projects SET inventory_request_generation=1 WHERE root=?',(str(root),))
+    row=get(root);assert row['rag_route_request']['readiness']=='stale' and not row['rag_route_request']['source_revision_current'],row

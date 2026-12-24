@@ -292,6 +292,7 @@ class AppStatusMixin:
                         "speed_str", "eta_str", "progress_age_seconds", "last_complete_at",
                         "files", "hashed_files", "code_index_files", "rag_files",
                         "rag_indexed_files", "rag_chunked_files", "rag_chunks", "file_cards",
+                        "rag_read_uncertain_files", "rag_coverage_state", "rag_active_profile", "rag_route_epoch", "rag_route_request",
                         "pending_file_card_enrichment",
                     ):
                         if key in item:

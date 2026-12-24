@@ -787,10 +787,14 @@ class ServiceReviewMixin:
         from .service_code_assist import validate_patch
         return validate_patch(self, payload)
 
-    def preprocess(self, args: dict[str, Any]) -> dict[str, Any]:
+    def preprocess(self, args: dict[str, Any], *, local_operator: bool = False) -> dict[str, Any]:
+        from .preprocess_rag_routes import STRUCTURAL_RAG_OPERATOR_ACTIONS
+
         action = str(args.get("action", "status")).strip().lower().replace("-", "_")
         root = str(args.get("root", "."))
-        if action in {"start", "register", "preprocess", "refresh", "force_refresh", "resume", "refresh_business_logic"}:
+        if action in STRUCTURAL_RAG_OPERATOR_ACTIONS and local_operator is not True:
+            return {"success": False, "error_code": "loopback_operator_required", "status_code": 403}
+        if action in {"start", "register", "preprocess", "refresh", "force_refresh", "resume", "refresh_business_logic"} or action in STRUCTURAL_RAG_OPERATOR_ACTIONS:
             from .operational_mode import load_operational_mode, operational_mode_gate_error
 
             state_dir = self.config.get("server", {}).get("state_dir")
@@ -801,6 +805,34 @@ class ServiceReviewMixin:
                     return rejection
         if self.preprocessor is None:
             return {"success": False, "error": "project preprocessor unavailable", "terminal": True, "retryable": False}
+        if action in STRUCTURAL_RAG_OPERATOR_ACTIONS:
+            from .repository_scope import RepositoryScopeError, authorized_repository_root
+
+            fields = {"action", "root", "backend", "device"} if action == "rag_route_stage" else {"action", "root", "route_request_id"}
+            invalid = {"success": False, "error_code": "invalid_structural_route_request", "status_code": 400}
+            if set(args) != fields or args.get("action") != action or type(args.get("root")) is not str:
+                return invalid
+            if action == "rag_route_stage":
+                if (args.get("backend") != "openvino" or type(args.get("device")) is not str
+                        or re.fullmatch(r"cpu|(?:npu|gpu)(?:\.[0-9]{1,3})?", args["device"], re.IGNORECASE) is None):
+                    return invalid
+            elif type(args.get("route_request_id")) is not str or re.fullmatch(r"[a-f0-9]{32}", args["route_request_id"]) is None:
+                return invalid
+            try:
+                root = authorized_repository_root(self.config, args["root"])
+            except RepositoryScopeError as exc:
+                return {"success": False, "error_code": exc.code, "status_code": exc.status_code}
+            if action == "rag_route_stage":
+                result = self.preprocessor.request_structural_rag_stage(root, backend=args["backend"], device=args["device"])
+            elif action == "rag_route_activate":
+                result = self.preprocessor.commit_structural_rag_activation(root, request_id=args["route_request_id"])
+            else:
+                result = self.preprocessor.rollback_structural_rag_activation(root, request_id=args["route_request_id"])
+            if "request_id" in result:
+                result = {key: value for key, value in result.items() if key != "request_id"} | {"route_request_id": result["request_id"]}
+            elif action != "rag_route_stage" and result.get("success") is True:
+                result = {**result, "route_request_id": args["route_request_id"]}
+            return {**result, "status_code": 200 if result.get("success") is True else 409}
         if action in {"start", "register", "preprocess"}:
             return self.preprocessor.register(
                 root, source="agent",
