@@ -769,6 +769,9 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
     ("loaded", 65536, 200, 65536, None),
     ("loaded", 8192, 200, None, "context_budget_exceeded"),
     ("loaded", 8192, 5, 8192, None),
+    ("loaded4k_high_bg", 4096, 5, None, "context_budget_exceeded"),
+    ("loaded8k_high_bg", 8192, 5, 8192, None),
+    ("loaded8k_high_bg", 8192, 200, None, "context_budget_exceeded"),
     ("loaded", 32768, 1200, None, "context_budget_exceeded"),
     ("unknown_context", None, 200, None, "native_preprocessing_context_unavailable"),
     ("unknown_context", None, 5, 8192, None),
@@ -814,7 +817,8 @@ def test_native_file_card_context_uses_only_exact_observed_residency(monkeypatch
         return {"complete":True,"models":[] if scenario=="missing" else [row,row] if scenario=="ambiguous" else [row]}
     def request(endpoint,payload,*args,**kwargs):
         calls.append(payload);return {"done":True,"response":"{}"}
-    if scenario=="unknown_large_default":cfg["model_execution"]["background"]["background_context_tokens"]=32768
+    if scenario in {"unknown_large_default", "loaded4k_high_bg", "loaded8k_high_bg"}:
+        cfg["model_execution"]["background"]["background_context_tokens"]=32768
     worker=IdleGPUWorker.__new__(IdleGPUWorker);worker.config=worker._bg_config=cfg;worker.model=model
     worker.policy=ModelExecutionPolicy(cfg);worker.runtime=SimpleNamespace(
         qualified_preprocessing_device=lambda:None if scenario=="changed_device" and reads else "CUDA0",

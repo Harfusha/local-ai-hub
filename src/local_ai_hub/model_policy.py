@@ -395,17 +395,19 @@ class ModelExecutionPolicy:
         if safe_requested_ctx is not None and safe_requested_ctx > 0:
             # Callers may ask for more context, but cannot exceed the safe tier cap.
             target = max(target, min(safe_requested_ctx, max_ctx))
+        isolated_native_card = bool(background and role_l == "file-card"
+                                    and (self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu")))
         if (background and role_l == "file-card" and type(fixed_resident_context_tokens) is int
                 and fixed_resident_context_tokens >= 4096
                 and _clean_str(resource_device).strip().lower() not in {"cpu", "none"}):
             # This exact native context is already allocated. Fit within the
             # configured background role maximum; never request a new cache.
-            target = max(target, min(max_ctx, fixed_resident_context_tokens))
+            fixed_target = min(max_ctx, fixed_resident_context_tokens)
+            target = fixed_target if isolated_native_card else max(target, fixed_target)
         # No measured context from an isolated native card route is not permission
         # to use a large configured context. Keep small work within the existing
         # policy, capped at 8K, until the runner reports actual capacity.
-        if (background and role_l == "file-card" and fixed_resident_context_tokens is None
-                and (self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu"))):
+        if isolated_native_card and fixed_resident_context_tokens is None:
             target = min(target, 8192)
         pre_resource_target = target
         adjustment_reasons: list[str] = []

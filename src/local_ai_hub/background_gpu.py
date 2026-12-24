@@ -1095,7 +1095,8 @@ class IdleGPUWorker:
             if not identity_verified:
                 return self._native_context_deferred()
         role = "file-card" if native_file_card else "background"
-        resource_device = "cpu" if not preemptible else resource_device_for_model(runtime, model)
+        resource_device = ("gpu" if native_file_card else
+                           "cpu" if not preemptible else resource_device_for_model(runtime, model))
         balancer = getattr(runtime, "vram_balancer", None)
         context_budget_factor = 1.0
         if balancer is not None:
@@ -1115,9 +1116,12 @@ class IdleGPUWorker:
                     "context_budget_factor": context_budget_factor} if native_file_card else {}),
             )
         except ValueError as exc:
-            if (native_file_card and resident_context is None
-                    and str(exc) == "context cannot fit requested output, reserve and prompt"):
-                return self._native_context_deferred()
+            if native_file_card and str(exc) == "context cannot fit requested output, reserve and prompt":
+                if resident_context is None:
+                    return self._native_context_deferred()
+                return {"success": False, "operation_not_started": True, "request_not_sent": True,
+                        "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
+                        "error": "Verified native context cannot fit requested output and reserve."}
             raise
         prompt_budget = profile_hint.prompt_budget_tokens - fixed_input_tokens
         if prompt_budget < 64:
@@ -1125,7 +1129,8 @@ class IdleGPUWorker:
                 return self._native_context_deferred()
             return {"success": False, "operation_not_started": True, "incomplete": True,
                     "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
-                    "error": "Background system prompt and schema exceed the admitted context."}
+                    "error": "Background system prompt and schema exceed the admitted context.",
+                    **({"request_not_sent": True} if native_file_card else {})}
         prepared = fit_text(prompt, prompt_budget)
         original_tokens = prepared.original_tokens
         source_excerpt = False
@@ -1175,8 +1180,12 @@ class IdleGPUWorker:
             **({"fixed_resident_context_tokens": resident_context} if native_file_card else {}),
         )
         if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
-            if native_file_card and resident_context is None:
-                return self._native_context_deferred()
+            if native_file_card:
+                if resident_context is None:
+                    return self._native_context_deferred()
+                return {"success": False, "operation_not_started": True, "request_not_sent": True,
+                        "error_code": "context_budget_exceeded", "terminal": True, "retryable": False,
+                        "error": "Verified native context cannot fit the prepared input."}
             return {"success": False, "error": "selected context cannot fit the prepared prompt and system input"}
         if not preemptible:
             payload.setdefault("options", {}).update(num_gpu=0, num_thread=getattr(self, "_cpu_threads", 1))
