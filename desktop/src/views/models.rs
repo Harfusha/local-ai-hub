@@ -35,6 +35,17 @@ fn ollama_inventory_status(snapshot: Option<&Value>) -> &'static str {
     ollama_inventory_status_for(crate::settings::Locale::English, snapshot)
 }
 
+fn ollama_inventory_requires_refresh(data: &Value) -> bool {
+    data["snapshot_stale"] == true
+        || data["snapshot_cached"] == true
+        || data["snapshot_warming"] == true
+        || data["outcome_unknown"] == true
+}
+
+fn ollama_inventory_is_current(data: &Value) -> bool {
+    data["success"] == true && !ollama_inventory_requires_refresh(data) && data["models"].is_array()
+}
+
 fn ollama_inventory_status_for(
     locale: crate::settings::Locale,
     snapshot: Option<&Value>,
@@ -44,7 +55,7 @@ fn ollama_inventory_status_for(
             locale,
             "Model inventory has not been loaded. Refresh to check installed models.",
         ),
-        Some(data) if data["snapshot_stale"] == true => translations::text(
+        Some(data) if ollama_inventory_requires_refresh(data) => translations::text(
             locale,
             "The Ollama model list is out of date. Refresh to load current data.",
         ),

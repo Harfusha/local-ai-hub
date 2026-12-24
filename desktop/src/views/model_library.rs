@@ -142,7 +142,7 @@ fn model_delete_blocker(
         ));
     }
     let Some(snapshot) =
-        snapshot.filter(|data| data["success"] == true && data["snapshot_stale"] != true)
+        snapshot.filter(|data| ollama_inventory_is_current(data))
     else {
         return Some(translations::text(
             locale,
@@ -1222,13 +1222,7 @@ impl Desktop {
                 }
             }
         });
-        let current_inventory = inventory.as_ref().is_some_and(|data| {
-            data["success"] == true
-                && data["snapshot_stale"] != true
-                && data["snapshot_cached"] != true
-                && data["snapshot_warming"] != true
-                && data["models"].is_array()
-        });
+        let current_inventory = inventory.as_ref().is_some_and(ollama_inventory_is_current);
         if !current_inventory {
             ui.add(
                 egui::Label::new(
@@ -1321,7 +1315,7 @@ impl Desktop {
                     translations::text(self.locale, "Installed in Ollama"),
                     16.0,
                 ));
-                if rows.is_empty() {
+                if rows.is_empty() && current_inventory {
                     theme::empty_state(
                         ui,
                         translations::text(self.locale, "No models are installed in Ollama."),
@@ -1345,10 +1339,7 @@ impl Desktop {
                         continue;
                     };
                     let name = item["name"].as_str().unwrap_or_default();
-                    let running = (data["running_status_available"] == true
-                        && data["snapshot_stale"] != true
-                        && data["snapshot_cached"] != true
-                        && data["snapshot_warming"] != true)
+                    let running = (current_inventory && data["running_status_available"] == true)
                         .then_some(item["running"].as_bool())
                         .flatten();
                     ui.push_id(("ollama_model", name), |ui| {

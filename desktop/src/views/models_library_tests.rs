@@ -321,12 +321,21 @@ fn model_removal_requires_exact_fresh_successful_nonresident_inventory() {
                 .is_some()
         );
     }
+    for field in ["snapshot_stale", "snapshot_cached", "snapshot_warming", "outcome_unknown"] {
+        let mut invalid = ready.clone();
+        invalid[field] = json!(true);
+        assert!(!ollama_inventory_is_current(&invalid));
+        assert!(model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b")
+            .unwrap().contains("Refresh"));
+        assert!(ollama_inventory_status_for(crate::settings::Locale::English, Some(&invalid))
+            .contains("out of date"));
+        invalid["models"] = json!([]);
+        assert!(!ollama_inventory_is_current(&invalid));
+        assert!(ollama_inventory_status_for(crate::settings::Locale::English, Some(&invalid))
+            .contains("out of date"));
+    }
+    assert!(ollama_inventory_is_current(&ready));
     let mut invalid = ready.clone();
-    invalid["snapshot_stale"] = json!(true);
-    assert!(
-        model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b").is_some()
-    );
-    invalid = ready.clone();
     invalid["models"][0]["running"] = Value::Null;
     assert!(
         model_delete_blocker(crate::settings::Locale::English, Some(&invalid), "qwen:7b").is_some()
