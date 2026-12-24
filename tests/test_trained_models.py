@@ -69,7 +69,7 @@ def test_download_rejects_absent_or_unsafe_hash_manifest_before_fetch(
     assert calls == []
 
 
-@pytest.mark.parametrize("allow_download,local_only", [(False, True), (True, False)])
+@pytest.mark.parametrize("allow_download,local_only", [(False, True), (True, True)])
 def test_download_uses_exact_pin_and_verifies_file_hash(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -368,3 +368,67 @@ def test_stock_reranker_requires_complete_native_cache_without_download(tmp_path
     (tmp_path / "sentencepiece.bpe.model").write_bytes(b"tokenizer")
     assert trained_models.resolve_runtime_trained_model(repo, _REVISION, _digest(b"stock weights"), allow_download=False) == tmp_path
     assert calls == [True, True]  # No modules.json is necessary for stock BGE.
+
+@pytest.mark.parametrize("allow_download",[False,True])
+def test_local_missing_can_acquire_once_only_with_opt_in(tmp_path,monkeypatch,allow_download):
+    model=_LAYA_MODEL; expected={"model.safetensors":_digest(b"external fixture")}
+    calls=[]
+    def snapshot_download(**kwargs):
+        calls.append(kwargs)
+        if kwargs["local_files_only"]:
+            raise FileNotFoundError("local missing")
+        (tmp_path/"model.safetensors").write_bytes(b"external fixture")
+        return str(tmp_path)
+    monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=snapshot_download))
+    if allow_download:
+        assert trained_models.download_trained_model(model,_REVISION,expected,allow_download=True)==tmp_path
+        assert [x["local_files_only"] for x in calls]==[True,False]
+    else:
+        with pytest.raises(FileNotFoundError):
+            trained_models.download_trained_model(model,_REVISION,expected,allow_download=False)
+        assert [x["local_files_only"] for x in calls]==[True]
+    assert all(x["revision"]==_REVISION for x in calls)
+
+
+@pytest.mark.parametrize("kind",["corrupt","permission"])
+def test_local_first_does_not_mask_nonmissing_errors(tmp_path,monkeypatch,kind):
+    expected={"model.safetensors":_digest(b"expected")}
+    (tmp_path/"model.safetensors").write_bytes(b"corrupt")
+    calls=[]
+    def snapshot_download(**kwargs):
+        calls.append(kwargs)
+        if kind=="permission":
+            raise PermissionError("local permission denied")
+        return str(tmp_path)
+    monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=snapshot_download))
+    with pytest.raises(PermissionError if kind=="permission" else ValueError):
+        trained_models.download_trained_model(_LAYA_MODEL,_REVISION,expected,allow_download=True)
+    assert [x["local_files_only"] for x in calls]==[True]
+
+
+def test_local_first_runtime_missing_tokenizer_acquires_once(tmp_path,monkeypatch):
+    repo="BAAI/bge-reranker-v2-m3";payload=b"exact synthetic weight";digest=_digest(payload)
+    (tmp_path/"model.safetensors").write_bytes(payload)
+    required=("config.json","tokenizer.json","tokenizer_config.json","sentencepiece.bpe.model","special_tokens_map.json")
+    calls=[]
+    def snapshot_download(**kwargs):
+        calls.append(kwargs)
+        if not kwargs["local_files_only"]:
+            for name in required:(tmp_path/name).write_bytes(b"synthetic")
+        return str(tmp_path)
+    monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=snapshot_download))
+    assert trained_models.resolve_runtime_trained_model(repo,_REVISION,digest,allow_download=True)==tmp_path
+    assert [x["local_files_only"] for x in calls]==[True,False]
+    calls.clear()
+    assert trained_models.resolve_runtime_trained_model(repo,_REVISION,digest,allow_download=True)==tmp_path
+    assert [x["local_files_only"] for x in calls]==[True]
+
+def test_local_runtime_corrupt_weight_and_missing_tokenizer_never_acquires(tmp_path,monkeypatch):
+    (tmp_path/"model.safetensors").write_bytes(b"corrupt")
+    calls=[]
+    def snapshot_download(**kw):
+        calls.append(kw);return str(tmp_path)
+    monkeypatch.setitem(sys.modules,"huggingface_hub",SimpleNamespace(snapshot_download=snapshot_download))
+    with pytest.raises(ValueError,match="SHA-256 mismatch"):
+        trained_models.resolve_runtime_trained_model("BAAI/bge-reranker-v2-m3",_REVISION,_digest(b"expected"),allow_download=True)
+    assert [x["local_files_only"] for x in calls]==[True]

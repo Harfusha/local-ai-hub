@@ -271,8 +271,9 @@ def download_trained_model(
     expected_sha256: str | Mapping[str, str],
     *,
     allow_download: bool = False,
+    required_files: tuple[str, ...] = (),
 ) -> Path:
-    """Resolve an allowlisted pinned model, downloading only when opted in."""
+    """Use an exact installed pin first; acquire only genuinely missing bytes."""
     patterns = TRAINED_MODEL_FILES.get(repo_id)
     if patterns is None:
         raise ValueError(f"trained model repository is not allowlisted: {repo_id}")
@@ -290,16 +291,36 @@ def download_trained_model(
         raise ValueError("trained model artifact hashes are required")
     if not _valid_hash_manifest(expected):
         raise ValueError("trained model hash manifest is invalid")
+    if (not isinstance(required_files, tuple)
+            or any(not isinstance(name, str) or not _valid_hash_manifest({name: "0" * 64})
+                   for name in required_files)):
+        raise ValueError("invalid required trained model file list")
     from huggingface_hub import snapshot_download
 
-    snapshot = Path(snapshot_download(
-        repo_id=repo_id,
-        revision=revision,
-        allow_patterns=patterns,
-        local_files_only=not allow_download,
-    ))
-    verify_hash_manifest_once(snapshot, expected, identity=(repo_id, revision))
-    return snapshot
+    def resolve(local_only: bool) -> Path:
+        snapshot = Path(snapshot_download(
+            repo_id=repo_id,
+            revision=revision,
+            allow_patterns=patterns,
+            local_files_only=local_only,
+        ))
+        # A corrupt declared weight must not be hidden by another missing
+        # bundle member and an implicit external repair attempt.
+        verify_hash_manifest_once(snapshot, expected, identity=(repo_id, revision))
+        for filename in required_files:
+            if not (snapshot / filename).is_file():
+                raise FileNotFoundError(f"missing trained model file: {filename}")
+        return snapshot
+
+    try:
+        return resolve(True)
+    except FileNotFoundError:
+        # huggingface_hub LocalEntryNotFoundError is also FileNotFoundError.
+        # Only true absence can trigger the one explicitly allowed acquisition;
+        # hash mismatch, permission/network/other errors remain visible.
+        if not allow_download:
+            raise
+    return resolve(False)
 
 
 def resolve_runtime_trained_model(
@@ -327,18 +348,10 @@ def resolve_runtime_trained_model(
             else:
                 # Stock BGE is a native sequence classifier, not a SentenceTransformer module bundle.
                 required.extend(["sentencepiece.bpe.model", "special_tokens_map.json"])
-            for online in (False, True) if allow_download else (False,):
-                try:
-                    snapshot = download_trained_model(
-                        repo_id, revision, expected_sha256, allow_download=online,
-                    )
-                    for filename in required:
-                        if not (snapshot / filename).is_file():
-                            raise FileNotFoundError(f"missing trained model file: {filename}")
-                    return snapshot
-                except FileNotFoundError:
-                    if online or not allow_download:
-                        raise
+            return download_trained_model(
+                repo_id, revision, expected_sha256, allow_download=allow_download,
+                required_files=tuple(required),
+            )
         return download_trained_model(repo_id, revision, expected_sha256, allow_download=allow_download)
     from huggingface_hub import snapshot_download
 

@@ -42,13 +42,14 @@ def test_pinned_download_keeps_integrity_contract(tmp_path, monkeypatch):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}", encoding="utf-8")
 
-    def download(repo, revision, digest, *, allow_download):
-        calls.append((repo, revision, digest, allow_download))
+    def download(repo, revision, digest, *, allow_download, required_files=()):
+        calls.append((repo, revision, digest, allow_download, required_files))
         return tmp_path
 
     monkeypatch.setattr(trained_models, "download_trained_model", download)
     assert trained_models.resolve_runtime_trained_model(MODEL, "a" * 40, "b" * 64, allow_download=True) == tmp_path
-    assert calls == [(MODEL, "a" * 40, "b" * 64, False)]
+    assert calls == [(MODEL, "a" * 40, "b" * 64, True,
+                      ("config.json", "tokenizer.json", "tokenizer_config.json", "modules.json", "1_Pooling/config.json"))]
 
 def test_embedding_load_resolves_cached_trained_model(tmp_path, monkeypatch):
     from local_ai_hub import embeddings

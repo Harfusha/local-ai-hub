@@ -363,10 +363,9 @@ def test_non_onnx_trained_model_respects_download_setting(kind):
     )
     backend = "sentence-transformers" if kind == "embedding" else "torch"
     model._candidate_specs = MagicMock(return_value=[(backend, "cpu")])
-    with patch("local_ai_hub.trained_models.download_trained_model", side_effect=[FileNotFoundError("not cached"), OSError("download failed")]) as download:
+    with patch("huggingface_hub.snapshot_download", side_effect=[FileNotFoundError("not cached"), OSError("download failed")]) as download:
         assert model._load_candidate(0) is False
-    assert [call.kwargs["allow_download"] for call in download.call_args_list] == [False, True]
-    assert download.call_args.kwargs["allow_download"] is True
+    assert [call.kwargs["local_files_only"] for call in download.call_args_list] == [True, False]
 
 
 def test_onnx_reranker_cached_snapshot_stays_local(monkeypatch, tmp_path):

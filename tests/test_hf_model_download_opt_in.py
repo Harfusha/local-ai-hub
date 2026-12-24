@@ -116,7 +116,7 @@ def test_trained_model_uses_local_cache_unless_download_is_opted_in(tmp_path, mo
     )
 
     assert result == tmp_path
-    assert calls[0]["local_files_only"] is (not allow_download)
+    assert len(calls) == 1 and calls[0]["local_files_only"] is True
 
 
 @pytest.mark.parametrize("allow_download", [False, True])
