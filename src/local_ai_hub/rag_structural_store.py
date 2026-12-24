@@ -97,7 +97,7 @@ def _validate_shadow_identity(con: sqlite3.Connection, identity_json: str, finge
 
 
 class StructuralE5ShadowStore(RAGStorageMixin):
-    """Explicit storage/manual publication only; no search, scheduler or activation."""
+    """Explicit manual shadow operations; no scheduler or activation."""
 
     indexing_ready = False
 
@@ -141,6 +141,13 @@ class StructuralE5ShadowStore(RAGStorageMixin):
         """Explicit one-file shadow publication; not a qualified RAG runtime."""
         from .rag_structural_index import index_manual_file
         return index_manual_file(self, root, relative, embedding_model=embedding_model)
+
+    def search_manual_workspace(self, root: Path | str, query: str, *, embedding_model: Any,
+                                reranker: Any = None, top_k: int = 8) -> dict[str, Any]:
+        """Bounded isolated qualification search; never the default RAG route."""
+        from .rag_structural_retrieval import search_manual_workspace
+        return search_manual_workspace(self, root, query, embedding_model=embedding_model,
+                                       reranker=reranker, top_k=top_k)
 
     def _initialize_storage_variant_schema(self, con: sqlite3.Connection) -> None:
         # Called inside the base schema's serialized BEGIN IMMEDIATE transaction.

@@ -74,7 +74,7 @@ def _verify_encoder(store: Any, model: Any) -> None:
         raise ValueError("isolated shadow encoder configuration required") from exc
 
 
-def _encode(model: Any, texts: list[str], identity: dict[str, Any]) -> tuple[str | None, list[bytes | str]]:
+def _encode(model: Any, texts: list[str], identity: dict[str, Any], *, query: bool = False) -> tuple[str | None, list[bytes | str]]:
     if not texts:
         return None, []
     prepared = model.prepare_document_chunking()
@@ -87,9 +87,9 @@ def _encode(model: Any, texts: list[str], identity: dict[str, Any]) -> tuple[str
     packed = []
     for offset in range(0, len(texts), _BATCH):
         batch = texts[offset:offset + _BATCH]
-        result = model.encode(batch, query=False, priority=3)
+        result = model.encode(batch, query=query, priority=3)
         if not isinstance(result, dict) or result.get("success") is not True or unconfirmed_embedding_result(result):
-            raise RuntimeError("shadow document embedding did not complete")
+            raise RuntimeError("shadow embedding did not complete")
         digest = result.get("model_digest")
         observed_space = result.get("embedding_space_id")
         if (result.get("model") != identity["model"] or result.get("model_revision") != identity["revision"]
