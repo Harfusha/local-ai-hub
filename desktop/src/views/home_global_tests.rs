@@ -4335,3 +4335,43 @@ fn populated_czech_light_overview_keeps_work_and_model_summary_visible_at_both_w
         }
     }
 }
+
+
+#[test]
+fn savings_incomplete_reason_distinguishes_missing_channels_and_boundary() {
+    let missing_channels = "Some records lack input/output token accounting; a complete USD range is unavailable.";
+    let missing_boundary = "Scenario accounting boundary is incomplete; totals may omit records.";
+    let unknown = "A complete savings comparison is unavailable; the cause was not reported.";
+    let mut scenario = json!({"status":"incomplete","recorded_accounting":{"unavailable_reasons":["pricing_incomplete"]}});
+    assert_eq!(savings_unavailable_notes(&scenario, false), vec![missing_channels]);
+    assert_eq!(savings_unavailable_notes(&scenario, true), vec![missing_channels, missing_boundary]);
+    scenario["recorded_accounting"]["unavailable_reasons"] = json!(["accounting_boundary_incomplete"]);
+    assert_eq!(savings_unavailable_notes(&scenario, false), vec![missing_boundary]);
+    scenario["recorded_accounting"]["unavailable_reasons"] = json!(["future_unknown_reason"]);
+    assert_eq!(savings_unavailable_notes(&scenario, false), vec![unknown]);
+    assert_ne!(translations::text(settings::Locale::Czech, missing_channels), missing_channels);
+    assert_ne!(translations::text(settings::Locale::Czech, unknown), unknown);
+    scenario["status"] = json!("available");
+    assert!(savings_unavailable_notes(&scenario, false).is_empty());
+}
+
+#[test]
+fn overview_missing_channel_counters_does_not_invent_complete_usd_range() {
+    let mut data = observed();
+    let obs = &mut data["observability"];
+    obs["accounting_boundary_incomplete"] = json!(false);
+    obs["pricing_profiles"] = json!({"selected":{"name":"Selected profile","input":10.0,"output":20.0,"cache_read":30.0}});
+    obs["cloud_usage_scenario"] = json!({"status":"incomplete","interpretation":"modeled_not_measured",
+        "estimated_tokens":{"agent_output":500,"cache_read":2000,"repository_slice":1200},
+        "recorded_accounting":{"status":"unavailable","unavailable_reasons":["pricing_incomplete"]}});
+    let mut app = app(data);
+    app.selected_pricing_profile = "selected".into();
+    let ctx = context();
+    open_panel(&mut app, &ctx, "Usage & estimates");
+    let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1200.0), vec![], false);
+    let visible = labels(&output);
+    assert!(visible.contains(&"Some records lack input/output token accounting; a complete USD range is unavailable."));
+    assert!(!visible.contains(&"Scenario accounting boundary is incomplete; totals may omit records."));
+    assert!(visible.contains(&"+2000"), "known modeled cache tokens remain visible");
+    assert!(visible.iter().all(|label| !label.contains('$')), "no complete USD range from incomplete channels");
+}

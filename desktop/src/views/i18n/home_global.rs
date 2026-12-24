@@ -47,6 +47,8 @@ const CATALOG: &[(&str, &str)] = &[
     ("Extra cache tokens per call", "Dodatečné tokeny v cache na volání"),
     ("Cache depth cap", "Horní mez hloubky cache"),
     ("Scenario pricing profile:", "Cenový profil scénáře:"),
+    ("Some records lack input/output token accounting; a complete USD range is unavailable.", "U některých záznamů chybí účtování vstupních a výstupních tokenů; úplný odhad v USD není dostupný."),
+    ("A complete savings comparison is unavailable; the cause was not reported.", "Úplné srovnání úspor není dostupné; příčina nebyla nahlášena."),
     ("Scenario accounting boundary is incomplete; totals may omit records.", "Hranice účtování scénáře není úplná; v součtech mohou chybět záznamy."),
     ("Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings.", "Kladné změny tokenů a nákladů znamenají modelovanou úsporu; záporné značí modelovanou režii. Jde o heuristiku, nikoli fakturované úspory."),
     ("Modeled scenario values are heuristic, not measured savings or an upper bound.", "Hodnoty modelovaného scénáře jsou heuristické; nejde o naměřenou úsporu ani horní mez."),

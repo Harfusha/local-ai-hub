@@ -643,6 +643,25 @@ fn savings_profiles_reprice_both_signed_endpoints_without_inventing_channels() {
     assert_eq!(reprice_savings(&scenario, [2.0, -5.0, 0.5]), None);
 }
 
+fn savings_unavailable_notes(scenario: &Value, boundary_incomplete: bool) -> Vec<&'static str> {
+    if scenario["status"] != "incomplete" {
+        return Vec::new();
+    }
+    let reasons = scenario["recorded_accounting"]["unavailable_reasons"].as_array();
+    let has_reason = |reason: &str| reasons.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(reason)));
+    let mut notes = Vec::new();
+    if has_reason("pricing_incomplete") {
+        notes.push("Some records lack input/output token accounting; a complete USD range is unavailable.");
+    }
+    if boundary_incomplete || has_reason("accounting_boundary_incomplete") {
+        notes.push("Scenario accounting boundary is incomplete; totals may omit records.");
+    }
+    if notes.is_empty() {
+        notes.push("A complete savings comparison is unavailable; the cause was not reported.");
+    }
+    notes
+}
+
 pub(super) fn runtime_metrics(
     ui: &mut egui::Ui,
     locale: settings::Locale,
@@ -705,10 +724,9 @@ pub(super) fn runtime_metrics(
         }
         let breakdown = measured.filter(|_| scenario.is_some()).and_then(|sample|
             crate::summary::selected_token_efficiency(sample, selected_pricing_profile.as_str()));
-        let money = |value: f64| format!("{}${:.4}", if value < 0.0 { "-" } else { "+" }, value.abs());
-        let estimate_display = breakdown.as_ref().and_then(|value| value.realistic_cost_usd.zip(value.strict_cost_usd)
-            .map(|(realistic, strict)| format!("{} – {}", money(strict), money(realistic)))
-        )
+        let estimate_display = scenario.filter(|value| value["status"] == "available")
+            .and_then(|_| breakdown.as_ref())
+            .and_then(|value| savings_cost_interval(value.strict_cost_usd, value.realistic_cost_usd))
             .unwrap_or_else(|| unknown.to_owned());
         let metrics = [
             (
@@ -779,10 +797,9 @@ pub(super) fn runtime_metrics(
                         t("Scenario pricing profile:")
                     ));
                 }
-                if scenario["status"] == "incomplete" {
-                    ui.small(t(
-                        "Scenario accounting boundary is incomplete; totals may omit records.",
-                    ));
+                for note in savings_unavailable_notes(scenario,
+                    measured.is_some_and(|value| value["accounting_boundary_incomplete"] == true)) {
+                    ui.small(t(note));
                 }
                 if scenario["delta_convention"] == "positive_is_modeled_savings" {
                     ui.small(t("Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings."));
