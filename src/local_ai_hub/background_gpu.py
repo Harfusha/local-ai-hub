@@ -107,6 +107,58 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
                                      for name, entry in zip(selected, entries)}}}
 
 
+def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threads: int) -> dict[str, Any] | None:
+    """Select a separate local-artifact CPU lane; never borrow the foreground router."""
+    from .model_distribution import DISTRIBUTION_REGISTRY
+    from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
+    prep = config.get("preprocessing", {})
+    names = [model]
+    if prep.get("cascade_enabled", True):
+        names.extend(name for name in (prep.get("draft_model"), prep.get("refiner_model")) if name)
+    names = list(dict.fromkeys(names))
+    entries = {}
+    for name in names:
+        registered = DISTRIBUTION_REGISTRY.get(name)
+        asset = MANAGED_MODEL_ASSETS.get(name)
+        if registered:
+            entries[name] = (registered["filename"], registered["size_bytes"], registered["expected_sha256"])
+        elif asset:
+            entries[name] = asset[2:]
+        elif name == model:
+            return None
+    state_models = Path(config["server"]["state_dir"]) / "models"
+    roots = [state_models / "llama.cpp", state_models]
+    if os.name == "nt":
+        roots += [Path("C:/AI/models/local-ai-hub/trained/preprocessing"), Path("C:/AI/models/research")]
+    def available(root, entry):
+        filename, size, _digest = entry
+        try:
+            path = root / filename
+            return path.is_file() and not path.is_symlink() and path.stat().st_size == size
+        except OSError:
+            return False
+    root = next((root for root in roots if available(root, entries[model])), None)
+    if root is None:
+        return None
+    entries = {name: entry for name, entry in entries.items() if available(root, entry)}
+    port = 12440
+    urls = [row.get("url", "") for row in config.get("llama_cpp", {}).get("models", {}).values() if isinstance(row, dict)]
+    urls.extend([config.get("server", {}).get("ollama_url", ""), config.get("background_gpu", {}).get("cpu_ollama_url", "")])
+    try:
+        if any(urlsplit(url).port == port for url in urls):
+            return None
+    except (TypeError, ValueError):
+        return None
+    endpoint = f"http://127.0.0.1:{port}"
+    return {"_preprocessing_cpu": {"model_dir": str(root)}, "llama_cpp": {
+        "mode": "on", "backend": "auto", "fallback_to_ollama": False,
+        "managed_model_logicals": list(entries), "parallel": 1, "threads": threads, "threads_batch": threads,
+        "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
+        "models": {name: {"url": endpoint, "served_model": name, "model_filename": entry[0],
+                         "model_sha256": entry[2], "context_length": context} for name, entry in entries.items()},
+    }, "features": {**config.get("features", {}), "pull_models_during_setup": False, "vision": False}}
+
+
 class IdleGPUWorker:
     """Disposable high-throughput GPU preprocessing on a dedicated Ollama server.
 
@@ -239,6 +291,10 @@ class IdleGPUWorker:
             "parallel": self.cpu_parallel,
             "max_prompt_tokens": max(1024, int(self.cfg.get("cpu_max_prompt_tokens", cpu_context - 2048))),
         })
+        if cpu_ollama.get("enabled") is not True:
+            native_cpu = _isolated_cpu_config(config, self.model, cpu_context, self._cpu_threads)
+            if native_cpu is not None:
+                cpu_config.update(native_cpu)
         self.cpu_runtime = OllamaRuntime(cpu_config, managed_name="ollama-background-cpu")
         self.cpu_policy = ModelExecutionPolicy(cpu_config)
         self._cpu_config = cpu_config
@@ -530,6 +586,13 @@ class IdleGPUWorker:
         """Estimate actual configured CPU model memory from local Ollama metadata."""
         model = requested_model or self.model
         try:
+            if getattr(self, "_cpu_config", {}).get("_preprocessing_cpu"):
+                context = self._cpu_config["model_execution"]["background"]["context_tokens"]
+                estimate = self.cpu_runtime.cpu_memory_estimate_for_model(model, context)
+                required = estimate.get("required_memory_bytes") if isinstance(estimate, dict) else None
+                if type(required) is not int or required <= 0:
+                    return None, "native CPU GGUF memory metadata unavailable"
+                return required + 256 * 1024**2, None
             tags = self.cpu_runtime.request("/api/tags", timeout=1.5)
             rows = tags.get("models") if isinstance(tags, dict) else None
             model_row = next((row for row in rows if isinstance(row, dict)
@@ -698,7 +761,20 @@ class IdleGPUWorker:
                 # prepare_model(cpu_only=True) owns exact post-load placement and
                 # context verification. A second loaded-details probe cannot improve
                 # that decision and must not collapse unknown telemetry to zero.
-                self.cpu_runtime.prepare_model(model, unload_others=True, cpu_only=True)
+                if getattr(self, "_cpu_config", {}).get("_preprocessing_cpu"):
+                    from .backend_execution_identity import managed_cpu_execution_resource
+                    from .inference_route import scoped_required_inference_device
+                    context = self._cpu_config["model_execution"]["background"]["context_tokens"]
+                    payload = {"model": model, "options": {"num_gpu": 0, "num_ctx": context, "num_thread": self._cpu_threads}}
+                    with scoped_required_inference_device("none"):
+                        resource = managed_cpu_execution_resource(self.cpu_runtime, model, payload)
+                        if (not resource or resource["required_memory_bytes"] > required_memory
+                                or resource["cpu_threads"] != self._cpu_threads):
+                            raise RuntimeError("native CPU route identity or capacity changed")
+                        admission = {**resource, "state": "accepted", "owner": self._cpu_capacity_owner, "lease_id": lease_id}
+                        self.cpu_runtime.prepare_model(model, execution_admission=admission)
+                else:
+                    self.cpu_runtime.prepare_model(model, unload_others=True, cpu_only=True)
             except Exception as exc:
                 self._defer_cpu_session(f"background CPU fallback unavailable: {exc}")
                 return False
@@ -829,6 +905,10 @@ class IdleGPUWorker:
         runtime = runtime or self.runtime
         policy = policy or self.policy
         config = config or self._bg_config
+        if config.get("_preprocessing_cpu") and (runtime.cpu_route_device_for_model(model) != "none"
+                or not runtime.managed_profile_status().get("managed")):
+            return {"success": False, "operation_not_started": True, "retryable": True,
+                    "error": "isolated preprocessing CPU ownership is no longer verified"}
         if config.get("_preprocessing_igpu") and not runtime.qualified_preprocessing_device():
             return {"success": False, "operation_not_started": True, "retryable": True,
                     "error": "isolated preprocessing iGPU ownership is no longer verified"}
@@ -890,6 +970,7 @@ class IdleGPUWorker:
                 "system": system,
                 "format": schema,
                 "stream": True,
+                **({"think": False} if preprocessing else {}),
                 "keep_alive": config.get("ollama", {}).get("keep_alive", "10m"),
                     "options": {"num_predict": max_tokens, "temperature": float(task.get("temperature", 0.2))},
             },
@@ -899,7 +980,7 @@ class IdleGPUWorker:
             output_tokens=max_tokens,
             background=True,
             context_budget_factor=context_budget_factor,
-            preserve_explicit_think=False,
+            preserve_explicit_think=preprocessing,
             resource_device=("cpu" if not preemptible else resource_device_for_model(runtime, model)),
         )
         if prepared.estimated_tokens + fixed_input_tokens > getattr(profile, 'prompt_budget_tokens', getattr(profile_hint, 'prompt_budget_tokens', 8192)):
@@ -948,7 +1029,10 @@ class IdleGPUWorker:
         )
         attempt_kwargs = {"on_request_attempt": attempt_callback} if attempt_callback is not None else {}
         try:
-            with generation_boundary(self.config, generation_source, generation_route):
+            from contextlib import nullcontext
+            from .inference_route import scoped_required_inference_device
+            device_scope = scoped_required_inference_device("none") if config.get("_preprocessing_cpu") else nullcontext()
+            with device_scope, generation_boundary(self.config, generation_source, generation_route):
                 response = runtime.request_interruptible(
                     "/api/generate", payload,
                     stop, timeout=min(self.request_timeout, deadline.remaining_seconds) if deadline is not None else self.request_timeout,

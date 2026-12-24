@@ -1,0 +1,94 @@
+import hashlib
+from types import SimpleNamespace
+import threading
+
+from local_ai_hub.background_gpu import IdleGPUWorker, _isolated_cpu_config
+from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+from local_ai_hub.model_distribution import DISTRIBUTION_REGISTRY
+from local_ai_hub.ollama import OllamaRuntime
+from local_ai_hub.inference_route import required_inference_device
+
+MODEL = "qwen2.5-coder-prep-v4:3b"
+
+
+def test_native_cpu_uses_separate_owned_router_and_known_local_artifact(tmp_path, monkeypatch):
+    cfg = {"server": {"state_dir": str(tmp_path), "ollama_url": "http://127.0.0.1:11435"}, "ollama": {"enabled": False},
+           "_hardware": {"gpus": [{"vendor": "intel", "integrated": True, "name": "Intel Iris Xe"}]},
+           "preprocessing": {"model": MODEL, "cascade_enabled": False},
+           "llama_cpp": {"mode": "off", "models": {"foreground": {"url": "http://127.0.0.1:12438"}}}}
+    models = tmp_path / "models"
+    models.mkdir()
+    original = DISTRIBUTION_REGISTRY[MODEL]
+    data = b"synthetic path fixture"
+    (models / original["filename"]).write_bytes(data)
+    monkeypatch.setitem(DISTRIBUTION_REGISTRY, MODEL, {**original, "size_bytes": len(data),
+                                                   "expected_sha256": hashlib.sha256(data).hexdigest()})
+    route = _isolated_cpu_config(cfg, MODEL, 4096, 4)
+    assert route is not None
+    assert route["llama_cpp"]["fallback_to_ollama"] is False
+    assert route["llama_cpp"]["models"][MODEL]["model_sha256"] == hashlib.sha256(data).hexdigest()
+    assert cfg["llama_cpp"]["mode"] == "off"
+    isolated = LlamaCppManagedRuntime({**cfg, **route})
+    general = LlamaCppManagedRuntime(cfg)
+    assert isolated.pid_path != general.pid_path and isolated.runtime_dir != general.runtime_dir
+    assert isolated.model_dir == models and isolated._port_and_url()[0] == 12440
+    assert isolated.device_attempts() == [("none", 180.0)]
+    assert isolated.guaranteed_cpu_device() == "none"
+    runtime = OllamaRuntime({**cfg, **route}, managed_name="ollama-background-cpu")
+    assert runtime.cpu_route_device_for_model(MODEL) == "none"
+    monkeypatch.setattr(runtime, "_read_managed_owner", lambda: {"pid": 123})
+    monkeypatch.setattr("local_ai_hub.ollama.process_owner_state", lambda *_: "owned")
+    monkeypatch.setattr(runtime.llama_cpp, "available_models", lambda: [])
+    monkeypatch.setattr(runtime.llama_cpp_managed, "status", lambda: {"url": "http://127.0.0.1:12440"})
+    assert runtime.managed_profile_status()["managed"] is False
+    monkeypatch.setattr(runtime.llama_cpp_managed, "current_device", lambda: "none")
+    monkeypatch.setattr(runtime.llama_cpp_managed, "process_identity", lambda: (321, 10))
+    assert runtime.managed_profile_status()["pid"] == 321
+    cfg["llama_cpp"]["models"]["conflict"] = {"url": "http://127.0.0.1:12440"}
+    assert _isolated_cpu_config(cfg, MODEL, 4096, 4) is None
+
+
+def test_native_cpu_model_load_follows_ram_lease_and_exact_device_identity(monkeypatch):
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker._lock = threading.RLock()
+    worker._setup_lock = threading.RLock()
+    worker._closed = False
+    worker.cpu_fallback_enabled = True
+    worker.model = MODEL
+    worker.config = {}
+    worker._cpu_config = {"_preprocessing_cpu": {"model_dir": "unused"},
+                          "model_execution": {"background": {"context_tokens": 4096}}}
+    worker._cpu_retry_after = 0
+    worker._cpu_retry_interval = 1
+    worker._cpu_stop_unconfirmed = False
+    worker._cpu_capacity_lease = None
+    worker._cpu_capacity_required_memory = None
+    worker._cpu_capacity_owner = "owner"
+    worker._cpu_threads = 2
+    worker._cpu_lease = False
+    calls = []
+    def prepare(model, *, execution_admission):
+        calls.append("load")
+        assert required_inference_device() == "none"
+        assert model == MODEL
+        assert execution_admission["lease_id"] == "lease"
+    worker.cpu_runtime = SimpleNamespace(
+        is_online=lambda: True, managed_profile_status=lambda: {"managed": True},
+        cpu_memory_estimate_for_model=lambda *_: {"required_memory_bytes": 1000},
+        prepare_model=prepare, stop_managed_server=lambda: True,
+    )
+    def acquire(owner, memory, **kwargs):
+        calls.append("lease")
+        assert memory == 1000 + 256 * 1024**2
+        return {"state": "accepted", "lease_id": "lease"}
+    worker.scheduler = SimpleNamespace(acquire_background_cpu=acquire, release_background_cpu=lambda *_: True)
+    def verified(runtime, model, payload):
+        calls.append("verify")
+        assert required_inference_device() == "none"
+        assert payload["options"]["num_gpu"] == 0
+        return {"required_memory_bytes": 1000, "cpu_threads": 2}
+    monkeypatch.setattr("local_ai_hub.backend_execution_identity.managed_cpu_execution_resource", verified)
+    assert worker._acquire_cpu_session()
+    assert calls == ["lease", "verify", "load"]
+    assert worker._stop_and_release_cpu()
+

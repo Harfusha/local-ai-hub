@@ -194,6 +194,8 @@ class LlamaCppManagedRuntime:
         self.llama_config = llama
         self._preprocessing_igpu = config.get("_preprocessing_igpu")
         self._preprocessing_igpu = self._preprocessing_igpu if isinstance(self._preprocessing_igpu, dict) else None
+        self._preprocessing_cpu = config.get("_preprocessing_cpu")
+        self._preprocessing_cpu = self._preprocessing_cpu if isinstance(self._preprocessing_cpu, dict) else None
         backend = llama.get("backend", "auto")
         if not isinstance(backend, str) or backend not in {"auto", "cuda", "vulkan"}:
             raise ValueError("llama_cpp.backend must be auto or cuda or vulkan")
@@ -206,6 +208,9 @@ class LlamaCppManagedRuntime:
         if self._preprocessing_igpu is not None:
             self.runtime_dir = self.runtime_dir.with_name(runtime_name + "-preprocessing")
             self.model_dir = Path(self._preprocessing_igpu["model_dir"]).resolve()
+        if self._preprocessing_cpu is not None:
+            self.runtime_dir = self.runtime_dir.with_name(runtime_name + "-preprocessing-cpu")
+            self.model_dir = Path(self._preprocessing_cpu["model_dir"]).resolve()
         filename = str(llama.get("managed_model_filename", DEFAULT_MANAGED_MODEL_FILENAME)).strip()
         if not filename or Path(filename).name != filename or not filename.lower().endswith(".gguf"):
             raise RuntimeError("llama_cpp.managed_model_filename must be a .gguf filename inside the managed model directory")
@@ -225,6 +230,10 @@ class LlamaCppManagedRuntime:
             self.pid_path = self.state_dir / "llama.cpp.preprocessing.pid"
             self.mode_path = self.state_dir / "llama.cpp.preprocessing-mode"
             self.log_path = self.state_dir / "logs" / "llama.cpp-preprocessing.log"
+        if self._preprocessing_cpu is not None:
+            self.pid_path = self.state_dir / "llama.cpp.preprocessing-cpu.pid"
+            self.mode_path = self.state_dir / "llama.cpp.preprocessing-cpu-mode"
+            self.log_path = self.state_dir / "logs" / "llama.cpp-preprocessing-cpu.log"
         self._lock = threading.RLock()
         self._managed_process: subprocess.Popen[Any] | None = None
         self._managed_process_identity: dict[str, Any] | None = None
@@ -412,7 +421,7 @@ class LlamaCppManagedRuntime:
                 "intel" in str(row.get("vendor", "")).lower() or "intel" in str(row.get("name", "")).lower()
                 for row in gpus if isinstance(row, dict)
             )
-            if intel_gpu and self._host_platform() == ("win32", "amd64"):
+            if intel_gpu and self._preprocessing_cpu is None and self._host_platform() == ("win32", "amd64"):
                 asset = SYCL_WINDOWS_X64
             assets = (asset,)
             version = LLAMA_VERSION
@@ -913,6 +922,8 @@ class LlamaCppManagedRuntime:
 
     def device_attempts(self) -> list[tuple[str, float]]:
         """Return the exact ordered device choices used by managed startup."""
+        if self._preprocessing_cpu is not None:
+            return [("none", float(self.llama_config.get("startup_timeout_seconds", 180)))]
         if self._preprocessing_igpu is not None:
             binary = self._find_server(self.runtime_dir)
             if binary is None:
@@ -1335,6 +1346,8 @@ class LlamaCppManagedRuntime:
         if stopped():
             return False
         if self.is_online():
+            if self._preprocessing_cpu is not None:
+                return self.current_device() == "none"
             if self._preprocessing_igpu is not None:
                 return self.current_device() is not None
             return required_device is None or self.current_device() == required_device
@@ -1342,10 +1355,12 @@ class LlamaCppManagedRuntime:
             if stopped():
                 return False
             if self.is_online():
+                if self._preprocessing_cpu is not None:
+                    return self.current_device() == "none"
                 if self._preprocessing_igpu is not None:
                     return self.current_device() is not None
                 return required_device is None or self.current_device() == required_device
-            if self.llama_config.get("managed_with_ollama") is True or self._preprocessing_igpu is not None:
+            if self.llama_config.get("managed_with_ollama") is True or self._preprocessing_igpu is not None or self._preprocessing_cpu is not None:
                 port: int | None = None
                 try:
                     port, _ = self._port_and_url()
@@ -1461,7 +1476,7 @@ class LlamaCppManagedRuntime:
                 # contract. The stronger listener/process binding is required
                 # only for scheduler CPU admission, which bypasses GPU telemetry.
                 if (proc is not None and ready and not stopped()
-                        and ((required_device is None and self._preprocessing_igpu is None) or listener_is_owned)):
+                        and ((required_device is None and self._preprocessing_igpu is None and self._preprocessing_cpu is None) or listener_is_owned)):
                     self._managed_process = proc
                     self._managed_process_identity = process_identity
                     self._managed_device = device
