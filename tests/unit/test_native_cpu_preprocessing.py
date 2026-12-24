@@ -162,6 +162,38 @@ def test_cuda_native_preprocessing_uses_live_free_vram_not_total(tmp_path, monke
     assert not worker._cuda_preprocessing_fit(MODEL)
 
 
+def test_stock_gemma_preprocessing_catalog_is_text_only():
+    from local_ai_hub.background_gpu import preprocessing_asset_specs
+    model = "gemma4:e2b-it-qat-q4_0"
+    repo, revision, filename, size, digest = MANAGED_MODEL_ASSETS[model]
+    assert repo == "google/gemma-4-E2B-it-qat-q4_0-gguf"
+    assert revision == "675cff42a74c774d6cb76f76d8eacb49b48c9b93"
+    assert filename == "gemma-4-E2B_q4_0-it.gguf" and size == 3_349_516_256
+    assert digest == "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"
+    assert preprocessing_asset_specs({"preprocessing": {"cascade_enabled": False}}, model) == {
+        model: (filename, size, digest),
+    }
+
+
+def test_native_preprocessing_respects_selected_hardware_profile(monkeypatch):
+    from local_ai_hub import background_gpu as module
+    calls = []
+    cuda, igpu = {"device": "CUDA0"}, {"device": "SYCL0"}
+    monkeypatch.setattr(module, "_isolated_cuda_config", lambda *_: calls.append("cuda") or cuda)
+    monkeypatch.setattr(module, "_isolated_igpu_config", lambda *_: calls.append("igpu") or igpu)
+    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "cpu"}}, MODEL) is None
+    assert calls == []
+    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "integrated"}}, MODEL) == igpu
+    assert calls == ["igpu"]
+    calls.clear()
+    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "high"}}, MODEL) == cuda
+    assert calls == ["cuda"]
+    calls.clear()
+    monkeypatch.setattr(module, "_isolated_igpu_config", lambda *_: calls.append("igpu") or None)
+    assert module._native_gpu_preprocessing_config({"_hardware": {"profile": "integrated"}}, MODEL) is None
+    assert calls == ["igpu"]  # CPU fallback, never an unintended CUDA dispatch.
+
+
 def test_native_preprocessing_alias_is_preset_safe_and_distinct():
     from local_ai_hub.background_gpu import _native_preprocessing_alias
     import re

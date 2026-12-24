@@ -197,6 +197,8 @@ def test_retired_preprocessing_finetunes_no_longer_declare_capability():
         assert candidate.model == tag
         assert candidate.tier == "unknown" and not candidate.can
     assert "preprocess" in capability_for("qwen3.5:4b-q4_K_M").can
+    gemma = capability_for("gemma4:e2b-it-qat-q4_0", role="preprocessing")
+    assert gemma.can == ("preprocess",) and "inference" in gemma.cannot
 
 
 def test_capability_matrix_distinguishes_all_configured_model_sizes():

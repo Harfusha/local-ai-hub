@@ -133,6 +133,16 @@ def _isolated_cuda_config(config: dict[str, Any], model: str) -> dict[str, Any] 
     }}
 
 
+def _native_gpu_preprocessing_config(config: dict[str, Any], model: str) -> dict[str, Any] | None:
+    profile = config.get("_hardware", {}).get("profile", config.get("hardware", {}).get("profile"))
+    if profile == "cpu":
+        return None
+    if profile == "integrated":
+        # Do not silently use a dedicated GPU when the integrated profile was selected.
+        return _isolated_igpu_config(config, model)
+    return _isolated_cuda_config(config, model) or _isolated_igpu_config(config, model)
+
+
 def preprocessing_asset_specs(config: dict[str, Any], model: str) -> dict[str, tuple] | None:
     """Return registered metadata for the active preprocessing role graph."""
     from .model_distribution import DISTRIBUTION_REGISTRY
@@ -311,7 +321,7 @@ class IdleGPUWorker:
         bg_ollama["gpu_overhead_bytes"] = int(self.cfg.get("gpu_overhead_bytes", bg_ollama.get("gpu_overhead_bytes", 268435456)))
         from .llama_cpp_runtime import MANAGED_MODEL_ASSETS
         native_only = self.model in MANAGED_MODEL_ASSETS
-        native_gpu = _isolated_cuda_config(config, self.model) or _isolated_igpu_config(config, self.model)
+        native_gpu = _native_gpu_preprocessing_config(config, self.model) if self.enabled else None
         if native_gpu is not None:
             bg_config.update(native_gpu)
             bg_ollama["enabled"] = False

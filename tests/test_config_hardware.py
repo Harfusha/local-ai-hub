@@ -561,7 +561,8 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     path.write_text('[local_ai_hub]\nconfig_schema_version = 1\n[hardware]\nprofile = "' + profile + '"\nauto_tune = true\n', encoding="utf-8")
     cfg = load_config(path)
     prep = cfg["preprocessing"]
-    assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == ("", "", "qwen3.5:4b-q4_K_M")
+    expected_prep = "gemma4:e2b-it-qat-q4_0" if profile in {"cpu", "integrated"} else "qwen3.5:4b-q4_K_M"
+    assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == ("", "", expected_prep)
     assert prep["compact_semantic"]
     assert prep["enabled"] and not prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
     assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == "Harfusha/local-ai-hub-laya-run-expanded"
@@ -572,3 +573,14 @@ def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypa
     assert cfg["background_gpu"]["enabled"] is (profile != "cpu")
     assert cfg["background_gpu"]["cpu_fallback_enabled"]
     assert not cfg["ollama"]["enable_vulkan"]
+
+
+@pytest.mark.parametrize("profile", ("cpu", "integrated"))
+def test_stock_preprocessing_profile_preserves_explicit_model_override(tmp_path, monkeypatch, profile):
+    from local_ai_hub import hardware as hw
+    detected = {"profile": profile, "platform": "win32", "arch": "AMD64",
+                "gpus": [], "ram": {"total_gb": 32}, "npus": []}
+    monkeypatch.setattr(hw, "detect_hardware", lambda *a, **k: dict(detected))
+    config = tmp_path / "config.toml"
+    config.write_text(f'[local_ai_hub]\nconfig_schema_version=1\n[hardware]\nprofile="{profile}"\nauto_tune=true\n[preprocessing]\nmodel="qwen3.5:4b-q4_K_M"\n', encoding="utf-8")
+    assert load_config(config)["preprocessing"]["model"] == "qwen3.5:4b-q4_K_M"

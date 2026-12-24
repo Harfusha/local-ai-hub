@@ -48,6 +48,11 @@ MAX_MODEL_BYTES = 2_000_000_000
 # Known downloadable managed artifacts. Exact identities are intentionally
 # selected by both logical route and filename; custom files remain local-only.
 MANAGED_MODEL_ASSETS = {
+    "gemma4:e2b-it-qat-q4_0": (
+        "google/gemma-4-E2B-it-qat-q4_0-gguf", "675cff42a74c774d6cb76f76d8eacb49b48c9b93",
+        "gemma-4-E2B_q4_0-it.gguf", 3_349_516_256,
+        "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+    ),
     "qwen3.5:4b-q4_K_M": (
         "ggml-org/Qwen3.5-4B-GGUF", "8d43d974efc48399cb58957ad49c8b26bf5a109c",
         "Qwen3.5-4B-Q4_K_M.gguf", 3_032_091_584,

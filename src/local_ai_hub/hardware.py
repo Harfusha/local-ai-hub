@@ -461,6 +461,7 @@ def detect_hardware(requested_profile: str = "auto", *, include_openvino: bool =
 _QWEN_2 = "qwen3.5:2b-q4_K_M"
 _QWEN_4 = "qwen3.5:4b-q4_K_M"
 _QWEN_9 = "qwen3.5:9b-q4_K_M"
+_GEMMA_E2B_PREPROCESS = "gemma4:e2b-it-qat-q4_0"
 _GEMMA_12 = "gemma4:12b-it-q4_K_M"
 _QWEN_27 = "qwen3.8:27b-q4_K_M"
 _MINI_Q4 = "minicpm5:15b-a2.5b-q4-k-m"
@@ -513,7 +514,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
             "smart": {"parallel": 1, "context_tokens": 16384, "max_context_tokens": 24576, "max_prompt_tokens": 14000},
         },
         "preprocessing": {
-            "model": _QWEN_4,
+            "model": _GEMMA_E2B_PREPROCESS,
             "draft_model": "",
             "refiner_model": "",
             "cascade_enabled": False,
@@ -569,7 +570,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         },
         "features": {"reranker": True, "vision": False},
         "preprocessing": {
-            "model": _QWEN_4,
+            "model": _GEMMA_E2B_PREPROCESS,
             "draft_model": "",
             "refiner_model": "",
             "cascade_enabled": False,

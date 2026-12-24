@@ -58,6 +58,11 @@ _CAPABILITIES = {
          "root_cause", "cross_file_reasoning", "patch_plan", "compare"),
         ("architecture", "security_decision", "apply_changes", "final_verification"),
     ),
+    "gemma4:e2b-it-qat-q4_0": ModelCapability(
+        "gemma4:e2b-it-qat-q4_0", "preprocessing", ("preprocess",),
+        ("inference", "single_file_explain", "root_cause", "cross_file_reasoning", "architecture",
+         "security_decision", "apply_changes", "final_verification"),
+    ),
     "gemma4:12b-it-q4_k_m": ModelCapability(
         "gemma4:12b-it-q4_k_m", "smart",
         ("extract", "classify", "compress", "single_file_explain", "bounded_review", "test_plan",
