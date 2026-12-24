@@ -86,3 +86,15 @@ configured trained BGE; stock BGE-v2-M3 reranked two documents with the correct
 top result in both distinct requests (30.969 s cold, 852.2 ms warm). The Hub
 reported actual OpenVINO/NPU with no fallback or result-cache hit. This proves
 that the existing route works after the update, not a full-quality benchmark.
+
+NTB Laya component witness (2026-12-24): using the existing production Laya
+advisory budget, an isolated synthetic managed CPU decision completed in
+21.887 s cold, including device discovery 3.072 s, parent verification 0.719 s,
+worker load 17.692 s and prediction 347 ms. The parent generated a reusable
+receipt and managed child accepted it; the trained checkpoint produced a
+valid typed advisory, then shutdown and admission release succeeded. This is
+a component witness, not a live repository-evidence API or GPU kernel proof.
+The earlier isolated 15-second generic harness deadline expired during startup;
+no live failure was established. Production already retains its shared managed
+worker until 600 seconds idle after inference, so repeated advisory calls need
+not pay this cold-start cost. No changed retention or device claim is warranted.
