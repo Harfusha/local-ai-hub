@@ -1,27 +1,5 @@
 use super::super::*;
 
-fn approved_operation_label(locale: crate::settings::Locale, name: &str) -> String {
-    let key = match name {
-        "Supervisor status" => Some("Supervisor status"),
-        "Agent storage inventory" => Some("Agent storage inventory"),
-        "Compact memory records" => Some("Compact memory records"),
-        "Client status" => Some("Client status"),
-        _ => None,
-    };
-    key.map_or_else(
-        || name.to_owned(),
-        |key| translations::text(locale, key).to_owned(),
-    )
-}
-
-fn approved_field_label(locale: crate::settings::Locale, raw_label: &str) -> String {
-    match raw_label {
-        "Agent client (empty = auto-detect)" => {
-            translations::text(locale, "Agent client (empty = auto-detect)").into()
-        }
-        _ => raw_label.to_owned(),
-    }
-}
 #[path = "i18n/commands.rs"]
 mod translations;
 use std::collections::BTreeMap;
@@ -746,7 +724,8 @@ impl Desktop {
         let filter_input_id = ui.scope_id().with(("operation_filter_input", self.scope_id));
         let mut render_selector = |ui: &mut egui::Ui| {
             let action_label = ui.strong(translations::text(self.locale, "Approved operation"));
-            let selected_label = approved_operation_label(self.locale, &self.operator_operation);
+            let selected_label =
+                translations::dynamic_text(self.locale, &self.operator_operation).to_owned();
             let combo_width = (ui.available_width() - 12.0).clamp(0.0, 480.0);
             let mut popup_open = false;
             let mut filter_has_focus = false;
@@ -768,7 +747,7 @@ impl Desktop {
                     let query = filter.trim().to_lowercase();
                     let mut found = false;
                     for name in operations.iter().filter_map(|entry| entry["name"].as_str()) {
-                        let display_label = approved_operation_label(self.locale, name);
+                        let display_label = translations::dynamic_text(self.locale, name);
                         if name.to_lowercase().contains(&query)
                             || display_label.to_lowercase().contains(&query)
                         {
@@ -835,7 +814,7 @@ impl Desktop {
             let Some(name) = field["name"].as_str() else {
                 continue;
             };
-            let label = approved_field_label(
+            let label = translations::dynamic_text(
                 self.locale,
                 field["label"].as_str().unwrap_or(name),
             );
@@ -867,11 +846,15 @@ impl Desktop {
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label(label);
                         egui::ComboBox::from_id_salt(("approved_operator_field", name))
-                            .selected_text(&value)
+                            .selected_text(translations::dynamic_text(self.locale, &value))
                             .show_ui(ui, |ui| {
                                 for choice in &choices {
                                     if let Some(choice) = choice.as_str() {
-                                        ui.selectable_value(&mut value, choice.to_owned(), choice);
+                                        ui.selectable_value(
+                                            &mut value,
+                                            choice.to_owned(),
+                                            translations::dynamic_text(self.locale, choice),
+                                        );
                                     }
                                 }
                             })
@@ -1553,6 +1536,24 @@ mod tests {
             approved_operation_fields(&operation, &values),
             json!({"client": "codex"})
         );
+    }
+
+    #[test]
+    fn approved_actions_and_fields_are_searchable_in_czech_without_changing_dispatch_ids() {
+        let locale = crate::settings::Locale::Czech;
+        let id = "Optimize offline databases";
+        assert_eq!(translations::dynamic_text(locale, id), "Optimalizovat databáze při vypnutém Hubu");
+        assert!(translations::dynamic_text(locale, id).to_lowercase().contains("databáze"));
+        assert!(translations::dynamic_text(locale, "Knowledge catalog").to_lowercase().contains("znalostí"));
+        assert_eq!(translations::dynamic_text(locale, "Record ID"), "ID záznamu");
+        assert_eq!(translations::dynamic_text(locale, "read_only"), "Pouze pro čtení");
+        assert_eq!(translations::dynamic_text(locale, "opencode"), "opencode");
+        assert_eq!(translations::dynamic_text(locale, "Future operation"), "Future operation");
+        assert_eq!(translations::dynamic_text(crate::settings::Locale::English, id), id);
+        let operation = json!({"fields": [{"name": "knowledge-mode"}]});
+        let values = BTreeMap::from([("knowledge-mode".to_owned(), json!("read_only"))]);
+        assert_eq!(approved_operation_fields(&operation, &values), json!({"knowledge-mode": "read_only"}));
+        assert!(catalog_has_operation(&[json!({"name": id})], id));
     }
 
     #[test]
