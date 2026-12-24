@@ -75,3 +75,14 @@ machine was idle after a temporary natural drain. This is file verification
 latency only, not inference throughput or end-to-end startup. The ONNX fallback
 cache also reuses verified source/export tree identities; its targeted tests
 passed but no current AdamPC/NTB ONNX execution was measured.
+
+Post-update runtime witness (2026-12-24): the existing AdamPC and NTB installs
+were updated in place to backend source 856f87f7 with identical configured
+roles and model/state locations, without model downloads or reindexing. Both
+reported ready and returned to active mode after a natural drain. On NTB-HP08
+(Intel NPU, AC power), two tiny synthetic embedding requests computed distinct
+384-dimensional unit vectors in 16.672 s cold and 483.1 ms warm using the
+configured trained BGE; stock BGE-v2-M3 reranked two documents with the correct
+top result in both distinct requests (30.969 s cold, 852.2 ms warm). The Hub
+reported actual OpenVINO/NPU with no fallback or result-cache hit. This proves
+that the existing route works after the update, not a full-quality benchmark.
