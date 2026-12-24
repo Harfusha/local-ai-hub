@@ -66,3 +66,12 @@ It is not a current acceptance result.
   switches, changed bytes (including restored mtime), concurrency and restart.
 - Existing Basalt hot-path proof is already stat-only; do not rehash entire
   packs merely because models move between RAM/VRAM or roles become active.
+
+Measured AdamPC verification-only comparison (2026-12-24, exact configured
+Qwen3.5:4B Q4_K_M, 3,032,091,584 bytes, identical pinned digest): old full SHA
+4996.381/4910.641 ms; new fresh first-use 4928.254 ms (one full SHA), subsequent
+0.4459/0.5414/0.4064 ms (no full read). Both paths verified the same bytes; the
+machine was idle after a temporary natural drain. This is file verification
+latency only, not inference throughput or end-to-end startup. The ONNX fallback
+cache also reuses verified source/export tree identities; its targeted tests
+passed but no current AdamPC/NTB ONNX execution was measured.
