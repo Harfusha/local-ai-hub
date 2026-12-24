@@ -44,3 +44,25 @@ not prove that a model fits or is currently resident.
 The former mixed table of historical timings and proposed ceilings is preserved
 as [a historical snapshot](history/2026-12-01-performance-budget-snapshot.md).
 It is not a current acceptance result.
+
+## Installed model verification (2026-12-24)
+
+- Installed local artifacts are verified at first use during a Hub process, not
+  for every request, placement change, resident-model switch or worker restart.
+  Keep verification keyed by exact configured artifact identity, independent of
+  residency. A genuinely different assigned model, revision, quantization or
+  changed file must establish its own proof. A fresh Hub process has a fresh
+  cache; explicit acquisition and verification remain separate.
+- Reuse cheap file metadata to detect actual replacement, including Windows
+  native change time. Do not retry missing/corrupt local artifacts over the
+  network just because they failed integrity verification; acquire only when
+  the explicitly allowed exact snapshot is missing.
+- The 2026-12-24 matched local reranker workload removed a repeated 2.27 GB
+  weight-file hash: median 4.563 s to 0.485 s (9.4x), same twelve requests.
+  Subsequent source audit removed a 133 MB trained-BGE admission read and
+  repeated GGUF verification (two full reads of 3.03/3.35 GB artifacts on
+  reactivation). The latter are byte counts from the paths, not measured
+  end-to-end speedups. Focused source tests check repeat loads, A/B/A model
+  switches, changed bytes (including restored mtime), concurrency and restart.
+- Existing Basalt hot-path proof is already stat-only; do not rehash entire
+  packs merely because models move between RAM/VRAM or roles become active.
