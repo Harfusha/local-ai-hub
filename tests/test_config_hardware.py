@@ -546,3 +546,27 @@ def test_medium_portable_provider_reserves_context_capacity(vram, model, context
     assert cfg["model_execution"]["fast"]["context_tokens"] == context
     assert cfg["model_execution"]["smart"]["max_context_tokens"] <= 32768
     assert cfg["ollama"]["enable_vulkan"] is False
+
+
+@pytest.mark.parametrize("profile", tuple(PROFILE_OVERRIDES))
+def test_trained_auxiliary_defaults_identical_on_all_profiles(tmp_path, monkeypatch, profile):
+    from local_ai_hub import hardware as hw
+    from local_ai_hub.features import FeatureSet
+    detected = {"profile": profile, "platform": "win32", "arch": "AMD64",
+                "gpus": [], "ram": {"total_gb": 32}, "npus": []}
+    monkeypatch.setattr(hw, "detect_hardware", lambda *a, **k: dict(detected))
+    path = tmp_path / "config.toml"
+    path.write_text('[local_ai_hub]\nconfig_schema_version = 1\n[hardware]\nprofile = "' + profile + '"\nauto_tune = true\n', encoding="utf-8")
+    cfg = load_config(path)
+    prep = cfg["preprocessing"]
+    assert (prep["draft_model"], prep["refiner_model"], prep["model"]) == (
+        "qwen2.5-coder-prep-v3:0.5b", "qwen2.5-coder-prep-v3:1.5b", "qwen2.5-coder-prep-v4:3b")
+    assert prep["enabled"] and prep["cascade_enabled"] and not prep["disable_llm_card_synthesis"]
+    assert cfg["laya"]["enabled"] and cfg["laya"]["runtime"]["hf_repo_id"] == "Harfusha/local-ai-hub-laya-run-expanded"
+    assert cfg["models"]["embedding"] == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+    assert cfg["models"]["reranker"] == "Harfusha/local-ai-hub-bge-reranker-v2-m3-code"
+    assert cfg["features"]["preprocessing"] and cfg["features"]["rag"] and cfg["features"]["reranker"]
+    assert FeatureSet.from_config(cfg).preprocessing
+    assert cfg["background_gpu"]["enabled"] is (profile != "cpu")
+    assert cfg["background_gpu"]["cpu_fallback_enabled"]
+    assert not cfg["ollama"]["enable_vulkan"]

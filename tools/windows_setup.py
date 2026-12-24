@@ -400,8 +400,10 @@ def _models(cfg: dict[str, Any], choices: dict[str, Any], request: dict[str, Any
     for model in candidates:
         size = DISTRIBUTION_REGISTRY.get(model, {}).get("size_bytes")
         purposes = [role for key, role in MODEL_ROLES.items() if cfg["models"].get(key) == model]
-        if cfg.get("preprocessing", {}).get("model") == model:
-            purposes.append("Repository preprocessing")
+        prep = cfg.get("preprocessing", {})
+        for role, purpose in (("model", "Repository preprocessing"), ("draft_model", "Preprocessing draft"), ("refiner_model", "Preprocessing refinement")):
+            if prep.get(role) == model:
+                purposes.append(purpose)
         add(
             model, "Ollama", ", ".join(purposes) or "Agent model",
             choices["pull_ollama_models"] and model in requested, size,

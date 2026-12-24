@@ -149,13 +149,12 @@ matches the host default. The project prompt still applies. Residency and
 Laya suggestions only affect automatic selection. The chosen model remains
 subject to its context and resource limits.
 
-The preprocessing route keys are `cpu=qwen2.5-coder-prep-v3:1.5b`,
-`integrated=qwen2.5-coder-prep-v3:1.5b`, `low=qwen2.5-coder-prep-v4:3b`,
+The preprocessing route keys are `cpu=qwen2.5-coder-prep-v4:3b`,
+`integrated=qwen2.5-coder-prep-v4:3b`, `low=qwen2.5-coder-prep-v4:3b`,
 `balanced=qwen2.5-coder-prep-v4:3b`, `medium=qwen2.5-coder-prep-v4:3b`,
 `high=qwen2.5-coder-prep-v4:3b`, and `max=qwen2.5-coder-prep-v4:3b`.
 
-These are separate trained preprocessing models. Draft/refiner roles also
-remain separate from the foreground model map. A profile named `cpu` does not guarantee acceptable latency for every
+Every hardware profile selects the same trained 0.5B draft, 1.5B refiner and 3B final model; these roles remain separate from the foreground model map. Device and admission depend on available hardware, not model identity. A profile named `cpu` does not guarantee acceptable latency for every
 configured foreground model.
 
 File-card generation uses prompt contract `file-card-v11` with output schema

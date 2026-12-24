@@ -117,7 +117,7 @@ def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     assert cfg["models"]["reasoning"] == cfg["models"]["vision"] == cfg["models"]["opencode"] == ""
     assert cfg["scheduler"]["max_parallel"] == 1
     assert cfg["scheduler"]["max_loaded_models"] == 1
-    assert cfg["background_gpu"]["enabled"] is False
+    assert cfg["background_gpu"]["enabled"] is True
     assert cfg["preprocessing"]["cpu_workers"] == 2
     assert cfg["model_execution"]["fast"]["context_tokens"] == 32768
     assert cfg["model_execution"]["smart"]["max_context_tokens"] == 32768

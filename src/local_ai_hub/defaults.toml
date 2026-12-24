@@ -260,9 +260,9 @@ resident_fast_margin = 0
 reasoning_resident_fallback = false
 
 [background_gpu]
-# Separate Ollama server enriches provisional file cards after foreground idle
-# grace and scheduler admission. The foreground model keeps profile routing.
-enabled = false
+# Separate background worker enriches provisional file cards after idle
+# grace and scheduler admission. CPU-only uses the CPU lane; no Vulkan by default.
+enabled = true
 process_priority = "idle"
 ollama_url = "http://127.0.0.1:11438"
 # Optional serial CPU lane used while the GPU worker is not eligible. It is a
@@ -917,8 +917,8 @@ max_bytes = 268435456
 # ---------------- Idle project preprocessing ----------------
 [preprocessing]
 model = "qwen2.5-coder-prep-v4:3b"
-# Set a draft model explicitly to run an additional draft before each card.
-draft_model = ""
+# All hardware profiles use the same trained draft, refinement and final models.
+draft_model = "qwen2.5-coder-prep-v3:0.5b"
 refiner_model = "qwen2.5-coder-prep-v3:1.5b"
 cascade_enabled = true
 # Optional bounded task-goal prediction; normal cache/freshness gates still apply.

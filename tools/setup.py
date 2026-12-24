@@ -5037,7 +5037,11 @@ def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
     if features.embedding_retrieval_enabled and model_cfg.get("embedding_backend") == "ollama":
         append(model_cfg.get("embedding"))
     if features.preprocessing:
-        append(cfg.get("preprocessing", {}).get("model"))
+        prep = cfg.get("preprocessing", {})
+        append(prep.get("model"))
+        if prep.get("cascade_enabled", True):
+            append(prep.get("draft_model"))
+            append(prep.get("refiner_model"))
     from local_ai_hub.managed_routes import managed_model_names
     llama = cfg.get("llama_cpp", {})
     if (llama.get("mode") == "on" and llama.get("backend") == "cuda"
