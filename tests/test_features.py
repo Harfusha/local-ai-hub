@@ -998,3 +998,31 @@ def test_feature_status_reuses_supplied_execution_manifest(monkeypatch):
     )
     assert features.execution_manifest == manifest
     assert features.assist_manifest == manifest
+
+
+@pytest.mark.parametrize("profile,vram", [("cpu",0),("integrated",0),("low",3072)])
+def test_auxiliary_only_default_does_not_promote_text_model_tools(profile,vram):
+    from local_ai_hub.hardware import profile_overrides
+    cfg=profile_overrides(profile,{"ram":{"total_gb":32},"gpus":[{"vendor":"nvidia","vram_mb":vram}]})
+    fs=FeatureSet({**cfg,"hardware":{"profile":profile}})
+    assert not fs.tasks and not fs.has_any_model()
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    assert "assist" not in fs.supported_task_actions()
+    assert {"transcribe","browser","status","wait","cancel"}.issubset(fs.supported_task_actions())
+
+
+def test_explicit_basalt_only_backend_requires_registered_role_and_compatible_inventory():
+    cfg={"ollama":{"enabled":False},"llama_cpp":{"mode":"off"},"hardware":{"profile":"high"},
+         "models":{"fast_code":"basalt-fast","reasoning":"basalt-max"},
+         "basalt":{"enabled":True,"models":{"basalt-fast":{"pack":"C:/models/fast.basalt"},"basalt-max":{"pack":"C:/models/max.basalt"}}},
+         "_hardware":{"profile":"high","basalt":{"compatible":True,"candidate":{"pack":"theoretical"},"physically_qualified":False}}}
+    fs=FeatureSet(cfg)
+    assert fs.basalt and fs.tasks and fs.has_any_model()
+    cfg["basalt"]["enabled"]=False
+    assert not FeatureSet(cfg).tasks
+    cfg["basalt"]["enabled"]=True
+    cfg["_hardware"]["basalt"]["compatible"]=False
+    assert not FeatureSet(cfg).tasks
+    cfg["_hardware"]["basalt"]["compatible"]=True
+    cfg["models"]={"fast_code":"unregistered"}
+    assert not FeatureSet(cfg).has_any_model()

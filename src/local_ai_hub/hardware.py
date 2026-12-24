@@ -492,7 +492,7 @@ def _advisory_profiles(fast: str, review: str = "", reasoning: str = "") -> dict
 
 PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     "cpu": {
-        "models": _text_roles(_QWEN_2),
+        "models": _text_roles(""),
         "features": {"reranker": True, "vision": False},
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1},
         "ollama": {
@@ -531,7 +531,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
         }},
     },
     "integrated": {
-        "models": _text_roles(_QWEN_2),
+        "models": _text_roles(""),
         "scheduler": {"max_parallel": 1, "max_loaded_models": 1, "max_queue": 32},
         # Shared-memory text inference needs an explicitly supported GPU
         # provider (such as the optional llama.cpp SYCL server). Do not enable
@@ -593,7 +593,7 @@ PROFILE_OVERRIDES: dict[str, dict[str, Any]] = {
     "low": {
         "features": {"reranker": True, "vision": False},
         "preprocessing": {"model": _QWEN_4, "draft_model": "", "refiner_model": "", "cascade_enabled": False},
-        "models": _text_roles(_QWEN_2),
+        "models": _text_roles(""),
         "scheduler": {"max_parallel": 1},
         "ollama": {"num_parallel": 1, "kv_cache_type": "q4_0"},
         "llama_cpp": {"cache_type_k": "q4_0", "cache_type_v": "q4_0"},
@@ -785,16 +785,13 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     models = result["models"]
     if observed:
         affordable = _QWEN_2 if ram_gb >= 8 else ""
-        if profile_name == "cpu":
-            models = _text_roles(affordable)
-        elif profile_name == "integrated":
-            models = _text_roles(_QWEN_4 if ram_gb >= 24 else affordable)
+        if profile_name in {"cpu", "integrated"}:
+            # Keep auxiliary inference independent from general task generation.
+            models = _text_roles("")
         elif profile_name == "low":
-            model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
-            if unified_mb >= 12 * 1024 and ram_gb >= 12:
-                model = _QWEN_4
-            if 0 < dedicated_mb < 4 * 1024 and not unified_mb:
-                model = ""  # Cannot budget Q4 weights + context + desktop reserve.
+            model = ""
+            if 4 * 1024 <= dedicated_mb < 6 * 1024 and ram_gb >= 8:
+                model = _QWEN_4 if dedicated_mb >= 5 * 1024 and ram_gb >= 12 else affordable
             models = _text_roles(model)
         elif profile_name == "balanced":
             model = (_QWEN_9 if dedicated_mb >= 9 * 1024 and ram_gb >= 16

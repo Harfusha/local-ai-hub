@@ -270,7 +270,7 @@ def test_native_cuda_profile_is_selected_without_overwriting_explicit_models(tmp
 def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
     cfg = _config(tmp_path)
     assert cfg["_hardware"]["profile"] == "cpu"
-    expected = "qwen3.5:2b-q4_K_M" if cfg["_hardware"]["ram"]["total_gb"] >= 8 else ""
+    expected = ""
     for role in ("background_code", "fast_code", "general"):
         assert cfg["models"][role] == expected
     for role in ("heavy_code", "reasoning", "draft_code", "opencode", "vision"):
@@ -280,8 +280,10 @@ def test_cpu_profile_respects_supported_model_roles(tmp_path: Path):
 
 
 @pytest.mark.parametrize("profile,vram,ram,model", [
-    ("cpu", 0, 8, "qwen3.5:2b-q4_K_M"),
-    ("cpu", 0, 32, "qwen3.5:2b-q4_K_M"),
+    ("cpu", 0, 8, ""),
+    ("cpu", 0, 32, ""),
+    ("integrated", 0, 32, ""),
+    ("low", 0, 32, ""),
     ("cpu", 0, 4, ""),
     ("low", 2048, 16, ""),
     ("low", 4096, 16, "qwen3.5:2b-q4_K_M"),

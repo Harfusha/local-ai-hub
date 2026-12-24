@@ -128,9 +128,29 @@ class FeatureSet:
         # An explicitly configured external auto route is hardware independent;
         # endpoint validity and health are checked by LlamaCppRouter at use time.
         self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
+        basalt_cfg = _tbl("basalt")
+        basalt_inventory = detected_hardware.get("basalt", {})
+        basalt_models = basalt_cfg.get("models", {})
+        basalt_routes = set()
+        if basalt_cfg.get("enabled") is True and isinstance(basalt_inventory, dict) and basalt_inventory.get("compatible") is True and basalt_inventory.get("candidate"):
+            if isinstance(basalt_models, dict) and basalt_models:
+                basalt_routes = {name for name, route in basalt_models.items()
+                                 if isinstance(name, str) and name and isinstance(route, dict)
+                                 and route.get("enabled", True) is not False and route.get("model", name) == name
+                                 and isinstance(route.get("pack", basalt_cfg.get("pack")), str)
+                                 and bool(route.get("pack", basalt_cfg.get("pack")))}
+            elif isinstance(basalt_cfg.get("model"), str) and basalt_cfg.get("model") and isinstance(basalt_cfg.get("pack"), str) and basalt_cfg.get("pack"):
+                basalt_routes.add(basalt_cfg["model"])
+        self.basalt: bool = bool(basalt_routes)
         self.task_tool_available: bool = bool(feat.get("tasks", True))
         self.task_tools_enabled: bool = self.task_tool_available and bool(feat.get("local_models", True))
-        self.tasks: bool = self.task_tools_enabled and (self.ollama or self.llama_cpp)
+        text_roles = ("fast_code", "heavy_code", "reasoning", "general", "background_code")
+        text_configured = (any(isinstance(mdl.get(role), str) and bool(mdl[role].strip()) for role in text_roles)
+                           if any(role in mdl for role in text_roles) else True)
+        route_configured = (self.ollama or self.llama_cpp) and text_configured
+        basalt_text = any(mdl.get(role) in basalt_routes for role in text_roles if isinstance(mdl.get(role), str))
+        self._text_route_configured = route_configured or basalt_text
+        self.tasks: bool = self.task_tools_enabled and self._text_route_configured
         vision_model = mdl.get("vision", "" if "models" in clean_cfg else "qwen3-vl:4b")
         vision_model_is_valid = (
             type(vision_model) is str
@@ -313,7 +333,7 @@ class FeatureSet:
 
     def has_any_model(self) -> bool:
         """True if any local-model execution is possible."""
-        return (self.ollama or self.llama_cpp) and any((
+        return self._text_route_configured and any((
             self.fast_model, self.smart_model, self.reasoning_model,
             self.general_model, self.background_model,
         ))
