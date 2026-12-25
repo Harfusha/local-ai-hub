@@ -420,7 +420,10 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
             query = bridge.text_field(args, "query", 2000)
             from local_ai_hub.process_utils import canonical_workspace_id
 
-            return bridge.checked_post(
+            reranker_requested = args.get("use_reranker", False)
+            if type(reranker_requested) is not bool:
+                raise ValueError("use_reranker must be a boolean")
+            result = bridge.checked_post(
                 control,
                 "/api/rag/search",
                 {
@@ -428,11 +431,13 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
                     "workspace": canonical_workspace_id(root),
                     "query": query,
                     "top_k": 8,
-                    "use_reranker": False,
+                    "use_reranker": reranker_requested,
                 },
                 timeout=120.0,
                 cancel_on_disconnect=True,
             )
+            # This receipt records the desktop choice, not backend execution.
+            return {**result, "desktop_reranker_requested": reranker_requested} if "use_reranker" in args else result
         page_args = (
             {key: args[key] for key in ("limit", "offset", "query") if key in args}
             if view == "Search workspaces"

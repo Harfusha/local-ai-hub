@@ -52,7 +52,21 @@ fn rag_reranking_summary(response: &Value) -> (&'static str, bool) {
     let component = response["component_status"]["reranker"].as_str();
     let heuristic = rag_response_has_fallback(response, "heuristic_rerank");
     let failed = rag_response_has_fallback(response, "reranker");
-    match (response["reranked"].as_bool(), component) {
+    let requested = response["desktop_reranker_requested"].as_bool();
+    let reranked = response["reranked"].as_bool();
+    if requested == Some(false) && reranked == Some(true) {
+        return ("Model reranking not reported", false);
+    }
+    let lexical = matches!(response["retrieval_mode"].as_str(), Some("lexical" | "lexical_fallback"))
+        || response["semantic_fallback_used"] == true || response["result_source"] == "lexical_fallback";
+    if requested == Some(true) && !heuristic && !failed && (reranked == Some(false) && component == Some("NOT_REQUESTED")
+        || reranked != Some(true) && component.is_none() && lexical) {
+        return ("Requested model reranker unavailable", true);
+    }
+    if requested == Some(false) && reranked != Some(true) && component.is_none() && !heuristic && !failed {
+        return ("Model reranking not requested", false);
+    }
+    match (reranked, component) {
         (Some(true), None | Some("OK")) if !heuristic && !failed => ("Model reranking applied", false),
         (Some(false), Some("NOT_REQUESTED")) if !heuristic && !failed => ("Model reranking not requested", false),
         (Some(false), Some("NO_CANDIDATES")) if !heuristic && !failed => ("No candidates to rerank", false),
@@ -1128,6 +1142,16 @@ fn knowledge_search_source_id(scope_id: u64) -> egui::Id {
 
 fn knowledge_search_query_id(scope_id: u64, indexed: bool) -> egui::Id {
     egui::Id::unique(("knowledge_search_query", scope_id, indexed))
+}
+
+fn knowledge_rag_choice_id(scope_id: u64, submitted: bool) -> egui::Id {
+    egui::Id::unique(("knowledge_rag_rerank", scope_id, submitted))
+}
+
+fn knowledge_rag_search_request(root: &str, query: &str, use_reranker: bool) -> Value {
+    crate::contracts::request("read", json!({
+        "view":"RAG search", "root":root, "query":query, "use_reranker":use_reranker,
+    }))
 }
 
 fn knowledge_search_source_controls(
@@ -3010,6 +3034,20 @@ impl Desktop {
             ));
             return;
         };
+        let receipt = response["desktop_reranker_requested"].as_bool();
+        let (selected, submitted) = ui.ctx().data(|data| {
+            let selected = data.get_temp::<bool>(knowledge_rag_choice_id(self.scope_id, false)).unwrap_or(false);
+            let submitted = data.get_temp::<bool>(knowledge_rag_choice_id(self.scope_id, true)).or(receipt).unwrap_or(false);
+            (selected, submitted)
+        });
+        if selected != submitted || receipt.is_some_and(|value| value != submitted) {
+            ui.small(translations::text(self.locale, "Ranking option changed. Search again to refresh these results."));
+            return;
+        }
+        if submitted && receipt.is_none() {
+            ui.small(translations::text(self.locale, "The selected ranking option could not be confirmed."));
+            return;
+        }
         if response["success"] != true {
             ui.colored_label(
                 ui.visuals().error_fg_color,
@@ -3818,6 +3856,14 @@ impl Desktop {
         let rag_pending = self.operations.iter().any(|operation| {
             operation.scope_id == self.scope_id && operation.label == "RAG search"
         });
+        let rerank_choice = knowledge_rag_choice_id(self.scope_id, false);
+        let mut improve_ranking = ctx.data(|data| data.get_temp::<bool>(rerank_choice).unwrap_or(false));
+        if indexed {
+            ui.add_enabled(ready && !rag_pending, egui::Checkbox::new(&mut improve_ranking,
+                translations::text(self.locale, "Improve ranking")))
+                .on_hover_text(translations::text(self.locale, "Uses the local reranker. The first search may take longer."));
+            ctx.data_mut(|data| data.insert_temp(rerank_choice, improve_ranking));
+        }
         let mut rag_clicked = false;
         let search_registered = self
             .operator_catalog
@@ -3949,19 +3995,13 @@ impl Desktop {
                 data.insert_temp(
                     knowledge_search_query_id(self.scope_id, true),
                     self.knowledge_query.clone(),
-                )
+                );
+                data.insert_temp(knowledge_rag_choice_id(self.scope_id, true), improve_ranking);
             });
             self.submit(
                 ctx,
                 "RAG search".into(),
-                crate::contracts::request(
-                    "read",
-                    json!({
-                        "view":"RAG search",
-                        "root":self.repo.clone(),
-                        "query":self.knowledge_query.clone(),
-                    }),
-                ),
+                knowledge_rag_search_request(&self.repo, &self.knowledge_query, improve_ranking),
             );
         }
         let search_reason = (query_valid || !root_ready)
@@ -8191,6 +8231,10 @@ mod tests {
         for (response, expected) in [
             (json!({"reranked":true,"component_status":{"reranker":"OK"}}), ("Model reranking applied", false)),
             (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), ("Model reranking not requested", false)),
+            (json!({"desktop_reranker_requested":true,"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), ("Requested model reranker unavailable", true)),
+            (json!({"desktop_reranker_requested":true,"retrieval_mode":"lexical_fallback","semantic_fallback_used":true}), ("Requested model reranker unavailable", true)),
+            (json!({"desktop_reranker_requested":false,"retrieval_mode":"lexical_fallback"}), ("Model reranking not requested", false)),
+            (json!({"desktop_reranker_requested":false,"reranked":true,"component_status":{"reranker":"OK"}}), ("Model reranking not reported", false)),
             (json!({"reranked":false,"component_status":{"reranker":"NO_CANDIDATES"}}), ("No candidates to rerank", false)),
             (json!({"reranked":false,"component_status":{"reranker":"load_timeout"},"fallbacks":["heuristic_rerank","reranker"]}),
                 ("Model reranking unavailable; fallback ranking used", true)),
@@ -8459,6 +8503,81 @@ mod tests {
         let indexed = rendered_text(&output);
         assert!(indexed.contains("The query changed. Search again to refresh these results."));
         assert!(!indexed.contains("Old indexed result"));
+    }
+
+    #[test]
+    fn indexed_rerank_choice_is_visible_off_by_default_and_toggle_does_not_search() {
+        use crate::settings::Locale;
+        for locale in [Locale::English, Locale::Czech] {
+            let mut app = browse_fixture();
+            app.locale = locale;
+            app.knowledge_query = "preview mesh".into();
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            ctx.enable_accesskit();
+            let frame = |app: &mut Desktop, events| crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850.0, 900.0))),
+                events, ..Default::default()
+            }, |ui| app.knowledge_search(ui, &ctx));
+            let text = translations::text(locale, "Improve ranking");
+            let declarations = frame(&mut app, vec![]);
+            assert!(!rendered_text(&declarations).contains(text));
+            ctx.data_mut(|data| data.insert_temp(knowledge_search_source_id(app.scope_id), true));
+            let _ = frame(&mut app, vec![]);
+            let indexed = frame(&mut app, vec![]);
+            let tree = indexed.platform_output.accesskit_update.unwrap();
+            let control = tree.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::CheckBox
+                && node.label() == Some(text)).map(|(_, node)| node).expect("visible ranking choice");
+            assert_eq!(control.toggled(), Some(egui::accesskit::Toggled::False));
+            let bounds = control.bounds().expect("ranking choice bounds");
+            let position = egui::pos2(((bounds.x0+bounds.x1)/2.0) as f32, ((bounds.y0+bounds.y1)/2.0) as f32);
+            for pressed in [true, false] {
+                let _ = frame(&mut app, vec![egui::Event::PointerMoved(position), egui::Event::PointerButton {
+                    pos: position, button:egui::PointerButton::Primary, pressed, modifiers:egui::Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(ctx.data(|data| data.get_temp::<bool>(knowledge_rag_choice_id(app.scope_id, false))), Some(true));
+            assert!(app.operations.is_empty() && app.pending.is_none());
+            for choice in [false, true] {
+                let request = knowledge_rag_search_request(&app.repo, &app.knowledge_query, choice);
+                assert_eq!(request["op"], "read");
+                assert_eq!(request["args"], json!({"view":"RAG search","root":app.repo,"query":"preview mesh","use_reranker":choice}));
+            }
+        }
+    }
+
+    #[test]
+    fn indexed_rerank_results_bound_to_submitted_mode_and_local_receipt() {
+        let mut app = browse_fixture();
+        app.knowledge_query = "same query".into();
+        app.snapshot_view = "RAG search".into();
+        app.snapshot = Some(json!({"success":true,"desktop_reranker_requested":false,"reranked":false,
+            "component_status":{"reranker":"NOT_REQUESTED"},"results":[{"path":"src/previous.py","text":"synthetic"}]}));
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        ctx.data_mut(|data| {
+            data.insert_temp(knowledge_search_query_id(app.scope_id, true), app.knowledge_query.clone());
+            data.insert_temp(knowledge_rag_choice_id(app.scope_id, true), false);
+        });
+        let frame = |app: &Desktop| rendered_text(&crate::run_ui_frame(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))),
+            ..Default::default()
+        }, |ui| app.knowledge_rag_search_results(ui)));
+        assert!(frame(&app).contains("src/previous.py"));
+        ctx.data_mut(|data| data.insert_temp(knowledge_rag_choice_id(app.scope_id, false), true));
+        let stale = frame(&app);
+        assert!(stale.contains("Ranking option changed. Search again to refresh these results."));
+        assert!(!stale.contains("src/previous.py"));
+        ctx.data_mut(|data| data.insert_temp(knowledge_rag_choice_id(app.scope_id, true), true));
+        assert!(!frame(&app).contains("src/previous.py")); // mismatched bridge receipt
+        app.snapshot.as_mut().unwrap().as_object_mut().unwrap().remove("desktop_reranker_requested");
+        assert!(frame(&app).contains("The selected ranking option could not be confirmed."));
+        assert!(!frame(&app).contains("src/previous.py"));
+        app.snapshot.as_mut().unwrap()["desktop_reranker_requested"] = json!(true);
+        let settled = frame(&app);
+        assert!(settled.contains("src/previous.py") && settled.contains("Requested model reranker unavailable"));
+        assert!(!settled.contains("Model reranking not requested"));
+        assert!(app.operations.is_empty() && app.pending.is_none());
     }
 
     #[test]

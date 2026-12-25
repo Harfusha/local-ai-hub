@@ -78,6 +78,41 @@ def test_rag_search_posts_to_the_fixed_hub_route(tmp_path):
         client.close.assert_called_once()
 
 
+@pytest.mark.parametrize("requested", [False, True])
+def test_rag_search_explicit_model_rerank_is_one_request_with_local_receipt(tmp_path, requested):
+    root = tmp_path / "project"
+    root.mkdir()
+    helpers = bridge()
+    # The backend may not enable the requested model on this profile.
+    raw = {"success": True, "results": [], "reranked": False,
+           "component_status": {"reranker": "NOT_REQUESTED"}}
+    helpers.checked_post.return_value = raw
+    control = object()
+    result = dispatch(helpers, control, {
+        "op": "read", "args": {"view": "RAG search", "root": str(root), "query": "preview mesh",
+                                  "use_reranker": requested},
+    })
+    helpers.checked_post.assert_called_once_with(control, "/api/rag/search", {
+        "root": str(root.resolve()), "workspace": canonical_workspace_id(root), "query": "preview mesh",
+        "top_k": 8, "use_reranker": requested,
+    }, timeout=120.0, cancel_on_disconnect=True)
+    assert result == {**raw, "desktop_reranker_requested": requested}
+    assert "desktop_reranker_requested" not in raw
+
+
+@pytest.mark.parametrize("invalid", [None, 0, 1, "true", [], {}])
+def test_rag_search_rejects_non_boolean_rerank_choice_before_request(tmp_path, invalid):
+    root = tmp_path / "project"
+    root.mkdir()
+    helpers = bridge()
+    with pytest.raises(ValueError, match="use_reranker"):
+        dispatch(helpers, object(), {
+            "op": "read", "args": {"view": "RAG search", "root": str(root), "query": "preview mesh",
+                                      "use_reranker": invalid},
+        })
+    helpers.checked_post.assert_not_called()
+
+
 def test_rag_search_requires_selected_root_and_bounded_query(tmp_path):
     helpers = bridge()
     control = object()
