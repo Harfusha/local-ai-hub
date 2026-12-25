@@ -2196,3 +2196,57 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
         assert not collector.content_allowed()
     finally:
         collector.close()
+
+
+def test_authoritative_index_clears_only_absent_never_indexed_uncertainty(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "uncertain-absent"
+    root.mkdir()
+    (root / "valid.py").write_text("def trusted(): return 1\n", encoding="utf-8")
+    unreadable = root / "unreadable.py"
+    unreadable.write_text("def unavailable(): return 2\n", encoding="utf-8")
+    workspace = store.workspace_id(str(root))
+    with closing(store._connect()) as con:
+        store._update_workspace_read_uncertainty(con, workspace,
+            uncertain_paths={"deleted.py", "unreadable.py", "*", "../outside.py"})
+        con.commit()
+    original = rag_index._read_bounded_file
+
+    def fail_read(path, *args, **kwargs):
+        if Path(path) == unreadable:
+            return None
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(rag_index, "_read_bounded_file", fail_read)
+    result = store.index(str(root), workspace=workspace)
+    assert result["success"] is True
+    with closing(store._connect()) as con:
+        uncertain = store._workspace_read_uncertain_paths(con, workspace)
+        assert uncertain == {"unreadable.py", "*", "../outside.py"}
+        assert con.execute("SELECT 1 FROM files WHERE workspace=? AND path=?", (workspace, "deleted.py")).fetchone() is None
+
+
+def test_uncertain_absent_marker_reappearing_before_publish_is_retained(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    root = tmp_path / "uncertain-reappeared"
+    root.mkdir()
+    (root / "valid.py").write_text("def stable(): return 1\n", encoding="utf-8")
+    workspace = store.workspace_id(str(root))
+    with closing(store._connect()) as con:
+        store._update_workspace_read_uncertainty(con, workspace, uncertain_paths={"reappeared.py"})
+        con.commit()
+    original = store._uncertainty_path_is_absent
+    observed = []
+
+    def reappears(path, rel):
+        absent = original(path, rel)
+        observed.append(absent)
+        if absent:
+            (path / rel).write_text("def arrived(): return 2\n", encoding="utf-8")
+        return absent
+
+    monkeypatch.setattr(store, "_uncertainty_path_is_absent", reappears)
+    assert store.index(str(root), workspace=workspace)["success"] is True
+    assert observed == [True, False]
+    with closing(store._connect()) as con:
+        assert store._workspace_read_uncertain_paths(con, workspace) == {"reappeared.py"}

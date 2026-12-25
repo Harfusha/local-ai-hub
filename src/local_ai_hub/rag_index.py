@@ -528,6 +528,27 @@ class RAGIndexMixin:
             return {"*"}
         return {str(path).replace("\\", "/") for path in value if isinstance(path, str) and path.strip()}
 
+    @staticmethod
+    def _uncertainty_path_is_absent(root: Path, relative: str) -> bool:
+        """Prove absence only for a normalized, unlinked root-relative path."""
+        parts = relative.split("/")
+        if (relative == "*" or "\\" in relative or ":" in relative
+                or any(part in {"", ".", ".."} for part in parts)):
+            return False
+        candidate = root.joinpath(*parts)
+        try:
+            if candidate.resolve(strict=False) != candidate:
+                return False
+        except (OSError, RuntimeError, ValueError):
+            return False
+        try:
+            candidate.lstat()
+        except FileNotFoundError:
+            return True
+        except (OSError, ValueError):
+            pass
+        return False
+
     def _update_workspace_read_uncertainty(
         self, con: sqlite3.Connection, workspace: str,
         *, uncertain_paths: set[str] | None = None, clear_paths: set[str] | None = None,
@@ -1221,6 +1242,13 @@ class RAGIndexMixin:
                 "error": "embedding-space reindex could not inspect previously indexed files",
             }
         deleted_paths = sorted(old_paths - current_paths)
+        # Previously unreadable, never-published files do not appear in the
+        # indexed deletion set. A complete discovery may retire only their
+        # conclusively absent markers, not existing unreadable or unknown paths.
+        absent_unindexed_uncertainty = ({
+            rel for rel in uncertain_retry_paths - old_paths - current_paths
+            if self._uncertainty_path_is_absent(root_path, rel)
+        } if not discovery_errors else set())
         # A path that was physically missing during discovery must not be
         # silently pruned if it reappears while embeddings are computed.
         # Paths excluded by current project policy still need normal pruning.
@@ -1986,7 +2014,10 @@ class RAGIndexMixin:
                 uncertainty_changed = self._update_workspace_read_uncertainty(
                     con, workspace,
                     uncertain_paths=read_uncertain_paths,
-                    clear_paths=set(publish_paths),
+                    clear_paths=set(publish_paths) | {
+                        rel for rel in absent_unindexed_uncertainty
+                        if self._uncertainty_path_is_absent(root_path, rel)
+                    },
                     bump_generation=False,
                 )
                 if publish_paths or uncertainty_changed:
