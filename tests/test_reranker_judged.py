@@ -1,4 +1,5 @@
 import json
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -55,10 +56,11 @@ def test_source_anchored_requires_explicit_independent_provenance():
 
 def test_separate_candidate_lists_and_public_exclusion(tmp_path: Path):
     path = tmp_path / "holdout.json"
-    docs = [{"document_id": str(i), "text": f"doc {i}", "group_id": "holdout-project", "source_sha256": f"hash{i}"} for i in range(3)]
+    docs = [{"document_id": str(i), "text": f"doc {i}", "group_id": "holdout-project", "language": "code", "source_sha256": hashlib.sha256(f"hash{i}".encode()).hexdigest()} for i in range(3)]
     raw = {"schema": "embedding_retrieval_dataset.v1", "dataset_role": "holdout", "held_out": True,
            "provenance": {"label_source": "source_anchored", "label_reference": "exact source"},
            "documents": docs, "cases": [{"case_id": "case", "text": "real query", "query_group_id": "query-group",
+           "group_id": "holdout-project", "language": "en",
            "candidate_document_ids": ["0", "1", "2"], "relevant_document_ids": ["0", "1"],
            "judged_negative_document_ids": ["2"]}]}
     path.write_text(json.dumps(raw), encoding="utf-8")
@@ -75,6 +77,55 @@ def test_separate_candidate_lists_and_public_exclusion(tmp_path: Path):
         load_public_candidate_lists(public, train + triplets)
 
 
+
+def anchored_origin_fixture(role, origin):
+    docs = [{"document_id": str(i), "text": f"{role} candidate {i}", "language": "code",
+             "group_id": f"{role}-document-project", "source_sha256": hashlib.sha256(f"{role} source {i}".encode()).hexdigest()}
+            for i in range(3)]
+    return {"schema": "embedding_retrieval_dataset.v1", "dataset_role": role, "held_out": role == "holdout",
+            "provenance": {"label_source": "source_anchored", "label_reference": "synthetic source anchor"},
+            "documents": docs, "cases": [{"case_id": f"{role}-case", "text": f"{role} distinct question",
+                 "language": "cs", "group_id": origin, "query_group_id": f"{role}-family",
+                 "candidate_document_ids": ["0", "1", "2"], "relevant_document_ids": ["0"],
+                 "judged_negative_document_ids": ["1", "2"]}]}
+
+
+def test_anchored_reranker_rejects_origin_project_leak_even_when_candidate_docs_disjoint(tmp_path):
+    path = tmp_path / "holdout.json"
+    path.write_text(json.dumps(anchored_origin_fixture("holdout", "train-project")), encoding="utf-8")
+    train = [row("unseen", "train-pos", "train-neg", "train-project")]
+    with pytest.raises(ValueError, match="leaks"):
+        load_anchored_candidate_lists(path, train, "holdout")
+
+
+def test_anchored_reranker_preserves_query_origin_for_separate_validation_holdout(tmp_path):
+    hold = tmp_path / "holdout.json"
+    val = tmp_path / "validation.json"
+    hold.write_text(json.dumps(anchored_origin_fixture("holdout", "shared-query-project")), encoding="utf-8")
+    val.write_text(json.dumps(anchored_origin_fixture("validation", "shared-query-project")), encoding="utf-8")
+    cases, triplets = load_anchored_candidate_lists(hold, [], "holdout")
+    assert cases[0]["query_project_id"] == "shared-query-project"
+    assert all(r["query_project_id"] == "shared-query-project" for r in triplets)
+    with pytest.raises(ValueError, match="leaks"):
+        load_anchored_candidate_lists(val, triplets, "validation")
+
+
+@pytest.mark.parametrize("defect", ["duplicate_query_id", "duplicate_document_content", "invalid_source_hash", "missing_query_origin"])
+def test_reranker_anchored_lists_use_shared_corpus_contract(tmp_path, defect):
+    raw = anchored_origin_fixture("holdout", "holdout-origin")
+    if defect == "duplicate_query_id":
+        raw["cases"].append({**raw["cases"][0], "text": "another question", "query_group_id": "another family"})
+    elif defect == "duplicate_document_content":
+        raw["documents"][1]["text"] = raw["documents"][0]["text"]
+    elif defect == "invalid_source_hash":
+        raw["documents"][0]["source_sha256"] = "not-a-hash"
+    else:
+        del raw["cases"][0]["group_id"]
+    path = tmp_path / "holdout.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate|stable source hash|query group_id"):
+        load_anchored_candidate_lists(path, [], "holdout")
+
 def test_conflicting_training_labels_rejected():
     with pytest.raises(ValueError, match="Conflicting independent labels"):
         judged_triplets([row("q", "doc-one", "doc-two", "p"), row("q", "doc-two", "doc-three", "p")])
@@ -83,6 +134,7 @@ def test_conflicting_training_labels_rejected():
 @pytest.mark.parametrize("defect", ["missing", "unjudged", "overlap", "duplicate", "unknown_id", "unjudged_conflict"])
 def test_anchored_loader_cannot_make_pairs_from_implicit_negatives(tmp_path, defect):
     case = {"case_id": "case", "text": "synthetic query", "query_group_id": "family",
+            "group_id": "project", "language": "en",
             "candidate_document_ids": ["p", "n", "u"], "relevant_document_ids": ["p"],
             "judged_negative_document_ids": ["n", "u"]}
     if defect == "missing":
@@ -100,8 +152,8 @@ def test_anchored_loader_cannot_make_pairs_from_implicit_negatives(tmp_path, def
         case["unjudged_document_ids"] = ["u"]
     raw = {"schema": "embedding_retrieval_dataset.v1", "dataset_role": "holdout", "held_out": True,
            "provenance": {"label_source": "human_reviewed", "label_reference": "synthetic fixture"},
-           "documents": [{"document_id": i, "text": f"doc {i}", "group_id": "holdout-project",
-                          "source_sha256": f"hash{i}"} for i in ("p", "n", "u")], "cases": [case]}
+           "documents": [{"document_id": i, "text": f"doc {i}", "group_id": "holdout-project", "language": "code",
+                          "source_sha256": hashlib.sha256(f"hash{i}".encode()).hexdigest()} for i in ("p", "n", "u")], "cases": [case]}
     path = tmp_path / "holdout.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ValueError, match="judg"):

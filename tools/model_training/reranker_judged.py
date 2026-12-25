@@ -10,7 +10,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
-from .embedding_training_dataset import full_candidate_judgments
+from .embedding_training_dataset import validate_evaluation
 
 
 def _identity(text: str) -> str:
@@ -55,7 +55,8 @@ def _keys(row: dict[str, Any]) -> set[tuple[str, str]]:
     keys = {("query", _identity(row["query"])), ("document", _identity(row["positive"])),
             ("document", _identity(row["negative"])), ("project", _identity(_field(row, "project_id"))),
             ("source", _identity(_field(row, "source_id")))}
-    for key, category in (("negative_group_id", "project"), ("query_group_id", "query_group"),
+    for key, category in (("negative_group_id", "project"), ("query_project_id", "project"),
+                          ("query_group_id", "query_group"),
                           ("positive_source_sha256", "source"), ("negative_source_sha256", "source")):
         value = _field(row, key)
         if value:
@@ -133,30 +134,34 @@ def judged_candidate_lists(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def load_anchored_candidate_lists(path: Path, internal: list[dict[str, Any]], role: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    provenance = raw.get("provenance", {})
-    if raw.get("schema") != "embedding_retrieval_dataset.v1" or raw.get("dataset_role") != role or raw.get("held_out") is not (role == "holdout"):
-        raise ValueError(f"Expected separate {role} dataset")
-    if provenance.get("label_source") not in {"source_anchored", "human_reviewed", "public_qrels"} or not provenance.get("label_reference"):
-        raise ValueError("Candidate labels lack independent source provenance")
+    # Use the same frozen-corpus identity, source-hash, duplicate and explicit
+    # qrels contract as embeddings. A candidate list is not merely triplets:
+    # query origin can differ from either document's project.
+    validate_evaluation(raw, role)
+    provenance = raw["provenance"]
     documents = {doc["document_id"]: doc for doc in raw["documents"]}
-    if len(documents) != len(raw["documents"]):
-        raise ValueError("Duplicate document identity")
     cases, triplets = [], []
     for case in raw["cases"]:
-        ids, relevant, negative = full_candidate_judgments(case, set(documents))
+        ids = case["candidate_document_ids"]
+        relevant, negative = set(case["relevant_document_ids"]), set(case["judged_negative_document_ids"])
         candidates = [{"id": doc_id, "text": documents[doc_id]["text"], "relevant": doc_id in relevant} for doc_id in ids]
-        cases.append({"query_id": case["case_id"], "query": case["text"], "candidates": candidates})
+        cases.append({"query_id": case["case_id"], "query": case["text"], "candidates": candidates,
+                      "query_project_id": case["group_id"], "query_group_id": case["query_group_id"],
+                      "language": case["language"]})
         for p in (documents[i] for i in ids if i in relevant):
             for n in (documents[i] for i in ids if i in negative):
                 triplets.append({"query": case["text"], "positive": p["text"], "negative": n["text"],
                                  "project_id": p["group_id"], "source_id": p["source_sha256"],
                                  "negative_group_id": n["group_id"], "query_group_id": case["query_group_id"],
+                                 "query_project_id": case["group_id"], "language": case["language"],
                                  "positive_source_sha256": p["source_sha256"], "negative_source_sha256": n["source_sha256"],
                                  "judgment_id": case["case_id"], "label_source": provenance["label_source"],
                                  "label_reference": provenance["label_reference"]})
     triplets, _ = judged_triplets(triplets)
     existing = set().union(*(_keys(row) for row in internal))
-    if any(existing & _keys(row) for row in triplets):
+    document_keys = {(key, _identity(doc[field])) for doc in documents.values()
+                     for key, field in (("document", "text"), ("project", "group_id"), ("source", "source_sha256"))}
+    if existing & document_keys or any(existing & _keys(row) for row in triplets):
         raise ValueError(f"{role} leaks query, document, project or source from another partition")
     return cases, triplets
 

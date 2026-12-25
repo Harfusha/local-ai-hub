@@ -1,0 +1,598 @@
+{
+  "schema": "semantic-code-retrieval-seed.v1",
+  "status": "draft_source_anchored_known_positive_not_qualification",
+  "scope": "synthetic code only; no actual user repositories, private data, model output or semantic scores",
+  "evaluation_rule": "Only explicit adjudication; unknown candidates are never negatives. This visible seed is not an unseen final holdout. New independent lineages and blinded adjudication required before training selection or final qualification.",
+  "documents": [
+    {
+      "document_id": "relay-apply",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "source_path": "relay/apply.py",
+      "source_sha256": "25b5df0fb0577d6d678093d909470684a77b904b7c1d388a9f5d2e86bb60aa27",
+      "language": "code",
+      "text": "def apply_event(store, event):\n    if event.key in store.receipts:\n        return store.receipts[event.key]\n    receipt = store.append(event.payload)\n    store.receipts[event.key] = receipt\n    return receipt\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "relay-format",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "source_path": "relay/format.py",
+      "source_sha256": "e1d4bdeb1c79e681ea109e3cbddcc09cf8c3918f472c22c78cfadf536c5dd5e6",
+      "language": "code",
+      "text": "def format_receipt(receipt):\n    return f\"{receipt.code}: {receipt.created_at}\"\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "relay-backoff",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "source_path": "relay/backoff.py",
+      "source_sha256": "53f52f0fd1a6dc2b4af80239ffdde7af7ee1eb74e51d388e91148e3122358f01",
+      "language": "code",
+      "text": "def retry_delay(attempt):\n    return min(60, 2 ** attempt)\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "relay-cached",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "source_path": "relay/reader.py",
+      "source_sha256": "64b44aa167df12489accf08d08da88091101aae7da71774a739add7d26f8edf1",
+      "language": "code",
+      "text": "def read_value(primary, cache, key):\n    try:\n        result = primary.get(key)\n    except ConnectionError:\n        return cache.get(key)\n    cache.set(key, result)\n    return result\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "relay-validate",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "source_path": "relay/validate.py",
+      "source_sha256": "0d116dbe74a25bb8c4beae0fd3423e015beb5a6123e001d2a0bb7feab3737d9e",
+      "language": "code",
+      "text": "def validate_key(key):\n    if not isinstance(key, str) or not key.strip():\n        raise ValueError(\"bad key\")\n    return key\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "relay-refresh",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "source_path": "relay/refresh.py",
+      "source_sha256": "d025e27fd3d61839ac39341add99a6fba9811e4dcfe2dd685171b5d777a24939",
+      "language": "code",
+      "text": "def refresh(cache, primary, keys):\n    for key in keys:\n        cache.set(key, primary.get(key))\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "archive-open",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "source_path": "archive/restore.py",
+      "source_sha256": "ec57e4d72a9801c6eb918891ac9264f29adf4e583701ed9e441fb7ae9985a5a7",
+      "language": "code",
+      "text": "import hashlib\ndef restore_entry(payload, expected_digest, destination):\n    if hashlib.sha256(payload).hexdigest() != expected_digest:\n        raise ValueError(\"corrupt entry\")\n    destination.write(payload)\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "archive-summary",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "source_path": "archive/summary.py",
+      "source_sha256": "ff0df54b729377630c787cba822a7e5de84ddea3e4bf1db20f817788e467d607",
+      "language": "code",
+      "text": "def summarize(entries):\n    return {\"total\": len(entries), \"bytes\": sum(e.size for e in entries)}\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "archive-digest",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "source_path": "archive/checksum.py",
+      "source_sha256": "0f41c8eddc23ed010f12188a688a43e3b388f7e757c5bc5c6283b6df87c8990d",
+      "language": "code",
+      "text": "import hashlib\ndef digest_entry(payload):\n    return hashlib.sha256(payload).hexdigest()\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "archive-swap",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "source_path": "archive/publish.py",
+      "source_sha256": "275f45a4d2484207588fcf780ec75303ac2ffa30187fed76f27bb2df287e2788",
+      "language": "code",
+      "text": "def publish_version(current, temporary, writer):\n    writer.flush(temporary)\n    writer.replace(temporary, current)\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "archive-scan",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "source_path": "archive/scan.py",
+      "source_sha256": "2416bad5de730c05512527bada2d742c8117e772c1fa4ee487739d4890a145d9",
+      "language": "code",
+      "text": "def visible_entries(entries):\n    return [entry for entry in entries if not entry.hidden]\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "archive-stage",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "source_path": "archive/stage.py",
+      "source_sha256": "7117b030e0d8095414f29ca53376c86c48acd6b68f7a2db6c4ba6f9b37dee416",
+      "language": "code",
+      "text": "def stage_version(writer, bytes_to_write):\n    return writer.create_temp(bytes_to_write)\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "stock-consume",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "source_path": "stock/reserve.py",
+      "source_sha256": "413090d9b97cbd15ee6a2e96cb28b41f3295c463bc06f9ebe5acae74dce8f10e",
+      "language": "code",
+      "text": "def reserve_units(inventory, key, amount):\n    available = inventory[key]\n    if amount > available:\n        return False\n    inventory[key] = available - amount\n    return True\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "stock-display",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "source_path": "stock/display.py",
+      "source_sha256": "a007727daa141066628bec394307fb86fc9cdb81861c40958322e7c158aa6a92",
+      "language": "code",
+      "text": "def display_quantity(quantity):\n    return f\"{quantity} units\"\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "stock-shipment",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "source_path": "stock/receive.py",
+      "source_sha256": "23ca1129c8d9afd50221f71b2b8e4b8d9a396e78194ff4e21ebb0883426f36b4",
+      "language": "code",
+      "text": "def receive_units(inventory, key, amount):\n    inventory[key] = inventory.get(key, 0) + amount\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "stock-release",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "source_path": "stock/expire.py",
+      "source_sha256": "f79c1415641b3cb7f67e082adce5daa29549ed2dc3f1968e2b255476465d712b",
+      "language": "code",
+      "text": "def expire_reservations(holds, now, inventory):\n    for key, hold in list(holds.items()):\n        if hold.deadline <= now:\n            inventory[hold.item] += hold.amount\n            del holds[key]\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "stock-sort",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "source_path": "stock/sort.py",
+      "source_sha256": "6427a26fe2cf0fae8e9fe130444c1070e9cb8417fa02527d417f6c5527ea3185",
+      "language": "code",
+      "text": "def sorted_names(items):\n    return sorted(item.name for item in items)\n",
+      "data_class": "synthetic_non_private"
+    },
+    {
+      "document_id": "stock-clock",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "source_path": "stock/clock.py",
+      "source_sha256": "b6c1c78da232af808080ad358ef211b283d55793f6e125de1cf0c80fe70f77ef",
+      "language": "code",
+      "text": "def is_overdue(deadline, now):\n    return deadline <= now\n",
+      "data_class": "synthetic_non_private"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "repeat-commit-en",
+      "query_group_id": "repeat-commit",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "language": "en",
+      "text": "When a client repeats a previously successful request, where is the duplicate storage write prevented?",
+      "candidate_document_ids": [
+        "relay-apply",
+        "relay-format",
+        "relay-validate",
+        "relay-backoff"
+      ],
+      "relevant_document_ids": [
+        "relay-apply"
+      ],
+      "judged_negative_document_ids": [
+        "relay-format",
+        "relay-validate"
+      ],
+      "unjudged_document_ids": [
+        "relay-backoff"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "relay-apply",
+        "explicit_nonanswer_reasons": {
+          "relay-format": "Only formats a receipt; does not write or check request identity.",
+          "relay-validate": "Checks a key shape only; contains no storage mutation or duplicate receipt lookup."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "repeat-commit-cs",
+      "query_group_id": "repeat-commit",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "language": "cs",
+      "text": "Kde se zabrání opakovanému zápisu, pokud klient zopakuje dříve úspěšný požadavek?",
+      "candidate_document_ids": [
+        "relay-apply",
+        "relay-format",
+        "relay-validate",
+        "relay-backoff"
+      ],
+      "relevant_document_ids": [
+        "relay-apply"
+      ],
+      "judged_negative_document_ids": [
+        "relay-format",
+        "relay-validate"
+      ],
+      "unjudged_document_ids": [
+        "relay-backoff"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "relay-apply",
+        "explicit_nonanswer_reasons": {
+          "relay-format": "Only formats a receipt; does not write or check request identity.",
+          "relay-validate": "Checks a key shape only; contains no storage mutation or duplicate receipt lookup."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "offline-read-en",
+      "query_group_id": "offline-read",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "language": "en",
+      "text": "Which behavior returns the last stored result only when the remote service cannot be reached?",
+      "candidate_document_ids": [
+        "relay-cached",
+        "relay-format",
+        "relay-validate",
+        "relay-refresh"
+      ],
+      "relevant_document_ids": [
+        "relay-cached"
+      ],
+      "judged_negative_document_ids": [
+        "relay-format",
+        "relay-validate"
+      ],
+      "unjudged_document_ids": [
+        "relay-refresh"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "relay-cached",
+        "explicit_nonanswer_reasons": {
+          "relay-format": "Formatting has no network or cache operations.",
+          "relay-validate": "Input validation has no network or cache read."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "offline-read-cs",
+      "query_group_id": "offline-read",
+      "group_id": "relaybook-validation",
+      "dataset_role": "validation",
+      "language": "cs",
+      "text": "Které chování vrátí dříve uložený výsledek pouze při nedostupnosti vzdálených dat?",
+      "candidate_document_ids": [
+        "relay-cached",
+        "relay-format",
+        "relay-validate",
+        "relay-refresh"
+      ],
+      "relevant_document_ids": [
+        "relay-cached"
+      ],
+      "judged_negative_document_ids": [
+        "relay-format",
+        "relay-validate"
+      ],
+      "unjudged_document_ids": [
+        "relay-refresh"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "relay-cached",
+        "explicit_nonanswer_reasons": {
+          "relay-format": "Formatting has no network or cache operations.",
+          "relay-validate": "Input validation has no network or cache read."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "corruption-before-write-en",
+      "query_group_id": "corruption-before-write",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "language": "en",
+      "text": "Where is damaged archived content rejected before it can modify the restored destination?",
+      "candidate_document_ids": [
+        "archive-open",
+        "archive-summary",
+        "archive-scan",
+        "archive-digest"
+      ],
+      "relevant_document_ids": [
+        "archive-open"
+      ],
+      "judged_negative_document_ids": [
+        "archive-summary",
+        "archive-scan"
+      ],
+      "unjudged_document_ids": [
+        "archive-digest"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "archive-open",
+        "explicit_nonanswer_reasons": {
+          "archive-summary": "Computes metadata totals, not integrity checks or restoration.",
+          "archive-scan": "Filters hidden entries, not byte integrity or destination writes."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "corruption-before-write-cs",
+      "query_group_id": "corruption-before-write",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "language": "cs",
+      "text": "Kde se poškozený obsah archivu odmítne dříve, než může změnit obnovovaný cíl?",
+      "candidate_document_ids": [
+        "archive-open",
+        "archive-summary",
+        "archive-scan",
+        "archive-digest"
+      ],
+      "relevant_document_ids": [
+        "archive-open"
+      ],
+      "judged_negative_document_ids": [
+        "archive-summary",
+        "archive-scan"
+      ],
+      "unjudged_document_ids": [
+        "archive-digest"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "archive-open",
+        "explicit_nonanswer_reasons": {
+          "archive-summary": "Computes metadata totals, not integrity checks or restoration.",
+          "archive-scan": "Filters hidden entries, not byte integrity or destination writes."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "atomic-publication-en",
+      "query_group_id": "atomic-publication",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "language": "en",
+      "text": "Where is a new version published only after prepared output is flushed?",
+      "candidate_document_ids": [
+        "archive-swap",
+        "archive-summary",
+        "archive-scan",
+        "archive-stage"
+      ],
+      "relevant_document_ids": [
+        "archive-swap"
+      ],
+      "judged_negative_document_ids": [
+        "archive-summary",
+        "archive-scan"
+      ],
+      "unjudged_document_ids": [
+        "archive-stage"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "archive-swap",
+        "explicit_nonanswer_reasons": {
+          "archive-summary": "Read-only summary, not publication.",
+          "archive-scan": "Filters a collection, not file replacement or publication."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "atomic-publication-cs",
+      "query_group_id": "atomic-publication",
+      "group_id": "packetarchive-holdout",
+      "dataset_role": "holdout",
+      "language": "cs",
+      "text": "Kde se nová verze zveřejní až po dokončení zápisu připraveného výstupu?",
+      "candidate_document_ids": [
+        "archive-swap",
+        "archive-summary",
+        "archive-scan",
+        "archive-stage"
+      ],
+      "relevant_document_ids": [
+        "archive-swap"
+      ],
+      "judged_negative_document_ids": [
+        "archive-summary",
+        "archive-scan"
+      ],
+      "unjudged_document_ids": [
+        "archive-stage"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "archive-swap",
+        "explicit_nonanswer_reasons": {
+          "archive-summary": "Read-only summary, not publication.",
+          "archive-scan": "Filters a collection, not file replacement or publication."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "no-negative-inventory-en",
+      "query_group_id": "no-negative-inventory",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "language": "en",
+      "text": "Which operation refuses a request before the available quantity could become negative?",
+      "candidate_document_ids": [
+        "stock-consume",
+        "stock-display",
+        "stock-sort",
+        "stock-shipment"
+      ],
+      "relevant_document_ids": [
+        "stock-consume"
+      ],
+      "judged_negative_document_ids": [
+        "stock-display",
+        "stock-sort"
+      ],
+      "unjudged_document_ids": [
+        "stock-shipment"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "stock-consume",
+        "explicit_nonanswer_reasons": {
+          "stock-display": "Only displays the supplied value.",
+          "stock-sort": "Sorts names and never changes stock."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "no-negative-inventory-cs",
+      "query_group_id": "no-negative-inventory",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "language": "cs",
+      "text": "Která operace odmítne požadavek ještě předtím, než by dostupné množství kleslo pod nulu?",
+      "candidate_document_ids": [
+        "stock-consume",
+        "stock-display",
+        "stock-sort",
+        "stock-shipment"
+      ],
+      "relevant_document_ids": [
+        "stock-consume"
+      ],
+      "judged_negative_document_ids": [
+        "stock-display",
+        "stock-sort"
+      ],
+      "unjudged_document_ids": [
+        "stock-shipment"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "stock-consume",
+        "explicit_nonanswer_reasons": {
+          "stock-display": "Only displays the supplied value.",
+          "stock-sort": "Sorts names and never changes stock."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "expired-allocation-en",
+      "query_group_id": "expired-allocation",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "language": "en",
+      "text": "Where does an allocation that ran out of time return its reserved units to available inventory?",
+      "candidate_document_ids": [
+        "stock-release",
+        "stock-display",
+        "stock-sort",
+        "stock-clock"
+      ],
+      "relevant_document_ids": [
+        "stock-release"
+      ],
+      "judged_negative_document_ids": [
+        "stock-display",
+        "stock-sort"
+      ],
+      "unjudged_document_ids": [
+        "stock-clock"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "stock-release",
+        "explicit_nonanswer_reasons": {
+          "stock-display": "Only formats a quantity, no hold expiry.",
+          "stock-sort": "Sorts names, not allocation expiry or inventory changes."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    },
+    {
+      "case_id": "expired-allocation-cs",
+      "query_group_id": "expired-allocation",
+      "group_id": "gardenstock-holdout",
+      "dataset_role": "holdout",
+      "language": "cs",
+      "text": "Kde alokace po vypršení lhůty vrátí rezervované jednotky do dostupného skladu?",
+      "candidate_document_ids": [
+        "stock-release",
+        "stock-display",
+        "stock-sort",
+        "stock-clock"
+      ],
+      "relevant_document_ids": [
+        "stock-release"
+      ],
+      "judged_negative_document_ids": [
+        "stock-display",
+        "stock-sort"
+      ],
+      "unjudged_document_ids": [
+        "stock-clock"
+      ],
+      "label_provenance": {
+        "method": "synthetic_source_behavior_review",
+        "independent_gold_ready": false,
+        "positive_source_id": "stock-release",
+        "explicit_nonanswer_reasons": {
+          "stock-display": "Only formats a quantity, no hold expiry.",
+          "stock-sort": "Sorts names, not allocation expiry or inventory changes."
+        },
+        "unknown_reason": "Potentially related evidence; not adjudicated for semantic relevance."
+      }
+    }
+  ]
+}
