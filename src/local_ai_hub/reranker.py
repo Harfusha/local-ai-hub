@@ -12,7 +12,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from contextlib import ExitStack
 from contextvars import copy_context
-from typing import Any
+from typing import Any, Callable
 
 from .cache import SQLiteCache, SingleFlightGroup, SingleFlightWaitCancelled, TieredCache, stable_hash
 from .priority_gate import CooperativePriorityGate
@@ -22,7 +22,10 @@ from .accelerators import (
     openvino_device_candidates, verify_pinned_onnx_device,
 )
 from .state_paths import configured_state_dir
-from .model_file_identity import SNAPSHOT_MAX_BYTES as _SNAPSHOT_MAX_BYTES, snapshot_digest_info as _snapshot_digest_info
+from .model_file_identity import (
+    SNAPSHOT_MAX_BYTES as _SNAPSHOT_MAX_BYTES, snapshot_digest_info as _snapshot_digest_info,
+    snapshot_digest_info_for_load,
+)
 from .model_lifecycle import acquire_locks, load_model, release_model, uses_torch_cuda
 from .execution_admission import request_budgeted
 from .request_budget import BudgetExceededError, current_execution_budget
@@ -447,7 +450,8 @@ class Reranker:
         with self._release_state_lock:
             return self._deferred_cleanup_state
 
-    def _qualified_snapshot(self, expected_digest: str) -> tuple[Path, str] | None:
+    def _qualified_snapshot(self, expected_digest: str) -> tuple[Path, str, Callable[[], bool]] | None:
+        check_auxiliary_budget("reranker snapshot identity")
         candidates: list[Path] = []
         configured_path = Path(self.model_name).expanduser()
         if configured_path.is_dir():
@@ -502,13 +506,14 @@ class Reranker:
             if key in unique:
                 continue
             unique.add(key)
-            info = _snapshot_digest_info(candidate, max_bytes=total_budget)
-            if info is None:
+            verified = snapshot_digest_info_for_load(candidate, max_bytes=total_budget,
+                check=lambda: check_auxiliary_budget("reranker snapshot identity"), full_postcheck_if_unavailable=True)
+            if verified is None:
                 return None
-            digest, size = info
+            (digest, size), still_matches = verified
             total_budget -= size
             if digest == expected_digest:
-                return candidate.resolve(strict=True), digest
+                return candidate.resolve(strict=True), digest, still_matches
             if total_budget <= 0:
                 return None
         return None
@@ -717,6 +722,7 @@ class Reranker:
         if index < 0 or index >= len(candidates):
             return False
         backend, device = candidates[index]
+        previous_candidates, previous_index = getattr(self, "_candidates", None), getattr(self, "_candidate_index", -1)
         self._candidates = candidates
         self._candidate_index = index
         from .monotonic_deadline import current_deadline
@@ -740,6 +746,8 @@ class Reranker:
             }
             resolved_model_name = self.model_name
             qualified_snapshot: Path | None = None
+            before_digest: str | None = None
+            snapshot_current: Callable[[], bool] | None = None
             capture_digest = self.config.get("_capture_reranker_digest") is True
             if isinstance(qualification, dict):
                 expected_digest = qualification.get("model_digest")
@@ -748,15 +756,17 @@ class Reranker:
                 qualified = self._qualified_snapshot(expected_digest)
                 if qualified is None:
                     raise ValueError("qualified reranker snapshot is unavailable or changed")
-                qualified_snapshot, qualified_digest = qualified
+                qualified_snapshot, before_digest, snapshot_current = qualified
                 resolved_model_name = str(qualified_snapshot)
             elif capture_digest:
                 qualified_snapshot = self._local_snapshot_for_model()
                 if qualified_snapshot is None:
                     raise ValueError("evaluation requires a canonical locally installed reranker snapshot")
                 resolved_model_name = str(qualified_snapshot)
-            before_digest = (qualified_digest if isinstance(qualification, dict) else
-                             _snapshot_digest(qualified_snapshot) if qualified_snapshot is not None else None)
+                verified = snapshot_digest_info_for_load(qualified_snapshot,
+                    check=lambda: check_auxiliary_budget("reranker snapshot identity"), full_postcheck_if_unavailable=True)
+                if verified is not None:
+                    (before_digest, _), snapshot_current = verified
             if qualified_snapshot is not None and before_digest is None:
                 raise ValueError("reranker snapshot digest unavailable within the bounded hash limit")
             if (self.model_name == "BAAI/bge-reranker-v2-m3"
@@ -786,8 +796,8 @@ class Reranker:
                 if qualified_snapshot is None:
                     raise ValueError("ONNX reranking requires an already-installed local model snapshot")
                 resolved_model_name = str(qualified_snapshot)
-                before_digest = (_onnx_snapshot_digest_once(qualified_snapshot) if reuse_onnx_identity
-                                 else _snapshot_digest(qualified_snapshot))
+                if reuse_onnx_identity:
+                    before_digest = _onnx_snapshot_digest_once(qualified_snapshot)
                 if before_digest is None:
                     raise ValueError("local reranker snapshot identity is unavailable")
 
@@ -926,9 +936,12 @@ class Reranker:
                             raise
                         model = CrossEncoder(self.model_name, **kwargs)
                 if qualified_snapshot is not None:
-                    after_digest = (_onnx_snapshot_digest_once(qualified_snapshot)
-                                    if onnx_artifact_path is not None and reuse_onnx_identity
-                                    else _snapshot_digest(qualified_snapshot))
+                    if snapshot_current is not None:
+                        after_digest = before_digest if snapshot_current() else None
+                    else:
+                        after_digest = (_onnx_snapshot_digest_once(qualified_snapshot)
+                                        if onnx_artifact_path is not None and reuse_onnx_identity
+                                        else _snapshot_digest(qualified_snapshot))
                     if after_digest != before_digest:
                         raise ValueError("reranker snapshot changed between verification and load")
                     if isinstance(qualification, dict) and after_digest != qualification.get("model_digest"):
@@ -977,6 +990,19 @@ class Reranker:
             self._load_retry_seconds = _LOAD_RETRY_SECONDS
             self._last_load_attempt = ("ready", started, time.monotonic(), remaining)
             return True
+        except BudgetExceededError:
+            # A cancelled/expired verification is not a failed model identity or
+            # a reason to block the next independently funded physical load.
+            self._candidates, self._candidate_index = previous_candidates, previous_index
+            self._model = None
+            self._snapshot_path = None
+            self._loaded_model_path = None
+            self._snapshot_digest_value = None
+            self._runtime_fingerprint_value = None
+            self._loaded_onnx_artifact_sha256 = None
+            self.active_backend = None
+            self.active_device = None
+            raise
         except Exception as exc:
             self._model = None
             self._snapshot_path = None

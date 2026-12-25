@@ -123,6 +123,151 @@ def test_local_embedding_memory_reload_reuses_verified_digest_until_file_replace
     assert len(calls) == 2
 
 
+def _mock_local_reranker(tmp_path, monkeypatch, *, capture=False):
+    from local_ai_hub import model_file_identity, reranker
+
+    model = tmp_path / "reranker"
+    model.mkdir()
+    weights = model / "weights.safetensors"
+    weights.write_bytes(b"first synthetic weights")
+    (model / "config.json").write_text("{}", encoding="utf-8")
+    first_digest = snapshot_digest_info(model)[0]
+    module = types.ModuleType("sentence_transformers")
+    loads = []
+    module.CrossEncoder = lambda path, **kwargs: loads.append(path) or types.SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(get_num_threads=lambda: 1))
+    monkeypatch.setattr(model_file_identity, "MODEL_VERIFICATION_CACHE", model_file_identity.ProcessModelVerificationCache())
+    instance = reranker.Reranker({"server": {"state_dir": str(tmp_path / "state")},
+        "features": {"reranker": True}, "_capture_reranker_digest": capture,
+        "models": {"reranker": str(model), "reranker_backend": "torch", "reranker_device": "cpu"}})
+    monkeypatch.setattr(instance, "_candidate_specs", lambda: [("torch", "cpu")])
+    qualification = None if capture else {"model_digest": first_digest,
+        "runtime_fingerprint": instance._runtime_fingerprint("torch", "cpu")}
+    return instance, model, weights, first_digest, qualification, module, loads
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_qualified_or_capture_reranker_memory_reload_reads_unchanged_weights_once(tmp_path, monkeypatch, capture):
+    from pathlib import Path
+
+    instance, model, weights, first_digest, qualification, _module, loads = _mock_local_reranker(tmp_path, monkeypatch, capture=capture)
+    original_open = Path.open
+    reads = []
+
+    def counted(path, *args, **kwargs):
+        if path == weights and (args[0] if args else kwargs.get("mode", "r")) == "rb":
+            reads.append(path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counted)
+    for _ in range(2):
+        assert instance._load_candidate(0, qualification=qualification), instance._load_error
+        assert instance._snapshot_digest_value == first_digest
+        assert instance.release()
+    assert len(loads) == 2 and reads == [weights]
+    replacement = model / "replacement.bin"
+    replacement.write_bytes(b"different synthetic weights")
+    replacement.replace(weights)
+    if capture:
+        assert instance._load_candidate(0), instance._load_error
+        assert instance._snapshot_digest_value != first_digest
+        assert instance.release()
+        assert len(loads) == 3
+    else:
+        assert not instance._load_candidate(0, qualification=qualification)
+        assert len(loads) == 2
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_qualified_or_capture_reranker_without_change_time_preserves_full_postload_hash(tmp_path, monkeypatch, capture):
+    from pathlib import Path
+    from local_ai_hub import model_file_identity
+
+    instance, _model, weights, first_digest, qualification, _module, loads = _mock_local_reranker(tmp_path, monkeypatch, capture=capture)
+    original_open = Path.open
+    reads = []
+    def counted(path, *args, **kwargs):
+        if path == weights and (args[0] if args else kwargs.get("mode", "r")) == "rb": reads.append(path)
+        return original_open(path, *args, **kwargs)
+    def unsupported(*a, **kw):
+        raise model_file_identity.ModelFileChangeTimeUnavailable("unsupported filesystem")
+    monkeypatch.setattr(Path, "open", counted)
+    monkeypatch.setattr(model_file_identity, "model_file_stat_identity", unsupported)
+    for _ in range(2):
+        assert instance._load_candidate(0, qualification=qualification), instance._load_error
+        assert instance._snapshot_digest_value == first_digest and instance.release()
+    assert len(loads) == 2 and reads == [weights] * 4
+
+
+@pytest.mark.parametrize("capture", [False, True])
+@pytest.mark.parametrize("strong_identity", [False, True])
+def test_qualified_or_capture_reranker_rejects_same_size_mutation_during_load(tmp_path, monkeypatch, capture, strong_identity):
+    import os
+    from local_ai_hub import model_file_identity
+
+    instance, _model, weights, _digest, qualification, module, _loads = _mock_local_reranker(tmp_path, monkeypatch, capture=capture)
+    before = weights.stat()
+    if not strong_identity:
+        def unavailable(*a, **kw):
+            raise model_file_identity.ModelFileChangeTimeUnavailable("unsupported filesystem")
+        monkeypatch.setattr(model_file_identity, "model_file_stat_identity", unavailable)
+    def mutate(*a, **kw):
+        weights.write_bytes(b"x" * before.st_size)
+        os.utime(weights, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return types.SimpleNamespace()
+    module.CrossEncoder = mutate
+    assert not instance._load_candidate(0, qualification=qualification)
+    assert instance._model is None and instance._snapshot_digest_value is None
+    assert "snapshot changed" in instance._load_error
+
+
+@pytest.mark.parametrize("capture", [False, True])
+def test_qualified_or_capture_reranker_cancelled_verification_does_not_poison_next_load(tmp_path, monkeypatch, capture):
+    from pathlib import Path
+    from local_ai_hub import reranker
+
+    instance, _model, weights, first_digest, qualification, module, loads = _mock_local_reranker(tmp_path, monkeypatch, capture=capture)
+    original_open = Path.open
+    reads = []
+    def counted(path, *args, **kwargs):
+        if path == weights and (args[0] if args else kwargs.get("mode", "r")) == "rb": reads.append(path)
+        return original_open(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", counted)
+    assert instance._load_candidate(0, qualification=qualification) and instance.release()
+    prior_candidates, prior_index = instance._candidates, instance._candidate_index
+    cancelled = False
+    def check(_stage):
+        if cancelled:
+            raise BudgetExceededError("cancelled")
+    def load_then_cancel(*a, **kw):
+        nonlocal cancelled
+        cancelled = True
+        return types.SimpleNamespace()
+    monkeypatch.setattr(reranker, "check_auxiliary_budget", check)
+    module.CrossEncoder = load_then_cancel
+    with pytest.raises(BudgetExceededError):
+        instance._load_candidate(0, qualification=qualification)
+    assert instance._model is None and instance._snapshot_digest_value is None and instance._load_error is None
+    assert (instance._candidates, instance._candidate_index) == (prior_candidates, prior_index)
+    cancelled = False
+    module.CrossEncoder = lambda path, **kwargs: loads.append(path) or types.SimpleNamespace()
+    assert instance._load_candidate(0, qualification=qualification) and instance._snapshot_digest_value == first_digest
+    assert instance.release() and reads == [weights]
+
+
+def test_qualified_reranker_snapshot_bound_cannot_be_bypassed_by_existing_cached_identity(tmp_path, monkeypatch):
+    from local_ai_hub import reranker
+
+    instance, model, _weights, _digest, qualification, _module, loads = _mock_local_reranker(tmp_path, monkeypatch)
+    assert instance._load_candidate(0, qualification=qualification) and instance.release()
+    model_size = snapshot_digest_info(model)[1]
+    monkeypatch.setattr(reranker, "_SNAPSHOT_MAX_BYTES", model_size - 1)
+    assert not instance._load_candidate(0, qualification=qualification)
+    assert len(loads) == 1 and instance._snapshot_digest_value is None
+
+
 def test_local_embedding_cached_digest_does_not_certify_mutation_during_reload(tmp_path, monkeypatch):
     import os
 

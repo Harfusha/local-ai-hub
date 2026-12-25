@@ -200,15 +200,17 @@ def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
         return None
 
 
-def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callable[[], bool]] | None:
-    """Reuse a verified embedding tree across memory-only unloads, not replacements.
+def snapshot_digest_info_for_load(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
+                                  check=None, full_postcheck_if_unavailable: bool = False
+                                  ) -> tuple[tuple[str, int], Callable[[], bool]] | None:
+    """Reuse one verified local tree and bind a physical load to that observation.
 
-    Return a cheap post-load check bound to the exact pre-load identity. On a
-    filesystem without reliable ChangeTime, retain the previous full-read path.
+    Qualified callers that formerly hashed again after loading retain that full
+    post-load verification if the filesystem has no reliable change identity.
     """
     def observe(budget_check=check):
         entries = []
-        for relative, resolved, before in _snapshot_files(snapshot, max_bytes=SNAPSHOT_MAX_BYTES, check=budget_check):
+        for relative, resolved, before in _snapshot_files(snapshot, max_bytes=max_bytes, check=budget_check):
             identity = model_file_stat_identity(resolved)
             if identity[:4] != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
                 raise ValueError("model snapshot changed during observation")
@@ -217,11 +219,11 @@ def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callab
 
     def verify():
         observed = {}
-        info = snapshot_digest_info(snapshot, check=check, observed=observed)
+        info = snapshot_digest_info(snapshot, max_bytes=max_bytes, check=check, observed=observed)
         return (info, observed) if info is not None else None
 
     try:
-        key = ("embedding-local-snapshot-digest", os.path.normcase(str(snapshot.resolve(strict=True))), SNAPSHOT_MAX_BYTES)
+        key = ("local-model-snapshot-digest", os.path.normcase(str(snapshot.resolve(strict=True))), max_bytes)
         (info, weak), strong = MODEL_VERIFICATION_CACHE.verify_with_observation(
             key, observe=observe, verify=verify, wait_check=check,
         )
@@ -233,14 +235,26 @@ def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callab
         return None
 
     def still_matches() -> bool:
-        if strong is None:
+        if strong is None and not full_postcheck_if_unavailable:
             return snapshot_still_matches(snapshot, weak)
         try:
-            return observe(None) == strong
+            matches = (snapshot_digest_info(snapshot, max_bytes=max_bytes, check=check) == info
+                       if strong is None else observe(check if full_postcheck_if_unavailable else None) == strong)
+            if full_postcheck_if_unavailable and check is not None:
+                check()
+            return matches
+        except BudgetExceededError:
+            raise
         except (OSError, ValueError, RuntimeError):
             return False
 
-    return info[0], still_matches
+    return info, still_matches
+
+
+def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callable[[], bool]] | None:
+    """Preserve the local embedding identity and post-load metadata contract."""
+    result = snapshot_digest_info_for_load(snapshot, check=check)
+    return (result[0][0], result[1]) if result is not None else None
 
 
 def snapshot_still_matches(snapshot: Path, observed: dict) -> bool:
