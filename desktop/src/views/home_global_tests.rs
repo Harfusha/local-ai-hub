@@ -604,7 +604,7 @@ fn overview_current_work_metrics_use_compact_aligned_rows_at_390px_in_czech() {
         format!("{} · 11", translations::text(locale, "Active requests")),
         format!("{} · 22", translations::text(locale, "Running jobs")),
         format!("{} · 33", translations::text(locale, "Queued jobs")),
-        format!("{} · resident-qwen", translations::text(locale, "Loaded model")),
+        format!("{} · resident-qwen", translations::text(locale, "Main loaded models")),
         format!("{} · {model_value}", translations::text(locale, "Models used · calls in period")),
     ];
     let mut bounds = Vec::new();
@@ -672,7 +672,7 @@ fn overview_current_work_metrics_use_compact_aligned_rows_at_390px_in_czech() {
     );
     let unknown_accessible = format!(
         "{} · {}",
-        translations::text(locale, "Loaded model"),
+        translations::text(locale, "Main loaded models"),
         translations::text(locale, "Not reported")
     );
     assert!(labels(&unavailable).contains(&"—"), "Unknown stays visually distinct from zero");
@@ -796,6 +796,93 @@ fn overview_paging_row_summarizes_known_waits_for_selected_page_only() {
 }
 
 #[test]
+fn background_worker_summary_distinguishes_last_verified_load_cpu_and_unavailable() {
+    use settings::Locale;
+    let mut sample = json!({"background_gpu": {
+        "enabled": true, "model": "configured-only", "lease": true, "server_online": true, "active": 1,
+        "preprocessing_accelerator": {"qualified": true, "reason":"verified_owned_cuda_device", "device":"CUDA0"},
+        "models":[{"name":"native-q4", "model":"native-q4", "backend":"llama.cpp-cuda", "status":"loaded"}],
+        "cpu_fallback":{"enabled":true,"server_online":false,"capacity_reserved":false,"cleanup_unconfirmed":false}
+    }});
+    let expected = "native-q4 · CUDA0 · Last verified load · Active jobs: 1";
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)), Some((expected.into(), Some(1))));
+    assert_eq!(background_worker_summary(Locale::Czech, Some(&sample)).unwrap().0,
+        "native-q4 · CUDA0 · Naposledy ověřené načtení · Aktivní úlohy: 1");
+    sample["background_gpu"]["active"] = json!(0);
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)).unwrap().0,
+        "native-q4 · CUDA0 · Last verified load · Active jobs: 0");
+    sample["snapshot_cached"] = json!(true);
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)),
+        Some(("native-q4 · CUDA0 · Last verified load · Active jobs: 0 · Last reported".into(), None)));
+    sample["snapshot_cached"] = json!(false);
+    sample["dependency_status"]["background_gpu"] = json!({"degraded":true});
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)), Some(("Not reported".into(), None)));
+    sample["dependency_status"]["background_gpu"] = json!({"degraded":false});
+    sample["background_gpu"]["preprocessing_accelerator"] = json!({"qualified":true,"reason":"verified_owned_sycl_device","device":"SYCL0"});
+    let wrong_backend = background_worker_summary(Locale::English, Some(&sample)).unwrap().0;
+    assert!(wrong_backend.contains("GPU worker unverified") && !wrong_backend.contains("native-q4"));
+    sample["background_gpu"]["models"][0]["backend"] = json!("llama.cpp-sycl");
+    assert!(background_worker_summary(Locale::English, Some(&sample)).unwrap().0.contains("native-q4 · SYCL0"));
+    for (field, invalid) in [("qualified", json!(false)), ("device", json!(null)), ("reason", json!("unqualified"))] {
+        let mut bad = sample.clone();
+        bad["background_gpu"]["preprocessing_accelerator"][field] = invalid;
+        assert!(!background_worker_summary(Locale::English, Some(&bad)).unwrap().0.contains("native-q4"));
+    }
+    sample["background_gpu"]["lease"] = json!(false);
+    sample["background_gpu"]["server_online"] = json!(false);
+    sample["background_gpu"]["cpu_fallback"]["server_online"] = json!(true);
+    sample["background_gpu"]["cpu_fallback"]["capacity_reserved"] = json!(true);
+    sample["background_gpu"]["active"] = json!(2);
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)),
+        Some(("CPU worker online · Active jobs: 2".into(), Some(2))));
+    sample["background_gpu"]["cpu_fallback"]["cleanup_unconfirmed"] = json!(true);
+    assert!(background_worker_summary(Locale::English, Some(&sample)).unwrap().0.starts_with("CPU worker unverified"));
+    sample["background_gpu"]["cpu_fallback"]["cleanup_unconfirmed"] = json!(false);
+    sample["background_gpu"]["cpu_fallback"]["server_online"] = json!(false);
+    sample["background_gpu"]["cpu_fallback"]["capacity_reserved"] = json!(false);
+    sample["background_gpu"]["active"] = json!(0);
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)), Some(("No worker loaded".into(), Some(0))));
+    sample["background_gpu"]["enabled"] = json!(false);
+    sample["background_gpu"]["cpu_fallback"]["enabled"] = json!(false);
+    assert_eq!(background_worker_summary(Locale::English, Some(&sample)), Some(("Workers disabled".into(), Some(0))));
+    assert_eq!(background_worker_summary(Locale::English, Some(&json!({"background_gpu":{}}))), Some(("Not reported".into(), None)));
+    assert_eq!(background_worker_summary(Locale::English, Some(&json!({}))), None);
+}
+
+#[test]
+fn overview_shows_isolated_worker_when_main_inventory_empty_without_false_idle_badge() {
+    let mut snapshot = observed();
+    snapshot["overview_resident_models"] = json!({"success": true, "loaded_models": []});
+    snapshot["observability"]["active_request_count"] = json!(0);
+    snapshot["observability"]["active_requests"] = json!([]);
+    snapshot["scheduler"]["inflight"] = json!(0);
+    snapshot["scheduler"]["inflight_jobs"] = json!([]);
+    snapshot["scheduler"]["pending_jobs_total"] = json!(0);
+    snapshot["scheduler"]["pending_jobs"] = json!([]);
+    snapshot["background_gpu"] = json!({
+        "enabled":true,"lease":true,"server_online":true,"active":1,
+        "preprocessing_accelerator":{"qualified":true,"reason":"verified_owned_cuda_device","device":"CUDA0"},
+        "models":[{"name":"q4","model":"q4","status":"loaded","backend":"llama.cpp-cuda"}],
+        "cpu_fallback":{"enabled":true,"server_online":false,"capacity_reserved":false,"cleanup_unconfirmed":false}
+    });
+    for locale in [settings::Locale::English, settings::Locale::Czech] {
+        let t = |label| translations::text(locale, label);
+        let status = format!("{}: q4 · CUDA0 · {} · {}: 1", t("Background worker"), t("Last verified load"), t("Active jobs"));
+        let main = format!("{} · {}", t("Main loaded models"), t("None loaded"));
+        for width in [800.0, 1200.0] {
+            let mut desktop = app(snapshot.clone());
+            desktop.locale = locale;
+            let output = frame(&mut desktop, &context(), egui::vec2(width, 1800.0), vec![], false);
+            let visible = labels(&output);
+            assert!(visible.contains(&status.as_str()), "missing separate background evidence {visible:?}");
+            assert!(visible.contains(&main.as_str()));
+            assert!(!visible.contains(&t("No current work reported")));
+            assert!(desktop.pending.is_none());
+        }
+    }
+}
+
+#[test]
 fn overview_distinguishes_resident_models_from_recorded_inference() {
     let mut snapshot = observed();
     snapshot["overview_resident_models"] = json!({
@@ -825,7 +912,7 @@ fn overview_distinguishes_resident_models_from_recorded_inference() {
     );
     let cache_labels = labels(&output);
     for label in [
-        "Loaded model · resident-qwen",
+        "Main loaded models · resident-qwen",
         "Models used · calls in period · used-llama · 7 · Last 7 days",
     ] {
         assert!(
@@ -849,7 +936,7 @@ fn overview_distinguishes_resident_models_from_recorded_inference() {
             false,
         );
         let failed_inventory_labels = labels(&failed_inventory_output);
-        assert!(failed_inventory_labels.contains(&"Loaded model · Not reported"));
+        assert!(failed_inventory_labels.contains(&"Main loaded models · Not reported"));
         assert!(failed_inventory_labels.contains(&"—"));
         assert!(!failed_inventory_labels.contains(&"None loaded"));
     }
@@ -897,7 +984,7 @@ fn overview_distinguishes_resident_models_from_recorded_inference() {
         false,
     );
     let failed_snapshot_labels = labels(&failed_snapshot_output);
-    assert!(failed_snapshot_labels.contains(&"Loaded model · Not reported"));
+    assert!(failed_snapshot_labels.contains(&"Main loaded models · Not reported"));
     assert!(failed_snapshot_labels.contains(&"—"));
     assert!(!failed_snapshot_labels.contains(&"None loaded"));
 
@@ -3466,7 +3553,7 @@ fn overview_current_work_groups_have_czech_labels() {
     let visible = labels(&output);
     assert!(visible.contains(&translations::text(app.locale, "Active requests")));
     assert!(visible.contains(&translations::text(app.locale, "Running jobs")));
-    assert!(visible.contains(&translations::text(app.locale, "Loaded model")));
+    assert!(visible.contains(&translations::text(app.locale, "Main loaded models")));
 }
 
 #[test]
@@ -4273,7 +4360,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
         let output = frame(&mut app, &ctx, size, vec![], true);
         assert!(labels(&output).contains(&"Models used · calls in period · used-llama · 7 · Last 7 days"));
         for expected in [
-            "Loaded model · resident-qwen",
+            "Main loaded models · resident-qwen",
             "Models used · calls in period · used-llama · 7 · Last 7 days",
             "View all requests",
             "Active requests · 0",
@@ -4321,7 +4408,7 @@ fn aggregate_primary_action_and_counts_fit_both_native_window_sizes_without_fetc
                 .unwrap_or_else(|| panic!("Missing {label}"))
         };
         let requests = metric_bounds("Queued jobs · 0");
-        let models = metric_bounds("Loaded model · resident-qwen");
+        let models = metric_bounds("Main loaded models · resident-qwen");
         let active = metric_bounds("Active requests · 0");
         assert!(active.x1 < requests.x0);
         if size.x >= 1200.0 {
@@ -4431,7 +4518,7 @@ fn populated_czech_light_overview_keeps_work_and_model_summary_visible_at_both_w
             format!("{} · 1", translations::text(locale, "Active requests")),
             format!("{} · 1", translations::text(locale, "Running jobs")),
             format!("{} · 1", translations::text(locale, "Queued jobs")),
-            format!("{} · resident-qwen", translations::text(locale, "Loaded model")),
+            format!("{} · resident-qwen", translations::text(locale, "Main loaded models")),
             expected_models_used.clone(),
             expected_request_row.clone(),
         ] {
@@ -4449,7 +4536,7 @@ fn populated_czech_light_overview_keeps_work_and_model_summary_visible_at_both_w
             format!("{} · 1", translations::text(locale, "Active requests")),
             format!("{} · 1", translations::text(locale, "Running jobs")),
             format!("{} · 1", translations::text(locale, "Queued jobs")),
-            format!("{} · resident-qwen", translations::text(locale, "Loaded model")),
+            format!("{} · resident-qwen", translations::text(locale, "Main loaded models")),
             expected_models_used,
         ] {
             let bounds = update

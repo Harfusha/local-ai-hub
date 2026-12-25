@@ -421,6 +421,69 @@ fn model_metric_values(
     (loaded.unwrap_or_else(|| unknown.to_owned()), models_used, period)
 }
 
+// Background preprocessing owns a separate runtime; the main inventory must not
+// be broadened (it also guards model operations). Reuse only the status witness.
+fn background_worker_summary(locale: settings::Locale, snapshot: Option<&Value>) -> Option<(String, Option<u64>)> {
+    let sample = snapshot?;
+    let status = sample.get("background_gpu")?;
+    let dependency = &sample["dependency_status"]["background_gpu"];
+    let t = |label| translations::text(locale, label);
+    if status.as_object().is_none_or(|fields| fields.is_empty()) || sample["snapshot_warming"] == true
+        || dependency["degraded"] == true {
+        return Some((t("Not reported").into(), None));
+    }
+    let stale = sample["snapshot_stale"] == true || sample["snapshot_cached"] == true
+        || sample["hub_online"] == false || dependency["stale"] == true || status["stale"] == true;
+    let accelerator = &status["preprocessing_accelerator"];
+    let cpu = &status["cpu_fallback"];
+    let mut parts = Vec::new();
+    let gpu_absent = status["lease"] == false && status["server_online"] == false;
+    if !gpu_absent {
+        let backend = match (accelerator["reason"].as_str(), accelerator["device"].as_str()) {
+            (Some("verified_owned_cuda_device"), Some("CUDA0")) => Some("llama.cpp-cuda"),
+            (Some("verified_owned_sycl_device"), Some(device)) if device.starts_with("SYCL") => Some("llama.cpp-sycl"),
+            _ => None,
+        };
+        let loaded = if status["lease"] == true && status["server_online"] == true && accelerator["qualified"] == true {
+            backend.and_then(|backend| {
+                let rows = status["models"].as_array()?;
+                let [row] = rows.as_slice() else { return None; };
+                let name = row["name"].as_str().filter(|name| !name.trim().is_empty())?;
+                (row["status"] == "loaded" && row["backend"] == backend && row["model"] == name)
+                    .then_some(name)
+            })
+        } else { None };
+        if let (Some(model), Some(device)) = (loaded, accelerator["device"].as_str()) {
+            parts.push(format!("{model} · {device} · {}", t("Last verified load")));
+        } else {
+            parts.push(t("GPU worker unverified").into());
+        }
+    }
+    let cpu_absent = cpu["server_online"] == false && cpu["capacity_reserved"] == false
+        && cpu["cleanup_unconfirmed"] == false;
+    if !cpu_absent {
+        if cpu["server_online"] == true && cpu["capacity_reserved"] == true && cpu["cleanup_unconfirmed"] == false {
+            // CPU status proves an owned online worker, not a loaded model identity.
+            parts.push(t("CPU worker online").into());
+        } else {
+            parts.push(t("CPU worker unverified").into());
+        }
+    }
+    let active = status["active"].as_u64();
+    if gpu_absent && cpu_absent && active == Some(0) {
+        parts.push(t(if status["enabled"] == false && cpu["enabled"] == false { "Workers disabled" } else { "No worker loaded" }).into());
+    } else if let Some(active) = active {
+        parts.push(format!("{}: {active}", t("Active jobs")));
+    }
+    if parts.is_empty() {
+        parts.push(t("Not reported").into());
+    }
+    if stale {
+        parts.push(t("Last reported").into());
+    }
+    Some((parts.join(" · "), if stale { None } else { active }))
+}
+
 fn current_work_metric_group(
     ui: &mut egui::Ui,
     locale: settings::Locale,
@@ -1259,10 +1322,11 @@ pub(super) fn current_work(
         ),
     ];
     let model_metrics = [
-        ("Loaded model", loaded, "Models & search"),
+        ("Main loaded models", loaded, "Models & search"),
         ("Models used · calls in period", used, "Model statistics"),
     ];
-    if api_reports_zero && scheduler_reports_zero {
+    let background = background_worker_summary(locale, snapshot);
+    if api_reports_zero && scheduler_reports_zero && background.as_ref().is_none_or(|(_, active)| *active == Some(0)) {
         ui.horizontal_wrapped(|ui| {
             ui.label(theme::title(t("Current work"), 19.0));
             let (label, color) = if last_reported {
@@ -1310,6 +1374,9 @@ pub(super) fn current_work(
                     .or(action.take());
             }
         });
+    }
+    if let Some((status, _)) = background {
+        ui.add(egui::Label::new(egui::RichText::new(format!("{}: {status}", t("Background worker"))).small()).wrap());
     }
     ui.spacing_mut().item_spacing.y = metric_spacing;
     let telemetry_unavailable = snapshot.is_some_and(|value| {
@@ -1484,7 +1551,8 @@ pub(super) fn current_work(
     }
     if rows.is_empty() {
         if api_reports_zero && scheduler_reports_zero {
-            // The zero state is already shown beside the section heading.
+            // API/scheduler counts are shown above; the separate background
+            // summary may still report active work or an unknown state.
         } else {
             let detail = match (api_reports_zero, scheduler_reports_zero, observability, scheduler) {
                 (true, false, _, None) => t("Scheduler state not reported."),
