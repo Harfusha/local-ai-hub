@@ -158,6 +158,8 @@ def scheduler(tmp_path, monkeypatch):
     instance._background_gpu_lease = False
     instance._pending = []
     instance._shared_preprocessing_gpu_lease = None
+    instance._foreground_generation, instance._active_model, instance._active_since = 0, "main", 1.0
+    instance._internal_gpu_digest = instance._external_gpu_generation = None
     monkeypatch.setattr(scheduler_module, 'opencode_has_priority', lambda: False)
     return instance
 
@@ -169,6 +171,186 @@ def test_scheduler_shared_preprocessing_uses_generation_bound_capacity_and_never
     assert instance._external_gpu_store.capacity_snapshot()['leases'][0]['lease_id'] == lease['lease_id']
     assert instance._background_gpu_lease is False
     assert instance.release_preprocessing_gpu_capacity(lease)
+    assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
+
+
+def _expired_preprocessing_sample(instance, monkeypatch, *, free_mib=8192, fresh=True):
+    import time
+    from local_ai_hub import vram_balancer as vram_module
+
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def probe(**kwargs):
+        calls.append(kwargs)
+        started.set()
+        assert release.wait(5)
+        return {'available': True, 'vendor': 'nvidia', 'backend': 'cuda',
+                'vram_total_mb': 16384, 'vram_used_mb': 16384 - free_mib,
+                'vram_available_mb': free_mib, 'timestamp': time.time() - (0 if fresh else 9)}
+
+    monkeypatch.setattr(vram_module, 'get_gpu_telemetry', probe)
+    monkeypatch.setattr(vram_module, 'get_host_resource_telemetry', lambda: {})
+    balancer = vram_module.VRAMBalancer()
+    balancer._last_status = {'available': True, 'pressure_level': 'nominal',
+        'vram_total_mb': 16384, 'vram_available_mb': 8192,
+        'sample_timestamp': time.time() - 3, 'sample_age_seconds': 3,
+        'telemetry_stale': False}
+    balancer._last_check_time = time.monotonic() - 3
+    instance.runtime = SimpleNamespace(vram_balancer=balancer)
+    instance._resource_status = balancer.status
+    return balancer, started, release, calls
+
+
+def _preprocessing_probe_case(instance, monkeypatch, *, during_probe=None, free_mib=8192, fresh=True):
+    balancer, started, release, calls = _expired_preprocessing_sample(
+        instance, monkeypatch, free_mib=free_mib, fresh=fresh)
+    results = []
+    worker = threading.Thread(target=lambda: results.append(
+        instance.acquire_preprocessing_gpu_capacity('preprocess-runtime:test', 3 * GIB)))
+    worker.start()
+    try:
+        assert started.wait(1)
+        # The real probe is deliberately blocked. Foreground can still enqueue.
+        assert instance._cond.acquire(timeout=0.5)
+        try:
+            if during_probe is not None:
+                during_probe(instance)
+        finally:
+            instance._cond.release()
+    finally:
+        release.set()
+        worker.join(timeout=3)
+        with balancer._condition:
+            assert balancer._condition.wait_for(lambda: not balancer._sampling_workers, timeout=2)
+    assert not worker.is_alive()
+    assert len(calls) == 1
+    assert len(results) == 1
+    return results[0]
+
+
+def test_shared_preprocessing_joins_one_expired_telemetry_probe_outside_queue_lock(tmp_path, monkeypatch):
+    instance = scheduler(tmp_path, monkeypatch)
+    result = _preprocessing_probe_case(instance, monkeypatch)
+    assert result['state'] == 'admitted'
+    assert instance.release_preprocessing_gpu_capacity(result)
+
+
+def test_shared_preprocessing_probe_completed_before_join_is_not_repeated(tmp_path, monkeypatch):
+    instance = scheduler(tmp_path, monkeypatch)
+    balancer, started, release, calls = _expired_preprocessing_sample(instance, monkeypatch)
+    real_wait = instance._wait_for_pending_gpu_sample
+
+    def join_after_completion(resource, max_wait, **kwargs):
+        assert resource['telemetry_error'] == 'sample_pending'
+        assert started.wait(1)
+        release.set()
+        with balancer._condition:
+            assert balancer._condition.wait_for(lambda: not balancer._sampling_workers, timeout=2)
+        return real_wait(resource, max_wait, **kwargs)
+
+    monkeypatch.setattr(instance, '_wait_for_pending_gpu_sample', join_after_completion)
+    try:
+        result = instance.acquire_preprocessing_gpu_capacity('preprocess-runtime:test', 3 * GIB)
+        assert result['state'] == 'admitted'
+        assert len(calls) == 1
+        assert instance.release_preprocessing_gpu_capacity(result)
+    finally:
+        release.set()
+
+
+def test_shared_preprocessing_stalled_probe_defers_without_replacement(tmp_path, monkeypatch):
+    import local_ai_hub.scheduler as scheduler_module
+    instance = scheduler(tmp_path, monkeypatch)
+    monkeypatch.setattr(scheduler_module, '_SHARED_GPU_SAMPLE_WAIT_SECONDS', 0.03, raising=False)
+    balancer, started, release, calls = _expired_preprocessing_sample(instance, monkeypatch)
+    try:
+        result = instance.acquire_preprocessing_gpu_capacity('preprocess-runtime:test', 3 * GIB)
+        assert started.is_set()
+        assert result == {'state': 'rejected', 'reason': 'vram_telemetry_stale'}
+        assert balancer._sampling and len(calls) == 1
+        assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
+    finally:
+        release.set()
+        with balancer._condition:
+            assert balancer._condition.wait_for(lambda: not balancer._sampling_workers, timeout=2)
+
+
+def test_shared_preprocessing_rechecks_foreground_generation_after_probe(tmp_path, monkeypatch):
+    instance = scheduler(tmp_path, monkeypatch)
+    instance._foreground_generation = 2
+
+    def foreground_completed_during_probe(owner):
+        owner._foreground_generation += 1
+
+    result = _preprocessing_probe_case(instance, monkeypatch, during_probe=foreground_completed_during_probe)
+    assert result == {'state': 'rejected', 'reason': 'foreground_model_preparing'}
+    assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
+
+
+def test_shared_preprocessing_rechecks_switch_and_external_generation_during_probe(tmp_path, monkeypatch):
+    instance = scheduler(tmp_path, monkeypatch)
+    result = _preprocessing_probe_case(instance, monkeypatch,
+        during_probe=lambda owner: setattr(owner, '_switching', True))
+    assert result == {'state': 'rejected', 'reason': 'foreground_model_preparing'}
+    instance._switching = False
+    result = _preprocessing_probe_case(instance, monkeypatch,
+        during_probe=lambda owner: setattr(owner, '_external_gpu_generation', 'changed-generation'))
+    assert result == {'state': 'rejected', 'reason': 'foreground_model_preparing'}
+    assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
+
+
+def test_shared_preprocessing_fresh_probe_preserves_reservation_generation_cas(tmp_path, monkeypatch):
+    import hashlib
+    instance = scheduler(tmp_path, monkeypatch)
+    store = instance._external_gpu_store
+    first_digest = hashlib.sha256(b'first-owner').hexdigest()
+    second_digest = hashlib.sha256(b'second-owner').hexdigest()
+    first = store.reserve(first_digest, owner='external-first', owner_vram_budget_bytes=16 * GIB)
+    assert first is not None
+    real_acquire = store.acquire_capacity_lease
+    replaced = []
+
+    def replace_before_commit(**kwargs):
+        assert kwargs['expected_reservation_generation'] == first['generation']
+        assert store.release(first_digest, first['generation'])
+        new = store.reserve(second_digest, owner='external-second', owner_vram_budget_bytes=16 * GIB)
+        assert new is not None
+        replaced.append(new['generation'])
+        return real_acquire(**kwargs)
+
+    monkeypatch.setattr(store, 'acquire_capacity_lease', replace_before_commit)
+    result = _preprocessing_probe_case(instance, monkeypatch)
+    assert result == {'state': 'rejected', 'reason': 'insufficient_capacity'}
+    assert len(replaced) == 1 and replaced[0] != first['generation']
+    assert store.capacity_snapshot()['leases'] == []
+    assert store.release(second_digest, replaced[0])
+
+
+def test_shared_preprocessing_fresh_cache_does_not_force_another_probe(tmp_path, monkeypatch):
+    import time
+    instance = scheduler(tmp_path, monkeypatch)
+    balancer, started, release, calls = _expired_preprocessing_sample(instance, monkeypatch)
+    with balancer._condition:
+        balancer._last_check_time = time.monotonic()
+        balancer._last_status['sample_timestamp'] = time.time()
+    try:
+        result = instance.acquire_preprocessing_gpu_capacity('preprocess-runtime:test', 3 * GIB)
+        assert result['state'] == 'admitted'
+        assert not started.is_set() and calls == []
+        assert instance.release_preprocessing_gpu_capacity(result)
+    finally:
+        release.set()
+
+
+def test_shared_preprocessing_rechecks_measured_budget_and_stale_sample(tmp_path, monkeypatch):
+    instance = scheduler(tmp_path, monkeypatch)
+    result = _preprocessing_probe_case(instance, monkeypatch, free_mib=2048)
+    assert result['reason'] == 'insufficient_capacity'
+    assert result['fit_budget_bytes'] == 2 * GIB
+    assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
+    result = _preprocessing_probe_case(instance, monkeypatch, fresh=False)
+    assert result == {'state': 'rejected', 'reason': 'vram_telemetry_stale'}
     assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
 
 

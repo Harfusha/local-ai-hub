@@ -31,6 +31,9 @@ _INVALID_EXTERNAL_RESERVATION = "invalid"
 _MAX_GPU_CAPACITY_SAMPLE_AGE_SECONDS = 5.0
 _MAX_HOST_RESOURCE_SAMPLE_AGE_SECONDS = 8.0
 _FOREGROUND_GPU_SAMPLE_WAIT_SECONDS = 1.5
+# Background admission can wait for the bounded Windows GPU probe outside
+# the queue lock without imposing a short foreground response budget.
+_SHARED_GPU_SAMPLE_WAIT_SECONDS = 3.0
 _EXTERNAL_GPU_RESERVATION_FILENAME = "external-gpu-reservation"
 _STARTUP_INVENTORY_TIMEOUT_SECONDS = 1.5
 
@@ -1063,7 +1066,7 @@ class AffinityScheduler:
     @resident_relevance_stage("gpu_sample_wait")
     def _wait_for_pending_gpu_sample(
         self, resource: dict[str, Any], max_wait: float, *, cancel_event: threading.Event | None = None,
-        refresh_stale: bool = False,
+        refresh_stale: bool = False, join_pending_only: bool = False,
     ) -> dict[str, Any]:
         """Join a probe outside the scheduler lock; resident dispatch may request one fresh probe."""
         pending = resource.get("telemetry_error") == "sample_pending"
@@ -1078,8 +1081,11 @@ class AffinityScheduler:
                 # bounded probe itself can take up to two seconds.
                 from .vram_balancer import VRAMBalancer
                 options = {}
-                if cancel_event is not None and isinstance(self.runtime.vram_balancer, VRAMBalancer):
-                    options["cancel_event"] = cancel_event
+                if isinstance(self.runtime.vram_balancer, VRAMBalancer):
+                    if cancel_event is not None:
+                        options["cancel_event"] = cancel_event
+                    if join_pending_only and pending:
+                        options["join_pending_only"] = True
                 refreshed = status(force=True, max_wait_seconds=max_wait, **options)
             except Exception:
                 refreshed = None
@@ -2662,16 +2668,43 @@ class AffinityScheduler:
         except OSError:
             return False
 
+    def _preprocessing_gpu_admission_blocked_locked(self) -> bool:
+        return bool(self._switching or self._gpu_prepare_in_progress or self._foreground_preempting
+                    or self._background_gpu_lease or getattr(self, "_shared_preprocessing_gpu_lease", None)
+                    or any(not job.background and not self._resident_foreground_admission(job.admission)
+                           for job in self._pending if job.execution_resource is None))
+
+    def _preprocessing_gpu_sample_fence_locked(self) -> tuple[Any, ...]:
+        return (self._foreground_generation, self._active_model, self._active_since,
+                self._internal_gpu_digest, self._external_gpu_generation)
+
     def acquire_preprocessing_gpu_capacity(self, owner: str, requested_bytes: int) -> dict[str, Any]:
         """Share actual GPU headroom without unloading foreground inventory."""
         if not owner.startswith("preprocess-runtime:"):
             raise ValueError("invalid preprocessing capacity owner")
         with self._cond:
-            if (self._switching or self._gpu_prepare_in_progress or self._foreground_preempting
-                    or self._background_gpu_lease or getattr(self, "_shared_preprocessing_gpu_lease", None)
-                    or any(not job.background and not self._resident_foreground_admission(job.admission)
-                           for job in self._pending if job.execution_resource is None)):
+            if self._preprocessing_gpu_admission_blocked_locked():
                 return {"state": "rejected", "reason": "foreground_model_preparing"}
+            sample_fence = self._preprocessing_gpu_sample_fence_locked()
+
+        # An expired nonblocking cache read starts a probe and reports stale
+        # until it finishes. Join that authoritative sample once, outside the
+        # scheduler lock, rather than repeatedly rejecting the first caller.
+        resource = self._resource_status()
+        if (resource.get("telemetry_error") == "sample_pending"
+                or _gpu_telemetry_freshness_reason(resource) == "vram_telemetry_stale"):
+            resource = self._wait_for_pending_gpu_sample(resource, _SHARED_GPU_SAMPLE_WAIT_SECONDS,
+                                                        refresh_stale=True, join_pending_only=True)
+            freshness_reason = _gpu_telemetry_freshness_reason(resource)
+            if freshness_reason is not None or _gpu_capacity_bytes(resource) is None:
+                return {"state": "rejected", "reason": freshness_reason or "vram_telemetry_unavailable"}
+
+        with self._cond:
+            if (self._preprocessing_gpu_admission_blocked_locked()
+                    or self._preprocessing_gpu_sample_fence_locked() != sample_fence):
+                return {"state": "rejected", "reason": "foreground_model_preparing"}
+            # Re-read the current nonblocking cache before the existing atomic
+            # generation-bound reservation; do not admit an aged pre-lock sample.
             lease = self.acquire_gpu_capacity_lease(owner, requested_bytes)
             if lease.get("state") == "admitted":
                 self._shared_preprocessing_gpu_lease = lease

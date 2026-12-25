@@ -98,9 +98,10 @@ class VRAMBalancer:
 
     @resident_relevance_stage("resource_status")
     def status(self, force: bool = False, *, max_wait_seconds: float | None = None,
-               after_unload: bool = False, cancel_event: threading.Event | None = None) -> dict[str, Any]:
-        """Read cached pressure without waiting; force explicitly requests a bounded refresh."""
-        force = force or after_unload
+               after_unload: bool = False, cancel_event: threading.Event | None = None,
+               join_pending_only: bool = False) -> dict[str, Any]:
+        """Read cached pressure; force refreshes, while a pending join never starts another probe."""
+        force = force or after_unload or join_pending_only
         with self._condition:
             request_generation = self._status_generation
             now = time.monotonic()
@@ -159,6 +160,14 @@ class VRAMBalancer:
                 # A probe started before unloading can still report the old capacity.
                 if not after_unload and self._status_generation > request_generation and self._last_status:
                     return self._current_status_locked()
+
+            if join_pending_only and not after_unload:
+                # The observed pending probe may have completed before this
+                # waiter acquired the lock (including a failed sample). Reuse
+                # its authoritative result, never start a second refresh.
+                check_cancelled()
+                return (self._current_status_locked() if self._last_status
+                        else self._sampling_timeout_fallback_locked())
 
             if not self._sampling:
                 check_cancelled()
