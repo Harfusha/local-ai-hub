@@ -903,7 +903,6 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "mode": {"type": "string", "enum": ["adaptive", "fast", *SPLIT_CHANGE_MODES]},
             "language": {"type": "string", "default": "auto"},
             "relation": {"type": "string", "default": ""},
-            "profile": {"type": "string", "default": ""},
             "max_tokens": {"type": "integer", "default": 0},
             "token_budget": {"type": "integer", "default": 0},
             "diff": {"type": "string", "default": ""},
@@ -924,6 +923,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "summarize_results": {"type": "boolean", "default": False},
         },
         conditional_properties={
+            "subagents": {"profile": {"type": "string", "default": ""}},
             "batch_replacement": {
                 "dry_run": {"type": "boolean", "default": False},
                 "edits": {"type": "array", "items": {"type": "object"}},
@@ -1010,7 +1010,7 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             "verify_tests": {"type": "boolean"},
             "changed_paths": {"type": "array", "items": {"type": "string"}},
             **{name: {"type": "string", "default": ""} for name in (
-                "task", "context", "root", "profile", "conversation_id", "prompt", "model", "candidate", "code", "problem", "question", "text",
+                "task", "context", "root", "conversation_id", "prompt", "model", "candidate", "code", "problem", "question", "text",
                 "image_artifact_id", "screenshot_artifact_id", "baseline_screenshot_artifact_id", "bundle_artifact_id", "dom_artifact_id",
                 "accessibility_artifact_id", "computed_styles_artifact_id", "runtime_artifact_id",
                 "network_artifact_id", "source", "job_id", "evaluation_task_id", "evaluation_cohort",
@@ -1099,6 +1099,9 @@ OPERATION_CONTRACTS: dict[str, dict[str, Any]] = {
             },
             "format": {"type": ["string", "object"]},
             "extra_fields": {"type": "array", "items": {"type": "string"}},
+        },
+        conditional_properties={
+            "subagents": {"profile": {"type": "string", "default": ""}},
         },
     ),
     "local_ai_rag": _tool_contract(
