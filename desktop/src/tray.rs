@@ -1281,52 +1281,7 @@ impl Desktop {
             .map(|tray| tray.drain_commands().collect())
             .unwrap_or_default();
         for command in commands {
-            self.restore_main_window(ctx);
-            match command {
-                TrayCommand::Open => {}
-                TrayCommand::Resources => navigate_to(self, ctx, "Hardware"),
-                TrayCommand::Tasks => navigate_to(self, ctx, "Tasks"),
-                TrayCommand::Logs => navigate_to(self, ctx, "Service health"),
-                TrayCommand::Settings => navigate_to(self, ctx, "Settings"),
-                TrayCommand::ExitDesktop => {
-                    self.request_workspace_transition(ctx, crate::drafts::Transition::Close)
-                }
-                TrayCommand::SetMode(mode) => {
-                    let label = mode_confirmation_label(mode, self.locale);
-                    self.confirm(
-                        &label,
-                        super::request("mode", serde_json::json!({"mode":mode,"confirmed":true})),
-                    )
-                }
-                TrayCommand::PausePreprocessing | TrayCommand::ResumePreprocessing => {
-                    let action = if command == TrayCommand::PausePreprocessing {
-                        "pause"
-                    } else {
-                        "resume"
-                    };
-                    self.confirm(
-                        if action == "pause" {
-                            localized(
-                                self.locale,
-                                "Pause all preprocessing",
-                                "Pozastavit indexování",
-                            )
-                        } else {
-                            localized(
-                                self.locale,
-                                "Resume all preprocessing",
-                                "Pokračovat v indexování",
-                            )
-                        },
-                        super::request(
-                            "global_preprocess",
-                            serde_json::json!({"action":action,"confirmed":true}),
-                        ),
-                    );
-                }
-                TrayCommand::RestartHub => self.lifecycle(ctx, "restart"),
-                TrayCommand::StopHub => self.lifecycle(ctx, "stop"),
-            }
+            self.handle_tray_command(ctx, command);
         }
         let restarting = self
             .operations
@@ -1334,6 +1289,62 @@ impl Desktop {
             .any(|operation| operation.lifecycle_restart);
         if let Some(tray) = &mut self.tray {
             tray.set_restarting(restarting);
+        }
+    }
+
+    pub(super) fn handle_tray_command(&mut self, ctx: &egui::Context, command: TrayCommand) {
+        if command != TrayCommand::ExitDesktop {
+            self.restore_main_window(ctx);
+        }
+        match command {
+            TrayCommand::Open => {}
+            TrayCommand::Resources => navigate_to(self, ctx, "Hardware"),
+            TrayCommand::Tasks => navigate_to(self, ctx, "Tasks"),
+            TrayCommand::Logs => navigate_to(self, ctx, "Service health"),
+            TrayCommand::Settings => navigate_to(self, ctx, "Settings"),
+            TrayCommand::ExitDesktop => {
+                self.request_workspace_transition(ctx, crate::drafts::Transition::Close);
+                // Clean exit can close in the tray. A blocked exit must show the
+                // existing unsaved-work prompt or retrieval review warning.
+                if !self.drafts.allow_close {
+                    self.restore_main_window(ctx);
+                }
+            }
+            TrayCommand::SetMode(mode) => {
+                let label = mode_confirmation_label(mode, self.locale);
+                self.confirm(
+                    &label,
+                    super::request("mode", serde_json::json!({"mode":mode,"confirmed":true})),
+                )
+            }
+            TrayCommand::PausePreprocessing | TrayCommand::ResumePreprocessing => {
+                let action = if command == TrayCommand::PausePreprocessing {
+                    "pause"
+                } else {
+                    "resume"
+                };
+                self.confirm(
+                    if action == "pause" {
+                        localized(
+                            self.locale,
+                            "Pause all preprocessing",
+                            "Pozastavit indexování",
+                        )
+                    } else {
+                        localized(
+                            self.locale,
+                            "Resume all preprocessing",
+                            "Pokračovat v indexování",
+                        )
+                    },
+                    super::request(
+                        "global_preprocess",
+                        serde_json::json!({"action":action,"confirmed":true}),
+                    ),
+                );
+            }
+            TrayCommand::RestartHub => self.lifecycle(ctx, "restart"),
+            TrayCommand::StopHub => self.lifecycle(ctx, "stop"),
         }
     }
 }

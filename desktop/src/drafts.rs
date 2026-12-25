@@ -744,6 +744,34 @@ mod tests {
     }
 
     #[test]
+    fn clean_tray_exit_does_not_restore_window_but_open_still_does() {
+        let mut desktop = app();
+        let ctx = egui::Context::default();
+        let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |_| {
+            desktop.handle_tray_command(&ctx, crate::tray::TrayCommand::Open);
+        });
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+
+        let mut desktop = app();
+        desktop.hide_on_first_paint = true;
+        let ctx = egui::Context::default();
+        let output = crate::run_ui_frame(&ctx, egui::RawInput::default(), |_| {
+            desktop.handle_tray_command(&ctx, crate::tray::TrayCommand::ExitDesktop);
+        });
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Close));
+        assert!(!commands.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(!commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(!commands.contains(&egui::ViewportCommand::Focus));
+        assert!(desktop.drafts.allow_close && desktop.hide_on_first_paint);
+        assert!(desktop.operations.is_empty());
+    }
+
+    #[test]
     fn tray_exit_is_not_blocked_by_a_pending_hub_request() {
         let mut app = app();
         app.drafts.tray_unavailable_close_warning = true;
@@ -754,7 +782,9 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
 
-        app.request_workspace_transition(&ctx, Transition::Close);
+        let out = crate::run_ui_frame(&ctx, egui::RawInput::default(), |_| {
+            app.handle_tray_command(&ctx, crate::tray::TrayCommand::ExitDesktop);
+        });
 
         assert!(
             app.pending.is_some(),
@@ -762,10 +792,12 @@ mod tests {
         );
         assert!(app.drafts.allow_close);
         assert!(!app.drafts.tray_unavailable_close_warning);
-        let out = frame(&mut app, &ctx, vec![]);
         assert!(out.viewport_output[&egui::ViewportId::ROOT]
             .commands
             .contains(&egui::ViewportCommand::Close));
+        assert!(!out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&egui::ViewportCommand::Focus));
     }
 
     #[test]
@@ -779,7 +811,14 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
 
-        app.request_workspace_transition(&ctx, Transition::Close);
+        let out = crate::run_ui_frame(&ctx, egui::RawInput::default(), |_| {
+            app.handle_tray_command(&ctx, crate::tray::TrayCommand::ExitDesktop);
+        });
+        let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
 
         assert!(app.drafts.pending.is_some());
         assert_eq!(app.draft_inventory().len(), 1);

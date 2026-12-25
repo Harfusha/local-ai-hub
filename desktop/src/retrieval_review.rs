@@ -1129,6 +1129,29 @@ mod tests {
     }
 
     #[test]
+    fn dirty_retrieval_tray_exit_restores_window_and_keeps_review() {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = settings::Locale::English;
+        let (row, mut candidate) = reviewed_reservation_example();
+        candidate.query = "Where is the reservation cancelled?".into();
+        app.retrieval_review.selected = Some(row);
+        app.retrieval_review.candidate = Some(candidate);
+        assert!(app.retrieval_review.dirty());
+        let ctx = egui::Context::default();
+        let out = crate::run_ui_frame(&ctx, egui::RawInput::default(), |_| {
+            app.handle_tray_command(&ctx, crate::tray::TrayCommand::ExitDesktop);
+        });
+        let commands = &out.viewport_output[&egui::ViewportId::ROOT].commands;
+        assert!(commands.contains(&egui::ViewportCommand::Visible(true)));
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+        assert!(!commands.contains(&egui::ViewportCommand::Close));
+        assert!(app.retrieval_review.dirty() && !app.drafts.allow_close);
+        assert_eq!(app.status, "Save or discard the review before leaving.");
+    }
+
+    #[test]
     fn reviewed_labels_cannot_complete_a_different_query() {
         let (_row, mut candidate) = reviewed_reservation_example();
         assert!(candidate.complete() && !candidate.dirty());
