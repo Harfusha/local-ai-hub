@@ -354,6 +354,44 @@ def test_cpu_only_managed_adapter_does_not_invent_cpu_permission_or_missing_runt
     assert managed._selected_device is None
 
 
+def test_cpu_only_managed_worker_honors_explicit_known_cpu_exclusion(tmp_path, monkeypatch):
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    install = tmp_path / "install"
+    worker = install / "tools" / "laya_runtime_worker.py"
+    worker.parent.mkdir(parents=True)
+    worker.write_text("# fixture worker\n", encoding="utf-8")
+    python = install / "tool-envs" / "laya" / (
+        "Scripts" if os.name == "nt" else "bin"
+    ) / ("python.exe" if os.name == "nt" else "python")
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"fixture python path")
+    checkpoint = make_checkpoint(tmp_path / "data")
+    opened = []
+
+    class Session(FakeAgent):
+        device = "cpu"
+        runtime_version = "fixture"
+
+        def __init__(self, **kwargs):
+            opened.append(kwargs["device"])
+            super().__init__(self.device)
+
+    monkeypatch.setattr(runtime_module.subprocess, "run",
+                        lambda *a, **k: pytest.fail("unexpected separate device probe"))
+    monkeypatch.setattr(runtime_module, "_LayaWorkerSession", Session)
+    managed = runtime_module.managed_laya_adapter(
+        install, checkpoint_path=str(checkpoint), revision=REVISION,
+        expected_sha256=HASHES, allow_cpu=True, cpu_only=True,
+        config={"laya": {"runtime": {"disabled_devices": ["cpu"]}}},
+    )
+    assert managed.device_candidates == ()
+    request, evidence = request_and_evidence()
+    outcome = managed.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert opened == [], "Explicitly excluded CPU must not be opened by deferred loading."
+    assert not outcome.decision.success and outcome.runtime is None
+    assert managed._selected_device is None
+
+
 def test_managed_laya_reuses_exact_checkpoint_receipt_across_worker_reloads(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from local_ai_hub import laya_runtime, trained_models

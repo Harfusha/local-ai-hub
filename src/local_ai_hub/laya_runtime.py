@@ -493,7 +493,8 @@ def managed_laya_adapter(
         device_candidates=devices, runtime_python=python, runtime_worker=worker,
         capacity_manager=capacity_manager,
         config=config,
-        deferred_managed_cpu=cpu_only and allow_cpu,
+        deferred_managed_cpu=(cpu_only and allow_cpu
+                              and not (isinstance(excluded, list) and "cpu" in excluded)),
         deferred_managed_npu=deferred_npu,
         deferred_fallback_allow_cpu=allow_cpu,
         adapter_device_probe_ms=probe_ms,
