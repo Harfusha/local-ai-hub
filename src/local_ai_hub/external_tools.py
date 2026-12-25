@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .features import feature_allowed
 from .process_utils import hidden_run_kwargs, popen_managed, terminate_tree
 
 CODE_INTELLIGENCE_ACTIONS = frozenset({"search", "find_symbol", "overview", "references"})
@@ -437,7 +438,7 @@ class ExternalCodeIntelligence:
         self.code_index = code_index
         raw_ci = self.config.get("code_intelligence")
         self.cfg = raw_ci if isinstance(raw_ci, dict) else {}
-        self.enabled = bool(self.cfg.get("enabled", True))
+        self.enabled = feature_allowed(self.config, "code_intelligence") and bool(self.cfg.get("enabled", True))
         self.serena_enabled = self.enabled and bool(self.cfg.get("serena_enabled", True))
         raw_setup = self.config.get("setup")
         setup_tbl = raw_setup if isinstance(raw_setup, dict) else {}

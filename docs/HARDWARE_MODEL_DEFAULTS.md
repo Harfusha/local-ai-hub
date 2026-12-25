@@ -26,6 +26,8 @@ Public RAG execution POSTs honor explicit `features.rag=false` before dispatch; 
 
 A configured specialist vision-only route is independent of foreground text-model availability. The task/local-model/vision switches, route/projector declarations, minimum hardware profile and actual provider admission still apply.
 
+Disabled code intelligence skips Serena discovery, startup preflight and external-index work before resource checks. Both direct MCP generators follow the same public capability, preserving built-in deterministic indexing and independently enabled internal preprocessing.
+
 ## Auxiliary selection (all profiles)
 
 On ROCm hosts, a recognized Radeon APU (e.g. 780M) alone defaults to Integrated with at least 16 GiB system RAM, otherwise CPU. Its reported memory aperture is not dedicated VRAM. With an APU and an RX card, only the RX card's dedicated VRAM determines the automatic foreground tier. Detection does not qualify a model or backend by itself.

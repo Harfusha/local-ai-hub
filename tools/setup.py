@@ -159,6 +159,7 @@ from tools.sync_provider_docs import (  # noqa: E402
     write_provider_capability_manifests,
 )
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_backend_selection, llama_cpp_managed_selected  # noqa: E402
+from local_ai_hub.features import FeatureSet  # noqa: E402
 from local_ai_hub.managed_routes import managed_model_names  # noqa: E402
 from local_ai_hub.generator import (
     AUTOSETUP_POLICY_BEGIN as AUTOSETUP_BEGIN,
@@ -5041,7 +5042,7 @@ def build_mcp_entries(install_dir: Path, hub_python: Path, serena: Path | None, 
     if not bool(cfg.get("code_intelligence", {}).get("direct_agent_mcp", False)):
         return entries
     # Optional escape hatch. Default installations expose only Local AI Hub to save schemas/tokens.
-    if serena is not None and cfg.get("code_intelligence", {}).get("serena_enabled", True):
+    if serena is not None and FeatureSet(cfg).serena:
         context = {"codex": "codex", "claude": "claude-code", "gemini": "gemini"}.get(agent, "ide-assistant")
         entries["serena"] = {"command": str(serena), "args": ["start-mcp-server", "--context", context, "--project-from-cwd", "--open-web-dashboard", "false"]}
     return entries

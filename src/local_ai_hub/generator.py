@@ -1352,7 +1352,7 @@ def generate_mcp_configs(
         }
     }
     if bool(cfg.get("code_intelligence", {}).get("direct_agent_mcp", False)):
-        if serena is not None and cfg.get("code_intelligence", {}).get("serena_enabled", True):
+        if serena is not None and FeatureSet(cfg).serena:
             context = "codex" if agent == "codex" else "claude-code" if agent == "claude" else "ide-assistant"
             entries["serena"] = {"command": str(serena), "args": ["start-mcp-server", "--context", context, "--project-from-cwd", "--open-web-dashboard", "false"]}
     return entries

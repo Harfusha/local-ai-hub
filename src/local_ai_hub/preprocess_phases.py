@@ -364,7 +364,7 @@ class PreprocessPhaseMixin:
         root = str(row["root"])
         intelligence_cfg = self.config.get("code_intelligence", {})
         enabled = bool(intelligence_cfg.get(f"preprocess_{backend}", True)) and bool(intelligence_cfg.get(f"{backend}_enabled", True))
-        if self.external_tools is None or not enabled:
+        if self.external_tools is None or getattr(self.external_tools, "enabled", True) is False or not enabled:
             self._set_project(root, phase=next_phase)
             return True
         # External language-server/graph indexing can be CPU/RAM intensive. Never
