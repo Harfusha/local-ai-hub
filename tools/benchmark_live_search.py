@@ -23,6 +23,7 @@ from local_ai_hub.config import load_config
 ROOT = Path(__file__).resolve().parents[1]
 CASE_FILE = ROOT / "tests" / "fixtures" / "search_benchmark_cases.json"
 SEARCH_MODES = ("lexical", "rag", "hybrid")
+SEARCH_LIMIT = 10
 
 
 def load_cases() -> list[dict[str, Any]]:
@@ -90,12 +91,16 @@ def validate_cases(root: Path, cases: list[dict[str, Any]]) -> None:
                 raise ValueError(f"{case_id}: expected path missing: {relative}")
 
 
-def evaluate_case(results: list[dict[str, Any]], case: dict[str, Any]) -> dict[str, Any]:
+def evaluate_case(results: list[dict[str, Any]], case: dict[str, Any], *, k: int = SEARCH_LIMIT) -> dict[str, Any]:
+    if type(k) is not int or k < 1:
+        raise ValueError("k must be a positive integer")
     ranked: list[str] = []
     for item in results:
         path = item.get("path") if isinstance(item, dict) else None
         if type(path) is str and path not in ranked:
             ranked.append(path)
+            if len(ranked) == k:
+                break
     expected = set(case["expected_paths"])
     if not expected:
         return {
@@ -108,7 +113,7 @@ def evaluate_case(results: list[dict[str, Any]], case: dict[str, Any]) -> dict[s
     found = expected.intersection(ranked)
     first = next((rank for rank, path in enumerate(ranked, 1) if path in expected), None)
     dcg = sum(1.0 / math.log2(rank + 1) for rank, path in enumerate(ranked, 1) if path in expected)
-    ideal = min(len(expected), len(ranked))
+    ideal = min(len(expected), k)
     idcg = sum(1.0 / math.log2(rank + 1) for rank in range(1, ideal + 1))
     return {
         "recall_at_k": len(found) / len(expected),
@@ -180,7 +185,7 @@ def run(
             for repeat in range(repeats):
                 payload = {
                     "root": str(root), "query": case["query"], "search_mode": mode,
-                    "limit": 10, "offset": 0,
+                    "limit": SEARCH_LIMIT, "offset": 0,
                 }
                 started = time.perf_counter()
                 try:

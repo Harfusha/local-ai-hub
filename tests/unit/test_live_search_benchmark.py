@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import pytest
 
 from tools import benchmark_live_search
@@ -57,6 +59,18 @@ def test_live_metrics_deduplicate_paths_and_score_negative_cases():
                           {"path": "src/target.py"}], case)["reciprocal_rank"] == 0.5
     assert evaluate_case([], {"expected_paths": [], "negative": True})["negative_correct"] is True
     assert evaluate_case([{"path": "src/noise.py"}], {"expected_paths": [], "negative": True})["negative_correct"] is False
+
+
+def test_live_metrics_use_fixed_cutoff_for_incomplete_rankings():
+    case = {"expected_paths": ["a.py", "b.py", "a.py"], "negative": False}
+    result = evaluate_case([{"path": "a.py"}, {"path": "a.py"}], case)
+    assert result["recall_at_k"] == .5
+    assert result["reciprocal_rank"] == 1
+    assert result["ndcg_at_k"] == pytest.approx(1 / (1 + 1 / math.log2(3)))
+    assert evaluate_case([], case)["ndcg_at_k"] == 0
+    outside = [{"path": f"noise-{i}.py"} for i in range(10)] + [{"path": "a.py"}]
+    assert evaluate_case(outside, case)["recall_at_k"] == 0
+    assert evaluate_case(outside, case)["ndcg_at_k"] == 0
 
 
 def test_live_benchmark_reports_progress_after_each_request(monkeypatch, capsys):
