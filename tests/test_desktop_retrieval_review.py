@@ -40,7 +40,13 @@ def test_scoped_review_lifecycle_without_content_in_metadata(tmp_path):
         assert "Synthetic match" not in json.dumps([p1, p2]) and "def reserve" not in json.dumps([p1, p2])
         row = combined[0]
         key = {"root": scope, "candidate_id": row["candidate_id"], "revision": row["revision"]}
-        opened = call("open", **key)["candidate"]
+        opened_payload = call("open", **key)
+        opened = opened_payload["candidate"]
+        assert set(opened) == {"candidate_id", "revision", "status", "query", "documents", "review"}
+        assert opened_payload["collection_scope"] == {"kind": "complete", "teacher_documents": 3,
+            "source_verified_documents": 3, "reviewable_documents": 3, "retained_documents": 3,
+            "full_rank_verified": True}
+        assert "teacher" not in opened and "score" not in json.dumps(opened_payload)
         assert opened["query"].startswith("Synthetic match") and len(opened["documents"]) == 3
         assert opened["revision"] == row["revision"] and opened["review"] is None
         assert all(set(d) == {"document_id", "path", "text"} for d in opened["documents"])
@@ -66,6 +72,34 @@ def test_scoped_review_lifecycle_without_content_in_metadata(tmp_path):
         rejected_key = {"root": scope, "candidate_id": rejected["items"][0]["candidate_id"], "revision": rejected["items"][0]["revision"]}
         assert call("delete", **rejected_key) == {"state": "ok"}
         assert call("page", root=scope, status="rejected", limit=2)["items"] == []
+    finally:
+        policy.close()
+
+
+def test_partial_review_envelope_keeps_old_nested_contract_and_only_neutral_counts(tmp_path):
+    root, state, policy, store, docs, rows, call = configured(tmp_path)
+    try:
+        # Exact two verified current synthetic chunks in a complete original
+        # three-document teacher slate; the third one was not authorized.
+        ranking = [{"index": 2, "score": .9}, {"index": 0, "score": .8}, {"index": 1, "score": .1}]
+        assert policy.record_retrieval_candidate(root, "Synthetic partial query", docs, rows[:2], ranking,
+            {"model": "fixture", "backend": "fixture", "device": "cpu"}, verified_indices=(0, 1))
+        assert policy.flush()
+        scope = os.path.normcase(str(root.resolve()))
+        row = call("page", root=scope, status="pending")["items"][0]
+        key = {"root": scope, "candidate_id": row["candidate_id"], "revision": row["revision"]}
+        value = call("open", **key)
+        candidate = value["candidate"]
+        assert set(candidate) == {"candidate_id", "revision", "status", "query", "documents", "review"}
+        assert all(set(doc) == {"document_id", "path", "text"} for doc in candidate["documents"])
+        assert value["collection_scope"] == {"kind": "partial", "teacher_documents": 3,
+            "source_verified_documents": 2, "reviewable_documents": 2, "retained_documents": 2,
+            "full_rank_verified": True}
+        assert "score" not in json.dumps(value) and docs[2]["text"] not in json.dumps(value)
+        labels = {d["document_id"]: ("relevant" if d["path"].endswith("0.py") else "nonrelevant")
+                  for d in candidate["documents"]}
+        assert call("label", **key, judgments=labels) == {"state": "ok"}
+        assert call("export", root=scope) == {"state": "ok", "rows": 1, "stale_candidates": 0}
     finally:
         policy.close()
 

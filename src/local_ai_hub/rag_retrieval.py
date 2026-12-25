@@ -310,6 +310,69 @@ class RAGRetrievalMixin:
                 return None
         return centers_array, {key: tuple(value) for key, value in buckets.items()}, retained_bytes
 
+    def _capture_retrieval_bindings(self, collector: Any, root: str, workspace: str,
+                                    candidates: list[dict[str, Any]]) -> tuple[tuple, tuple[int, ...]]:
+        """Bind only individually authorized, current ordinary source chunks."""
+        paths = list(dict.fromkeys(c.get("path") for c in candidates))
+        if (not 2 <= len(candidates) <= 128 or not paths
+                or not all(isinstance(path, str) for path in paths)):
+            collector._skip_retrieval_candidate("source_binding_unavailable")
+            return (), ()
+        with closing(self._connect()) as con:
+            con.execute("BEGIN")
+            current = con.execute("SELECT value FROM rag_meta WHERE key=?",
+                                  (self._workspace_root_identity_key(workspace),)).fetchone()
+            if current is None or current[0] != self._project_root_identity(root):
+                collector._skip_retrieval_candidate("workspace_binding_changed")
+                return (), ()
+            marks = ",".join("?" for _ in paths)
+            rows = con.execute(
+                f"SELECT f.path,f.mtime_ns,f.size,f.source_hash FROM files f WHERE f.workspace=? "
+                f"AND f.path IN ({marks}) AND NOT EXISTS (SELECT 1 FROM rag_documents d "
+                "WHERE d.workspace=f.workspace AND d.path=f.path)", (workspace, *paths),
+            ).fetchall()
+            ordinary_paths = {row[0] for row in rows}
+            for _ in set(paths) - ordinary_paths:
+                collector._omit_retrieval_source("source_binding_unavailable")
+            qualified = collector.qualified_retrieval_sources(root, tuple(tuple(row) for row in rows))
+            # Do not fetch a capture excerpt for a path that failed the scope
+            # or current-file gate. The ordinary retrieval slate stays intact.
+            pairs = []
+            for i, candidate in enumerate(candidates):
+                if candidate.get("path") not in qualified:
+                    continue
+                chunk = candidate.get("chunk_no")
+                if type(chunk) is not int or chunk < 0:
+                    collector._omit_retrieval_source("chunk_binding_unavailable")
+                    continue
+                pairs.append((i, candidate["path"], chunk))
+            if len(pairs) < 2:
+                collector._skip_retrieval_candidate("insufficient_verified_documents")
+                return (), ()
+            pair_marks = ",".join("(?,?)" for _ in pairs)
+            chunk_rows = con.execute(
+                f"SELECT path,chunk_no,content_hash,text FROM chunks WHERE workspace=? "
+                f"AND (path,chunk_no) IN (VALUES {pair_marks})",
+                (workspace, *(v for _, path, chunk in pairs for v in (path, chunk))),
+            ).fetchall()
+            exact = {(r[0], r[1]): (r[2], r[3]) for r in chunk_rows}
+            verified = []
+            seen = set()
+            for i, path, chunk in pairs:
+                candidate = candidates[i]
+                if (path, chunk) in seen or exact.get((path, chunk)) != (
+                    candidate.get("content_hash"), candidate.get("text")
+                ):
+                    collector._omit_retrieval_source("chunk_binding_unavailable")
+                    continue
+                seen.add((path, chunk))
+                verified.append(i)
+        if len(verified) < 2:
+            collector._skip_retrieval_candidate("insufficient_verified_documents")
+            return (), ()
+        verified_paths = {candidates[i]["path"] for i in verified}
+        return tuple(qualified[path] for path in sorted(verified_paths)), tuple(verified)
+
     def _search_uncached(self, query: str, workspace: str, top_k: int = 8, use_reranker: bool = True, priority: int = 3, scope_path: str | None = None, deadline: float | None = None, cancel_event: Any | None = None, *, lexical_only: bool = False, semantic_only: bool = False, embedding_query: str | None = None, embedding_language: str | None = None, allow_cpu_fallback: bool = True, embedding_query_variants: tuple[str, str] | None = None) -> dict[str, Any]:
         managed = getattr(self, "_managed_structural_identity", None) is not None
         embedding_inputs = [embedding_query if embedding_query is not None else query]
@@ -1052,53 +1115,17 @@ class RAGRetrievalMixin:
                             remaining = max(0.0, deadline - time.perf_counter())
                             rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
                         documents = [c.retrieval_text for c,_ in structural] if managed else [c["text"] for c in candidates]
-                        code_rows = ()
+                        code_rows, verified_indices = (), ()
                         if capture_root is not None:
                             try:
-                                # Ordinary indexed file rows only. A capture problem
-                                # must not degrade the actual RAG/reranker response.
-                                paths = list(dict.fromkeys(c.get("path") for c in candidates))
-                                if paths and len(paths) <= 128 and all(isinstance(path, str) for path in paths):
-                                    with closing(self._connect()) as capture_con:
-                                        capture_con.execute("BEGIN")
-                                        current = capture_con.execute(
-                                            "SELECT value FROM rag_meta WHERE key=?",
-                                            (self._workspace_root_identity_key(workspace),),
-                                        ).fetchone()
-                                        if current and current[0] == self._project_root_identity(capture_root):
-                                            marks = ",".join("?" for _ in paths)
-                                            rows = capture_con.execute(
-                                                f"SELECT f.path,f.mtime_ns,f.size,f.source_hash FROM files f WHERE f.workspace=? "
-                                                f"AND f.path IN ({marks}) AND NOT EXISTS (SELECT 1 FROM rag_documents d "
-                                                "WHERE d.workspace=f.workspace AND d.path=f.path)",
-                                                (workspace, *paths),
-                                            ).fetchall()
-                                            if {row[0] for row in rows} == set(paths):
-                                                # Bind the actual candidate chunks, not a document path alone.
-                                                pairs = [(c["path"], c["chunk_no"]) for c in candidates]
-                                                pair_marks = ",".join("(?,?)" for _ in pairs)
-                                                chunk_rows = capture_con.execute(
-                                                    f"SELECT path,chunk_no,content_hash,text FROM chunks WHERE workspace=? "
-                                                    f"AND (path,chunk_no) IN (VALUES {pair_marks})",
-                                                    (workspace, *(v for pair in pairs for v in pair)),
-                                                ).fetchall()
-                                                exact = {(r[0],r[1]): (r[2],r[3]) for r in chunk_rows}
-                                                if len(exact) == len(candidates) and all(
-                                                    exact.get((c["path"],c["chunk_no"])) == (c["content_hash"],c["text"])
-                                                    for c in candidates):
-                                                    code_rows = tuple(tuple(row) for row in rows)
-                            except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
-                                code_rows = ()
-                        try:
-                            stage_retrieval = bool(capture_root and collector and collector.can_stage_retrieval(
-                                capture_root, code_rows, observe_skip=True,
-                            ))
-                        except Exception:
-                            stage_retrieval = False
-                            if capture_root and collector:
+                                code_rows, verified_indices = self._capture_retrieval_bindings(
+                                    collector, capture_root, workspace, candidates,
+                                )
+                            except Exception:
                                 _observe_capture_skip(collector, "decision_unavailable")
-                        # Keep full document ranking internally ONLY for a scoped
-                        # candidate. Window aggregation still makes one scored call.
+                        stage_retrieval = bool(verified_indices)
+                        # Keep full document ranking internally ONLY for an
+                        # eligible scoped sample. The same scorer runs once.
                         if stage_retrieval:
                             rerank_options["top_k"] = len(candidates)
                         if managed or rag_cfg.get("reranker_windowing") is True:
@@ -1147,12 +1174,23 @@ class RAGRetrievalMixin:
                         if rr.get("success"):
                             if stage_retrieval and not _search_limit_reached(deadline, cancel_event):
                                 try:
-                                    collector.record_retrieval_candidate(capture_root, query, candidates, code_rows,
-                                        rr["results"], {"model": rr.get("model"),
-                                        "backend": rr.get("reranker_backend") or rr.get("backend"),
-                                        "device": rr.get("reranker_device") or rr.get("device"),
-                                        "ranking_protocol": "windowed" if managed or rag_cfg.get("reranker_windowing") is True else "direct",
-                                        "query_variant": "embedding_query" if managed and embedding_query and embedding_query != query else "original"})
+                                    # The indexed root is still authoritative after
+                                    # scoring. A changed binding rejects the entire sample.
+                                    with closing(self._connect()) as capture_con:
+                                        current = capture_con.execute(
+                                            "SELECT value FROM rag_meta WHERE key=?",
+                                            (self._workspace_root_identity_key(workspace),),
+                                        ).fetchone()
+                                    if current is None or current[0] != self._project_root_identity(capture_root):
+                                        _observe_capture_skip(collector, "workspace_binding_changed")
+                                    else:
+                                        collector.record_retrieval_candidate(capture_root, query, candidates, code_rows,
+                                            rr["results"], {"model": rr.get("model"),
+                                            "backend": rr.get("reranker_backend") or rr.get("backend"),
+                                            "device": rr.get("reranker_device") or rr.get("device"),
+                                            "ranking_protocol": "windowed" if managed or rag_cfg.get("reranker_windowing") is True else "direct",
+                                            "query_variant": "embedding_query" if managed and embedding_query and embedding_query != query else "original"},
+                                            verified_indices=verified_indices)
                                 except Exception:
                                     _observe_capture_skip(collector, "decision_unavailable")
                             elif stage_retrieval:

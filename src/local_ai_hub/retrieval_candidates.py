@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 import hashlib
 import json
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -48,6 +49,37 @@ def observation_identity(root: str, query: str, documents: list[dict[str, Any]])
     # Scores/model are separate observations, not the identity of reviewed text.
     return digest([root, query, [{key: value for key, value in doc.items() if key != "mtime_ns"}
                                  for doc in documents]])
+
+
+def _collection_scope(observed: dict[str, Any]) -> dict[str, Any]:
+    """Neutral sample coverage, never the teacher's scores or omitted identity."""
+    documents = observed["documents"]
+    scope = observed.get("collection_scope")
+    if scope is None:
+        # Legacy observations did not persist the original slate size.
+        return {"kind": "unknown", "retained_documents": len(documents), "full_rank_verified": False}
+    keys = ("teacher_documents", "source_verified_documents", "reviewable_documents", "retained_documents")
+    if (not isinstance(scope, dict) or set(scope) != {"kind", "full_rank_verified", *keys}
+            or scope.get("full_rank_verified") is not True
+            or any(type(scope.get(key)) is not int for key in keys)):
+        raise ValueError("invalid collection scope")
+    total, verified, reviewable, retained = (scope[key] for key in keys)
+    if (not 2 <= retained <= reviewable <= verified <= total <= 128 or retained != len(documents)
+            or scope["kind"] != ("partial" if retained < total else "complete")):
+        raise ValueError("inconsistent collection scope")
+    hints = observed.get("teacher", {}).get("ranking")
+    if (not isinstance(hints, dict) or set(hints) != {doc["document_id"] for doc in documents}
+            or len(hints) != retained
+            or any(not isinstance(hint, dict) or set(hint) != {"rank", "score"}
+                   or type(hint["rank"]) is not int or not 0 <= hint["rank"] < total
+                   or type(hint["score"]) not in (int, float) or not math.isfinite(hint["score"])
+                   for hint in hints.values())):
+        raise ValueError("invalid retained teacher ranking")
+    ordered = sorted(hints.values(), key=lambda hint: hint["rank"])
+    if (len({hint["rank"] for hint in ordered}) != retained
+            or any(a["score"] < b["score"] for a, b in zip(ordered, ordered[1:]))):
+        raise ValueError("inconsistent retained teacher ranks")
+    return dict(scope)
 
 
 class ReviewStaleError(ValueError):
@@ -107,6 +139,7 @@ class RetrievalCandidateStore:
         root, cid = observation["repository_scope"], observation["candidate_id"]
         if cid != observation_identity(root, observation["query"], observation["documents"]):
             raise ValueError("candidate identity changed")
+        _collection_scope(observation)
         with closing(self._connect()) as con, write_transaction(con, max_duration_seconds=5.0, rollback_label="retrieval capture"):
             if con.execute("SELECT 1 FROM retrieval_candidates WHERE candidate_id=?", (cid,)).fetchone():
                 return "duplicate"
@@ -167,6 +200,7 @@ class RetrievalCandidateStore:
         observed = json.loads(row["observation_json"])
         if observed["candidate_id"] != observation_identity(row["repository_scope"], observed["query"], observed["documents"]):
             raise ValueError("candidate content identity changed")
+        _collection_scope(observed)
         return observed
 
     def _verify_sources(self, policy: Any, root: str, observed: dict[str, Any],
@@ -202,7 +236,7 @@ class RetrievalCandidateStore:
         return verified
 
     def get(self, policy: Any, root: str | Path, candidate_id: str, *,
-            expected_revision: str | None = None) -> dict[str, Any]:
+            expected_revision: str | None = None, include_collection_scope: bool = False) -> dict[str, Any]:
         root = self._scope(policy, root)
         with closing(self._connect()) as con:
             row = self._row(con, root, candidate_id)
@@ -213,6 +247,7 @@ class RetrievalCandidateStore:
             # ranking/guess in the human's first review payload.
             reviewed = json.loads(row["labels_json"]) if row["status"] == "reviewed" else None
             return {**({"revision": self._review_revision(row)} if expected_revision is not None else {}),
+                    **({"collection_scope": _collection_scope(value)} if include_collection_scope else {}),
                     "candidate_id": candidate_id, "status": row["status"],
                     "query": value["query"], "documents": [
                     {k: doc[k] for k in ("document_id", "path", "text")} for doc in value["documents"]],

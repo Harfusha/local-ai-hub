@@ -212,6 +212,7 @@ struct Candidate {
     judgment_query: String,
     labels_reset_for_query: bool,
     documents: Vec<Document>,
+    partial_scope: Option<(usize, usize)>,
     judgments: BTreeMap<String, Judgment>,
     original: BTreeMap<String, Judgment>,
 }
@@ -266,9 +267,36 @@ impl Candidate {
             labels_reset_for_query: false,
             query,
             documents,
+            partial_scope: None,
             original: judgments.clone(),
             judgments,
         })
+    }
+    fn read_collection_scope(&mut self, value: &Value) {
+        self.partial_scope = None;
+        if value["kind"].as_str() != Some("partial")
+            || value["full_rank_verified"].as_bool() != Some(true)
+        {
+            return;
+        }
+        let counts = [
+            "teacher_documents",
+            "source_verified_documents",
+            "reviewable_documents",
+            "retained_documents",
+        ]
+        .map(|key| value[key].as_u64().unwrap_or(0));
+        let [total, verified, reviewable, retained] = counts;
+        if (2..=128).contains(&total)
+            && retained >= 2
+            && retained < total
+            && retained <= reviewable
+            && reviewable <= verified
+            && verified <= total
+            && retained == self.documents.len() as u64
+        {
+            self.partial_scope = Some((retained as usize, total as usize));
+        }
     }
     fn dirty(&self) -> bool {
         self.query != self.original_query || self.judgments != self.original
@@ -426,7 +454,8 @@ impl State {
             Job::Open(row) => {
                 self.candidate =
                     Candidate::parse(&value["candidate"], &row).filter(|_| state == "ok");
-                if self.candidate.is_some() {
+                if let Some(candidate) = &mut self.candidate {
+                    candidate.read_collection_scope(&value["collection_scope"]);
                     self.focus_back = true;
                 } else {
                     self.notice = Some(Notice::Failure(failure));
@@ -844,6 +873,12 @@ impl State {
                     "Dotaz se změnil. Označte úryvky znovu.",
                 ));
             }
+            if let Some((retained, total)) = candidate.partial_scope {
+                ui.small(format!(
+                    "{}: {retained}/{total}",
+                    tr(locale, "Verified code sample", "Ověřený vzorek kódu")
+                ));
+            }
             ui.small(tr(locale,"Label each excerpt. Unsure means insufficient evidence, not a negative example.","Označte každý úryvek. Nevím znamená nedostatek podkladů, nikoli negativní příklad."));
             for (index, doc) in candidate.documents.iter().enumerate() {
                 ui.push_id(&doc.id, |ui| {
@@ -959,6 +994,24 @@ mod tests {
     }
     fn page_json() -> Value {
         json!({"state":"ok","root":"personal-synthetic","counts":{"pending":1,"reviewed":0,"rejected":0,"exports":0},"items":[row_json()],"next_cursor":null})
+    }
+    #[test]
+    fn neutral_scope_sibling_does_not_change_candidate_shape_or_labels() {
+        let row = Row::parse(&row_json()).unwrap();
+        let envelope = json!({"state":"ok","candidate":candidate_json(),"collection_scope":{
+            "kind":"partial","teacher_documents":7,"source_verified_documents":3,
+            "reviewable_documents":2,"retained_documents":2,"full_rank_verified":true}});
+        let mut candidate = Candidate::parse(&envelope["candidate"], &row).unwrap();
+        assert_eq!(candidate.partial_scope, None);
+        candidate.read_collection_scope(&envelope["collection_scope"]);
+        assert_eq!(candidate.partial_scope, Some((2, 7)));
+        assert!(candidate.judgments.is_empty());
+        let mut malformed = envelope["collection_scope"].clone();
+        malformed["retained_documents"] = json!(3);
+        candidate.read_collection_scope(&malformed);
+        assert_eq!(candidate.partial_scope, None);
+        candidate.read_collection_scope(&json!({"kind":"unknown","retained_documents":2,"full_rank_verified":false}));
+        assert_eq!(candidate.partial_scope, None);
     }
     #[test]
     fn review_payload_fenced_and_no_default_human_labels() {

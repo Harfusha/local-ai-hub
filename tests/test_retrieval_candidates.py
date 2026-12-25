@@ -1,6 +1,7 @@
 from pathlib import Path
 import hashlib
 import json
+from contextlib import closing
 
 import pytest
 from local_ai_hub.agent_events import AgentStateStore
@@ -101,6 +102,72 @@ def test_candidate_rejections_emit_only_aggregate_gate_and_complete_teacher_coun
         counts = policy.get_stats()["retrieval_candidates"]
         assert counts["full_ranked_observations"] == 2 and counts["full_ranked_documents"] == 6
         assert counts["persisted"] == 1 and len(store.list(policy, root)) == 1
+    finally:
+        policy.close()
+
+
+@pytest.mark.parametrize("mode", ["truncated", "duplicate", "out_of_range", "nonfinite", "unsorted",
+                                  "unknown_teacher", "too_few_verified", "unsafe_query"])
+def test_partial_capture_rejects_unqualified_teacher_or_insufficient_verified_sources(tmp_path, mode):
+    root, _, policy, store, docs, rows = fixture(tmp_path)
+    teacher = {"model": "fixture", "backend": "test", "device": "cpu"}
+    ranking = [{"index": i, "score": float(3 - i)} for i in range(3)]
+    verified = (0, 1)
+    query = "Synthetic query"
+    if mode == "truncated":
+        ranking = ranking[:2]
+    elif mode == "duplicate":
+        ranking[2]["index"] = 1
+    elif mode == "out_of_range":
+        ranking[2]["index"] = 8
+    elif mode == "nonfinite":
+        ranking[1]["score"] = float("nan")
+    elif mode == "unsorted":
+        ranking[2]["score"] = 10
+    elif mode == "unknown_teacher":
+        teacher["device"] = "unknown"
+    elif mode == "too_few_verified":
+        verified = (0,)
+    elif mode == "unsafe_query":
+        query = "api_key=SECRET_VALUE"
+    try:
+        # The authoritative RAG binder supplies exact current candidate indices;
+        # direct tests emulate it using only these known synthetic source rows.
+        assert not policy.record_retrieval_candidate(root, query, docs, rows[:2], ranking,
+                                                     teacher, verified_indices=verified)
+        assert policy.flush() and store.list(policy, root) == []
+        assert policy.get_stats()["retrieval_candidates"]["persisted"] == 0
+    finally:
+        policy.close()
+
+
+def test_legacy_observation_never_claims_full_collection_and_inconsistent_scope_rejected(tmp_path):
+    root, _, policy, store, docs, rows = fixture(tmp_path)
+    try:
+        assert capture(policy, root, docs, rows) and policy.flush()
+        listed = store.list(policy, root)[0]
+        cid = listed["candidate_id"]
+        with closing(store._connect()) as con:
+            payload = json.loads(con.execute("SELECT observation_json FROM retrieval_candidates WHERE candidate_id=?",
+                                             (cid,)).fetchone()[0])
+            assert payload["collection_scope"]["kind"] == "complete"
+            original = json.loads(json.dumps(payload))
+            payload.pop("collection_scope")
+            con.execute("UPDATE retrieval_candidates SET observation_json=? WHERE candidate_id=?", (json.dumps(payload), cid))
+        visible = store.get(policy, root, cid, include_collection_scope=True)
+        assert visible["collection_scope"] == {"kind": "unknown", "retained_documents": 3, "full_rank_verified": False}
+        corrupt = json.loads(json.dumps(original))
+        corrupt["collection_scope"]["teacher_documents"] = 2
+        with closing(store._connect()) as con:
+            con.execute("UPDATE retrieval_candidates SET observation_json=? WHERE candidate_id=?", (json.dumps(corrupt), cid))
+        with pytest.raises(ValueError, match="collection scope"):
+            store.get(policy, root, cid, include_collection_scope=True)
+        rank_hints = list(original["teacher"]["ranking"].values())
+        rank_hints[1]["rank"] = rank_hints[0]["rank"]
+        with closing(store._connect()) as con:
+            con.execute("UPDATE retrieval_candidates SET observation_json=? WHERE candidate_id=?", (json.dumps(original), cid))
+        with pytest.raises(ValueError, match="teacher ranks"):
+            store.get(policy, root, cid, include_collection_scope=True)
     finally:
         policy.close()
 

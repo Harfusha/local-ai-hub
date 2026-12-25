@@ -88,7 +88,11 @@ def dispatch_review(control: Any, args: dict[str, Any]) -> dict[str, Any]:
             return {"state": "ok", "rows": result["rows"], "stale_candidates": result["stale_candidates"]}
         candidate_id, revision = args["candidate_id"], args["revision"]
         if action == "open":
-            return {"state": "ok", "candidate": store.get(policy, root, candidate_id, expected_revision=revision)}
+            candidate = store.get(policy, root, candidate_id, expected_revision=revision, include_collection_scope=True)
+            scope = candidate.pop("collection_scope")
+            # Keep the existing six-field nested candidate contract. Older
+            # desktop clients can safely ignore this neutral envelope sibling.
+            return {"state": "ok", "candidate": candidate, "collection_scope": scope}
         if action == "label":
             store.label(policy, root, candidate_id, args["judgments"], query_override=args.get("query_override"), expected_revision=revision)
         elif action == "reject":

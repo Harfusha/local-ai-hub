@@ -2143,7 +2143,7 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
                 _fallback_reason=None, _ensure_model=lambda **_: True,
                 _cpu_device_is_explicit=lambda: True,
                 _execution_identity=lambda: {"fixture": True},
-                _rerank_uncached=lambda *a, top_k, **kw: {"success": True, "results": [
+                _rerank_uncached=lambda *a, top_k, **kw: {"success": True, "model": "fixture", "results": [
                     {"index": i, "score": 1.0 / (i + 1)} for i in range(len(docs))][:top_k]},
                 flight_group=SimpleNamespace(do=lambda key, fn, **kw: (fn(), False)),
                 training_collector=collector,
@@ -2188,7 +2188,8 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
         assert collector.flush()
         counts = collector.get_stats()["retrieval_candidates"]
         assert counts["full_ranked_observations"] == 1 and counts["full_ranked_documents"] == 2
-        assert counts["skipped"] == {"source_binding_unavailable": 1, "source_changed": 1}
+        assert counts["skipped"] == {"insufficient_verified_documents": 2}
+        assert counts["omitted"] == {"source_binding_unavailable": 1, "source_changed": 1}
         samples = pending.list(collector, personal)
         assert len(samples) == 1 and samples[0]["status"] == "pending"
         assert not collector.triplet_inbox.exists()
@@ -2199,6 +2200,143 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
         assert not collector.content_allowed()
     finally:
         collector.close()
+
+
+@pytest.mark.parametrize("windowed,binding_changed,drop_second", [(False, False, False), (True, False, False), (False, True, False), (False, False, True)])
+def test_rag_partial_capture_keeps_only_individually_verified_source_chunks(tmp_path, monkeypatch, windowed, binding_changed, drop_second):
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.laya_training_collector import LayaTrainingCollector
+    from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
+    from local_ai_hub import reranker_contracts
+
+    root = tmp_path / "personal"
+    (root / "src").mkdir(parents=True)
+    (root / "docs").mkdir()
+    sources = {
+        "src/alpha.py": "def shared_alpha(): return 'shared operation alpha'",
+        "src/beta.py": "def shared_beta(): return 'shared operation beta'",
+        "src/late.py": "def shared_late(): return 'shared operation LATE_SENTINEL'",
+        "src/stale.py": "def shared_stale(): return 'shared operation STALE_SENTINEL'",
+        "docs/excluded.py": "def shared_doc(): return 'shared operation EXCLUDED_SENTINEL'",
+        "src/upload.py": "def shared_upload(): return 'shared operation UPLOAD_SENTINEL'",
+        "src/unsafe.py": "def shared_unsafe(): return 'shared operation api_key=SECRET_VALUE'",
+        "src/mismatch.py": "def shared_mismatch(): return 'shared operation BINDING_SENTINEL'",
+    }
+    for rel, text in sources.items():
+        (root / rel).write_text(text, encoding="utf-8")
+    store = _store(tmp_path)
+    ws = store.workspace_id(str(root))
+    assert store.index_paths_step(str(root), workspace=ws, paths=list(sources),
+        document_languages={rel: "en" for rel in sources})["success"]
+    with closing(store._connect()) as con:
+        con.execute("INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) "
+                    "SELECT workspace,path,language,route_id,content_hash FROM files WHERE workspace=? AND path=?",
+                    (ws, "src/upload.py"))
+        con.commit()
+    (root / "src/stale.py").write_text("changed source", encoding="utf-8")
+    policy = LayaTrainingCollector(enabled=True, mode="personal", personal_roots=[str(root)],
+                                   personal_code_roots=[str(root / "src")])
+    pending = RetrievalCandidateStore(AgentStateStore(tmp_path / "capture" / "agent_state.sqlite"))
+    policy.bind_retrieval_store(pending)
+    calls = []
+
+    class SlateReranker:
+        device = active_device = "cpu"
+        active_backend = "fixture"
+        max_length = 512
+        training_collector = None
+
+        def rag_window_tokenizer(self):
+            return object()
+
+        def rag_window_identity_matches(self):
+            return True
+
+        def rerank(self, query, docs, **kwargs):
+            calls.append((len(docs), kwargs["top_k"]))
+            if self.training_collector is not None:
+                if binding_changed:
+                    with closing(store._connect()) as con:
+                        con.execute("UPDATE rag_meta SET value=? WHERE key=?",
+                                    (store._project_root_identity(tmp_path / "foreign"), store._workspace_root_identity_key(ws)))
+                        con.commit()
+                else:
+                    # The candidate was current at pre-gate but changed before capture.
+                    (root / "src/late.py").write_text("changed during actual teacher ranking", encoding="utf-8")
+                    if drop_second:
+                        (root / "src/beta.py").write_text("also changed during actual ranking", encoding="utf-8")
+            ranked = [{"index": i, "score": float(len(docs) - i)} for i in range(len(docs))]
+            return {"success": True, "model": "fixture", "backend": "fixture", "device": "cpu",
+                    "results": ranked[:kwargs["top_k"]] if kwargs["top_k"] is not None else ranked}
+
+    if windowed:
+        store.config["rag"]["reranker_windowing"] = True
+        monkeypatch.setattr(reranker_contracts, "plan_windows", lambda tokenizer, query, docs, max_length, **kw:
+                            [(i, 0, len(doc)) for i, doc in enumerate(docs)] + [(0, 0, 8)])
+    reranker = store.reranker = SlateReranker()
+    original_bindings = store._capture_retrieval_bindings
+
+    def change_one_indexed_chunk(*args):
+        # The candidate came from the earlier retrieval snapshot; only that
+        # exact chunk's provenance is altered before capture qualification.
+        with closing(store._connect()) as con:
+            con.execute("UPDATE chunks SET content_hash=? WHERE workspace=? AND path=?",
+                        ("f" * 40, ws, "src/mismatch.py"))
+            con.commit()
+        return original_bindings(*args)
+
+    monkeypatch.setattr(store, "_capture_retrieval_bindings", change_one_indexed_chunk)
+    try:
+        baseline = store._search_uncached("shared operation", ws, top_k=2, use_reranker=True, embedding_language="en")
+        assert baseline["success"] and baseline["reranked"] and len(baseline["results"]) == 2
+        reranker.training_collector = policy
+        actual = store._search_uncached("shared operation", ws, top_k=2, use_reranker=True, embedding_language="en")
+        assert actual["success"] and actual["reranked"]
+        assert [(a["path"], a["chunk_no"]) for a in actual["results"]] == [
+            (a["path"], a["chunk_no"]) for a in baseline["results"]]
+        assert len(calls) == 2 and calls[0][0] == calls[1][0] == len(sources) + int(windowed)
+        assert calls[1][1] == (None if windowed else len(sources))
+        assert policy.flush()
+        listed = pending.list(policy, root)
+        if binding_changed:
+            assert listed == []
+            assert policy.get_stats()["retrieval_candidates"]["skipped"]["workspace_binding_changed"] == 1
+            return
+        if drop_second:
+            assert listed == []
+            stats = policy.get_stats()["retrieval_candidates"]
+            assert stats["full_ranked_documents"] == len(sources) and stats["skipped"]["insufficient_verified_documents"] == 1
+            return
+        assert len(listed) == 1 and listed[0]["status"] == "pending"
+        with closing(pending._connect()) as con:
+            payload = con.execute("SELECT observation_json FROM retrieval_candidates").fetchone()[0]
+        observation = json.loads(payload)
+        assert {d["path"] for d in observation["documents"]} == {"src/alpha.py", "src/beta.py"}
+        assert all(w not in payload for w in ("LATE_SENTINEL", "STALE_SENTINEL", "EXCLUDED_SENTINEL",
+                   "UPLOAD_SENTINEL", "SECRET_VALUE", "BINDING_SENTINEL", "src/late.py", "src/stale.py", "docs/excluded.py", "src/upload.py", "src/unsafe.py", "src/mismatch.py"))
+        scope = observation["collection_scope"]
+        assert scope == {"kind": "partial", "teacher_documents": len(sources), "source_verified_documents": 3,
+                         "reviewable_documents": 2, "retained_documents": 2, "full_rank_verified": True}
+        ranks = observation["teacher"]["ranking"]
+        assert set(ranks) == {d["document_id"] for d in observation["documents"]}
+        assert all(0 <= v["rank"] < len(sources) for v in ranks.values()) and len({v["rank"] for v in ranks.values()}) == 2
+        stats = policy.get_stats()["retrieval_candidates"]
+        assert stats["full_ranked_documents"] == len(sources) and stats["full_ranked_observations"] == 1
+        assert stats["persisted"] == 1 and stats["omitted"]["chunk_binding_unavailable"] == 1
+        visible = pending.get(policy, root, listed[0]["candidate_id"], include_collection_scope=True)
+        assert visible["collection_scope"] == scope and "teacher" not in visible and "score" not in json.dumps(visible)
+        assert pending.export_train(policy, root)["rows"] == 0
+        labels = {d["document_id"]: ("relevant" if d["path"] == "src/alpha.py" else "nonrelevant")
+                  for d in visible["documents"]}
+        pending.label(policy, root, listed[0]["candidate_id"], labels)
+        exported = pending.export_train(policy, root)
+        assert exported["rows"] == 1
+        text = Path(exported["path"]).read_text(encoding="utf-8")
+        assert "shared operation alpha" in text and "shared operation beta" in text
+        assert all(w not in text for w in ("LATE_SENTINEL", "STALE_SENTINEL", "EXCLUDED_SENTINEL",
+                                           "UPLOAD_SENTINEL", "SECRET_VALUE", "BINDING_SENTINEL"))
+    finally:
+        policy.close()
 
 
 def test_authoritative_index_clears_only_absent_never_indexed_uncertainty(tmp_path, monkeypatch):

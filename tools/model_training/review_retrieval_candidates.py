@@ -35,7 +35,7 @@ def main(argv=None) -> int:
     if args.action == "list":
         result = store.list(policy, args.root, limit=args.limit)
     elif args.action == "show":
-        result = store.get(policy, args.root, args.candidate_id)
+        result = store.get(policy, args.root, args.candidate_id, include_collection_scope=True)
     elif args.action == "label":
         if args.judgments.stat().st_size > 65536:
             parser.error("judgments file is too large")

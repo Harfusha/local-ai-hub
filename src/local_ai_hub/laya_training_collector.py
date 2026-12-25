@@ -39,6 +39,8 @@ _CANDIDATE_SKIP_REASONS = frozenset({
     "source_changed", "source_unavailable", "query_rejected", "ranking_incomplete",
     "ranking_unverified", "excerpt_rejected", "document_identity_duplicate",
     "capture_stopped", "deadline_or_cancelled", "decision_unavailable",
+    "workspace_binding_changed", "insufficient_verified_documents", "teacher_identity_unavailable",
+    "chunk_binding_unavailable",
 })
 
 
@@ -212,6 +214,7 @@ class LayaTrainingCollector:
         self._candidate_counts = {"queued": 0, "persisted": 0, "duplicate": 0, "dropped": 0,
                                   "full_ranked_observations": 0, "full_ranked_documents": 0}
         self._candidate_skips: Counter[str] = Counter()
+        self._candidate_omissions: Counter[str] = Counter()
 
     def bind_retrieval_store(self, store: Any) -> None:
         if not self.personal_roots or not store.state_store.enabled:
@@ -497,6 +500,22 @@ class LayaTrainingCollector:
                 self._candidate_skips[code] += 1
         return False
 
+    def _omit_retrieval_source(self, reason: str) -> bool:
+        """Count excluded source/chunk gates separately from whole-attempt skips."""
+        if self.enabled and self.mode == "personal":
+            code = reason if reason in _CANDIDATE_SKIP_REASONS else "decision_unavailable"
+            with self._lock:
+                self._candidate_omissions[code] += 1
+        return False
+
+    def _retrieval_row_qualified(self, canonical: str, row: tuple, reject: Callable[[str], Any] | None) -> bool:
+        if not (isinstance(row, (tuple, list)) and len(row) == 4
+                and type(row[3]) is str and re.fullmatch(r"[a-f0-9]{40}", row[3])):
+            if reject is not None:
+                reject("source_identity_unavailable")
+            return False
+        return self._verified_code_path(canonical, row[:3], on_reject=reject) is not None
+
     def can_stage_retrieval(self, root: str | Path | None, rows: Sequence[tuple], *, observe_skip: bool = False) -> bool:
         canonical = _canonical_personal_root(root) if root is not None and self.retrieval_capture_enabled else None
         reject = self._skip_retrieval_candidate if observe_skip else None
@@ -504,41 +523,88 @@ class LayaTrainingCollector:
             return reject("scope_unavailable") if reject else False
         if not 1 <= len(rows) <= 128:
             return reject("source_binding_unavailable") if reject else False
+        return all(self._retrieval_row_qualified(canonical, row, reject) for row in rows)
+
+    def qualified_retrieval_sources(self, root: str | Path, rows: Sequence[tuple]) -> dict[str, tuple]:
+        """Individually qualify ordinary source rows inside one authorized workspace."""
+        canonical = _canonical_personal_root(root) if self.retrieval_capture_enabled else None
+        if canonical not in self.personal_roots or not 1 <= len(rows) <= 128:
+            return {}
+        qualified: dict[str, tuple] = {}
         for row in rows:
-            if not (len(row) == 4 and type(row[3]) is str and re.fullmatch(r"[a-f0-9]{40}", row[3])):
-                return reject("source_identity_unavailable") if reject else False
-            if self._verified_code_path(canonical, row[:3], on_reject=reject) is None:
-                return False
-        return True
+            if self._retrieval_row_qualified(canonical, row, self._omit_retrieval_source):
+                if row[0] in qualified:
+                    return {}  # Ambiguous path provenance, never choose one silently.
+                qualified[row[0]] = row
+        return qualified
+
+    @staticmethod
+    def _rank_spread_positions(count: int) -> list[int]:
+        return sorted(set(range(min(4, count))) | set(range(max(0, count-4), count))
+                      | set(range(max(0, count//2-2), min(count, count//2+2))))
 
     def record_retrieval_candidate(self, root: str | Path, query: str, candidates: Sequence[Mapping],
-                                   rows: Sequence[tuple], ranking: Sequence[Mapping], teacher: Mapping) -> bool:
-        """Stage one source-bound document-level RAG observation, asynchronously."""
+                                   rows: Sequence[tuple], ranking: Sequence[Mapping], teacher: Mapping,
+                                   *, verified_indices: Sequence[int] | None = None) -> bool:
+        """Stage a source-bound sample of one complete document-level teacher ranking.
+
+        Only the RAG binder supplies verified_indices, after checking the exact
+        current indexed chunks. A direct unqualified call retains its strict
+        all-source contract. Excluded candidates never enter the review payload.
+        """
         from .retrieval_candidates import digest, observation_identity
         if not _safe_capture_query(query):
             return self._skip_retrieval_candidate("query_rejected")
-        if not self.can_stage_retrieval(root, rows, observe_skip=True):
-            return False
-        canonical = _canonical_personal_root(root)
-        bound = {row[0]: row for row in rows}
-        if not 2 <= len(candidates) <= 128 or len(ranking) != len(candidates):
+        canonical = _canonical_personal_root(root) if self.retrieval_capture_enabled else None
+        if canonical not in self.personal_roots:
+            return self._skip_retrieval_candidate("scope_unavailable")
+        count = len(candidates)
+        if not 2 <= count <= 128 or len(ranking) != count:
             return self._skip_retrieval_candidate("ranking_incomplete")
-        if ({v.get("path") for v in candidates} != set(bound) or any(
-                type(item.get("index")) is not int or type(item.get("score")) not in (int, float)
+        if (any(not isinstance(item, Mapping)
+                or type(item.get("index")) is not int or type(item.get("score")) not in (int, float)
                 or not math.isfinite(item["score"]) for item in ranking)
-                or {item["index"] for item in ranking} != set(range(len(candidates)))):
+                or {item["index"] for item in ranking} != set(range(count))
+                or any(a["score"] < b["score"] for a, b in zip(ranking, ranking[1:]))):
             return self._skip_retrieval_candidate("ranking_unverified")
+        # Only bounded actual provider identifiers, never arbitrary client metadata.
+        teacher_info = {key: value for key in ("model", "backend", "device", "ranking_protocol", "query_variant")
+                        if isinstance(value := teacher.get(key), str) and len(value) <= 128
+                        and re.fullmatch(r"[A-Za-z0-9_./:+ -]+", value)}
+        if any(not teacher_info.get(key) or teacher_info[key].strip().casefold() in {"unknown", "none", "unavailable"}
+               for key in ("model", "backend", "device")):
+            return self._skip_retrieval_candidate("teacher_identity_unavailable")
+        partial_allowed = verified_indices is not None
+        if partial_allowed:
+            if (not 2 <= len(verified_indices) <= count
+                    or any(type(i) is not int or not 0 <= i < count for i in verified_indices)
+                    or len(set(verified_indices)) != len(verified_indices)):
+                return self._skip_retrieval_candidate("insufficient_verified_documents")
+            verified = set(verified_indices)
+            # Recheck each path's authorization and current metadata after the
+            # teacher call. A path that changed during inference is omitted.
+            bound = self.qualified_retrieval_sources(root, rows)
+        else:
+            if not self.can_stage_retrieval(root, rows, observe_skip=True):
+                return False
+            bound = {row[0]: row for row in rows}
+            verified = set(range(count))
+            if {v.get("path") for v in candidates} != set(bound):
+                return self._skip_retrieval_candidate("ranking_unverified")
         with self._lock:
             self._candidate_counts["full_ranked_observations"] += 1
-            self._candidate_counts["full_ranked_documents"] += len(ranking)
-        # All candidate paths must be authorized. Only a bounded, rank-spread
-        # subset enters the local review inbox; omitted candidates are unknown.
-        positions = sorted(set(range(min(4, len(ranking)))) | set(range(max(0, len(ranking)-4), len(ranking)))
-                           | set(range(max(0, len(ranking)//2-2), min(len(ranking), len(ranking)//2+2))))
-        documents, hints = [], {}
-        for rank in positions:
-            item = ranking[rank]
-            candidate = candidates[item["index"]]
+            self._candidate_counts["full_ranked_documents"] += count
+        source_bound = [(rank, item, candidates[item["index"]]) for rank, item in enumerate(ranking)
+                        if item["index"] in verified and candidates[item["index"]].get("path") in bound]
+        source_count = len(source_bound)
+        if source_count < 2:
+            return self._skip_retrieval_candidate("insufficient_verified_documents")
+        # In a partial RAG sample select from the eligible ranks (not arbitrary
+        # positions in the excluded slate). The original absolute rank survives.
+        if not partial_allowed:
+            source_bound = [source_bound[i] for i in self._rank_spread_positions(source_count)]
+        reviewable, seen = [], set()
+        for rank, item, candidate in source_bound:
             path, mtime, size, source_sha1 = bound[candidate["path"]]
             excerpt = candidate.get("text")
             chunk_hash, chunk = candidate.get("content_hash"), candidate.get("chunk_no")
@@ -547,21 +613,32 @@ class LayaTrainingCollector:
                     or re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", excerpt)
                     or type(chunk) is not int or chunk < 0 or not isinstance(chunk_hash, str)
                     or not re.fullmatch(r"[0-9a-f]{40,64}", chunk_hash)):
-                return self._skip_retrieval_candidate("excerpt_rejected")
+                if not partial_allowed:
+                    return self._skip_retrieval_candidate("excerpt_rejected")
+                self._omit_retrieval_source("excerpt_rejected")
+                continue
             doc = {"path": path, "chunk_no": chunk, "chunk_hash": chunk_hash, "text": excerpt,
                    "source_sha1": source_sha1, "mtime_ns": mtime, "size": size}
             doc["document_id"] = digest([canonical, path, source_sha1, chunk, chunk_hash, excerpt])
-            documents.append(doc)
-            hints[doc["document_id"]] = {"rank": rank, "score": item["score"]}
-        if len(hints) != len(documents):
-            return self._skip_retrieval_candidate("document_identity_duplicate")
-        documents.sort(key=lambda d: d["document_id"])
-        # Only bounded actual provider identifiers, never arbitrary client metadata.
-        teacher_info = {key: value for key in ("model", "backend", "device", "ranking_protocol", "query_variant")
-                        if isinstance(value := teacher.get(key), str) and len(value) <= 128
-                        and re.fullmatch(r"[A-Za-z0-9_./:+ -]+", value)}
+            if doc["document_id"] in seen:
+                if not partial_allowed:
+                    return self._skip_retrieval_candidate("document_identity_duplicate")
+                self._omit_retrieval_source("document_identity_duplicate")
+                continue
+            seen.add(doc["document_id"])
+            reviewable.append((doc, {"rank": rank, "score": item["score"]}))
+        if len(reviewable) < 2:
+            return self._skip_retrieval_candidate("insufficient_verified_documents")
+        chosen = ([reviewable[i] for i in self._rank_spread_positions(len(reviewable))]
+                  if partial_allowed else reviewable)
+        documents = sorted((doc for doc, _ in chosen), key=lambda d: d["document_id"])
+        hints = {doc["document_id"]: hint for doc, hint in chosen}
+        collection_scope = {"kind": "partial" if len(documents) < count else "complete",
+                            "teacher_documents": count, "source_verified_documents": source_count,
+                            "reviewable_documents": len(reviewable), "retained_documents": len(documents),
+                            "full_rank_verified": True}
         observation = {"repository_scope": canonical, "query": query, "documents": documents,
-                       "teacher": {**teacher_info, "ranking": hints},
+                       "teacher": {**teacher_info, "ranking": hints}, "collection_scope": collection_scope,
                        "candidate_id": observation_identity(canonical, query, documents)}
         with self._lock:
             if self._stop_event.is_set():
@@ -664,7 +741,7 @@ class LayaTrainingCollector:
                 "dpo_pairs_collected": self._dpo_count,
                 "retrieval_triplets_collected": self._triplet_count,
                 "retrieval_candidates": {**self._candidate_counts, "capture_ready": self.retrieval_capture_enabled,
-                                         "skipped": dict(self._candidate_skips)},
+                                         "skipped": dict(self._candidate_skips), "omitted": dict(self._candidate_omissions)},
                 "total_samples": self._laya_count + self._dpo_count + self._triplet_count,
                 "laya_inbox_path": str(self.laya_inbox),
                 "dpo_inbox_path": str(self.dpo_inbox),
