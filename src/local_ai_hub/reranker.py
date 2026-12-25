@@ -1651,14 +1651,10 @@ class Reranker:
             except (ValueError, TypeError, OverflowError):
                 clean_top_k = len(clean_docs)
 
-        # Every candidate is already scored by _rerank_uncached. Keep the
-        # complete ranking inside this call when local capture is opted in,
-        # then apply the caller's top-k limit before returning the response.
-        # Otherwise a normal top-k RAG request discards the true tail before
-        # the teacher-observation collector can inspect it.
+        # Only RAG can bind ranking results to current source documents.
+        # Low-level/windowed reranking must never write content itself.
         collector = getattr(self, "training_collector", None)
-        capture_training = bool(collector and collector.content_allowed())
-        scoring_top_k = None if capture_training else clean_top_k
+        scoring_top_k = clean_top_k
         request_key = stable_hash({
             "execution": self._execution_identity(),
             "query": clean_query,
@@ -1705,41 +1701,8 @@ class Reranker:
         if self._fallback_reason:
             output.setdefault("fallback_reason", self._fallback_reason)
 
-        if collector and not capture_training and output.get("success") is True:
+        if collector and output.get("success") is True:
             collector.observe_metadata("retrieval")
-        if (
-            isinstance(output, dict)
-            and output.get("success") is True
-            and capture_training
-        ):
-            try:
-                ranked = output.get("results")
-                # A truncated top-k response can contain only relevant items.
-                # Record full-ranking teacher observations, never independent labels.
-                if (isinstance(ranked, list) and len(ranked) == len(clean_docs) >= 2 and clean_query
-                        and len(set(clean_docs)) == len(clean_docs)
-                        and all(doc.strip() for doc in clean_docs)
-                        and all(isinstance(item, dict) and type(item.get("index")) is int for item in ranked)
-                        and {item["index"] for item in ranked} == set(range(len(clean_docs)))):
-                    top_item, bot_item = ranked[0], ranked[-1]
-                    pos_score, neg_score = float(top_item["score"]), float(bot_item["score"])
-                    if math.isfinite(pos_score) and math.isfinite(neg_score) and pos_score > neg_score:
-                        collector.record_retrieval_triplet(
-                            query=clean_query,
-                            positive=clean_docs[top_item["index"]],
-                            negative=clean_docs[bot_item["index"]],
-                            metadata={
-                                "model": str(self.model_name),
-                                "pos_score": pos_score,
-                                "neg_score": neg_score,
-                                "label_source": "teacher_ranked",
-                                "independent_ground_truth": False,
-                                "candidate_count": len(clean_docs),
-                                "full_ranking": True,
-                            },
-                        )
-            except Exception:
-                pass
 
         if clean_top_k is not None and isinstance(output.get("results"), list):
             output["results"] = output["results"][:clean_top_k]

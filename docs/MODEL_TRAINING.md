@@ -17,6 +17,27 @@ Every comparison uses the same base revision, train/evaluation split, and evalua
 3. `run-matrix` evaluates each untrained base model first, trains with the selected backend, then runs a paired before/after benchmark on the exact same held-out rows. Generic decision-model manifests use Transformers LoRA; Laya uses its native typed-decision trainer and checkpoint format.
 4. Review `benchmark-before.json`, `training_run.json`, `benchmark-after.json`, and every output row before considering a candidate. The report marks manual source review as required.
 
+## Personal retrieval review queue
+
+Automatic capture stays off by default. Metadata-only mode collects counts, never example content. Explicit personal mode requires the exact canonical owned repository AND narrower code directories. Do not select employer, third-party, imported data or media, secrets or generated content; a work notebook remains metadata-only unless its independently authorized personal directories are selected. Recognized sensitive or long/pasted queries and excerpts are discarded, not redacted into mislabeled training targets. Detection is not an exhaustive secret/third-party classifier; the selected source scope and human review still matter.
+
+Normal RAG can stage one bounded, unlabeled query with source-bound, rank-spread indexed excerpts. It checks the current indexed root, files and chunk identity without re-hashing files on the request path; actual source verification happens at explicit review/export. The background queue stores pending examples separately in the existing local Agent State SQLite, deduplicated across restarts. Session status exposes queued/persisted/duplicate/dropped counts (not verified training samples). No new data enters the legacy `retrieval_triplets.jsonl`. Teacher ranks/scores are distinct observations and hidden while reviewing; the API does not silently assign relevance labels. Ordinary top-k results and existing inference routes are unchanged. Laya and DPO content remain metadata-only pending their own proven task/evidence source binding.
+
+Use the existing installation's config with this local operator workflow (substitute an exact approved repository and candidate ID):
+
+```powershell
+python -m tools.model_training.review_retrieval_candidates --root "C:\personal\MyRepo" list
+python -m tools.model_training.review_retrieval_candidates --root "C:\personal\MyRepo" show CANDIDATE_ID
+python -m tools.model_training.review_retrieval_candidates --root "C:\personal\MyRepo" label CANDIDATE_ID --judgments judgments.json
+python -m tools.model_training.review_retrieval_candidates --root "C:\personal\MyRepo" export-train
+```
+
+The `judgments.json` object maps every shown document ID to `relevant`, `nonrelevant`, or `unknown`. A reviewer can correct the query with `--query-override`, leave uncertain excerpts unknown, or `reject`/`delete` a candidate. Run `show` again to review existing labels. Deletion or changed labels revoke related managed export files; copies already moved outside state cannot be recalled. `--config` selects an existing installation when required. An explicit local operator review can continue after automatic capture is disabled while retained personal scope remains configured. This is a local attestation, not authentication or a second model-generated label.
+
+Only human-reviewed documents with an actual relevant and an actual nonrelevant judgment produce a frozen train-only JSONL and manifest under `state_dir/experiments/model-training/data`. The indexed SHA-1 is verified against the actual source bytes and a SHA-256 is recorded for the train schema; every excerpt must be present in current source. Stale source, duplicate and conflicting labels are excluded or rejected; unknown candidates never become negatives. Both embedding and reranker loaders retain independent label/source/project leakage checks; they still require independent validation and final holdout for evaluation. Supply the reviewed file explicitly as reranker `--dataset` or embeddings `--train-triplets`; no training runs automatically. The workstation-specific old `mine_polyglot_corpus` implicit filesystem miner is retired. Normal support archives scrub the candidate tables from a disposable DB snapshot, omit managed training datasets/legacy raw inboxes and show only authorized-root counts; existing operational diagnostics may still contain unrelated request data as previously documented. Nothing is transferred between machines by this workflow.
+
+**Next UI/qualification:** connect native Model Evaluation to scoped list, blind candidate review (per-document relevant/nonrelevant/unknown and editable query), reject/delete and export status; then validate the exact running install with synthetic input before enabling any explicitly authorized personal code scope. NTB remains metadata-only; no automatic Laya/DPO capture or fine-tuning.
+
 ## Dataset provenance
 
 Existing-card candidates are listed without returning any content. Embedding-corpus export uses current already-indexed card text, skips deterministic placeholder cards, confines output to `state_dir`, and does not export raw source text, generate cards, or call a model.

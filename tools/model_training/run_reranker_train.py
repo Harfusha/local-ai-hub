@@ -26,7 +26,6 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger(__name__)
 
 BASE_MODEL_PATH = str(Path.home() / ".cache/huggingface/hub/models--BAAI--bge-reranker-v2-m3/snapshots/953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e")
-DATASET_PATH = Path("state/retrieval_triplets.jsonl")
 OUTPUT_DIR = Path("state/experiments/model-training/runs/reranker/run_bge_reranker_v2_m3_grouped")
 
 
@@ -154,7 +153,7 @@ def main() -> None:
     parser.add_argument("--max-length", type=int, default=512)
     parser.add_argument("--allow-length-change-on-resume", action="store_true")
     parser.add_argument("--eval-samples", type=int, help="Optional cap only for supplementary pair metrics; ranking always uses all judged candidates")
-    parser.add_argument("--dataset", type=Path, default=DATASET_PATH)
+    parser.add_argument("--dataset", type=Path, required=True, help="Explicit independently reviewed triplet JSONL; not a runtime inbox")
     parser.add_argument("--heldout-eval", type=Path, help="Separate shared source-anchored holdout candidate lists")
     parser.add_argument("--validation-eval", type=Path, help="Separate shared source-anchored validation candidate lists")
     parser.add_argument("--public-eval", type=Path, required=True, help="Frozen public source-qrels candidate lists")

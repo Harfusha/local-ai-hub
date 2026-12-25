@@ -25,17 +25,15 @@ def test_laya_training_collector(tmp_path):
         assert collector.record_retrieval_triplet("unbound", "a", "b", root=tmp_path) is None
         with collector.scoped_code_rows(tmp_path, rows):
             sample = collector.record_retrieval_triplet("shared memory buffer", "def acquire_slot(): pass", "def release_slot(): pass")
-            assert sample is not None and sample.triplet_id.startswith("trip_")
-            duplicate = collector.record_retrieval_triplet("shared memory buffer", "def acquire_slot(): pass", "def release_slot(): pass")
-            assert duplicate.triplet_id == sample.triplet_id
+            assert sample is None
+            assert collector.record_retrieval_triplet("shared memory buffer", "a", "b") is None
         assert collector.flush()
         stats = collector.get_stats()
-        assert stats["total_samples"] == stats["retrieval_triplets_collected"] == 1
+        assert stats["total_samples"] == stats["retrieval_triplets_collected"] == 0
         assert stats["laya_samples_collected"] == stats["dpo_pairs_collected"] == 0
-        assert stats["metadata_observations"] == {"laya": 1, "dpo": 1, "retrieval": 1}
+        assert stats["metadata_observations"] == {"laya": 1, "dpo": 1, "retrieval": 3}
         assert not collector.laya_inbox.exists() and not collector.dpo_inbox.exists()
-        rows = [json.loads(line) for line in collector.triplet_inbox.read_text(encoding="utf-8").splitlines()]
-        assert len(rows) == 1 and rows[0]["metadata"]["personal_code_source_paths"] == ["src/a.py", "src/b.py"]
+        assert not collector.triplet_inbox.exists()
     finally:
         collector.close()
 
@@ -125,7 +123,7 @@ def test_personal_capture_exact_root_and_nested_scope_do_not_leak(tmp_path):
                 assert collector.record_retrieval_triplet("blocked input", "a", "b") is None
         with collector.scoped_code_rows(personal, (approved,)):
             assert collector.content_allowed(personal) and not collector.content_allowed(other)
-            assert collector.record_retrieval_triplet("personal query", "a", "b") is not None
+            assert collector.record_retrieval_triplet("personal query", "a", "b") is None
             assert collector.record_retrieval_triplet("password=SecretPassword123", "a", "b") is None
             assert collector.record_retrieval_triplet("x", "api_key=PRIVATEKEY", "b") is None
             assert collector.record_retrieval_triplet("private\nnotes", "a", "b") is None
@@ -138,8 +136,7 @@ def test_personal_capture_exact_root_and_nested_scope_do_not_leak(tmp_path):
         assert collector.record_laya_decision("routing", {}, "work question", "fast", root=personal) is None
         assert collector.flush()
         assert not (state / "laya.jsonl").exists() and not (state / "dpo.jsonl").exists()
-        triplets = (state / "triplet.jsonl").read_text(encoding="utf-8")
-        assert "personal query" in triplets and "secret" not in triplets and "PRIVATEKEY" not in triplets
+        assert not (state / "triplet.jsonl").exists()
     finally:
         collector.close()
 

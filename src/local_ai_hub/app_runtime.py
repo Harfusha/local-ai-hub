@@ -136,6 +136,8 @@ class AppRuntimeMixin:
             enabled=bool(agent_state_cfg.get("enabled", False)),
             max_payload_bytes=int(agent_state_cfg.get("max_payload_bytes", 65536)),
         )
+        from .retrieval_candidates import RetrievalCandidateStore
+        self.training_collector.bind_retrieval_store(RetrievalCandidateStore(self.agent_state))
         self.agent_tasks = TaskStore(self.agent_state)
         self.agent_tasks.code_index = self.code_index
         self.agent_tasks.repo_state = self.repo_state
@@ -559,7 +561,7 @@ class AppRuntimeMixin:
             "lint_daemons", "context_warmup", "status_dependencies", "helper_threads",
             "recovery", "preprocessor", "external_tools", "work_orchestrator",
             "async_jobs", "execution_pool", "background_gpu", "scheduler", "embeddings", "reranker",
-            "telemetry",
+            "training_collector", "telemetry",
             "deterministic", "code_index", "logging",
         )
 
@@ -622,6 +624,9 @@ class AppRuntimeMixin:
                 component = getattr(self, name, None)
                 callback = getattr(component, "close", None)
                 result = callback() if callable(callback) else None
+            elif name == "training_collector":
+                callback = getattr(getattr(self, name, None), "close", None)
+                result = callback(timeout=remaining) if callable(callback) else None
             elif name == "telemetry":
                 result = None
                 for component_name in ("endpoint_stats", "agent_incidents", "telemetry"):

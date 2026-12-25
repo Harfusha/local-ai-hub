@@ -1,7 +1,7 @@
 """Scoped automatic training observations.
 
 Metadata mode counts events without capturing content. Personal mode only
-persists teacher-ranked RAG pairs from explicitly allowed, current code rows.
+stages unlabeled, source-bound RAG examples for local human review.
 Typed Laya and DPO data remain metadata-only pending a separate evidence-bound
 content authorization. Existing curated dataset processing is independent.
 """
@@ -14,6 +14,7 @@ from contextvars import ContextVar
 import hashlib
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -76,6 +77,13 @@ def _redact_sensitive(text: str) -> str:
     for pat in _SENSITIVE_PATTERNS:
         res = pat.sub("[REDACTED_SECRET]", res)
     return res
+
+
+def _safe_capture_query(value: Any) -> bool:
+    return (isinstance(value, str) and bool(value.strip()) and len(value) <= 512
+            and all(32 <= ord(char) != 127 for char in value)
+            and _redact_sensitive(value) == value
+            and not re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|https?://[^/\s]*:[^/\s]*@", value))
 
 
 def _determine_split(key: str) -> str:
@@ -188,12 +196,18 @@ class LayaTrainingCollector:
         self._seen_hashes_set: set[str] = set()
 
         # Asynchronous non-blocking queue & background worker
-        self._queue: queue.Queue[tuple[Path, dict[str, Any]] | None] = queue.Queue(maxsize=10000)
+        self._queue: queue.Queue[tuple[Path | None, dict[str, Any]] | None] = queue.Queue(maxsize=128)
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
 
-        if self.personal_roots:
-            self._ensure_dirs()
+        self._retrieval_store = None
+        self._candidate_counts = {"queued": 0, "persisted": 0, "duplicate": 0, "dropped": 0}
+
+    def bind_retrieval_store(self, store: Any) -> None:
+        if not self.personal_roots or not store.state_store.enabled:
+            return
+        self._retrieval_store = store
+        if self._worker_thread is None:
             self._worker_thread = threading.Thread(
                 target=self._worker_loop, name="laya-collector-writer", daemon=True
             )
@@ -209,7 +223,7 @@ class LayaTrainingCollector:
         """Task/evidence content authorization is not yet available; remain metadata-only."""
         return False
 
-    def _verified_code_path(self, root: str, row: tuple[str, int, int]) -> str | None:
+    def _verified_code_path(self, root: str, row: tuple[str, int, int], *, check_metadata: bool = True) -> str | None:
         # The source records come from the server's indexed file table, not a
         # user's document payload. Check current file metadata, not content hashes.
         if not isinstance(row, (tuple, list)) or len(row) != 3:
@@ -233,7 +247,7 @@ class LayaTrainingCollector:
             if os.path.normcase(str(original.absolute())) != canonical or original.is_symlink():
                 return None
             info = original.stat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_mtime_ns != mtime_ns or info.st_size != size
+            if (not stat.S_ISREG(info.st_mode) or (check_metadata and (info.st_mtime_ns != mtime_ns or info.st_size != size))
                     or not any(_strict_relative(canonical, directory) is not None
                                for directory in self._personal_code_routes[root])):
                 return None
@@ -441,65 +455,86 @@ class LayaTrainingCollector:
 
         return sample
 
-    def record_retrieval_triplet(
-        self,
-        query: str,
-        positive: str,
-        negative: str,
-        metadata: Mapping[str, Any] | None = None,
-        split: str | None = None,
-        *, root: str | Path | None = None,
-    ) -> RetrievalTripletSample | None:
-        """Record (query, positive, hard_negative) triplet for Reranker and Embeddings fine-tuning."""
-        if not self._allow_content("retrieval", root):
-            return None
+    def record_retrieval_triplet(self, *args: Any, **kwargs: Any) -> None:
+        """Retired unbound teacher pair intake: never write training labels."""
+        self.observe_metadata("retrieval")
+        return None
 
-        clean_query = _redact_sensitive(query)
-        clean_pos = _redact_sensitive(positive)
-        clean_neg = _redact_sensitive(negative)
-        # A long/pasted query or a recognized secret may contain unrelated
-        # private material. Do not retain it or train against altered text.
-        if (not query.strip() or len(query) > 512 or any(ord(char) < 32 or ord(char) == 127 for char in query)
-                or (clean_query, clean_pos, clean_neg) != (query, positive, negative)):
-            self.observe_metadata("retrieval")
-            return None
-        meta = dict(metadata or {})
-        scope = _CAPTURE_SCOPE.get()
-        if scope is not None:
-            meta.update(repository_root=scope[0], personal_code_source_paths=list(scope[1]))
-        effective_split = split or _determine_split(clean_query)
+    @staticmethod
+    def capture_query_allowed(query: Any) -> bool:
+        return _safe_capture_query(query)
 
-        raw_repr = f"triplet:{clean_query[:100]}:{clean_pos[:100]}:{clean_neg[:100]}"
-        h = hashlib.sha256(raw_repr.encode("utf-8")).hexdigest()
-        tid = f"trip_{h[:16]}"
+    @property
+    def retrieval_capture_enabled(self) -> bool:
+        return self._retrieval_store is not None and not self._stop_event.is_set()
 
-        sample = RetrievalTripletSample(
-            triplet_id=tid,
-            query=clean_query,
-            positive=clean_pos,
-            negative=clean_neg,
-            metadata=meta,
-            split=effective_split,
-            schema_version=2,
-            timestamp=time.time(),
-        )
+    def can_stage_retrieval(self, root: str | Path | None, rows: Sequence[tuple]) -> bool:
+        canonical = _canonical_personal_root(root) if root is not None and self.retrieval_capture_enabled else None
+        return bool(canonical in self.personal_roots and 1 <= len(rows) <= 128 and all(
+            len(row) == 4 and type(row[3]) is str and re.fullmatch(r"[a-f0-9]{40}", row[3])
+            and self._verified_code_path(canonical, row[:3]) is not None for row in rows))
 
-        if self._is_and_mark_seen(h):
-            return sample
-
+    def record_retrieval_candidate(self, root: str | Path, query: str, candidates: Sequence[Mapping],
+                                   rows: Sequence[tuple], ranking: Sequence[Mapping], teacher: Mapping) -> bool:
+        """Stage one source-bound document-level RAG observation, asynchronously."""
+        from .retrieval_candidates import digest, observation_identity
+        if not _safe_capture_query(query) or not self.can_stage_retrieval(root, rows):
+            return False
+        canonical = _canonical_personal_root(root)
+        bound = {row[0]: row for row in rows}
+        if not 2 <= len(candidates) <= 128 or len(ranking) != len(candidates):
+            return False
+        if ({v.get("path") for v in candidates} != set(bound) or any(
+                type(item.get("index")) is not int or type(item.get("score")) not in (int, float)
+                or not math.isfinite(item["score"]) for item in ranking)
+                or {item["index"] for item in ranking} != set(range(len(candidates)))):
+            return False
+        # All candidate paths must be authorized. Only a bounded, rank-spread
+        # subset enters the local review inbox; omitted candidates are unknown.
+        positions = sorted(set(range(min(4, len(ranking)))) | set(range(max(0, len(ranking)-4), len(ranking)))
+                           | set(range(max(0, len(ranking)//2-2), min(len(ranking), len(ranking)//2+2))))
+        documents, hints = [], {}
+        for rank in positions:
+            item = ranking[rank]
+            candidate = candidates[item["index"]]
+            path, mtime, size, source_sha1 = bound[candidate["path"]]
+            excerpt = candidate.get("text")
+            chunk_hash, chunk = candidate.get("content_hash"), candidate.get("chunk_no")
+            if (not isinstance(excerpt, str) or not excerpt.strip() or len(excerpt.encode("utf-8")) > 8192
+                    or _redact_sensitive(excerpt) != excerpt or "\x00" in excerpt
+                    or re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", excerpt)
+                    or type(chunk) is not int or chunk < 0 or not isinstance(chunk_hash, str)
+                    or not re.fullmatch(r"[0-9a-f]{40,64}", chunk_hash)):
+                return False
+            doc = {"path": path, "chunk_no": chunk, "chunk_hash": chunk_hash, "text": excerpt,
+                   "source_sha1": source_sha1, "mtime_ns": mtime, "size": size}
+            doc["document_id"] = digest([canonical, path, source_sha1, chunk, chunk_hash, excerpt])
+            documents.append(doc)
+            hints[doc["document_id"]] = {"rank": rank, "score": item["score"]}
+        if len(hints) != len(documents):
+            return False
+        documents.sort(key=lambda d: d["document_id"])
+        # Only bounded actual provider identifiers, never arbitrary client metadata.
+        teacher_info = {key: value for key in ("model", "backend", "device", "ranking_protocol", "query_variant")
+                        if isinstance(value := teacher.get(key), str) and len(value) <= 128
+                        and re.fullmatch(r"[A-Za-z0-9_./:+ -]+", value)}
+        observation = {"repository_scope": canonical, "query": query, "documents": documents,
+                       "teacher": {**teacher_info, "ranking": hints},
+                       "candidate_id": observation_identity(canonical, query, documents)}
         with self._lock:
-            self._triplet_count += 1
-
-        try:
-            self._queue.put_nowait((self.triplet_inbox, sample.to_dict()))
-        except queue.Full:
-            logger.debug("Triplet collector queue full, dropping sample")
-
-        return sample
+            if self._stop_event.is_set():
+                return False
+            try:
+                self._queue.put_nowait((None, observation))
+            except queue.Full:
+                self._candidate_counts["dropped"] += 1
+                return False
+            self._candidate_counts["queued"] += 1
+        return True
 
     def _worker_loop(self) -> None:
         """Background daemon loop batching writes to disk."""
-        batch: list[tuple[Path, dict[str, Any]]] = []
+        batch: list[tuple[Path | None, dict[str, Any]]] = []
         while not self._stop_event.is_set() or not self._queue.empty() or batch:
             try:
                 if not batch:
@@ -532,10 +567,18 @@ class LayaTrainingCollector:
                 logger.debug("Error in training collector worker loop: %s", exc)
                 time.sleep(0.05)
 
-    def _write_batch(self, batch: list[tuple[Path, dict[str, Any]]]) -> None:
+    def _write_batch(self, batch: list[tuple[Path | None, dict[str, Any]]]) -> None:
         """Batch write formatted samples grouped by inbox target file."""
         grouped: dict[Path, list[str]] = {}
         for path, data in batch:
+            if path is None:
+                try:
+                    disposition = self._retrieval_store.insert(data)
+                except Exception:
+                    disposition = "dropped"
+                with self._lock:
+                    self._candidate_counts[disposition] += 1
+                continue
             grouped.setdefault(path, []).append(json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
 
         for path, lines in grouped.items():
@@ -556,18 +599,14 @@ class LayaTrainingCollector:
             time.sleep(0.01)
         return self._queue.unfinished_tasks == 0
 
-    def close(self) -> None:
-        """Gracefully stop collector worker after flushing."""
-        if not self.enabled:
-            return
-        self.flush(timeout=1.0)
-        self._stop_event.set()
-        if self._worker_thread and self._worker_thread.is_alive():
-            try:
-                self._queue.put_nowait(None)
-            except queue.Full:
-                pass
-            self._worker_thread.join(timeout=1.0)
+    def close(self, timeout: float = 5.0) -> bool:
+        """Stop intake, drain pending observations, report unresolved writes."""
+        with self._lock:
+            self._stop_event.set()
+        worker = self._worker_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=max(0.0, timeout))
+        return (worker is None or not worker.is_alive()) and self._queue.unfinished_tasks == 0
 
     def get_stats(self) -> dict[str, Any]:
         """Return cumulative training samples collected in session."""
@@ -581,6 +620,7 @@ class LayaTrainingCollector:
                 "laya_samples_collected": self._laya_count,
                 "dpo_pairs_collected": self._dpo_count,
                 "retrieval_triplets_collected": self._triplet_count,
+                "retrieval_candidates": {**self._candidate_counts, "capture_ready": self.retrieval_capture_enabled},
                 "total_samples": self._laya_count + self._dpo_count + self._triplet_count,
                 "laya_inbox_path": str(self.laya_inbox),
                 "dpo_inbox_path": str(self.dpo_inbox),

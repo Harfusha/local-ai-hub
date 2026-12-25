@@ -20,7 +20,7 @@ class _MockCrossEncoder:
 
 
 @pytest.mark.parametrize("top_k", [None, 1])
-def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) -> None:
+def test_reranker_only_counts_unbound_success(tmp_path: Path, top_k: int | None) -> None:
     triplet_file = tmp_path / "retrieval_triplets.jsonl"
     (tmp_path / "src").mkdir()
     docs = ["def acquire_lock(): pass", "def send_email(): pass"]
@@ -72,18 +72,9 @@ def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) 
     assert len(res["results"]) == (2 if top_k is None else top_k)
 
     assert collector.flush(timeout=2.0) is True
-    assert triplet_file.exists()
-
-    lines = [json.loads(line) for line in triplet_file.read_text(encoding="utf-8").strip().splitlines() if line]
-    assert len(lines) == 1
-    sample = lines[0]
-    assert sample["query"] == "acquire lock in multi-threaded code"
-    assert sample["positive"] == "def acquire_lock(): pass"
-    assert sample["negative"] == "def send_email(): pass"
-    assert sample["metadata"]["pos_score"] == 0.95
-    assert sample["metadata"]["neg_score"] == 0.10
-    assert sample["metadata"]["full_ranking"] is True
-    assert sample["metadata"]["independent_ground_truth"] is False
+    assert not triplet_file.exists()
+    assert collector.get_stats()["metadata_observations"]["retrieval"] == 1
+    assert collector.get_stats()["retrieval_candidates"]["persisted"] == 0
 
     collector.close()
 

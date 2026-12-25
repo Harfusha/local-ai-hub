@@ -686,3 +686,48 @@ def test_support_archive_rejects_empty_laya_candidate_payload_and_cleans_up(tmp_
         )
 
     assert list(tmp_path.glob("local-ai-hub-export-*")) == []
+
+
+def test_diagnostics_archive_excludes_pending_and_reviewed_retrieval_training_content(tmp_path):
+    root = tmp_path / 'hub'
+    _source_tree(root)
+    state = tmp_path / 'state'
+    state.mkdir()
+    marker = 'private-training-synthetic-quotation-938'
+    scope = 'private-approved-repository-path-938'
+    db_path = state / 'agent_state.sqlite'
+    with closing(sqlite3.connect(db_path)) as con:
+        con.execute('PRAGMA journal_mode=WAL')
+        con.execute('CREATE TABLE retrieval_candidates(candidate_id, repository_scope, observation_json, labels_json)')
+        con.execute('CREATE TABLE retrieval_candidate_exports(export_id, repository_scope, candidate_ids_json)')
+        con.execute('INSERT INTO retrieval_candidates VALUES (?, ?, ?, ?)', ('candidate', scope, marker, marker))
+        con.execute('INSERT INTO retrieval_candidate_exports VALUES (?, ?, ?)', ('export', scope, marker))
+        con.commit()
+        for path in (state / 'experiments/model-training/data/retrieval-reviewed-abc.jsonl',
+                     state / 'retrieval_triplets.jsonl', state / 'dpo_training_inbox.jsonl',
+                     root / 'experiments/model-training/data/private.jsonl'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(marker, encoding='utf-8')
+        config = {'training_capture': {'enabled': True, 'mode': 'personal',
+                  'personal_roots': [scope], 'personal_code_roots': [scope + '/src']}}
+        with create_diagnostics_archive(state, source_root=root, config=config, temp_dir=tmp_path) as export:
+            with pyzipper.AESZipFile(export.path) as archive:
+                archive.setpassword(export.password.encode('ascii'))
+                names = archive.namelist()
+                assert not any('retrieval-reviewed' in name or 'retrieval_triplets' in name or 'training_inbox' in name or name.endswith(('-wal','-shm','-journal')) or 'model-training/data' in name for name in names)
+                for name in names:
+                    payload = archive.read(name)
+                    assert marker.encode() not in payload and scope.encode() not in payload, name
+                manifest = json.loads(archive.read('manifest.json'))
+                assert manifest['retrieval_training']['candidate_rows_excluded'] == 1
+                public_config = json.loads(archive.read('config/effective_config.redacted.json'))
+                assert public_config['training_capture']['personal_roots'] == {'count': 1}
+                snapshot = sqlite3.connect(':memory:')
+                try:
+                    snapshot.deserialize(archive.read('state/agent_state.sqlite'))
+                    assert not snapshot.execute("SELECT 1 FROM sqlite_master WHERE name LIKE 'retrieval_candidate%'").fetchall()
+                finally:
+                    snapshot.close()
+        # Original local candidate and training data were not touched.
+        assert con.execute('SELECT observation_json FROM retrieval_candidates').fetchone()[0] == marker
+        assert (state / 'retrieval_triplets.jsonl').read_text() == marker

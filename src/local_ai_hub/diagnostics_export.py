@@ -48,6 +48,13 @@ _PRIVATE_SOURCE_NAMES = re.compile(
 )
 
 
+def _private_training_path(path: Path) -> bool:
+    parts = tuple(part.casefold() for part in path.parts)
+    return (any(parts[i:i+2] == ("model-training", "data") for i in range(len(parts)-1))
+            or parts[-1] in {"retrieval_triplets.jsonl", "laya_training_inbox.jsonl", "dpo_training_inbox.jsonl"}
+            or parts[-1].startswith("retrieval-reviewed-"))
+
+
 def _private_source_name(archive_name: str) -> bool:
     parts = Path(archive_name).parts
     return (any(part.casefold() in {".ssh", ".aws", "secrets", "credentials"} for part in parts[:-1])
@@ -114,7 +121,9 @@ def _is_secret_key(key: str) -> bool:
 def _redact_config(value: Any) -> Any:
     if isinstance(value, dict):
         return {
-            str(key): "[REDACTED]" if _is_secret_key(str(key)) else _redact_config(item)
+            str(key): ({"count": len(item) if isinstance(item, (list, tuple)) else 0}
+                       if key in {"personal_roots", "personal_code_roots"}
+                       else "[REDACTED]" if _is_secret_key(str(key)) else _redact_config(item))
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
@@ -170,6 +179,7 @@ def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path
             if path.is_file()
             and not path.is_symlink()
             and path.name not in {".local-ai.toml", "config.toml"}
+            and not _private_training_path(path)
             and (path.suffix.lower() in _SOURCE_SUFFIXES or path.name == "config.toml.example")
         ]
         root_files.extend(root.glob("requirements*.txt"))
@@ -182,12 +192,12 @@ def _source_files(source_root: Path | str | None) -> tuple[Path, list[tuple[Path
                 continue
             for directory, dirs, names in os.walk(allowed, followlinks=False):
                 base = Path(directory)
-                dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (base / name).is_symlink()]
+                dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (base / name).is_symlink() and not _private_training_path(base / name)]
                 if base == root / "docs" / "agent-evaluation":
                     dirs[:] = [name for name in dirs if name != "fixtures"]
                 for name in names:
                     path = base / name
-                    if path.is_symlink() or path.suffix.lower() not in _SOURCE_SUFFIXES:
+                    if path.is_symlink() or path.suffix.lower() not in _SOURCE_SUFFIXES or _private_training_path(path):
                         continue
                     relative = path.relative_to(root).as_posix()
                     if any(part in _SKIP_DIRS for part in Path(relative).parts):
@@ -212,10 +222,10 @@ def _state_inventory(state_dir: Path) -> tuple[list[Path], list[Path]]:
     text_files: list[Path] = []
     for directory, dirs, names in os.walk(state_dir, followlinks=False):
         base = Path(directory)
-        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (base / name).is_symlink()]
+        dirs[:] = [name for name in dirs if name not in _SKIP_DIRS and not (base / name).is_symlink() and not _private_training_path(base / name)]
         for name in names:
             path = base / name
-            if path.is_symlink() or not path.is_file():
+            if path.is_symlink() or not path.is_file() or _private_training_path(path):
                 continue
             suffix = path.suffix.lower()
             if suffix in _DATABASE_SUFFIXES:
@@ -274,6 +284,7 @@ def _snapshot_database(path: Path, destination: Path, *, cancelled: Callable[[],
 
 _LAYA_PRIVATE_TABLES = {
     "laya_candidates", "laya_candidate_events", "laya_dataset_snapshots", "laya_dataset_assignments",
+    "retrieval_candidates", "retrieval_candidate_exports",
 }
 
 
@@ -306,7 +317,7 @@ def _sanitize_laya_snapshot(
     """Remove candidate payloads from a disposable support-archive DB snapshot."""
     connection = connect_sqlite(database, timeout_seconds=2.0, foreign_keys=False, wal=False)
     connection.row_factory = sqlite3.Row
-    removed = {"candidate_rows": 0, "candidate_tables": 0, "trace_records": 0}
+    removed = {"candidate_rows": 0, "retrieval_candidate_rows": 0, "candidate_tables": 0, "trace_records": 0}
     try:
         connection.execute("PRAGMA secure_delete=ON")
         tables = {
@@ -318,12 +329,16 @@ def _sanitize_laya_snapshot(
             private_tables = _LAYA_PRIVATE_TABLES & tables
             private_tables.update(
                 table for table in tables
-                if table.startswith(("laya_candidate_", "laya_dataset_"))
+                if table.startswith(("laya_candidate_", "laya_dataset_", "retrieval_candidate_"))
             )
             for table in sorted(private_tables):
                 if table == "laya_candidates":
                     removed["candidate_rows"] = int(connection.execute(
                         "SELECT COUNT(*) FROM laya_candidates"
+                    ).fetchone()[0])
+                elif table == "retrieval_candidates":
+                    removed["retrieval_candidate_rows"] = int(connection.execute(
+                        "SELECT COUNT(*) FROM retrieval_candidates"
                     ).fetchone()[0])
                 connection.execute(f'DROP TABLE "{table}"')
                 removed["candidate_tables"] += 1
@@ -608,6 +623,7 @@ def create_diagnostics_archive(
         entries: list[dict[str, Any]] = []
         candidate_status_counts: dict[str, int] = {}
         candidate_total_count = 0
+        retrieval_candidate_rows_excluded = 0
         laya_telemetry = _support_laya_telemetry(laya_telemetry)
         laya_aggregate: dict[str, Any] = {
             "schema_version": 1,
@@ -667,6 +683,7 @@ def create_diagnostics_archive(
                     redact_traces=path.name == "debug_traces.sqlite3",
                 )
                 candidate_total_count += sanitization["candidate_rows"]
+                retrieval_candidate_rows_excluded += sanitization["retrieval_candidate_rows"]
                 if any(sanitization.values()):
                     entries.append({
                         "name": "state/" + relative,
@@ -783,6 +800,8 @@ def create_diagnostics_archive(
                 "files": entries,
                 "excluded_categories": ["environment secrets", "model weights", "other project source"],
                 "debug_trace_note": "Request and response content is present only when detailed trace capture was enabled and retained; traces may contain private content.",
+                "retrieval_training": {"candidate_rows_excluded": retrieval_candidate_rows_excluded,
+                                       "content_exported": False},
                 "laya": {
                     "candidate_text": {
                         **laya_aggregate["candidate_text_export"],

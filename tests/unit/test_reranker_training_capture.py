@@ -59,22 +59,12 @@ def test_reranker_tied_candidate_scores_do_not_create_teacher_preference():
 
 
 @pytest.mark.parametrize("top_k", [None, 3, 10])
-def test_reranker_full_distinct_permutation_captures_only_teacher_observation(top_k):
-    ranked = _rows(1, 0, 2)
-    captured = _capture(DOCS, ranked, top_k)
-    assert len(captured) == 1
-    sample = captured[0]
-    assert sample["query"] == QUERY and sample["positive"] == DOCS[1] and sample["negative"] == DOCS[2]
-    metadata = sample["metadata"]
-    assert metadata["model"] == "synthetic-teacher"
-    assert metadata["pos_score"] == ranked[0]["score"] and metadata["neg_score"] == ranked[-1]["score"]
-    assert metadata["label_source"] == "teacher_ranked"
-    assert metadata["independent_ground_truth"] is False
-    assert metadata["candidate_count"] == 3 and metadata["full_ranking"] is True
+def test_reranker_full_distinct_permutation_does_not_capture_unbound_content(top_k):
+    assert _capture(DOCS, _rows(1, 0, 2), top_k) == []
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_top_k_capture_uses_already_scored_full_ranking_without_exposing_tail(enabled):
+def test_low_level_rerank_preserves_top_k_without_any_content_capture(enabled):
     ranked = _rows(1, 0, 2)
     captured = []
     score_calls = []
@@ -95,9 +85,5 @@ def test_top_k_capture_uses_already_scored_full_ranking_without_exposing_tail(en
     )
     result = Reranker._rerank_without_admission(worker, QUERY, DOCS, top_k=2)
     assert result["results"] == ranked[:2]
-    assert score_calls == [None if enabled else 2]
-    assert len(captured) == int(enabled)
-    if enabled:
-        assert captured[0]["negative"] == DOCS[2]
-        assert captured[0]["metadata"]["label_source"] == "teacher_ranked"
-        assert captured[0]["metadata"]["independent_ground_truth"] is False
+    assert score_calls == [2]
+    assert captured == []

@@ -2126,13 +2126,17 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
         enabled=True, mode="personal", personal_roots=[str(personal)],
         personal_code_roots=[str(personal / "src")],
     )
+    from local_ai_hub.agent_events import AgentStateStore
+    from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
+    pending = RetrievalCandidateStore(AgentStateStore(tmp_path / "capture" / "agent_state.sqlite"))
+    collector.bind_retrieval_store(pending)
     observed = []
     class FixtureReranker:
         device = active_device = "cpu"
         active_backend = "fixture"
         training_collector = collector
         def rerank(self, query, docs, **kwargs):
-            observed.append((collector.content_allowed(), query))
+            observed.append((kwargs["top_k"], query))
             assert len(docs) >= 2
             worker = SimpleNamespace(
                 model_name="fixture", active_backend="fixture", active_device="cpu",
@@ -2154,7 +2158,7 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
             # Even the misleading personal-looking ID must respect its actual bound root.
             result = store.search("relevant", workspace=alias, top_k=1, use_reranker=True, language="en")
             assert result["success"] and result["reranked"] and len(result["results"]) == 1, (result, observed)
-        assert observed == [(True, "relevant"), (False, "relevant")]
+        assert observed == [(2, "relevant"), (1, "relevant")]
         # A document upload disguised as an existing .py path must be rejected
         # even though its alias, directory and filename look approved.
         with closing(store._connect()) as con:
@@ -2164,7 +2168,7 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
             con.commit()
         store._search_uncached("relevant uploaded", "arbitrary-personal-alias", top_k=1,
                                use_reranker=True, embedding_language="en")
-        assert observed[-1] == (False, "relevant uploaded")
+        assert observed[-1] == (1, "relevant uploaded")
         with closing(store._connect()) as con:
             con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", ("arbitrary-personal-alias", "src/a.py"))
             con.commit()
@@ -2172,7 +2176,7 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
         (personal / "src/a.py").write_text("def relevant(): return 'changed personal'", encoding="utf-8")
         store._search_uncached("relevant changed", "arbitrary-personal-alias", top_k=1,
                                use_reranker=True, embedding_language="en")
-        assert observed[-1] == (False, "relevant changed")
+        assert observed[-1] == (1, "relevant changed")
         # A legacy workspace with missing root binding must not capture even if
         # indexed content is still available to the retrieval layer.
         with closing(store._connect()) as con:
@@ -2180,11 +2184,15 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
             con.commit()
         store._search_uncached("relevant again", "arbitrary-personal-alias", top_k=1,
                                use_reranker=True, embedding_language="en")
-        assert observed[-1] == (False, "relevant again")
+        assert observed[-1] == (1, "relevant again")
         assert collector.flush()
-        samples = [json.loads(row) for row in collector.triplet_inbox.read_text(encoding="utf-8").splitlines()]
-        assert len(samples) == 1 and samples[0]["metadata"]["label_source"] == "teacher_ranked"
-        assert "work-customer-identifier-842" not in json.dumps(samples)
+        samples = pending.list(collector, personal)
+        assert len(samples) == 1 and samples[0]["status"] == "pending"
+        assert not collector.triplet_inbox.exists()
+        with closing(pending._connect()) as con:
+            serialized = con.execute("SELECT observation_json FROM retrieval_candidates").fetchall()
+        assert len(serialized) == 1 and "work-customer-identifier-842" not in serialized[0][0]
+        assert "relevant" in serialized[0][0] and "relevant uploaded" not in serialized[0][0]
         assert not collector.content_allowed()
     finally:
         collector.close()

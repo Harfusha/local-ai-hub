@@ -279,6 +279,8 @@ class AgentStateStore:
         ("index", "idx_laya_candidates_scope_status", "laya_candidates"): "dfea55ca9301bb2bdae3b906f52b0ca88983e080993773b717fd503172381499",
         ("index", "idx_laya_dataset_assignments_candidate", "laya_dataset_assignments"): "9de3281159425b7023066a5622d9f324d18b2ae32c1942b3c06751d5e5c1ef95",
         ("table", "laya_candidate_events", "laya_candidate_events"): "fb54555cbeb26845df2ea4a901be3d4b6dd54d39a3a230901ef072ec77868b17",
+        ('table', 'retrieval_candidates', 'retrieval_candidates'): 'e8d486e92013476dc426025b1fbcca656fdf6a4e7430de65f2eebfc1868512f1',
+        ('table', 'retrieval_candidate_exports', 'retrieval_candidate_exports'): 'a80d8f14f75c158ec07d1c1a5ae6af5c9b53c1e61321ee7e96b07c4864e8c06b',
         ("table", "laya_candidates", "laya_candidates"): "ef37fa71b3398d96b291b900caafbce1f7889173ce1bb4eb614ade833f89b24e",
         ("table", "laya_dataset_assignments", "laya_dataset_assignments"): "affe434b93da5b62b84b7f9394a3d95a56c3cf841615295fd93af15b8246cfb2",
         ("table", "laya_dataset_snapshots", "laya_dataset_snapshots"): "b9519cb0b433893db6c13c4e762cfdfca80c23725e6b5966643d9d1649b4126d",

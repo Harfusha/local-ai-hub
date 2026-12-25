@@ -1,0 +1,151 @@
+from pathlib import Path
+import hashlib
+import json
+
+import pytest
+from local_ai_hub.agent_events import AgentStateStore
+from local_ai_hub.laya_training_collector import LayaTrainingCollector
+from local_ai_hub.retrieval_candidates import RetrievalCandidateStore
+from tools.model_training.embedding_training_dataset import validate_train
+from tools.model_training.reranker_judged import judged_triplets
+
+
+def fixture(tmp_path):
+    root = tmp_path / 'personal'
+    (root / 'src').mkdir(parents=True)
+    state = tmp_path / 'state'
+    policy = LayaTrainingCollector(enabled=True, mode='personal', personal_roots=[str(root)],
+        personal_code_roots=[str(root / 'src')], triplet_inbox_path=state / 'legacy.jsonl')
+    store = RetrievalCandidateStore(AgentStateStore(state / 'agent_state.sqlite'))
+    policy.bind_retrieval_store(store)
+    docs, source_rows = [], []
+    for i, body in enumerate(('def reserve(): return 42', 'def invoice(): return 1', 'def cancel(): return 0')):
+        rel = f'src/file{i}.py'
+        path = root / rel
+        path.write_text(body, encoding='utf-8')
+        info = path.stat()
+        source_rows.append((rel, info.st_mtime_ns, info.st_size, hashlib.sha1(path.read_bytes(), usedforsecurity=False).hexdigest()))
+        docs.append({'path': rel, 'chunk_no': 0, 'content_hash': str(i)*40, 'text': body})
+    return root, state, policy, store, docs, source_rows
+
+
+def capture(policy, root, docs, rows, query='Where is reservation handled?'):
+    return policy.record_retrieval_candidate(root, query, docs, rows,
+        [{'index': 0, 'score': .9}, {'index': 2, 'score': .5}, {'index': 1, 'score': .1}],
+        {'model': 'fixture', 'backend': 'fixture', 'device': 'cpu'})
+
+
+def test_pending_then_human_labels_and_export_both_trainers(tmp_path):
+    root, state, policy, store, docs, rows = fixture(tmp_path)
+    try:
+        assert capture(policy, root, docs, rows)
+        assert policy.flush()
+        assert not (state / 'legacy.jsonl').exists()
+        pending = store.list(policy, root)
+        assert len(pending) == 1 and pending[0]['status'] == 'pending'
+        cid = pending[0]['candidate_id']
+        assert 'query' not in pending[0] and 'documents' not in pending[0]
+        visible = store.get(policy, root, cid)
+        assert 'teacher' not in visible and 'score' not in json.dumps(visible)
+        assert store.export_train(policy, root)['rows'] == 0
+        ids = {x['path']: x['document_id'] for x in visible['documents']}
+        store.label(policy, root, cid, {ids['src/file0.py']: 'relevant', ids['src/file1.py']: 'nonrelevant', ids['src/file2.py']: 'unknown'})
+        out = store.export_train(policy, root)
+        assert out['rows'] == 1
+        exported = [json.loads(x) for x in Path(out['path']).read_text(encoding='utf-8').splitlines()]
+        assert exported[0]['label_source'] == 'human_reviewed'
+        assert exported[0]['positive'] == docs[0]['text'] and exported[0]['negative'] == docs[1]['text']
+        validate_train(exported)
+        assert len(judged_triplets(exported)[0]) == 1
+        assert capture(policy, root, docs, rows) and policy.flush()
+        assert len(store.list(policy, root)) == 1
+        store.delete(policy, root, cid)
+        assert not Path(out['path']).exists() and store.list(policy, root) == []
+    finally:
+        policy.close()
+
+
+def test_unbound_secret_or_changed_source_never_exported(tmp_path):
+    root, state, policy, store, docs, rows = fixture(tmp_path)
+    try:
+        assert not capture(policy, tmp_path, docs, rows)
+        assert not capture(policy, root, docs, rows, 'api_key=SECRET_VALUE')
+        altered = [dict(x) for x in docs]
+        altered[1]['path'] = 'docs/private.py'
+        assert not capture(policy, root, altered, rows)
+        assert policy.flush()
+        assert store.list(policy, root) == []
+        assert capture(policy, root, docs, rows) and policy.flush()
+        cid = store.list(policy, root)[0]['candidate_id']
+        visible = store.get(policy, root, cid)
+        labels = {x['document_id']: 'relevant' if x['path'].endswith('0.py') else 'nonrelevant' for x in visible['documents']}
+        store.label(policy, root, cid, labels)
+        (root / 'src/file0.py').write_text('tampered source', encoding='utf-8')
+        assert store.export_train(policy, root)['rows'] == 0
+        with pytest.raises(ValueError, match='scope|source'):
+            store.label(policy, root, cid, labels)
+    finally:
+        policy.close()
+
+
+def test_restart_dedup_and_local_cli_real_config(tmp_path, capsys):
+    root, state, policy, store, docs, rows = fixture(tmp_path)
+    assert capture(policy, root, docs, rows) and policy.close()
+    # Fresh AgentStateStore runs its strict source schema preflight again.
+    replacement = RetrievalCandidateStore(AgentStateStore(state / 'agent_state.sqlite'))
+    policy2 = LayaTrainingCollector(enabled=True, mode='personal', personal_roots=[str(root)],
+        personal_code_roots=[str(root / 'src')])
+    policy2.bind_retrieval_store(replacement)
+    try:
+        assert capture(policy2, root, docs, rows) and policy2.flush()
+        assert policy2.get_stats()['retrieval_candidates']['duplicate'] == 1
+        listed = replacement.list(policy2, root)
+        assert len(listed) == 1
+        config_file = tmp_path / 'fixture.toml'
+        config_file.write_text('\n'.join(('[local_ai_hub]', 'config_schema_version = 1', '[server]',
+            f'state_dir = {json.dumps(str(state))}', '[agent_state]', 'enabled = true', '[training_capture]',
+            'enabled = false', 'mode = "personal"', f'personal_roots = {json.dumps([str(root)])}',
+            f'personal_code_roots = {json.dumps([str(root / "src")])}')), encoding='utf-8')
+        from tools.model_training.review_retrieval_candidates import main
+        args = ['--config', str(config_file), '--root', str(root)]
+        assert main(args + ['show', listed[0]['candidate_id']]) == 0
+        shown = json.loads(capsys.readouterr().out)
+        assert shown['status'] == 'pending' and len(shown['documents']) == 3
+        judgments = {x['document_id']: ('relevant' if x['path'].endswith('0.py') else 'nonrelevant') for x in shown['documents']}
+        labels = tmp_path / 'judgments.json'
+        labels.write_text(json.dumps(judgments), encoding='utf-8')
+        assert main(args + ['label', listed[0]['candidate_id'], '--judgments', str(labels), '--query-override', 'How is reservation handled?']) == 0
+        assert json.loads(capsys.readouterr().out)['status'] == 'reviewed'
+        assert main(args + ['export-train']) == 0
+        exported = json.loads(capsys.readouterr().out)
+        assert exported['rows'] == 2
+        assert main(args + ['reject', listed[0]['candidate_id']]) == 0
+        assert json.loads(capsys.readouterr().out)['success']
+        assert not Path(exported['path']).exists()
+    finally:
+        policy2.close()
+
+
+def test_source_touch_deduplicates_but_disagreeing_labels_fail_export(tmp_path):
+    import os
+    root, state, policy, store, docs, rows = fixture(tmp_path)
+    try:
+        assert capture(policy, root, docs, rows) and policy.flush()
+        first = store.list(policy, root)[0]['candidate_id']
+        path = root / rows[0][0]
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 5_000_000_000))
+        info = path.stat()
+        rows[0] = (rows[0][0], info.st_mtime_ns, info.st_size, rows[0][3])
+        assert capture(policy, root, docs, rows) and policy.flush()
+        assert len(store.list(policy, root)) == 1
+        current = store.get(policy, root, first)
+        labels = {d['document_id']: ('relevant' if d['path'].endswith('0.py') else 'nonrelevant') for d in current['documents']}
+        store.label(policy, root, first, labels)
+        assert capture(policy, root, docs, rows, '  Where is reservation handled? ') and policy.flush()
+        second = next(d['candidate_id'] for d in store.list(policy, root) if d['candidate_id'] != first)
+        reverse = {key: ('nonrelevant' if label == 'relevant' else 'relevant') for key, label in labels.items()}
+        store.label(policy, root, second, reverse)
+        with pytest.raises(ValueError, match='conflicting human judgments'):
+            store.export_train(policy, root)
+    finally:
+        policy.close()

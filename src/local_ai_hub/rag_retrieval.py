@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import closing, nullcontext
+from contextlib import closing
 import heapq
 import importlib
 import json
@@ -327,7 +327,7 @@ class RAGRetrievalMixin:
             con.execute("BEGIN")
             # Use the same DB snapshot as the returned candidate rows; no raw client
             # root or workspace alias grants authority to capture content.
-            if collector and collector.personal_roots:
+            if collector and collector.retrieval_capture_enabled and collector.capture_query_allowed(query):
                 try:
                     binding = con.execute(
                         "SELECT value FROM rag_meta WHERE key=?",
@@ -1061,22 +1061,41 @@ class RAGRetrievalMixin:
                                         if current and current[0] == self._project_root_identity(capture_root):
                                             marks = ",".join("?" for _ in paths)
                                             rows = capture_con.execute(
-                                                f"SELECT f.path,f.mtime_ns,f.size FROM files f WHERE f.workspace=? "
+                                                f"SELECT f.path,f.mtime_ns,f.size,f.source_hash FROM files f WHERE f.workspace=? "
                                                 f"AND f.path IN ({marks}) AND NOT EXISTS (SELECT 1 FROM rag_documents d "
                                                 "WHERE d.workspace=f.workspace AND d.path=f.path)",
                                                 (workspace, *paths),
                                             ).fetchall()
                                             if {row[0] for row in rows} == set(paths):
-                                                code_rows = tuple(tuple(row) for row in rows)
-                            except (OSError, sqlite3.Error, TypeError, ValueError):
+                                                # Bind the actual candidate chunks, not a document path alone.
+                                                pairs = [(c["path"], c["chunk_no"]) for c in candidates]
+                                                pair_marks = ",".join("(?,?)" for _ in pairs)
+                                                chunk_rows = capture_con.execute(
+                                                    f"SELECT path,chunk_no,content_hash,text FROM chunks WHERE workspace=? "
+                                                    f"AND (path,chunk_no) IN (VALUES {pair_marks})",
+                                                    (workspace, *(v for pair in pairs for v in pair)),
+                                                ).fetchall()
+                                                exact = {(r[0],r[1]): (r[2],r[3]) for r in chunk_rows}
+                                                if len(exact) == len(candidates) and all(
+                                                    exact.get((c["path"],c["chunk_no"])) == (c["content_hash"],c["text"])
+                                                    for c in candidates):
+                                                    code_rows = tuple(tuple(row) for row in rows)
+                            except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
                                 code_rows = ()
-                        with collector.scoped_code_rows(capture_root, code_rows) if collector else nullcontext():
-                            if managed or rag_cfg.get("reranker_windowing") is True:
-                                from .reranker_contracts import windowed_rerank
+                        try:
+                            stage_retrieval = bool(capture_root and collector and collector.can_stage_retrieval(capture_root, code_rows))
+                        except Exception:
+                            stage_retrieval = False
+                        # Keep full document ranking internally ONLY for a scoped
+                        # candidate. Window aggregation still makes one scored call.
+                        if stage_retrieval:
+                            rerank_options["top_k"] = len(candidates)
+                        if managed or rag_cfg.get("reranker_windowing") is True:
+                            from .reranker_contracts import windowed_rerank
 
-                                rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
-                            else:
-                                rr = self.reranker.rerank(query, documents, **rerank_options)
+                            rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
+                        else:
+                            rr = self.reranker.rerank(query, documents, **rerank_options)
                         if any(rr.get(flag) is True for flag in (
                             "outcome_unknown", "cleanup_unconfirmed", "in_progress",
                         )):
@@ -1109,14 +1128,24 @@ class RAGRetrievalMixin:
                             returned=rr.get("results")
                             if (rr.get("model")!=BGE_RERANKER or str(rr.get("backend","")).casefold()!=rr_route[0]
                                     or str(rr.get("device","")).casefold()!=rr_route[1]
-                                    or not isinstance(returned,list) or len(returned)!=min(top_k,len(candidates))
+                                    or not isinstance(returned,list) or len(returned)!=min(rerank_options["top_k"],len(candidates))
                                     or any(type(r.get("index")) is not int or not 0<=r["index"]<len(candidates)
                                            or not isinstance(r.get("rerank_window"),dict) or not math.isfinite(float(r.get("score"))) for r in returned)
                                     or len({r["index"] for r in returned})!=len(returned)):
                                 rr={"success":False,"error_code":"structural_reranker_identity_mismatch"}
                         if rr.get("success"):
+                            if stage_retrieval and not _search_limit_reached(deadline, cancel_event):
+                                try:
+                                    collector.record_retrieval_candidate(capture_root, query, candidates, code_rows,
+                                        rr["results"], {"model": rr.get("model"),
+                                        "backend": rr.get("reranker_backend") or rr.get("backend"),
+                                        "device": rr.get("reranker_device") or rr.get("device"),
+                                        "ranking_protocol": "windowed" if managed or rag_cfg.get("reranker_windowing") is True else "direct",
+                                        "query_variant": "embedding_query" if managed and embedding_query and embedding_query != query else "original"})
+                                except Exception:
+                                    pass  # Optional observation must not affect retrieval.
                             ordered: list[dict[str, Any]] = []
-                            for item in rr["results"]:
+                            for item in rr["results"][:top_k]:
                                 base = dict(candidates[item["index"]])
                                 base["rerank_score"] = item["score"]
                                 if isinstance(item.get("rerank_window"), dict):
