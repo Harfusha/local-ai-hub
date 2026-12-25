@@ -15,12 +15,12 @@ def test_featureset_profiles_and_models_hardening():
     # The canonical TOML shape is a profile table; list expansion is not supported.
     cfg_profiles = {
         "ollama_subagents": {
-            "profiles": {"agent-a": {}, "agent-b": {}}
+            "profiles": {"agent-a": {}, "agent-b": {}, "qwen-drafter": {"enabled": False}}
         }
     }
     fs_profiles = FeatureSet(cfg_profiles)
-    assert "agent-a" in fs_profiles.subagent_profiles
-    assert "agent-b" in fs_profiles.subagent_profiles
+    # The catalog rejects arbitrary names; omitted known profiles remain enabled.
+    assert fs_profiles.subagent_profiles == ("qwen-explorer", "qwen-critic")
 
     fs_list = FeatureSet({"ollama_subagents": {"profiles": ["agent-a", "agent-b"]}})
     assert fs_list.subagent_profiles == ("qwen-explorer", "qwen-drafter", "qwen-critic")

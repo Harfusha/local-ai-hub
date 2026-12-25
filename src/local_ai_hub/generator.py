@@ -562,7 +562,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     subagents_section = ""
     if fs.subagents and fs.has_any_model() and "delegate" in fs.supported_task_actions():
         profiles_list = "\n".join(f"- `{p}` — configured advisory profile" for p in fs.subagent_profiles)
-        example_profile = fs.subagent_profiles[0] if fs.subagent_profiles else "qwen-explorer"
+        example_profile = fs.subagent_profiles[0]
         subagents_section = f"""
 ## Local advisory subagents
 

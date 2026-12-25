@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from .features import feature_allowed
+from .features import SUBAGENT_PROFILE_NAMES, available_subagent_profile_names, feature_allowed
 from .managed_routes import managed_model_names
 
 from dataclasses import dataclass, replace
@@ -50,7 +50,7 @@ class OllamaSubagentProfile:
 class OllamaSubagentCatalog:
     """Configuration and safety policy for named local advisory agents."""
 
-    PROFILE_NAMES = ("qwen-explorer", "qwen-drafter", "qwen-critic")
+    PROFILE_NAMES = SUBAGENT_PROFILE_NAMES
     READ_ONLY_TOOLS = (
         "preprocessed_context",
         "deterministic_facts",
@@ -67,7 +67,8 @@ class OllamaSubagentCatalog:
         section = config.get("ollama_subagents", {})
         if not isinstance(section, dict):
             section = {}
-        self.enabled = feature_allowed(config, "subagents") and bool(section.get("enabled", True))
+        self.enabled = (feature_allowed(config, "subagents") and bool(section.get("enabled", True))
+                        and bool(available_subagent_profile_names(section.get("profiles"))))
         self.default_profile = str(section.get("default_profile", "qwen-explorer"))
         self.language = str(section.get("language", "match_input"))
         raw_profiles = section.get("profiles", {})
@@ -107,9 +108,7 @@ class OllamaSubagentCatalog:
     def resolve(self, name: str, available_models: set[str] | None = None) -> OllamaSubagentProfile:
         requested = str(name or self.default_profile).strip().lower()
         if requested not in self.PROFILE_NAMES:
-            valid = ", ".join(name for name in self.PROFILE_NAMES
-                              if not isinstance(self.raw_profiles.get(name), dict)
-                              or self.raw_profiles[name].get("enabled", True) is not False)
+            valid = ", ".join(available_subagent_profile_names(self.raw_profiles))
             raise ValueError(f"unknown Ollama subagent profile; valid profiles: {valid}")
 
         raw = self.raw_profiles.get(requested, {})

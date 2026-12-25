@@ -80,6 +80,17 @@ def feature_allowed(config: dict[str, Any], name: str) -> bool:
     return isinstance(features, dict) and features.get(name, True) is True
 
 
+SUBAGENT_PROFILE_NAMES = ("qwen-explorer", "qwen-drafter", "qwen-critic")
+
+
+def available_subagent_profile_names(profiles: Any) -> tuple[str, ...]:
+    """The catalog supports these exact profiles; omitted entries remain enabled."""
+    table = profiles if isinstance(profiles, dict) else {}
+    return tuple(name for name in SUBAGENT_PROFILE_NAMES
+                 if not isinstance(table.get(name), dict)
+                 or table[name].get("enabled", True) is not False)
+
+
 class FeatureSet:
     """Stable, read-only snapshot of which hub features are active.
 
@@ -198,7 +209,9 @@ class FeatureSet:
         self.serena: bool = self.code_intelligence and bool(ci.get("serena_enabled", True))
         # Preprocessing & Subagents & Agent OS & Laya
         self.preprocessing: bool = self.repo and bool(feat.get("preprocessing", True)) and bool(prep.get("enabled", True))
-        self.subagents: bool = self.tasks and bool(feat.get("subagents", True)) and bool(sub.get("enabled", True))
+        self.subagent_profiles = available_subagent_profile_names(sub.get("profiles"))
+        self.subagents: bool = (self.tasks and feature_allowed(clean_cfg, "subagents")
+                                and bool(sub.get("enabled", True)) and bool(self.subagent_profiles))
         self.agent_os: bool = self.coord and bool(feat.get("agent_os", True))
         # Existing work orders remain inspectable and cancellable when new
         # model or command execution is disabled.
@@ -345,17 +358,6 @@ class FeatureSet:
             )
         )
 
-        # Named advisory subagent profiles defined in config
-        profiles_cfg = sub.get("profiles")
-        if isinstance(profiles_cfg, dict) and profiles_cfg:
-            self.subagent_profiles: tuple[str, ...] = tuple(
-                k
-                for k, profile in profiles_cfg.items()
-                if type(k) is str and k and k.strip() == k and "\x00" not in k
-                and (not isinstance(profile, dict) or profile.get("enabled", True) is not False)
-            )
-        else:
-            self.subagent_profiles = ("qwen-explorer", "qwen-drafter", "qwen-critic")
 
     # ------------------------------------------------------------------
     # Convenience predicates & collections

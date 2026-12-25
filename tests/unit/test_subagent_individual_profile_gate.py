@@ -1,0 +1,80 @@
+import pytest
+
+from local_ai_hub.features import FeatureSet
+from local_ai_hub.generator import generate_mcp_tool_schemas, generate_skill_markdown
+from local_ai_hub.ollama_subagents import OllamaSubagentCatalog
+from local_ai_hub.operation_contracts import operation_input_schema
+
+
+NAMES = ("qwen-explorer", "qwen-drafter", "qwen-critic")
+
+
+def disabled(*names):
+    return {name: {"enabled": False} for name in names}
+
+
+def config(profiles, features=None, *, section_enabled=True):
+    return {
+        "hardware": {"profile": "high"},
+        "features": {"tasks": True, **(features or {})},
+        "ollama": {"enabled": True},
+        "models": {"fast_code": "synthetic-model"},
+        "ollama_subagents": {"enabled": section_enabled, "profiles": profiles},
+    }
+
+
+@pytest.mark.parametrize("profiles,flags,section_enabled,expected,enabled", [
+    (disabled(*NAMES), {}, True, (), False),
+    (disabled("qwen-explorer", "qwen-drafter"), {}, True, ("qwen-critic",), True),
+    ({**disabled("qwen-drafter"), "unknown-agent": {}}, {}, True,
+     ("qwen-explorer", "qwen-critic"), True),
+    ({}, {}, True, NAMES, True),
+    ({}, {"subagents": False}, True, NAMES, False),
+    ({}, {}, False, NAMES, False),
+])
+def test_effective_known_profiles_match_catalog_and_generated_integration(
+    profiles, flags, section_enabled, expected, enabled,
+):
+    cfg = config(profiles, flags, section_enabled=section_enabled)
+    fs = FeatureSet(cfg)
+    catalog = OllamaSubagentCatalog(cfg)
+    assert tuple(catalog.PROFILE_NAMES) == NAMES
+    assert fs.subagent_profiles == expected
+    assert fs.subagents is catalog.enabled is enabled
+    assert fs.operation_enabled("local_ai_task", "delegate")
+
+    for name in NAMES:
+        if name in expected:
+            assert catalog.resolve(name).name == name
+        else:
+            with pytest.raises(ValueError, match="profile is disabled"):
+                catalog.resolve(name)
+    with pytest.raises(ValueError, match="unknown Ollama subagent profile"):
+        catalog.resolve("unknown-agent")
+
+    # The same schema cache must support enabled/disabled/reenabled profiles.
+    control = config({})
+    generated_control = generate_mcp_tool_schemas(control)
+    generated = generate_mcp_tool_schemas(cfg)
+    again_control = generate_mcp_tool_schemas(control)
+    for tool in ("local_ai_task", "local_ai_repo"):
+        cp = generated_control[tool]["parameters"]["properties"]
+        p = generated[tool]["parameters"]["properties"]
+        acp = again_control[tool]["parameters"]["properties"]
+        assert "profile" in cp and "profile" in acp
+        assert ("profile" in p) is enabled
+        assert ("profile" in operation_input_schema(tool, "delegate", fs)["properties"]) is enabled
+        assert p["action"]["enum"] == cp["action"]["enum"] == acp["action"]["enum"]
+        assert "delegate" in p["action"]["enum"]
+        assert "preload_profile" in p
+    assert "profile" in generated["local_ai_repo"]["parameters"]["properties"]["action"]["enum"]
+
+    skill = generate_skill_markdown(cfg)
+    assert ("## Local advisory subagents" in skill) is enabled
+    if enabled:
+        assert f'profile="{expected[0]}"' in skill
+        for name in expected:
+            assert f"`{name}`" in skill
+    for name in set(NAMES) - set(expected if enabled else ()):
+        assert f'profile="{name}"' not in skill
+    assert 'profile="unknown-agent"' not in skill
