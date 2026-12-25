@@ -130,7 +130,7 @@ class FeatureSet:
         self.llama_cpp: bool = bool(llama_models) and llama_mode in {"on", "auto"}
         # In mixed mode the router deliberately rejects leftover mappings that
         # are not in its managed logical model list. Mirror that static scope.
-        from local_ai_hub.managed_routes import managed_model_names, managed_model_scope
+        from local_ai_hub.managed_routes import managed_cuda_admission, managed_model_names, managed_model_scope
         llama_allowed = set(managed_model_names(llama)) if managed_model_scope(llama) else set(llama_models)
         llama_routes = {name for name in llama_allowed if self.llama_cpp and isinstance(llama_models.get(name), dict)}
         basalt_cfg = _tbl("basalt")
@@ -175,8 +175,21 @@ class FeatureSet:
         if vision_model_is_valid and vision_model in basalt_routes:
             route = basalt_models.get(vision_model, {}) if isinstance(basalt_models, dict) else {}
             basalt_vision = route.get("allow_images", basalt_cfg.get("allow_images")) is True
+        native_vision = vision_model_is_valid and vision_model in llama_routes
+        if (native_vision and not self.ollama and llama.get("lazy_load_models") is True
+                and managed_cuda_admission(llama)):
+            # The exclusive managed CUDA runtime requires a pinned local model
+            # and projector. External routes still establish capability at use;
+            # this declaration check deliberately does not read or load assets.
+            route = llama_models[vision_model]
+            native_vision = all(valid_model(route.get(key)) for key in (
+                "model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256",
+            )) and all(
+                len(route[key]) == 64 and all(ch in "0123456789abcdef" for ch in route[key])
+                for key in ("model_sha256", "mmproj_sha256")
+            )
         vision_route = basalt_vision if vision_model_is_valid and vision_model in basalt_routes else (
-            self.ollama or (vision_model_is_valid and vision_model in llama_routes))
+            self.ollama or native_vision)
         self.vision: bool = self.tasks and bool(feat.get("vision", True)) and vision_route
 
         # Code-intelligence backends

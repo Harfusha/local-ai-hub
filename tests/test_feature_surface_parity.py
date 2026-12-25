@@ -324,3 +324,50 @@ def test_native_route_identity_and_explicit_vision_capability():
     assert FeatureSet(cfg).tasks and not FeatureSet(cfg).vision
     cfg["basalt"]["models"]["image"]["allow_images"] = True
     assert FeatureSet(cfg).vision
+
+
+@pytest.mark.parametrize("projector,expected", [("absent", False), ("unpinned", False), ("pinned", True)])
+def test_exclusive_managed_cuda_vision_requires_pinned_projector_declaration(tmp_path, projector, expected):
+    import hashlib
+    from types import SimpleNamespace
+    from local_ai_hub.config import validate_config
+    from local_ai_hub.ollama import OllamaRuntime
+
+    model_bytes, projector_bytes = b"synthetic-model", b"synthetic-projector"
+    (tmp_path / "model.gguf").write_bytes(model_bytes)
+    (tmp_path / "proj.gguf").write_bytes(projector_bytes)
+    route = {"url": "http://127.0.0.1:12438", "served_model": "fixture", "context_length": 65536,
+             "model_filename": "model.gguf", "model_sha256": hashlib.sha256(model_bytes).hexdigest()}
+    if projector != "absent":
+        route["mmproj_filename"] = "proj.gguf"
+    if projector == "pinned":
+        route["mmproj_sha256"] = hashlib.sha256(projector_bytes).hexdigest()
+    cfg = {"local_ai_hub": {"config_schema_version": 1}, "features": {"vision": True},
+           "hardware": {"profile": "high"}, "ollama": {"enabled": False},
+           "models": {"fast_code": "fixture", "vision": "fixture"},
+           "llama_cpp": {"mode": "on", "backend": "cuda", "lazy_load_models": True,
+                         "allow_cpu_fallback": False, "fallback_to_ollama": False,
+                         "managed_model_logicals": ["fixture"], "models": {"fixture": route}}}
+    validate_config(cfg)
+    owner = SimpleNamespace(model_dir=tmp_path, _port_and_url=lambda: (12438, route["url"]))
+    runtime = SimpleNamespace(config=cfg, llama_cpp_managed=owner, basalt=None,
+                              llama_cpp=SimpleNamespace(managed_runtime=owner))
+    candidate = OllamaRuntime.managed_vision_candidate(runtime, "fixture")
+    if expected:
+        assert candidate["mmproj_filename"] == "proj.gguf"
+    else:
+        assert candidate["error_code"] == "managed_vision_identity_invalid" and candidate["terminal"] is True
+    fs = FeatureSet(cfg)
+    assert fs.tasks  # The independent text role remains advertised.
+    assert fs.vision is expected
+    assert ("vision" in fs.supported_task_actions()) is expected
+    assert ("vision" in _actions(generate_mcp_tool_schemas(cfg)["local_ai_task"])) is expected
+
+    if projector == "absent":
+        # Valid explicit Basalt image routing retains precedence over a native
+        # text-only declaration. A text-only Basalt route is still not vision.
+        cfg["basalt"] = {"enabled": True, "models": {"fixture": {"pack": "C:/models/image.basalt"}}}
+        cfg["_hardware"] = {"profile": "high", "basalt": {"compatible": True, "candidate": {"pack": "theoretical"}}}
+        assert not FeatureSet(cfg).vision
+        cfg["basalt"]["models"]["fixture"]["allow_images"] = True
+        assert FeatureSet(cfg).vision
