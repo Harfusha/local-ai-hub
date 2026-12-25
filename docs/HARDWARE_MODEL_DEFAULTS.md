@@ -22,6 +22,8 @@ Quality selection targets on the reference High machine: maximize task success a
 
 ## Auxiliary selection (all profiles)
 
+On ROCm hosts, a recognized Radeon APU (e.g. 780M) alone defaults to Integrated with at least 16 GiB system RAM, otherwise CPU. Its reported memory aperture is not dedicated VRAM. With an APU and an RX card, only the RX card's dedicated VRAM determines the automatic foreground tier. Detection does not qualify a model or backend by itself.
+
 | Role | Desired default | Device preference |
 | --- | --- | --- |
 | Preprocessing | Stock Qwen3.5 4B Q4 direct compact grounded cards is the GPU reference. CPU/iGPU need a separate efficient winner; Gemma4 E2B is provisional CPU winner: 36.09 tok/s, equal grounded score to Qwen4B CPU and much lower RSS; H-Tiny raw faster but less accurate, Ministral3/LFM2.6B worse; concise H-Tiny 52.8 s but only 25/35 grounded, so E2B is selected CPU/iGPU candidate; source rollout 47ef715c published; actual iGPU and installed profile proof pending; dedicated GPU may select a higher-quality fast model (MiniCPM5 MoE / larger Qwen or Gemma candidate). No Qwen cascade or training. | Use the best measured eligible accelerator per hardware; dedicated GPU when it improves end-to-end quality/latency, iGPU for independent background work, CPU fallback. |

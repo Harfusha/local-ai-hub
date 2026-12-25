@@ -194,13 +194,20 @@ def _amd() -> list[dict[str, Any]]:
                 for _, item in data.items():
                     if not isinstance(item, dict):
                         continue
-                    name = next((str(v) for k, v in item.items() if "Card series" in k or "Card model" in k), "AMD GPU")
+                    # Card model can be a PCI ID. Prefer the product name regardless of JSON key order.
+                    product = {k.casefold(): str(v).strip() for k, v in item.items() if v}
+                    name = product.get("card series") or product.get("card model") or "AMD GPU"
                     raw = next((v for k, v in item.items() if "VRAM Total Memory" in k), 0)
                     digits = "".join(ch for ch in str(raw) if ch.isdigit())
                     total = int(digits or 0)
                     # rocm-smi can report bytes.
                     vram_mb = total // (1024 * 1024) if total > 10_000_000 else total
-                    out.append({"vendor": "amd", "name": name, "vram_mb": vram_mb, "backend": "rocm"})
+                    row = {"vendor": "amd", "name": name, "vram_mb": vram_mb, "backend": "rocm"}
+                    # An APU's reported aperture is not independent VRAM. Leave the kind of
+                    # unrecognized adapters unknown rather than asserting a discrete route.
+                    if _is_integrated_gpu("amd", name, vram_mb):
+                        row.update(integrated=True, shared_memory=True)
+                    out.append(row)
                 if out:
                     return out
             except Exception:
