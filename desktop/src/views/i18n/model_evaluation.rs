@@ -14,7 +14,11 @@ const CATALOG: &[(&str, &str)] = &[
         "No task has a result in both cohorts within this window.",
         "V tomto období nemá žádná úloha výsledek v obou skupinách.",
     ),
-    ("Laya training capture", "Sběr dat pro trénování Laya"),
+    ("Data collection", "Sběr dat"),
+    ("Saved candidates", "Uložené příklady"),
+    ("Duplicate observations", "Duplicitní pozorování"),
+    ("Dropped observations", "Neuložená pozorování"),
+    ("Waiting to be written", "Čekají na zápis"),
     (
         "This Hub process · separate from telemetry period",
         "Tento proces Hubu · odděleně od období telemetrie",

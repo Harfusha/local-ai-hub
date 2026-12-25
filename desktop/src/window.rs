@@ -791,6 +791,7 @@ impl Desktop {
         self.start_requested_projects_inventory(ctx);
         self.poll_global_tasks(ctx);
         self.poll_architecture(ctx);
+        self.poll_retrieval_review(ctx);
         self.protect_window_close(ctx);
         self.shell_shortcuts(ctx);
         // Keyboard navigation never confirms a mutation implicitly.
@@ -1901,6 +1902,7 @@ impl Desktop {
                 return;
             }
             self.render_laya_capture_summary(ui);
+            self.render_retrieval_review(ui, ctx);
             if self.snapshot_view == "Operator catalog" && !self.raw_view {
                 ui.small(translations::text(self.locale, "Actions are ready. Choose an action above to view its result."));
                 return;

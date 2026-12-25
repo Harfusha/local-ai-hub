@@ -377,6 +377,7 @@ const CATALOG: &[(&str, &str)] = &[
         "Připravenost a životní cyklus místního běhu",
     ),
     ("Laya capture", "Záznam Laya"),
+    ("Training data", "Trénovací data"),
     (
         "Capture state and recorded training data",
         "Stav záznamu a zaznamenaná trénovací data",

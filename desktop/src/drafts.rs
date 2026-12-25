@@ -2175,6 +2175,10 @@ impl Desktop {
         {
             return;
         }
+        if self.retrieval_review.dirty() {
+            self.status = translations::text(self.locale, "Save or discard the review before leaving.").into();
+            return;
+        }
         if self.draft_inventory().is_empty() {
             self.perform_workspace_transition(ctx, transition);
         } else {

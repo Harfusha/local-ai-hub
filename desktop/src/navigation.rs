@@ -154,6 +154,7 @@ pub(super) fn view_label(view: &'static str) -> &'static str {
         "Resident inventory" => "Loaded models",
         "Ollama management" => "Ollama",
         "Search runtimes" => "Embeddings & reranker",
+        "Laya capture" => "Training data",
         "Optimization" => "Adaptive optimization",
         "Settings" => "Preferences",
         "Settings — activity mode" => "Activity mode",
@@ -306,7 +307,7 @@ pub(super) fn view_description(view: &str) -> &'static str {
             "See which routes handled recorded operations and how they performed."
         }
         "Laya" => "Review Laya readiness, routing decisions and evaluation evidence.",
-        "Laya capture" => "Inspect recorded examples and capture status for Laya.",
+        "Laya capture" => "Review personal retrieval examples and training data collection.",
         "Process sessions" => "Review processes observed by the Hub and their latest state.",
         "Recent errors" => "Find recorded failures and open the available request details.",
         "Recovery journal" => "Review recovery attempts and their recorded outcomes.",

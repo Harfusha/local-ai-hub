@@ -290,3 +290,25 @@ fn laya_metadata_only_reports_observations_not_training_samples_or_paths() {
         assert!(!text.contains("Total samples") && !text.contains("Celkem vzorků"));
     }
 }
+
+#[test]
+fn personal_capture_reports_saved_candidates_not_durable_pending_or_legacy_inboxes() {
+    for (locale, title, saved, dropped) in [
+        (crate::settings::Locale::English, "Data collection", "Saved candidates", "Dropped observations"),
+        (crate::settings::Locale::Czech, "Sběr dat", "Uložené příklady", "Neuložená pozorování"),
+    ] {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = locale;
+        (app.page, app.view) = view_destination("Laya capture").unwrap();
+        app.snapshot_view = "Laya capture".into();
+        app.service = Some(true);
+        app.snapshot = Some(json!({"training_capture":{"enabled":true,"mode":"personal",
+            "authorized_personal_roots_count":1,"queue_pending":2,
+            "retrieval_candidates":{"persisted":11,"duplicate":3,"dropped":4},"triplet_inbox_path":"obsolete-placeholder-file"}}));
+        let (text, _) = render_text(&app, 600.0, true);
+        assert!(text.contains(title) && text.contains(saved) && text.contains(dropped));
+        for count in ["11", "3", "4", "2"] { assert!(text.contains(count)); }
+        assert!(!text.contains("obsolete-placeholder-file") && !text.contains("Retrieval triplets") && !text.contains("Celkem vzorků"));
+    }
+}

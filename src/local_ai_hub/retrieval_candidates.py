@@ -50,6 +50,18 @@ def observation_identity(root: str, query: str, documents: list[dict[str, Any]])
                                  for doc in documents]])
 
 
+class ReviewStaleError(ValueError):
+    """The selected candidate was removed or changed since it was listed."""
+
+
+class ReviewSourceChanged(ValueError):
+    """The current source no longer permits reviewing the captured excerpt."""
+
+
+class ReviewConflictError(ValueError):
+    """Independent examples contain conflicting human relevance labels."""
+
+
 class RetrievalCandidateStore:
     def __init__(self, state_store: Any):
         self.state_store = state_store
@@ -87,7 +99,7 @@ class RetrievalCandidateStore:
         row = con.execute("SELECT * FROM retrieval_candidates WHERE repository_scope=? AND candidate_id=?",
                           (root, candidate_id)).fetchone()
         if row is None:
-            raise ValueError("candidate not found in authorized scope")
+            raise ReviewStaleError("candidate not found in authorized scope")
         return row
 
     def insert(self, observation: dict[str, Any]) -> str:
@@ -113,6 +125,44 @@ class RetrievalCandidateStore:
                 "WHERE repository_scope=? ORDER BY created_at DESC LIMIT ?", (root, max(1, min(int(limit), 500))))]
 
     @staticmethod
+    def _review_revision(row: sqlite3.Row) -> str:
+        return digest([row["candidate_id"], row["status"], row["created_at"],
+                       row["updated_at"], row["labels_json"]])
+
+    @classmethod
+    def _check_review_revision(cls, row: sqlite3.Row, expected: str | None) -> None:
+        if expected is not None and cls._review_revision(row) != expected:
+            raise ReviewStaleError("candidate changed since review was opened")
+
+    def review_page(self, policy: Any, root: str | Path, *, status: str, limit: int,
+                    cursor: tuple[float, str] | None = None) -> dict[str, Any]:
+        root = self._scope(policy, root)
+        counts = {"pending": 0, "reviewed": 0, "rejected": 0, "exports": 0}
+        result = {"state": "ok", "root": root, "counts": counts, "items": [], "next_cursor": None}
+        if not self.path.exists():
+            return result
+        with closing(self._connect()) as con:
+            con.execute("BEGIN")  # The counts and page share one read snapshot.
+            for row in con.execute("SELECT status, COUNT(*) AS count FROM retrieval_candidates "
+                                   "WHERE repository_scope=? GROUP BY status", (root,)):
+                counts[row["status"]] = row["count"]
+            counts["exports"] = con.execute("SELECT COUNT(*) FROM retrieval_candidate_exports "
+                                           "WHERE repository_scope=?", (root,)).fetchone()[0]
+            sql = ("SELECT candidate_id,status,created_at,updated_at,labels_json FROM retrieval_candidates "
+                   "WHERE repository_scope=? AND status=?")
+            args = [root, status]
+            if cursor is not None:
+                sql += " AND (created_at,candidate_id) < (?,?)"
+                args.extend(cursor)
+            rows = con.execute(sql + " ORDER BY created_at DESC,candidate_id DESC LIMIT ?", (*args, limit + 1)).fetchall()
+            result["items"] = [{**{key: row[key] for key in ("candidate_id", "status", "created_at", "updated_at")},
+                                "revision": self._review_revision(row)} for row in rows[:limit]]
+            if len(rows) > limit:
+                row = rows[limit - 1]
+                result["next_cursor"] = {"created_at": row["created_at"], "candidate_id": row["candidate_id"]}
+        return result
+
+    @staticmethod
     def _observation(row: sqlite3.Row) -> dict[str, Any]:
         observed = json.loads(row["observation_json"])
         if observed["candidate_id"] != observation_identity(row["repository_scope"], observed["query"], observed["documents"]):
@@ -125,42 +175,45 @@ class RetrievalCandidateStore:
         verified = {}
         for doc in observed["documents"]:
             if policy._verified_code_path(root, (doc["path"], doc["mtime_ns"], doc["size"]), check_metadata=False) is None:
-                raise ValueError("candidate source is outside personal scope")
+                raise ReviewSourceChanged("candidate source is outside personal scope")
             path = Path(root) / doc["path"]
             try:
                 info = path.stat()
             except OSError as exc:
-                raise ValueError("candidate source is unavailable") from exc
+                raise ReviewSourceChanged("candidate source is unavailable") from exc
             key = (doc["path"], doc["source_sha1"], info.st_mtime_ns, info.st_size)
             if policy._verified_code_path(root, (doc["path"], info.st_mtime_ns, info.st_size)) is None:
-                raise ValueError("candidate source is outside personal scope")
+                raise ReviewSourceChanged("candidate source is outside personal scope")
             # A harmless timestamp change does not invalidate identical content.
             if key not in cache:
                 raw = _read_bounded_file(path, MAX_SOURCE_BYTES, root=Path(root))
                 if raw is None or hashlib.sha1(raw, usedforsecurity=False).hexdigest() != doc["source_sha1"]:
-                    raise ValueError("candidate source no longer matches indexed identity")
+                    raise ReviewSourceChanged("candidate source no longer matches indexed identity")
                 text = decode_rag_text(raw)
                 if text is None:
-                    raise ValueError("candidate source is not code text")
+                    raise ReviewSourceChanged("candidate source is not code text")
                 if len(cache) >= 16:
                     cache.clear()
                 cache[key] = (hashlib.sha256(raw).hexdigest(), text)
             sha256, source = cache[key]
             if doc["text"].strip() not in source:
-                raise ValueError("candidate excerpt is not present in the verified source")
+                raise ReviewSourceChanged("candidate excerpt is not present in the verified source")
             verified[doc["document_id"]] = sha256
         return verified
 
-    def get(self, policy: Any, root: str | Path, candidate_id: str) -> dict[str, Any]:
+    def get(self, policy: Any, root: str | Path, candidate_id: str, *,
+            expected_revision: str | None = None) -> dict[str, Any]:
         root = self._scope(policy, root)
         with closing(self._connect()) as con:
             row = self._row(con, root, candidate_id)
+            self._check_review_revision(row, expected_revision)
             value = self._observation(row)
             self._verify_sources(policy, root, value)
             # Document ordering is independent of the teacher score. No model
             # ranking/guess in the human's first review payload.
             reviewed = json.loads(row["labels_json"]) if row["status"] == "reviewed" else None
-            return {"candidate_id": candidate_id, "status": row["status"],
+            return {**({"revision": self._review_revision(row)} if expected_revision is not None else {}),
+                    "candidate_id": candidate_id, "status": row["status"],
                     "query": value["query"], "documents": [
                     {k: doc[k] for k in ("document_id", "path", "text")} for doc in value["documents"]],
                     "review": ({"query": reviewed["query"], "judgments": reviewed["judgments"]} if reviewed else None)}
@@ -181,11 +234,12 @@ class RetrievalCandidateStore:
                 con.execute("DELETE FROM retrieval_candidate_exports WHERE export_id=?", (row["export_id"],))
 
     def label(self, policy: Any, root: str | Path, candidate_id: str, judgments: dict[str, str], *,
-              query_override: str | None = None) -> dict[str, Any]:
+              query_override: str | None = None, expected_revision: str | None = None) -> dict[str, Any]:
         from .laya_training_collector import _safe_capture_query
         root = self._scope(policy, root)
         with closing(self._connect()) as con, write_transaction(con, max_duration_seconds=5.0, rollback_label="retrieval review"):
             row = self._row(con, root, candidate_id)
+            self._check_review_revision(row, expected_revision)
             observed = self._observation(row)
             source_hashes = self._verify_sources(policy, root, observed)
             if (not isinstance(judgments, dict) or set(judgments) != set(source_hashes)
@@ -203,17 +257,19 @@ class RetrievalCandidateStore:
                         (canonical_json(receipt), time.time(), candidate_id))
         return {"candidate_id": candidate_id, "status": "reviewed", "judgment_id": receipt["judgment_id"]}
 
-    def reject(self, policy: Any, root: str | Path, candidate_id: str) -> None:
+    def reject(self, policy: Any, root: str | Path, candidate_id: str, *,
+               expected_revision: str | None = None) -> None:
         root = self._scope(policy, root)
         with closing(self._connect()) as con, write_transaction(con, max_duration_seconds=5.0, rollback_label="retrieval reject"):
-            self._row(con, root, candidate_id)
+            self._check_review_revision(self._row(con, root, candidate_id), expected_revision)
             self._invalidate_exports(con, root, candidate_id)
             con.execute("UPDATE retrieval_candidates SET status='rejected',labels_json=NULL,updated_at=? WHERE candidate_id=?", (time.time(), candidate_id))
 
-    def delete(self, policy: Any, root: str | Path, candidate_id: str) -> None:
+    def delete(self, policy: Any, root: str | Path, candidate_id: str, *,
+               expected_revision: str | None = None) -> None:
         root = self._scope(policy, root)
         with closing(self._connect()) as con, write_transaction(con, max_duration_seconds=5.0, rollback_label="retrieval deletion"):
-            self._row(con, root, candidate_id)
+            self._check_review_revision(self._row(con, root, candidate_id), expected_revision)
             self._invalidate_exports(con, root, candidate_id)
             con.execute("DELETE FROM retrieval_candidates WHERE candidate_id=?", (candidate_id,))
 
@@ -266,7 +322,7 @@ class RetrievalCandidateStore:
                     for doc, relevant in [(d, True) for d in positive] + [(d, False) for d in negative]:
                         key = (family, document_key(doc))
                         if pair_judgments.setdefault(key, relevant) != relevant:
-                            raise ValueError("conflicting human judgments; review these examples before export")
+                            raise ReviewConflictError("conflicting human judgments; review these examples before export")
                     prior_count = row_count
                     for pos in positive:
                         for neg in negative:
@@ -295,7 +351,7 @@ class RetrievalCandidateStore:
                 for cid, expected in checked.items():
                     row = self._row(con, root, cid)
                     if row["status"] != "reviewed" or digest(row["labels_json"]) != expected:
-                        raise ValueError("review changed during export; retry the reviewed selection")
+                        raise ReviewStaleError("review changed during export; retry the reviewed selection")
                 for cid in stale_ids:
                     self._invalidate_exports(con, root, cid)
                 if not row_count:

@@ -79,6 +79,11 @@ def dispatch(bridge: Any, control: Any, request: dict[str, Any], progress=None) 
             "gpu": gpu,
         }
 
+    if op == "retrieval_review":
+        from tools.desktop_dispatch_retrieval_review import dispatch_review
+
+        return dispatch_review(control, args)
+
     if op in {"model_manage", "compare", "benchmark_run", "eval_suite", "eval_drift",
               "prompt_eval", "evaluation_report", "evaluation_record"}:
         from tools.desktop_dispatch_models import dispatch_models

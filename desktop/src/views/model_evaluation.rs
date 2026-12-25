@@ -398,7 +398,7 @@ impl Desktop {
         };
         theme::section_heading(
             ui,
-            translations::text(self.locale, "Laya training capture"),
+            translations::text(self.locale, "Data collection"),
             translations::text(
                 self.locale,
                 "This Hub process · separate from telemetry period",
@@ -487,6 +487,22 @@ impl Desktop {
             ui.small(translations::text(self.locale,
                 "Only selected code retrieval is saved. Laya and verification content are not stored."));
             ui.add_space(8.0);
+            let count = if ui.available_width() >= 700.0 { 4 } else { 2 };
+            ui.columns(count, |columns| {
+                for (index, (label, value)) in [
+                    ("Saved candidates", &stats["retrieval_candidates"]["persisted"]),
+                    ("Duplicate observations", &stats["retrieval_candidates"]["duplicate"]),
+                    ("Dropped observations", &stats["retrieval_candidates"]["dropped"]),
+                    ("Waiting to be written", &stats["queue_pending"]),
+                ].into_iter().enumerate() {
+                    let ui = &mut columns[index % count];
+                    theme::metric(ui, translations::text(self.locale, label),
+                        &count_for(self.locale, value), translations::text(self.locale, "Observed this session"), theme::accent(ui));
+                    ui.add_space(10.0);
+                }
+            });
+            ui.add_space(14.0);
+            return true;
         }
         let columns = if ui.available_width() >= 950.0 {
             5

@@ -311,7 +311,7 @@ const DESTINATIONS: &[Destination] = &[
     },
     Destination {
         view: "Laya capture",
-        title: "Laya capture",
+        title: "Training data",
         description: "Capture state and recorded training data",
         area: Area::Resources,
         keywords: "training capture recording",

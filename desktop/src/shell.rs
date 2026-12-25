@@ -1852,7 +1852,7 @@ impl Desktop {
             let workspace_open = ctx.data(|data| data.get_temp::<bool>(workspace_key)).unwrap_or(true);
             let display_result_action = self.workspace_display_result_action(workspace_open);
             ui.menu_button(localized(self.locale, "Details"), |ui| {
-                if ui.button(localized(self.locale, "Technical data"))
+                if ui.add_enabled(!self.retrieval_review.dirty(), egui::Button::new(localized(self.locale, "Technical data")))
                     .on_hover_text(localized(self.locale, "Inspect the bounded response fields"))
                     .clicked()
                 {

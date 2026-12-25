@@ -7,6 +7,7 @@ mod execution;
 mod feedback;
 mod global_tasks;
 mod architecture;
+mod retrieval_review;
 mod history;
 mod i18n;
 mod inspector;
@@ -1039,6 +1040,7 @@ struct Desktop {
     inventory_prefetch: inventory_prefetch::State,
     global_tasks: global_tasks::State,
     architecture: architecture::State,
+    retrieval_review: retrieval_review::State,
     inventory_loaded_at: Option<Instant>,
     evicted_views: VecDeque<(u64, String)>,
     operation_views: BTreeMap<u64, u64>,
@@ -1334,6 +1336,7 @@ impl Desktop {
             inventory_prefetch: inventory_prefetch::State::default(),
             global_tasks: global_tasks::State::default(),
             architecture: architecture::State::default(),
+            retrieval_review: retrieval_review::State::default(),
             inventory_loaded_at: None,
             evicted_views: VecDeque::new(),
             operation_views: BTreeMap::new(),
@@ -3024,6 +3027,10 @@ impl Desktop {
         }
         if self.page == page && self.view == view {
             return true;
+        }
+        if self.retrieval_review.dirty() {
+            self.status = translations::text(self.locale, "Save or discard the review before leaving.").into();
+            return false;
         }
         let source_view = self.current().to_owned();
         let clear_request_detail_on_return = matches!(source_view.as_str(), "Requests" | "Active requests")
