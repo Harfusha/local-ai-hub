@@ -88,3 +88,39 @@ def test_runner_must_advertise_image_minimum(tmp_path, supported):
     with pytest.raises(ValueError, match="does not advertise --image-min-tokens"):
         runtime._write_preset(device="CUDA0", supported_options=supported, require_capabilities=True)
     assert not (runtime.runtime_dir / "hub.models.ini").exists()
+
+
+def test_mixed_managed_provision_then_cuda_launch_uses_exact_selected_vision(tmp_path):
+    # Reconstruct the active route order: MiniCPM and legacy Qwen text aliases,
+    # then the pinned Qwen9 managed vision role, under mixed managed CUDA.
+    config = _config(tmp_path, minimum=1024)
+    settings = config["llama_cpp"]
+    old = settings["models"]
+    mini = "minicpm5:15b-a2.5b-q4-k-m"
+    legacy = "qwen3.8:27b-iq3-s"
+    settings["models"] = {
+        mini: {**old["text"], "served_model": "hub-minicpm5-15b"},
+        legacy: {**old["text"], "served_model": "hub-qwen38-27b"},
+        VISION: {**old[VISION], "served_model": "high-qwen35-nvfp4-vision"},
+    }
+    settings["managed_model_logicals"] = [mini, legacy, VISION]
+    settings["managed_with_ollama"] = True
+    config["ollama"] = {"enabled": True}
+    validate_config(config)
+    runtime = _runtime(config)
+    # provision() intentionally calls this device-unspecified preview before
+    # ensure_running() selects the actual CUDA0 device and advertised options.
+    runtime._write_preset()
+    same_preset = runtime.runtime_dir / "hub.models.ini"
+    preview = same_preset.read_text(encoding="utf-8")
+    assert preview.count("image-min-tokens = 1024") == 1
+    assert runtime._vision_preset_proof is None
+    runtime._write_preset(device="CUDA0", supported_options=OPTIONS | {"--image-min-tokens"}, require_capabilities=True)
+    actual = same_preset.read_text(encoding="utf-8")
+    assert actual.count("image-min-tokens = 1024") == 1
+    assert "image-min-tokens" not in actual.split("[high-qwen35-nvfp4-vision]", 1)[0]
+    assert runtime._vision_preset_proof["route"] == runtime._vision_route_digest()
+    assert runtime._vision_preset_proof["preset_sha256"] == hashlib.sha256(same_preset.read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="selected pinned managed CUDA vision route"):
+        runtime._write_preset(device="none", supported_options=OPTIONS | {"--image-min-tokens"}, require_capabilities=True)
+    assert same_preset.read_text(encoding="utf-8") == actual

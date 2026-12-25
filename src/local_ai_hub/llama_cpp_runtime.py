@@ -868,9 +868,14 @@ class LlamaCppManagedRuntime:
                 if (type(image_min_tokens) is not int or type(raw_context) is not int
                         or not 1 <= image_min_tokens < context_length):
                     raise ValueError(f"Invalid llama.cpp image_min_tokens for {logical}: expected a positive integer below context_length")
-                if (not vision or self.llama_config.get("mode") != "on" or not self.cuda_selected
-                        or logical not in managed_model_names(self.llama_config)
-                        or set(vision_assets) != {"model_filename", "mmproj_filename"}):
+                # provision() writes a device-unspecified, non-launch preset first;
+                # ensure_running() then writes the actual CUDA0 preset and proof.
+                declared_vision = (logical == self.vision_model_logical and self.cuda_selected
+                    and self.llama_config.get("mode") == "on" and logical in managed_model_names(self.llama_config)
+                    and all(entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256")))
+                provision_preview = device is None and not require_capabilities
+                if not declared_vision or (not provision_preview and (
+                        not vision or set(vision_assets) != {"model_filename", "mmproj_filename"})):
                     raise ValueError(f"llama.cpp image_min_tokens for {logical} requires the selected pinned managed CUDA vision route")
                 if require_capabilities and "--image-min-tokens" not in (supported_options or ()):
                     raise ValueError(f"llama.cpp runner does not advertise --image-min-tokens required by {logical}.image_min_tokens")
