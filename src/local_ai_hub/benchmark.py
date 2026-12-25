@@ -1542,6 +1542,13 @@ class HardwareBenchmarkRunner:
             latency_basis = latest.get("latency_basis")
             if latest.get("streaming") is False:
                 ttft_ms = None
+            estimated = latest.get("token_count_estimated")
+            count_method = latest.get("token_count_method")
+            if not (
+                (estimated is False and count_method == "backend_eval_count")
+                or (estimated is True and count_method == "whitespace_token_estimate_not_model_tokenization")
+            ):
+                estimated = count_method = None
             return {
                 "available": True,
                 "model": latest.get("model", ""),
@@ -1549,6 +1556,8 @@ class HardwareBenchmarkRunner:
                 "call_latency_ms": call_latency_ms,
                 "latency_basis": latency_basis,
                 "tokens_per_second": latest.get("tokens_per_second"),
+                "token_count_estimated": estimated,
+                "token_count_method": count_method,
                 "hardware_score": latest.get("hardware_score"),
                 "timestamp": latest.get("timestamp"),
             }

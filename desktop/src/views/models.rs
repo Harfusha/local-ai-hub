@@ -1701,29 +1701,31 @@ impl Desktop {
                         } else {
                             1
                         };
+                        let (speed_label, speed_value, speed_detail) = super::benchmark_results::output_rate(snapshot, self.locale);
                         ui.columns(metric_columns, |columns| {
                             for (index, (label, key, unit)) in [
                                 (translations::text(self.locale, "First token"), "ttft_ms", "ms"),
                                 (translations::text(self.locale, "Call latency"), "call_latency_ms", "ms"),
-                                (translations::text(self.locale, "Reported output rate"), "tokens_per_second", "units/s"),
+                                (speed_label, "tokens_per_second", ""),
                                 (translations::text(self.locale, "Composite speed score"), "hardware_score", ""),
                             ]
                             .into_iter()
                             .enumerate()
                             {
                                 let ui = &mut columns[index % metric_columns];
-                                let value = match snapshot[key]
-                                    .as_f64()
-                                    .filter(|value| value.is_finite() && *value >= 0.0)
-                                {
-                                    Some(value) => format!("{value:.1} {unit}").trim().to_owned(),
-                                    None => translations::text(self.locale, "Not reported").into(),
+                                let value = if key == "tokens_per_second" {
+                                    speed_value.clone()
+                                } else {
+                                    match snapshot[key].as_f64().filter(|value| value.is_finite() && *value >= 0.0) {
+                                        Some(value) => format!("{value:.1} {unit}").trim().to_owned(),
+                                        None => translations::text(self.locale, "Not reported").into(),
+                                    }
                                 };
                                 let presentation_color = theme::accent(ui);
                                 let detail = match key {
                                     "ttft_ms" => translations::text(self.locale, "Streamed first-token timing"),
                                     "call_latency_ms" => translations::text(self.locale, "Stored call measurement"),
-                                    "tokens_per_second" => translations::text(self.locale, "Counting basis unavailable"),
+                                    "tokens_per_second" => speed_detail,
                                     _ => translations::text(self.locale, "Speed index; task quality untested"),
                                 };
                                 theme::metric(ui, label, &value, detail, presentation_color);
@@ -1741,7 +1743,6 @@ impl Desktop {
                                 crate::records::display(&snapshot["timestamp"])
                             ));
                         });
-                        ui.small(translations::text(self.locale, "This saved summary does not contain its token-count basis. A fresh measurement distinguishes backend token counts from estimates."));
                     });
                 } else {
                     theme::empty_state(

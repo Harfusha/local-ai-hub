@@ -83,11 +83,15 @@ fn hardware_distinguishes_backend_counts_estimates_and_unreported_measurements()
     let mut result = hardware();
     assert_eq!(token_basis(&result), TokenBasis::Backend);
     result["token_count_estimated"] = json!(true);
-    assert_eq!(token_basis(&result), TokenBasis::Estimated);
+    assert_eq!(token_basis(&result), TokenBasis::Unknown);
     result["token_count_estimated"] = Value::Null;
     assert_eq!(token_basis(&result), TokenBasis::Unknown);
     result["token_count_method"] = json!("whitespace_token_estimate_not_model_tokenization");
+    assert_eq!(token_basis(&result), TokenBasis::Unknown);
+    result["token_count_estimated"] = json!(true);
     assert_eq!(token_basis(&result), TokenBasis::Estimated);
+    result["token_count_estimated"] = json!(false);
+    assert_eq!(token_basis(&result), TokenBasis::Unknown);
     for bad in [Value::Null, json!(-1), json!(false), json!("50")] {
         assert_eq!(number(&bad, " ms"), "Not reported");
     }
@@ -111,6 +115,42 @@ fn hardware_distinguishes_backend_counts_estimates_and_unreported_measurements()
         !text.contains("999.0"),
         "Non-streaming TTFT must not be presented as measured"
     );
+}
+
+#[test]
+fn stored_and_fresh_speed_share_strict_token_provenance_copy_in_both_locales() {
+    use crate::settings::Locale;
+
+    for (estimated, method, en, cs) in [
+        (json!(false), json!("backend_eval_count"), "50.0 tokens/s", "50.0 tokenů/s"),
+        (json!(true), json!("whitespace_token_estimate_not_model_tokenization"), "50.0 est. words/s", "50.0 odhad slov/s"),
+        (Value::Null, Value::Null, "50.0 units/s", "50.0 jednotek/s"),
+        (json!(true), json!("backend_eval_count"), "50.0 units/s", "50.0 jednotek/s"),
+        (json!(false), json!("whitespace_token_estimate_not_model_tokenization"), "50.0 units/s", "50.0 jednotek/s"),
+        (Value::Null, json!("whitespace_token_estimate_not_model_tokenization"), "50.0 units/s", "50.0 jednotek/s"),
+    ] {
+        let mut data = hardware();
+        data["token_count_estimated"] = estimated;
+        data["token_count_method"] = method;
+        data["available"] = json!(true);
+        for (locale, expected) in [(Locale::English, en), (Locale::Czech, cs)] {
+            assert_eq!(output_rate(&data, locale).1, expected);
+            let mut stored = app("Benchmark", data.clone());
+            stored.locale = locale;
+            let (summary, _) = render(&mut stored, 1000.0, true);
+            assert!(summary.contains(expected), "Saved summary missing {expected}");
+            assert!(!summary.contains("A fresh measurement distinguishes"));
+            let mut fresh = app("Run hardware benchmark", data.clone());
+            fresh.locale = locale;
+            let (result, _) = render(&mut fresh, 1000.0, false);
+            assert!(result.contains(expected), "Fresh result missing {expected}");
+        }
+    }
+    let mut data = hardware();
+    data["tokens_per_second"] = Value::Null;
+    assert_eq!(output_rate(&data, Locale::English).1, "Not reported");
+    data["tokens_per_second"] = json!(0);
+    assert_eq!(output_rate(&data, Locale::English).1, "0.0 tokens/s");
 }
 
 #[test]

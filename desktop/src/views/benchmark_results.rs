@@ -134,7 +134,7 @@ enum TokenBasis {
 
 fn token_basis(result: &Value) -> TokenBasis {
     if result["token_count_estimated"] == true
-        || result["token_count_method"] == "whitespace_token_estimate_not_model_tokenization"
+        && result["token_count_method"] == "whitespace_token_estimate_not_model_tokenization"
     {
         TokenBasis::Estimated
     } else if result["token_count_estimated"] == false
@@ -377,25 +377,21 @@ fn text_block(
         });
 }
 
-fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
-    let basis = token_basis(result);
-    let (speed_label, speed_unit, basis_detail) = match basis {
-        TokenBasis::Backend => (
-            "Generation speed",
-            " tokens/s",
-            "Backend output token count",
-        ),
-        TokenBasis::Estimated => (
-            "Estimated output rate",
-            " est. tokens/s",
-            "Whitespace estimate, not model tokenization",
-        ),
-        TokenBasis::Unknown => (
-            "Reported output rate",
-            " units/s",
-            "Token-count basis not reported",
-        ),
+pub(super) fn output_rate(result: &Value, locale: crate::settings::Locale) -> (&'static str, String, &'static str) {
+    let (label, unit, detail) = match token_basis(result) {
+        TokenBasis::Backend => ("Generation speed", "tokens/s", "Backend output token count"),
+        TokenBasis::Estimated => ("Estimated output rate", "est. words/s", "Whitespace estimate, not model tokenization"),
+        TokenBasis::Unknown => ("Reported output rate", "units/s", "Token-count basis not reported"),
     };
+    let value = measured(&result["tokens_per_second"]).map_or_else(
+        || translations::text(locale, "Not reported").into(),
+        |value| format!("{value:.1} {}", translations::text(locale, unit)),
+    );
+    (translations::text(locale, label), value, translations::text(locale, detail))
+}
+
+fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::Locale) {
+    let (speed_label, speed_value, basis_detail) = output_rate(result, locale);
     let first_token = if result["streaming"] == false {
         translations::text(locale, "Not measured").into()
     } else {
@@ -417,7 +413,7 @@ fn hardware_result(ui: &mut egui::Ui, result: &Value, locale: crate::settings::L
             ),
             (
                 speed_label,
-                number(&result["tokens_per_second"], speed_unit),
+                speed_value,
                 basis_detail,
             ),
             (

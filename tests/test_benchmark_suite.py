@@ -60,6 +60,32 @@ def test_latest_summary_distinguishes_unmeasured_metrics_from_zero(tmp_path: Pat
     assert measured_zero["timestamp"] == 0.0
 
 
+@pytest.mark.parametrize("metadata,expected", [
+    ({"token_count_estimated": False, "token_count_method": "backend_eval_count"},
+     (False, "backend_eval_count")),
+    ({"token_count_estimated": True, "token_count_method": "whitespace_token_estimate_not_model_tokenization"},
+     (True, "whitespace_token_estimate_not_model_tokenization")),
+    ({}, (None, None)),
+    ({"token_count_estimated": False}, (None, None)),
+    ({"token_count_method": "backend_eval_count"}, (None, None)),
+    ({"token_count_method": "whitespace_token_estimate_not_model_tokenization"}, (None, None)),
+    ({"token_count_estimated": True, "token_count_method": "backend_eval_count"}, (None, None)),
+    ({"token_count_estimated": False, "token_count_method": "whitespace_token_estimate_not_model_tokenization"}, (None, None)),
+    ({"token_count_estimated": 0, "token_count_method": "backend_eval_count"}, (None, None)),
+    ({"token_count_estimated": False, "token_count_method": "unknown"}, (None, None)),
+])
+def test_latest_summary_represents_only_consistent_token_count_provenance(tmp_path, metadata, expected):
+    path = tmp_path / "benchmarks.json"
+    runner = HardwareBenchmarkRunner(benchmarks_path=path, runtime=MagicMock())
+    record = {"model": "synthetic", "tokens_per_second": 40.0, "hardware_score": 21.0, **metadata}
+    path.write_text(json.dumps([record]), encoding="utf-8")
+    summary = runner.get_latest_summary()
+    assert (summary.get("token_count_estimated"), summary.get("token_count_method")) == expected
+    assert summary["tokens_per_second"] == 40.0 and summary["hardware_score"] == 21.0
+    assert runner.get_latest_summary() == summary
+    assert json.loads(path.read_text(encoding="utf-8")) == [record]
+
+
 def test_benchmark_runner_metrics_and_persistence(tmp_path: Path) -> None:
     benchmarks_file = tmp_path / "benchmarks.json"
 
