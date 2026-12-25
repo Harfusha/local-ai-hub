@@ -20,6 +20,8 @@ Apple unified memory uses its own Metal profile capacity mapping (16/24/32/64 Gi
 
 Quality selection targets on the reference High machine: maximize task success at ≥50 tok/s for Max; maximize quality/latency at ≥100 tok/s for Fast/Smart. Include total preparation→execution latency, measured reasoning tokens, cold load, and physical memory. Short easy operations may omit preparation; no blind critic. Avoid switching when the resident model satisfies the role and speed. A size/quantization label is not a quality result.
 
+Generated instructions, skills and MCP descriptions follow the same allowed action list for bounded work. CPU through Medium (and High/Max with new work disabled or no configured text route) retain existing work-order status, wait, get and cancellation, but do not instruct an agent to start or continue a work order.
+
 ## Auxiliary selection (all profiles)
 
 On ROCm hosts, a recognized Radeon APU (e.g. 780M) alone defaults to Integrated with at least 16 GiB system RAM, otherwise CPU. Its reported memory aperture is not dedicated VRAM. With an APU and an RX card, only the RX card's dedicated VRAM determines the automatic foreground tier. Detection does not qualify a model or backend by itself.

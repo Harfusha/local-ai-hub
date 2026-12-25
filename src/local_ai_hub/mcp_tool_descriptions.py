@@ -201,24 +201,28 @@ def describe_work(
     intro = (
         "Run bounded repository implementation and return a compact handoff."
         if submit_enabled
-        else "Manage existing Local AI Hub work; new submissions require the bounded-work feature to be enabled."
+        else "Manage existing Local AI Hub work only."
+    )
+    use_when = (
+        " Use when: bounded implementation is useful or checking its existing handoff."
+        if submit_enabled
+        else " Use when: checking, waiting on, retrieving, or cancelling existing work."
+    )
+    skip_when = (
+        " Skip when: the feature is disabled, task needs an unresolved design decision, required credentials or network access are unavailable, or exact repository evidence answers it."
+        if submit_enabled else
+        " Skip when: no existing work order is relevant."
     )
     if lean_schemas:
         suitability = " Use scoped paths when needed; skip tasks that require unavailable credentials or network access." if submit_enabled else ""
-        use_when = (
-            " Use when: bounded implementation is useful or checking its existing handoff."
-            if submit_enabled
-            else " Use when: checking, waiting on, retrieving, or cancelling existing work."
-        )
-        skip_when = " Skip when: the feature is disabled, task needs an unresolved design decision, or exact repository evidence answers it."
         return intro + bounded + suitability + use_when + skip_when + f"{specialized_note('local_ai_work')}" + " Common controls: max_response_tokens, response_profile (minimal, compact, delta), reuse_key, extra_fields for additional safe response fields. Work projection controls: return_fields selects top-level fields; max_output_tokens bounds handoff text; work profiles are minimal, compact, standard, debug." + action_note
     return (
         intro
         + bounded
         + action_note
         + " Common response controls: max_response_tokens, response_profile=minimal|compact|delta, reuse_key, extra_fields; work projection profile=minimal|compact|standard|debug; return_fields selects only needed top-level fields; "
-        + "max_output_tokens bounds the handoff while full details remain artifact-backed. Use when: bounded repository implementation is useful. "
-        + "Skip when: the feature is disabled, the agent must make an unresolved product decision, credentials/network are required, or exact evidence already answers the task."
+        + "max_output_tokens bounds the handoff while full details remain artifact-backed."
+        + use_when + skip_when
         + specialized_note("local_ai_work")
     )
 

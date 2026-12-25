@@ -471,7 +471,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
             routing_lines.append(f'{r_idx}. `local_ai_repo(action="{selector}")` — targeted checks after or around edits.')
             r_idx += 1
     if fs.work_orchestrator and "submit" in fs.supported_work_actions():
-        routing_lines.append(f'{r_idx}. `local_ai_work(action="submit", mode="bounded")` — requires an absolute root and task; exact paths optionally narrow scope, commands run only when listed. No high/max profile or model qualification required.')
+        routing_lines.append(f'{r_idx}. `local_ai_work(action="submit", mode="bounded")` — requires an absolute root and task; exact paths optionally narrow scope, commands run only when listed. Evaluation receipts are not required.')
         r_idx += 1
     if fs.rag:
         routing_lines.append(f'{r_idx}. `local_ai_rag` — semantic fallback only when indexed evidence is insufficient.')
@@ -709,7 +709,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
         if "submit" in fs.supported_work_actions():
             tool_bullets.append("- `local_ai_work`: bounded task execution when enabled; the repository root is the default scope, paths may narrow it, commands are optional and broker-controlled, and the primary agent reviews the result.")
         else:
-            tool_bullets.append("- `local_ai_work`: inspect, wait for or cancel existing work. New submissions require the bounded-work feature to be enabled.")
+            tool_bullets.append("- `local_ai_work`: inspect, wait on, retrieve or cancel existing work only.")
     if fs.tasks and fs.has_any_model():
         task_actions = fs.supported_task_actions()
         if task_actions:
@@ -1408,9 +1408,14 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         }
 
     if operation_enabled(fs, "local_ai_work"):
+        work_actions = fs.supported_work_actions()
         schemas["local_ai_work"] = {
             "name": "local_ai_work",
-            "description": "Delegate, resume, inspect or cancel a complete bounded repository work order with compact verified handoff.",
+            "description": (
+                "Delegate, resume, inspect or cancel a bounded repository work order with compact handoff."
+                if "submit" in work_actions else
+                "Inspect, wait on, retrieve or cancel existing repository work orders."
+            ) + _actions_note(work_actions),
             "parameters": operation_parameters_schema("local_ai_work", fs),
         }
 

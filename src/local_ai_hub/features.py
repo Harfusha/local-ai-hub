@@ -704,7 +704,7 @@ class FeatureSet:
         if self.work_orchestrator and "submit" in work_actions:
             lines.append("- `local_ai_work(action=\"submit\", mode=\"bounded\")` for scoped implementation when useful; give an absolute root and exact paths, then review the returned diff and command results")
         elif self.work_orchestrator:
-            lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only; bounded submission is disabled in configuration")
+            lines.append("- `local_ai_work`: existing work status, wait, get and cancel actions only")
         for spec_line in self.specialized_trigger_lines():
             if any(spec_line.startswith(prefix) for prefix in (
                 "- `local_ai_status`:",
@@ -773,10 +773,11 @@ class FeatureSet:
             lines.append("- `local_ai_rag`: search after indexed evidence; index only absent/stale workspaces; docsets/ingestion for explicit curation.")
         if self.supported_artifact_actions():
             lines.append("- `local_ai_artifact`: exact source/slice, get known artifact IDs, list only when an ID is unknown.")
-        if self.supported_work_actions():
+        work_actions = self.supported_work_actions()
+        if "submit" in work_actions:
             lines.append("- `local_ai_work`: manage handoffs; bounded submission uses exact paths and optional command allowlists, and the main agent reviews the handoff before integration.")
-        elif self.work_orchestrator:
-            lines.append("- `local_ai_work`: manage existing handoffs; bounded submission is disabled in configuration.")
+        elif work_actions:
+            lines.append("- `local_ai_work`: inspect, wait on, retrieve or cancel existing handoffs only.")
         return lines
     def recipe_lines(self) -> list[str]:
         """Guidance recipe lines reflecting active tools."""
@@ -833,7 +834,7 @@ class FeatureSet:
         if self.work_orchestrator and "submit" in self.supported_work_actions():
             parts.append("`local_ai_work` for scoped bounded work with exact paths and optional command allowlists")
         elif self.work_orchestrator:
-            parts.append("`local_ai_work` for existing work status and recovery; bounded submission is disabled in configuration")
+            parts.append("`local_ai_work` for existing work status and recovery only")
         if self.rag:
             parts.append("`local_ai_rag` only after cheaper indexed evidence")
         if self.artifacts:
