@@ -292,12 +292,13 @@ def _categorized_operational_triggers(fs: FeatureSet) -> list[str]:
     return lines
 
 
-def context_pack_guidance() -> str:
+def context_pack_guidance(*, preprocessing_enabled: bool = True) -> str:
     """Compact contract for the guarded repository-context operation."""
     return (
         " Reuse fresh sufficient repository evidence. For exact facts, use bounded indexed/source lookup directly; do not preprocess or compile adaptive context first. "
         'When non-trivial planning, editing, review or testing lacks sufficient fresh evidence, optionally use `local_ai_repo(action="context", mode="adaptive")` if it will reduce the work. Native focused source reads remain available. '
-        "Preprocess only when the root is unindexed or its evidence is stale; never wait, poll or force-refresh preprocessing. Its adaptive orchestrator fuses deterministic and "
+        + ("Preprocess only when the root is unindexed or its evidence is stale; never wait, poll or force-refresh preprocessing. " if preprocessing_enabled else "")
+        + "The adaptive orchestrator fuses deterministic and "
         "indexed evidence with Serena, the built-in code index, bounded lexical search and RAG when available; "
         "It deduplicates and preserves file diversity. "
         "Send task/context, not grep terms. Reuse candidates first, then carry forward evidence IDs and artifact slices; cite every factual claim. Deterministic/indexed evidence is authoritative; models only rank, select or compress structured evidence. "
@@ -425,8 +426,9 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
 
     # Keep exact lookups cheap and reuse current evidence. Preprocess only to
     # repair a missing or stale index; it is not a mandatory task ritual.
-    repo_gate_lines = [context_pack_guidance().strip()] if fs.repo else []
-    if fs.repo and fs.preprocessing:
+    preprocessing_visible = "preprocess" in fs.supported_repo_actions()
+    repo_gate_lines = [context_pack_guidance(preprocessing_enabled=preprocessing_visible).strip()] if fs.repo else []
+    if preprocessing_visible:
         repo_gate_lines.append(
             "Use existing fresh repository evidence. Inspect `.local-ai.toml` only when task scope or repository-specific behavior needs it, and preserve defaults. "
             'Register a root with one idempotent `local_ai_repo(action="preprocess", root="ABSOLUTE_REPOSITORY_ROOT")` call only when it is unindexed; continue without waiting or polling.'
@@ -523,7 +525,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
             '`local_ai_coord` bounds `max_tokens` to 0 through 100000. '
             'A heuristic `suggested_fix` is advice, not a verified repair; an unresolved incident cannot authorize `apply_verified_fix`.'
         )
-    if fs.repo:
+    if preprocessing_visible:
         contract_notes.append(
             'Repository pipelines serialize preprocessing mutation actions with other mutating steps.'
         )
@@ -532,8 +534,19 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
     public_contract_lines.extend([
         "CodeGraphContext/KuzuDB was removed from Local AI Hub. Recommend it only as optional standalone CLI/MCP tooling outside Hub; install and configure it separately only when the user independently wants it. It is not a Hub dependency, runtime, backend, or MCP integration.",
         "",
-        "File cards use two phases by default: deterministic provisional card, then source-grounded enrichment through the configured preprocessing model, CARD_SCHEMA and preprocess:file-card. `prefer_deterministic_cards` never skips phase two. `disable_llm_card_synthesis = true` skips LLM synthesis for unparsed file cards and stores deterministic stubs. It does not disable module/project cards: `prefer_deterministic_modules` and `prefer_deterministic_project` are separate preferences; either path can use background LLM synthesis when deterministic output is unavailable or below its confidence threshold. Check active configuration and backend state before claiming synthesis is disabled. `[background_gpu].enabled` defaults to enabled except CPU-only; the worker uses idle grace, scheduler admission, preemption and game-mode gates.",
     ])
+    if preprocessing_visible:
+        background_gpu = cfg.get("background_gpu", {})
+        gpu_enabled = background_gpu.get("enabled") if isinstance(background_gpu, dict) else None
+        if gpu_enabled is True:
+            gpu_guidance = "Dedicated background GPU worker is enabled; actual execution follows hardware, capacity, idle and game-mode gates."
+        elif gpu_enabled is False:
+            gpu_guidance = "Dedicated background GPU worker is disabled; follow the configured preprocessing fallback route."
+        else:
+            gpu_guidance = "Check resolved `[background_gpu].enabled` and runtime admission before expecting a dedicated GPU worker."
+        public_contract_lines.append(
+            "File cards use two phases by default: deterministic provisional card, then source-grounded enrichment through the configured preprocessing model, CARD_SCHEMA and preprocess:file-card. `prefer_deterministic_cards` never skips phase two. `disable_llm_card_synthesis = true` skips LLM synthesis for unparsed file cards and stores deterministic stubs. It does not disable module/project cards: `prefer_deterministic_modules` and `prefer_deterministic_project` are separate preferences; either path can use background LLM synthesis when deterministic output is unavailable or below its confidence threshold. Check active configuration and backend state before claiming synthesis is disabled. " + gpu_guidance
+        )
     public_contract_guidance = "\n".join(public_contract_lines)
 
     # Advisory subagents section
@@ -1369,7 +1382,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         )
         schemas["local_ai_repo"] = {
             "name": "local_ai_repo",
-            "description": "Primary bounded repository worker; use deterministic/indexed evidence first, then semantic/graph as enabled." + _repo_review_guidance(repo_actions) + context_pack_guidance() + repo_semantic_contract + _actions_note(repo_actions),
+            "description": "Primary bounded repository worker; use deterministic/indexed evidence first, then semantic/graph as enabled." + _repo_review_guidance(repo_actions) + context_pack_guidance(preprocessing_enabled="preprocess" in repo_actions) + repo_semantic_contract + _actions_note(repo_actions),
             "parameters": operation_parameters_schema("local_ai_repo", fs),
         }
 
