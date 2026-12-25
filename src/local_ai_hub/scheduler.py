@@ -2610,20 +2610,34 @@ class AffinityScheduler:
         if capacity is None:
             return {"state": "rejected", "reason": "vram_telemetry_unavailable"}
         total_bytes, available_bytes = capacity
+        device_available_bytes = available_bytes
+        preprocessing_owner = owner.startswith("preprocess-runtime:")
+        denial_reason = "insufficient_capacity"
         opencode_shared = opencode_has_priority() and owner.startswith(("laya-runtime:", "preprocess-runtime:"))
         if opencode_shared:
             from .gpu_sharing import sharing_budget
 
             budget = sharing_budget(resource, self.config)
-            if budget is None or requested_bytes > budget[1]:
+            if budget is None or (requested_bytes > budget[1] and not preprocessing_owner):
                 return {"state": "rejected", "reason": "opencode_gpu_headroom"}
             total_bytes, available_bytes = min(budget), budget[1]
+            if requested_bytes > available_bytes:
+                denial_reason = "opencode_gpu_headroom"
         try:
             internal = self._owned_internal_gpu_digest()
             snapshot, detail = store.capacity_snapshot_with_reason(expected_internal_digest=internal)
             if snapshot is None:
                 return {"state": "rejected", "reason": "gpu_capacity_unknown", "detail": detail}
             reservation = snapshot["reservation"]
+            if preprocessing_owner:
+                # The native planner gets a bounded current capacity estimate,
+                # never a lease on a rejected full-model placement. Its final
+                # measured plan must still acquire the exact generation lease.
+                fit_budget = min(available_bytes, max(0, total_bytes - sum(
+                    item["requested_bytes"] for item in snapshot["leases"])))
+                if requested_bytes > fit_budget:
+                    return {"state": "rejected", "reason": denial_reason,
+                            "fit_budget_bytes": fit_budget, "device_available_bytes": device_available_bytes}
             lease = store.acquire_capacity_lease(
                 owner=owner.strip(), requested_bytes=requested_bytes,
                 total_bytes=total_bytes, available_bytes=available_bytes,

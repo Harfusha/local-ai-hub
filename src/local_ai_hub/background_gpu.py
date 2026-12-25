@@ -283,6 +283,9 @@ class IdleGPUWorker:
         self._shared_capacity_lease: dict[str, Any] | None = None
         self._shared_capacity_owner = f"preprocess-runtime:{os.getpid()}:{id(self)}"
         self._shared_yield_requested = False
+        self._shared_fit_plan = None
+        self._partial_fit_attempt: tuple[Any, Any, float] | None = None
+        self._shared_fit_original: tuple[dict[str, Any], dict[str, Any]] | None = None
         self._stop_unconfirmed = False
         self._cpu_lease = False
         self._cpu_capacity_lease: str | None = None
@@ -539,6 +542,71 @@ class IdleGPUWorker:
         free = gpu[0].get("vram_free_mb") if len(gpu) == 1 else None
         return bool(required and type(free) is int and free * 1024**2 >= required)
 
+    def _plan_partial_shared_cuda(self, model: str, denial: dict[str, Any]) -> Any:
+        from .preprocessing_cuda_fit import plan_shared_cuda_placement
+        # A fresh cold placement is the only safe time to change the owned
+        # sidecar's preset. Never adopt another already-running worker.
+        budget, available = denial.get("fit_budget_bytes"), denial.get("device_available_bytes")
+        if type(budget) is not int or type(available) is not int or self.runtime.is_online():
+            return None
+        managed = getattr(self.runtime, "llama_cpp_managed", None)
+        if managed is None or managed.llama_config is not self._bg_config.get("llama_cpp"):
+            return None
+        # No repeated native planner processes for the same unchanged failed
+        # headroom. A real model/preset/capacity change can retry immediately;
+        # every eventual admission still rechecks the physical host budget.
+        entry = managed.llama_config.get("models", {}).get(model)
+        key = (id(managed), model, repr(entry), budget, available)
+        previous = getattr(self, "_partial_fit_attempt", None)
+        if previous is not None and previous[0] == key and time.monotonic() < previous[2]:
+            plan = previous[1]
+        else:
+            plan = plan_shared_cuda_placement(managed, model, fit_budget_bytes=budget, device_available_bytes=available)
+            self._partial_fit_attempt = key, plan, time.monotonic() + self.profile_retry_cooldown
+        return plan if plan is not None and _host_memory_admission(plan.host_required_bytes) is None else None
+
+    def _apply_shared_fit_preset(self, model: str, plan: Any) -> None:
+        entry = self._bg_config["llama_cpp"]["models"][model]
+        # The measured plan is enforced, not an instruction to fit again at
+        # load time against an unreserved amount of free memory.
+        previous = {key: entry[key] for key in ("gpu_layers", "fit", "spec_type") if key in entry}
+        entry.update(gpu_layers=plan.gpu_layers, fit="off", spec_type="none")
+        self._shared_fit_original = entry, previous
+        self._shared_fit_plan = plan
+
+    def _clear_shared_fit_preset(self) -> None:
+        previous = getattr(self, "_shared_fit_original", None)
+        if previous is not None:
+            entry, options = previous
+            for key in ("gpu_layers", "fit", "spec_type"):
+                entry.pop(key, None)
+            entry.update(options)
+        self._shared_fit_original = None
+        self._shared_fit_plan = None
+
+    def _verify_shared_fit_placement(self, row: dict[str, Any]) -> bool:
+        plan = getattr(self, "_shared_fit_plan", None)
+        if plan is None:
+            return True
+        from .preprocessing_cuda_fit import GPU_RESERVE
+        memory = row.get("runner_memory_effective")
+        if (row.get("runner_memory_effective_state") != "observed" or row.get("placement_observed") is not True
+                or not isinstance(memory, dict) or memory.get("context_length") != plan.context_tokens
+                or row.get("context_length") != plan.context_tokens or not isinstance(memory.get("devices"), list)):
+            return False
+        rows = memory["devices"]
+        gpu = [item for item in rows if isinstance(item, dict) and item.get("kind") == "device"]
+        hosts = [item for item in rows if isinstance(item, dict) and item.get("kind") == "host"]
+        if len(gpu) != 1 or not hosts or gpu[0].get("name") != "CUDA0" or len(gpu) + len(hosts) != len(rows):
+            return False
+        components = [item.get(key) for item in rows for key in ("model_bytes", "context_bytes", "compute_bytes")]
+        if any(type(value) is not int or value < 0 for value in components):
+            return False
+        gpu_bytes = sum(gpu[0][key] for key in ("model_bytes", "context_bytes", "compute_bytes"))
+        host_bytes = sum(item[key] for item in hosts for key in ("model_bytes", "context_bytes", "compute_bytes"))
+        return (gpu[0]["model_bytes"] > 0 and gpu_bytes <= plan.gpu_required_bytes - GPU_RESERVE
+                and host_bytes <= plan.host_required_bytes)
+
     def _igpu_preprocessing_fit(self, model: str, *, resident: bool) -> bool:
         config = getattr(self, "_bg_config", {})
         marker = config.get("_preprocessing_igpu")
@@ -739,10 +807,16 @@ class IdleGPUWorker:
                     return False
 
             if shared_mode:
+                partial_plan = None
                 try:
                     required = self._cuda_preprocessing_required_bytes(model)
                     reservation = (self.scheduler.acquire_preprocessing_gpu_capacity(self._shared_capacity_owner, required)
                                    if required is not None else {"state": "rejected", "reason": "model_memory_unknown"})
+                    if reservation.get("state") != "admitted":
+                        partial_plan = self._plan_partial_shared_cuda(model, reservation)
+                        if partial_plan is not None:
+                            reservation = self.scheduler.acquire_preprocessing_gpu_capacity(
+                                self._shared_capacity_owner, partial_plan.gpu_required_bytes)
                 except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
                     reservation = {"state": "rejected", "reason": "gpu_capacity_unknown"}
                 if reservation.get("state") != "admitted":
@@ -752,6 +826,12 @@ class IdleGPUWorker:
                         self._retry_after = time.monotonic() + min(5.0, self.profile_retry_cooldown)
                     return False
                 self._shared_capacity_lease = reservation
+                if partial_plan is not None:
+                    try:
+                        self._apply_shared_fit_preset(model, partial_plan)
+                    except (AttributeError, KeyError, TypeError, ValueError):
+                        self._release_gpu_reservation()
+                        return False
             elif not self.scheduler.acquire_background_gpu(self._idle_grace()):
                 with self._lock:
                     self._stats["idle_rejections"] += 1
@@ -800,10 +880,11 @@ class IdleGPUWorker:
                 with self._lock:
                     self._model_details = [dict(item) for item in details]
                 row = next((x for x in details if str(x.get("name", "")) == model), None)
-                if row is None:
+                if row is None or not self._verify_shared_fit_placement(row):
                     with self._lock:
                         self._stats["profile_rejections"] += 1
-                        self._last_error = f"background model '{model}' not found in loaded model details"
+                        self._last_error = (f"background model '{model}' not found in loaded model details" if row is None
+                                            else "native preprocessing placement differs from the measured plan")
                         self._retry_after = time.monotonic() + self.profile_retry_cooldown
                     self._stop_and_release_gpu()
                     return False
@@ -1147,6 +1228,7 @@ class IdleGPUWorker:
                 return False
             self._shared_capacity_lease = None
             self._shared_yield_requested = False
+            self._clear_shared_fit_preset()
         elif self._lease and self.scheduler.release_background_gpu() is False:
             with self._lock:
                 self._lease = False
@@ -1715,6 +1797,7 @@ class IdleGPUWorker:
         cpu_policy_only = (self.cfg.get("enabled") is False and self.cpu_fallback_enabled
                            and not self.enabled)
         preferred = "cpu" if cpu_policy_only else "cuda" if cuda else "integrated_gpu"
+        fit_plan = getattr(self, "_shared_fit_plan", None)
         return {
             "enabled": self.enabled,
             "model": self.model,
@@ -1744,6 +1827,9 @@ class IdleGPUWorker:
             "lease": lease,
             "lease_mode": ("shared_capacity" if getattr(self, "_shared_capacity_lease", None)
                            else "exclusive_idle" if lease else None),
+            "shared_placement_plan": ({"context_tokens": fit_plan.context_tokens,
+                "gpu_layers": fit_plan.gpu_layers, "gpu_required_bytes": fit_plan.gpu_required_bytes,
+                "host_required_bytes": fit_plan.host_required_bytes} if fit_plan is not None else None),
             "active": active,
             "ready": self.ready(server_online=server_online),
             "server_online": server_online,

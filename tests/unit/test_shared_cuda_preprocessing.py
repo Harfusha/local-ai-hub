@@ -34,7 +34,7 @@ def worker(tmp_path, *, admitted=True):
     instance._idle_release_seconds = 30
     instance.idle_seconds = 60
     instance._resident_model = None
-    instance._stats = {'sessions': 0, 'idle_rejections': 0, 'failed': 0, 'preemptions': 0}
+    instance._stats = {'sessions': 0, 'idle_rejections': 0, 'failed': 0, 'preemptions': 0, 'profile_rejections': 0}
     instance._model_details = []
     instance._first_card_session = None
     instance._consecutive_start_failures = 0
@@ -181,6 +181,19 @@ def test_scheduler_preprocessing_respects_live_model_load_and_opencode_headroom(
     monkeypatch.setattr(scheduler_module, 'opencode_has_priority', lambda: True)
     denied = instance.acquire_preprocessing_gpu_capacity('preprocess-runtime:test', 6 * GIB)
     assert denied['reason'] == 'opencode_gpu_headroom'
+    assert denied['fit_budget_bytes'] == int((8192 * 1024**2) - max(2 * GIB, (16 * GIB + 4) // 5))
+    assert denied['device_available_bytes'] == 8 * GIB
+    assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
+
+
+def test_scheduler_fit_budget_is_measured_after_existing_capacity_and_never_grants_full_denial(tmp_path, monkeypatch):
+    instance = scheduler(tmp_path, monkeypatch)
+    instance._resource_status = lambda: {'available': True, 'sample_age_seconds': .1,
+        'vram_total_mb': 16384, 'vram_available_mb': 2663}
+    denied = instance.acquire_preprocessing_gpu_capacity('preprocess-runtime:test', 4 * GIB)
+    assert denied['reason'] == 'insufficient_capacity'
+    assert denied['fit_budget_bytes'] == denied['device_available_bytes'] == 2663 * 1024**2
+    assert instance._shared_preprocessing_gpu_lease is None
     assert instance._external_gpu_store.capacity_snapshot()['leases'] == []
 
 
@@ -218,3 +231,87 @@ def test_scheduler_shared_reservation_binds_exact_internal_owner_generation(tmp_
     assert not instance._external_gpu_store.release_internal(digest)
     assert instance.release_preprocessing_gpu_capacity(lease)
     assert instance._external_gpu_store.release_internal(digest)
+
+
+def _partial_worker(tmp_path, monkeypatch, *, actual_context=65536):
+    from local_ai_hub.preprocessing_cuda_fit import CUDAFitPlacement
+    instance = worker(tmp_path)
+    plan = CUDAFitPlacement(65536, 12, 2 * GIB, 3 * GIB)
+    instance._bg_config['llama_cpp'] = {'models': {MODEL: {'context_length': 65536}}}
+    instance.runtime.llama_cpp_managed = SimpleNamespace(llama_config=instance._bg_config['llama_cpp'])
+    instance.scheduler.acquire_preprocessing_gpu_capacity.side_effect = [
+        {'state': 'rejected', 'reason': 'insufficient_capacity', 'fit_budget_bytes': 3 * GIB,
+         'device_available_bytes': 3 * GIB}, {**LEASE, 'requested_bytes': plan.gpu_required_bytes}]
+    monkeypatch.setattr('local_ai_hub.preprocessing_cuda_fit.plan_shared_cuda_placement', lambda *_args, **_kw: plan)
+    monkeypatch.setattr('local_ai_hub.background_gpu._host_memory_admission', lambda *_: None)
+    instance._verified_background_model_details = lambda _: [{
+        'name': MODEL, 'runner_memory_effective_state': 'observed', 'placement_observed': True,
+        'context_length': actual_context, 'runner_memory_effective': {'context_length': actual_context, 'devices': [
+            {'kind': 'device', 'name': 'CUDA0', 'model_bytes': 500*1024**2,
+             'context_bytes': 256*1024**2, 'compute_bytes': 128*1024**2},
+            {'kind': 'host', 'name': 'Host', 'model_bytes': GIB, 'context_bytes': 100*1024**2, 'compute_bytes': 100*1024**2},
+        ]},
+    }]
+    return instance, plan
+
+
+def test_native_partial_fit_uses_measured_lease_and_restores_preset_after_owned_stop(tmp_path, monkeypatch):
+    instance, plan = _partial_worker(tmp_path, monkeypatch)
+    assert instance._acquire_session()
+    assert instance._bg_config['llama_cpp']['models'][MODEL] == {
+        'context_length': 65536, 'gpu_layers': 12, 'fit': 'off', 'spec_type': 'none'}
+    assert instance.scheduler.acquire_preprocessing_gpu_capacity.call_args_list[-1].args == (LEASE['owner'], plan.gpu_required_bytes)
+    assert instance._shared_fit_plan == plan
+    instance.scheduler.acquire_background_gpu.assert_not_called()
+    assert instance._stop_and_release_gpu()
+    assert instance._bg_config['llama_cpp']['models'][MODEL] == {'context_length': 65536}
+    assert instance._shared_fit_plan is None
+
+
+def test_native_partial_fit_never_accepts_smaller_unverified_actual_context(tmp_path, monkeypatch):
+    instance, _ = _partial_worker(tmp_path, monkeypatch, actual_context=32768)
+    instance._cool_down_after_start_failure = Mock()
+    assert not instance._acquire_session()
+    instance.runtime.stop_managed_server.assert_called_once()
+    instance.scheduler.release_preprocessing_gpu_capacity.assert_called_once()
+    instance.scheduler.release_background_gpu.assert_not_called()
+    assert instance._bg_config['llama_cpp']['models'][MODEL] == {'context_length': 65536}
+
+
+def test_native_partial_fit_reuses_exact_capacity_plan_without_repeated_probe(tmp_path, monkeypatch):
+    instance, plan = _partial_worker(tmp_path, monkeypatch)
+    probe = Mock(return_value=plan)
+    monkeypatch.setattr('local_ai_hub.preprocessing_cuda_fit.plan_shared_cuda_placement', probe)
+    denial = {'fit_budget_bytes': 3 * GIB, 'device_available_bytes': 3 * GIB}
+    assert instance._plan_partial_shared_cuda(MODEL, denial) == plan
+    assert instance._plan_partial_shared_cuda(MODEL, denial) == plan
+    probe.assert_called_once()
+    monkeypatch.setattr('local_ai_hub.background_gpu._host_memory_admission', lambda *_: 'physical_ram')
+    assert instance._plan_partial_shared_cuda(MODEL, denial) is None
+    probe.assert_called_once()
+    monkeypatch.setattr('local_ai_hub.background_gpu._host_memory_admission', lambda *_: None)
+    assert instance._plan_partial_shared_cuda(MODEL, {**denial, 'fit_budget_bytes': 2 * GIB}) == plan
+    assert probe.call_count == 2
+
+
+def test_native_partial_fit_unavailable_probe_retries_only_after_capacity_change(tmp_path, monkeypatch):
+    instance, _ = _partial_worker(tmp_path, monkeypatch)
+    probe = Mock(return_value=None)
+    monkeypatch.setattr('local_ai_hub.preprocessing_cuda_fit.plan_shared_cuda_placement', probe)
+    denial = {'fit_budget_bytes': 3 * GIB, 'device_available_bytes': 3 * GIB}
+    assert instance._plan_partial_shared_cuda(MODEL, denial) is None
+    assert instance._plan_partial_shared_cuda(MODEL, denial) is None
+    probe.assert_called_once()
+    assert instance._plan_partial_shared_cuda(MODEL, {**denial, 'fit_budget_bytes': 2 * GIB}) is None
+    assert probe.call_count == 2
+
+
+def test_native_partial_fit_requires_observed_host_placement(tmp_path, monkeypatch):
+    instance, _ = _partial_worker(tmp_path, monkeypatch)
+    observed = instance._verified_background_model_details(MODEL)
+    observed[0]['runner_memory_effective']['devices'].pop()
+    instance._verified_background_model_details = lambda _: observed
+    instance._cool_down_after_start_failure = Mock()
+    assert not instance._acquire_session()
+    instance.runtime.stop_managed_server.assert_called_once()
+    assert instance._shared_fit_plan is None
