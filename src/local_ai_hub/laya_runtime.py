@@ -570,6 +570,10 @@ def _laya_failure_category(error: BaseException) -> str:
         seen.add(id(current))
         chain.append(current)
         current = current.__cause__
+    if any(isinstance(item, _LayaCapacityUnavailable) and item.reason in {
+        "system_memory_pressure", "system_memory_telemetry_unavailable",
+    } for item in chain):
+        return "host_capacity"
     if any(isinstance(item, _LayaCapacityUnavailable) for item in chain):
         return "gpu_capacity"
     if any(isinstance(item, FileNotFoundError) for item in chain):
@@ -832,6 +836,14 @@ class LayaRuntimeAdapter:
                 if loader is None:
                     if self._runtime_python is not None:
                         graph_receipt = None
+                        if selected.device_class == "cpu":
+                            from .background_gpu import _host_memory_admission
+                            # Exact managed CPU e392 qualification peaked at 2.15 GiB
+                            # owned RSS; use the existing 3 GiB cold host/commit
+                            # admission floor. Warm sessions never re-enter _load.
+                            reason = _host_memory_admission(3 * 1024**3)
+                            if reason is not None:
+                                raise _LayaCapacityUnavailable(reason)
                         if selected.device_class == "npu":
                             from .laya_openvino import verified_npu_graph
                             from .background_gpu import _host_memory_admission
@@ -889,7 +901,10 @@ class LayaRuntimeAdapter:
                 if not isinstance(exc, _LayaCapacityUnavailable):
                     self._failed_devices.add((selected.provider, selected.device))
                 else:
-                    _LOGGER.warning("Laya GPU capacity unavailable; reason=%s detail=%s", exc.reason, exc.detail)
+                    capacity_kind = "host" if exc.reason in {
+                        "system_memory_pressure", "system_memory_telemetry_unavailable",
+                    } else "GPU"
+                    _LOGGER.warning("Laya %s capacity unavailable; reason=%s detail=%s", capacity_kind, exc.reason, exc.detail)
                 errors.append(type(exc).__name__)
                 if model is not None:
                     try:
