@@ -674,6 +674,106 @@ fn savings_unavailable_notes(scenario: &Value, boundary_incomplete: bool) -> Vec
     notes
 }
 
+fn savings_scenario(measured: Option<&Value>) -> Option<&Value> {
+    measured.filter(|sample| sample["data_available"] != false)?
+        .get("cloud_usage_scenario")
+        .filter(|scenario| scenario["interpretation"] == "modeled_not_measured")
+}
+
+fn savings_estimate_display(
+    scenario: Option<&Value>,
+    breakdown: Option<&crate::summary::TokenEfficiencyBreakdown>,
+) -> Option<String> {
+    scenario.filter(|scenario| scenario["status"] == "available")?;
+    let breakdown = breakdown?;
+    savings_cost_interval(breakdown.strict_cost_usd, breakdown.realistic_cost_usd)
+}
+
+fn savings_token_interval(recorded: Option<f64>, modeled: Option<f64>) -> Option<String> {
+    let recorded = recorded.filter(|v| v.is_finite())?;
+    let modeled = modeled.filter(|v| v.is_finite())?;
+    let low = format!("{:+.0}", recorded.min(modeled));
+    let high = format!("{:+.0}", recorded.max(modeled));
+    Some(if low == high { low } else { format!("{low} – {high}") })
+}
+
+#[cfg(test)]
+#[test]
+fn token_savings_interval_requires_two_valid_estimates() {
+    assert_eq!(savings_token_interval(Some(-300.0), Some(900.0)).as_deref(), Some("-300 – +900"));
+    assert_eq!(savings_token_interval(Some(-4.0), Some(-9.0)).as_deref(), Some("-9 – -4"));
+    assert_eq!(savings_token_interval(Some(0.0), Some(0.0)).as_deref(), Some("+0"));
+    assert_eq!(savings_token_interval(None, Some(12.0)), None);
+    assert_eq!(savings_token_interval(Some(12.0), None), None);
+    assert_eq!(savings_token_interval(Some(f64::NAN), Some(12.0)), None);
+}
+
+/// First-page summary reuses the Usage report's selected profile and exact
+/// token accounting. The full breakdown and assumptions stay in Usage.
+fn savings_preview(
+    ui: &mut egui::Ui,
+    locale: settings::Locale,
+    measured: Option<&Value>,
+    pricing_profile: &str,
+) -> bool {
+    let t = |label| translations::text(locale, label);
+    let scenario = savings_scenario(measured);
+    let breakdown = measured.filter(|_| scenario.is_some()).and_then(|sample|
+        crate::summary::selected_token_efficiency(sample, pricing_profile));
+    let cost = savings_estimate_display(scenario, breakdown.as_ref());
+    let mut details = false;
+    ui.add_space(8.0);
+    theme::card(ui).inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::title(t("Savings & token estimates"), 17.0));
+            if theme::quiet_button(ui, t("See savings details")).clicked() {
+                details = true;
+            }
+        });
+        let Some(breakdown) = breakdown else {
+            if let Some(sample) = measured.filter(|sample| sample["data_available"] != false) {
+                if let Some(tokens) = sample["net_cloud_token_delta_est"].as_i64() {
+                    ui.label(format!("{}: {tokens:+}", t("Recorded net token savings (est.)")));
+                    ui.small(savings_measurement_summary(locale, measured));
+                }
+                ui.small(t("Modeled scenario details unavailable."));
+            } else {
+                ui.small(t("No current measurements for this period."));
+            }
+            return;
+        };
+        let metrics = [
+            ("Estimated savings range (USD)", cost),
+            ("Total tokens", savings_token_interval(breakdown.strict_total, breakdown.realistic_total)),
+            ("Input tokens", savings_token_interval(breakdown.strict_input, breakdown.realistic_input)),
+            ("Output tokens", savings_token_interval(breakdown.strict_output, breakdown.realistic_output)),
+        ];
+        let columns = if ui.available_width() >= 900.0 { 4 }
+            else if ui.available_width() >= 470.0 { 2 } else { 1 };
+        for row in metrics.chunks(columns) {
+            ui.columns(row.len(), |cells| {
+                for (cell, (label, metric)) in cells.iter_mut().zip(row) {
+                    cell.spacing_mut().item_spacing.y = 2.0;
+                    cell.add(egui::Label::new(egui::RichText::new(t(label)).size(12.0).color(theme::muted(cell))).wrap());
+                    cell.add(egui::Label::new(egui::RichText::new(metric.as_deref().unwrap_or(t("Not reported"))).size(17.0).strong()).wrap());
+                }
+            });
+        }
+        let selected = measured.and_then(|sample| sample["pricing_profiles"].get(pricing_profile));
+        let profile_name = if pricing_profile.is_empty() {
+            scenario.and_then(|scenario| scenario["pricing"]["profile"].as_str())
+                .unwrap_or(t("Backend pricing profile"))
+        } else {
+            selected.and_then(|profile| profile["name"].as_str()).unwrap_or(pricing_profile)
+        };
+        ui.small(format!("{} {profile_name}", t("Scenario pricing profile:")));
+        ui.small(savings_measurement_summary(locale, measured));
+        ui.small(t("Recorded-token estimate to modeled scenario; negative means overhead. Not billed savings."));
+    });
+    details
+}
+
 pub(super) fn runtime_metrics(
     ui: &mut egui::Ui,
     locale: settings::Locale,
@@ -703,10 +803,7 @@ pub(super) fn runtime_metrics(
                 .then(|| format!("{:.0}%", rate * 100.0))
         })
         .unwrap_or_else(|| unknown.to_owned());
-    let scenario = measured.and_then(|value| {
-        let scenario = value.get("cloud_usage_scenario")?;
-        (scenario["interpretation"] == "modeled_not_measured").then_some(scenario)
-    });
+    let scenario = savings_scenario(measured);
     let period = savings_measurement_summary(locale, measured);
     let mut action = None;
     ui.add_space(8.0);
@@ -736,9 +833,7 @@ pub(super) fn runtime_metrics(
         }
         let breakdown = measured.filter(|_| scenario.is_some()).and_then(|sample|
             crate::summary::selected_token_efficiency(sample, selected_pricing_profile.as_str()));
-        let estimate_display = scenario.filter(|value| value["status"] == "available")
-            .and_then(|_| breakdown.as_ref())
-            .and_then(|value| savings_cost_interval(value.strict_cost_usd, value.realistic_cost_usd))
+        let estimate_display = savings_estimate_display(scenario, breakdown.as_ref())
             .unwrap_or_else(|| unknown.to_owned());
         let metrics = [
             (
@@ -3203,6 +3298,11 @@ impl Desktop {
                     Some((ctx, self.scope_id)),
                 )
                 .or(action);
+                if savings_preview(ui, self.locale, measured, &self.selected_pricing_profile) {
+                    panel = HomePanel::Usage;
+                    ctx.data_mut(|data| data.insert_temp(panel_id, panel));
+                    ctx.request_repaint();
+                }
                 super::home_live_charts(
                     ui,
                     self.locale,

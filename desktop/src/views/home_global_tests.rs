@@ -2965,6 +2965,77 @@ fn recent_request_actions_use_czech_human_labels_and_unknown_fallback() {
 }
 
 #[test]
+fn default_overview_shows_savings_ranges_without_opening_usage() {
+    let mut snapshot = observed();
+    let obs = &mut snapshot["observability"];
+    obs["pricing_profiles"] = json!({
+        "selected": {"name":"Selected profile", "input":10.0, "output":20.0, "cache_read":30.0}
+    });
+    obs["cloud_usage_scenario"] = json!({
+        "status":"available", "interpretation":"modeled_not_measured",
+        "recorded_accounting":{"status":"available","estimated_tokens":{"input":-300,"output":65}},
+        "estimated_tokens":{"repository_slice":1200,"agent_output":500,"cache_read":2000}
+    });
+    for locale in [settings::Locale::English, settings::Locale::Czech] {
+        let mut app = app(snapshot.clone());
+        app.locale = locale;
+        app.selected_pricing_profile = "selected".into();
+        if locale == settings::Locale::Czech {
+            assert_eq!(translations::text(locale, "See savings details"), "Zobrazit podrobnosti úspor");
+        }
+        let ctx = context();
+        for width in [800.0, 1200.0] {
+            let out = frame(&mut app, &ctx, egui::vec2(width, 1800.0), vec![], false);
+            let visible = labels(&out);
+            for label in ["Estimated savings range (USD)", "Total tokens", "Input tokens", "Output tokens", "See savings details"] {
+                let expected = translations::text(locale, label);
+                assert!(visible.contains(&expected), "missing {expected} at {width}: {visible:?}");
+            }
+            for value in ["-$0.0017 – +$0.0803", "-235 – +3465", "-300 – +900", "+65 – +565"] {
+                assert!(visible.contains(&value), "missing {value} at {width}: {visible:?}");
+            }
+            assert!(visible.iter().any(|label| label.contains("Selected profile")));
+            assert_eq!(home_panel_scroll_key(&ctx, app.scope_id), "live");
+            assert!(app.operations.is_empty());
+        }
+        open_panel(&mut app, &ctx, "See savings details");
+        assert_eq!(home_panel_scroll_key(&ctx, app.scope_id), "usage");
+        assert_eq!(app.selected_pricing_profile, "selected");
+        let out = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
+        assert!(labels(&out).contains(&"-$0.0017 – +$0.0803"));
+    }
+}
+
+#[test]
+fn overview_savings_preview_keeps_unavailable_and_stale_data_unknown() {
+    let mut snapshot = observed();
+    snapshot["observability"]["cloud_usage_scenario"] = json!({
+        "status":"incomplete", "interpretation":"modeled_not_measured",
+        "recorded_accounting":{"status":"available", "estimated_tokens":{"input":-300,"output":65}},
+        "estimated_tokens":{"agent_output":500,"cache_read":2000},
+        "pricing":{"input_usd_per_million":10.0,"output_usd_per_million":20.0,"cache_read_usd_per_million":30.0}
+    });
+    let mut incomplete = app(snapshot.clone());
+    let out = frame(&mut incomplete, &context(), egui::vec2(1200.0, 1800.0), vec![], false);
+    let visible = labels(&out);
+    assert!(visible.contains(&"+65 – +565"));
+    assert!(!visible.iter().any(|label| label.contains('$')));
+    assert!(!visible.iter().any(|label| label.contains("-300 –")));
+    assert!(visible.contains(&"Not reported"));
+    let mut unavailable_snapshot = snapshot.clone();
+    unavailable_snapshot["observability"]["data_available"] = json!(false);
+    let mut unavailable = app(unavailable_snapshot);
+    let out = frame(&mut unavailable, &context(), egui::vec2(1200.0, 1800.0), vec![], false);
+    assert!(labels(&out).contains(&"No current measurements for this period."));
+    assert!(!labels(&out).contains(&"+65 – +565"));
+    snapshot["observability"]["stale"] = json!(true);
+    let mut stale = app(snapshot);
+    let out = frame(&mut stale, &context(), egui::vec2(1200.0, 1800.0), vec![], false);
+    assert!(labels(&out).contains(&"No current measurements for this period."));
+    assert!(!labels(&out).contains(&"+65 – +565"));
+}
+
+#[test]
 fn overview_prices_recorded_and_modeled_tokens_using_the_same_selected_profile() {
     let mut data = observed();
     let obs = &mut data["observability"];
