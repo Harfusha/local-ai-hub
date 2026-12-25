@@ -13,6 +13,7 @@ from local_ai_hub.model_capability_matrix import (
     ASSIST_PROMPT_CONTRACT_ID, ASSIST_OUTPUT_SCHEMAS, REPOSITORY_SEARCH_PURPOSE,
 )
 from local_ai_hub.operation_contracts import (
+    ASYNC_JOB_ACTIONS,
     HARDWARE_PROFILE_ORDER,
     OPERATION_CONTRACTS,
     capability_definition,
@@ -416,8 +417,11 @@ class FeatureSet:
             # Stored evidence and signed candidate decisions do not run a model.
             return self.task_tool_available
         if tool == "local_ai_task" and action in {"submit", "retry"}:
-            # The submitted job has its own capability and resource checks.
-            return self.task_tool_available and self.async_jobs
+            # Do not advertise new execution when every job kind is disabled.
+            # Existing lifecycle operations above remain available.
+            return self.task_tool_available and self.async_jobs and any(
+                self.async_job_action_enabled(kind) for kind in ASYNC_JOB_ACTIONS
+            )
         if tool == "local_ai_task" and action == "speculative_lint":
             # Local validation uses the command runner, not a text model.
             return self.speculative_lint and self.commands

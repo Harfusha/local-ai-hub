@@ -18,6 +18,10 @@ from .context_phases import CONTEXT_PHASES
 from .request_budget import LIMIT_FIELDS, _validated_limits
 from .rag_constants import RAG_WORKSPACE_DEFAULT_LIMIT, RAG_WORKSPACE_MAX_LIMIT, RAG_WORKSPACE_MAX_OFFSET
 
+# Keep nested job selectors and submit/retry capability projections aligned.
+ASYNC_JOB_ACTIONS = ("delegate", "reason", "review", "review_diff", "second_opinion",
+                     "compress", "route", "batch", "speculative_lint", "rag_index")
+
 # These operations can spend inference allowance, including optional retrieval
 # stages. Status, cancellation, recovery and local metadata do not accept a new
 # allowance. Client-side repo pipelines have no single server-owned ledger.
@@ -2656,8 +2660,7 @@ def _schema_cache_inputs(tool: str, features: Any) -> tuple[tuple[str, ...], tup
         enabled.add(f"__hardware_profile__:{getattr(features, 'hardware_profile', 'cpu')}")
     if tool == "local_ai_task":
         checker = getattr(features, "async_job_action_enabled", None)
-        for action in ("delegate", "reason", "review", "review_diff", "second_opinion",
-                       "compress", "route", "batch", "speculative_lint", "rag_index"):
+        for action in ASYNC_JOB_ACTIONS:
             if features is None or not callable(checker) or checker(action):
                 enabled.add(f"__async_job_action__:{action}")
     return operation_actions(tool, features), tuple(sorted(enabled))

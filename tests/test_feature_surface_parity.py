@@ -371,3 +371,44 @@ def test_exclusive_managed_cuda_vision_requires_pinned_projector_declaration(tmp
         assert not FeatureSet(cfg).vision
         cfg["basalt"]["models"]["fixture"]["allow_images"] = True
         assert FeatureSet(cfg).vision
+
+
+@pytest.mark.parametrize("flags,lint,async_enabled,expected", [
+    ({}, False, True, set()),
+    ({"rag": True}, False, True, {"rag_index"}),
+    ({"commands": True}, True, True, {"speculative_lint"}),
+    ({"local_models": True}, False, True, {"delegate", "reason", "review", "review_diff", "second_opinion", "compress", "route", "batch"}),
+    ({"rag": True}, False, False, {"rag_index"}),
+])
+def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, lint, async_enabled, expected):
+    from types import SimpleNamespace
+    from local_ai_hub.async_jobs import AsyncJobManager
+    from local_ai_hub.http_server import _http_hardware_capability_error
+    from local_ai_hub.operation_contracts import ASYNC_JOB_ACTIONS
+
+    assert set(ASYNC_JOB_ACTIONS) == AsyncJobManager.ACTIONS
+    cfg = {"hardware": {"profile": "high"}, "ollama": {"enabled": True}, "models": {"fast_code": "fixture"},
+           "features": {"tasks": True, "local_models": False, "rag": False, "commands": False, **flags},
+           "speculative_lint": {"enabled": lint}, "async_jobs": {"enabled": async_enabled}}
+    fs = FeatureSet(cfg)
+    assert {kind for kind in AsyncJobManager.ACTIONS if fs.async_job_action_enabled(kind)} == expected
+    # The same per-kind admission is called by new jobs and safe retry.
+    fake_manager = SimpleNamespace(config=cfg)
+    for kind in AsyncJobManager.ACTIONS:
+        rejection = AsyncJobManager._action_capability_rejection(fake_manager, kind)
+        assert (rejection is None) is (kind in expected)
+        http = _http_hardware_capability_error("/api/async-jobs", {"action": "submit", "job_action": kind}, cfg)
+        assert (http is None) is (async_enabled and kind in expected)
+    supported = set(fs.supported_task_actions())
+    properties = generate_mcp_tool_schemas(cfg)["local_ai_task"]["parameters"]["properties"]
+    schema_actions = set(properties["action"]["enum"])
+    lifecycle = {"status", "wait", "result", "cancel"}
+    assert lifecycle <= supported and lifecycle <= schema_actions
+    can_submit = async_enabled and bool(expected)
+    assert ({"submit", "retry"} <= supported) is can_submit
+    assert ({"submit", "retry"} <= schema_actions) is can_submit
+    if can_submit:
+        assert set(properties["job_action"]["enum"]) == expected
+    else:
+        assert not {"submit", "retry"} & supported and not {"submit", "retry"} & schema_actions
+        assert "job_action" not in properties
