@@ -65,6 +65,32 @@ def test_pending_then_human_labels_and_export_both_trainers(tmp_path):
         policy.close()
 
 
+def test_changed_review_query_exports_only_explicit_new_positive_and_negative(tmp_path):
+    root, _, policy, store, docs, rows = fixture(tmp_path)
+    try:
+        assert capture(policy, root, docs, rows, 'Kde se vytváří rezervace?') and policy.flush()
+        cid = store.list(policy, root)[0]['candidate_id']
+        ids = {x['path']: x['document_id'] for x in store.get(policy, root, cid)['documents']}
+        store.label(policy, root, cid, {ids['src/file0.py']: 'relevant', ids['src/file2.py']: 'nonrelevant', ids['src/file1.py']: 'unknown'})
+        old = store.export_train(policy, root)
+        assert old['rows'] == 1
+        old_rows = [json.loads(x) for x in Path(old['path']).read_text(encoding='utf-8').splitlines()]
+        assert old_rows[0]['query'] == 'Kde se vytváří rezervace?'
+        assert old_rows[0]['positive'] == docs[0]['text'] and old_rows[0]['negative'] == docs[2]['text']
+
+        store.label(policy, root, cid, {ids['src/file2.py']: 'relevant', ids['src/file0.py']: 'nonrelevant', ids['src/file1.py']: 'unknown'}, query_override='Kde se ruší rezervace?')
+        assert not Path(old['path']).exists()
+        result = store.export_train(policy, root)
+        assert result['rows'] == 1
+        exported = [json.loads(x) for x in Path(result['path']).read_text(encoding='utf-8').splitlines()]
+        assert exported[0]['query'] == 'Kde se ruší rezervace?'
+        assert exported[0]['positive'] == docs[2]['text'] and exported[0]['negative'] == docs[0]['text']
+        validate_train(exported)
+        assert len(judged_triplets(exported)[0]) == 1
+    finally:
+        policy.close()
+
+
 def test_unbound_secret_or_changed_source_never_exported(tmp_path):
     root, state, policy, store, docs, rows = fixture(tmp_path)
     try:

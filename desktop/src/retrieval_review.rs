@@ -209,6 +209,8 @@ struct Document {
 struct Candidate {
     query: String,
     original_query: String,
+    judgment_query: String,
+    labels_reset_for_query: bool,
     documents: Vec<Document>,
     judgments: BTreeMap<String, Judgment>,
     original: BTreeMap<String, Judgment>,
@@ -260,6 +262,8 @@ impl Candidate {
         }
         Some(Self {
             original_query: query.clone(),
+            judgment_query: query.trim().to_owned(),
+            labels_reset_for_query: false,
             query,
             documents,
             original: judgments.clone(),
@@ -269,10 +273,33 @@ impl Candidate {
     fn dirty(&self) -> bool {
         self.query != self.original_query || self.judgments != self.original
     }
+    fn sync_query_judgments(&mut self) {
+        let current = self.query.trim();
+        if current != self.judgment_query {
+            self.judgment_query = current.to_owned();
+            self.labels_reset_for_query |= !self.judgments.is_empty();
+            self.judgments.clear();
+        }
+    }
     fn complete(&self) -> bool {
-        self.judgments.len() == self.documents.len()
+        self.query.trim() == self.judgment_query
+            && self.judgments.len() == self.documents.len()
             && !self.query.trim().is_empty()
             && self.query.chars().count() <= 512
+    }
+    fn label_args(&self, row: &Row, root: &str) -> Option<Value> {
+        if !self.complete() {
+            return None;
+        }
+        let judgments = self
+            .judgments
+            .iter()
+            .map(|(id, label)| (id.clone(), label.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        let mut args = row.args(root, "label");
+        args["judgments"] = json!(judgments);
+        args["query_override"] = json!(self.query);
+        Some(args)
     }
 }
 
@@ -809,6 +836,14 @@ impl State {
                     .char_limit(512)
                     .desired_width(f32::INFINITY),
             );
+            candidate.sync_query_judgments();
+            if candidate.labels_reset_for_query && !candidate.complete() {
+                ui.small(tr(
+                    locale,
+                    "Query changed. Label the excerpts again.",
+                    "Dotaz se změnil. Označte úryvky znovu.",
+                ));
+            }
             ui.small(tr(locale,"Label each excerpt. Unsure means insufficient evidence, not a negative example.","Označte každý úryvek. Nevím znamená nedostatek podkladů, nikoli negativní příklad."));
             for (index, doc) in candidate.documents.iter().enumerate() {
                 ui.push_id(&doc.id, |ui| {
@@ -842,15 +877,7 @@ impl State {
                 )
                 .clicked()
             {
-                let judgments = candidate
-                    .judgments
-                    .iter()
-                    .map(|(id, label)| (id.clone(), label.as_str()))
-                    .collect::<BTreeMap<_, _>>();
-                let mut args = row.args(&self.root, "label");
-                args["judgments"] = json!(judgments);
-                args["query_override"] = json!(candidate.query);
-                save = Some(args);
+                save = candidate.label_args(&row, &self.root);
             }
         }
         if let Some(args) = save {
@@ -964,6 +991,70 @@ mod tests {
         bad["items"][0]["query"] = json!("leaked marker");
         assert!(Page::parse(&bad, "personal-synthetic", Status::Pending).is_none());
     }
+    fn reviewed_reservation_example() -> (Row, Candidate) {
+        let mut row = row_json();
+        row["status"] = json!("reviewed");
+        let row = Row::parse(&row).unwrap();
+        let mut value = candidate_json();
+        value["status"] = json!("reviewed");
+        value["query"] = json!("Kde se vytváří rezervace?");
+        value["documents"] = json!([
+            {"document_id":"c".repeat(64),"path":"synthetic/reserve.py","text":"create reservation"},
+            {"document_id":"d".repeat(64),"path":"synthetic/cancel.py","text":"cancel reservation"},
+            {"document_id":"e".repeat(64),"path":"synthetic/invoice.py","text":"create invoice"}
+        ]);
+        value["review"] = json!({"query":"Kde se vytváří rezervace?", "judgments":{
+            ("c".repeat(64)):"relevant", ("d".repeat(64)):"nonrelevant", ("e".repeat(64)):"unknown"
+        }});
+        let candidate = Candidate::parse(&value, &row).unwrap();
+        (row, candidate)
+    }
+
+    #[test]
+    fn reviewed_labels_cannot_complete_a_different_query() {
+        let (_row, mut candidate) = reviewed_reservation_example();
+        assert!(candidate.complete() && !candidate.dirty());
+        candidate.query = "Kde se ruší rezervace?".into();
+        assert!(candidate.dirty());
+        assert!(
+            !candidate.complete(),
+            "old create-reservation labels must not save a changed cancel query"
+        );
+    }
+
+    #[test]
+    fn only_query_changes_clear_labels_and_new_payload_requires_every_judgment() {
+        let (row, mut candidate) = reviewed_reservation_example();
+        let old = candidate.label_args(&row, "personal-synthetic").unwrap();
+        candidate.query = "  Kde se vytváří rezervace?  ".into();
+        candidate.sync_query_judgments();
+        assert!(candidate.complete() && !candidate.labels_reset_for_query);
+        assert_eq!(
+            candidate.label_args(&row, "personal-synthetic").unwrap()["judgments"],
+            old["judgments"]
+        );
+
+        candidate.query = "Kde se ruší rezervace?".into();
+        assert!(candidate.label_args(&row, "personal-synthetic").is_none());
+        candidate.sync_query_judgments();
+        assert!(candidate.judgments.is_empty() && candidate.labels_reset_for_query);
+        candidate
+            .judgments
+            .insert("d".repeat(64), Judgment::Relevant);
+        candidate
+            .judgments
+            .insert("c".repeat(64), Judgment::Nonrelevant);
+        assert!(candidate.label_args(&row, "personal-synthetic").is_none());
+        candidate
+            .judgments
+            .insert("e".repeat(64), Judgment::Unknown);
+        let args = candidate.label_args(&row, "personal-synthetic").unwrap();
+        assert_eq!(args["query_override"], "Kde se ruší rezervace?");
+        assert_eq!(args["judgments"]["d".repeat(64)], "relevant");
+        assert_eq!(args["judgments"]["c".repeat(64)], "nonrelevant");
+        assert_eq!(args["judgments"]["e".repeat(64)], "unknown");
+    }
+
     #[test]
     fn scope_or_view_switch_drops_detail_channel_and_edit_state() {
         let ctx = egui::Context::default();
