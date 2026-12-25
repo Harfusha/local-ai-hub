@@ -628,6 +628,34 @@ class IdleGPUWorker:
         required = estimate.get("required_memory_bytes") if isinstance(estimate, dict) else None
         return required + 1024**3 if type(required) is int and required > 0 else None
 
+    def _reconcile_cuda_residency(self, model: str, row: dict[str, Any]) -> None:
+        """Reduce a cold bound only for exact measured, explicitly loaded CUDA residency."""
+        lease = getattr(self, "_shared_capacity_lease", None)
+        config = self._bg_config.get("llama_cpp", {})
+        entry = config.get("models", {}).get(model, {})
+        router = getattr(self.runtime, "llama_cpp", None)
+        from .llama_cpp import measured_cuda_resident_bytes
+        if not lease or not isinstance(entry, dict) or config.get("parallel") != 1 or router is None:
+            return
+        allocated = measured_cuda_resident_bytes(row, entry.get("context_length"))
+        if allocated is None or not router.pin_preprocessing_residency(model, allocated):
+            return
+        updated = self.scheduler.reconcile_preprocessing_gpu_capacity(lease, allocated, time.time())
+        if updated is not None:
+            self._shared_capacity_lease = updated
+        else:
+            router.clear_preprocessing_residency()
+
+    def _defer_lost_cuda_residency(self) -> None:
+        # Never reload under a reconciled resident lease. Natural batch drain
+        # discards that generation; the next session acquires the full cold bound.
+        lease = getattr(self, "_shared_capacity_lease", None)
+        managed = getattr(self.runtime, "llama_cpp_managed", None)
+        if isinstance(lease, dict) and ("resident_bytes" in lease
+                or getattr(managed, "preprocessing_explicit_load_selected", lambda: False)()):
+            with self._lock:
+                self._shared_yield_requested = True
+
     def _cuda_preprocessing_fit(self, model: str) -> bool:
         marker = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
         if not marker:
@@ -980,6 +1008,8 @@ class IdleGPUWorker:
                         self._retry_after = time.monotonic() + self.profile_retry_cooldown
                     self._stop_and_release_gpu()
                     return False
+                if shared_mode:
+                    self._reconcile_cuda_residency(model, row)
                 with self._lock:
                     self._stats["sessions"] += 1
                     self._resident_model = model
@@ -1326,6 +1356,9 @@ class IdleGPUWorker:
                 return False
             self._shared_capacity_lease = None
             self._shared_yield_requested = False
+            router = getattr(self.runtime, "llama_cpp", None)
+            if router is not None:
+                router.clear_preprocessing_residency()
             self._clear_shared_fit_preset()
         elif self._lease and self.scheduler.release_background_gpu() is False:
             with self._lock:
@@ -1460,6 +1493,7 @@ class IdleGPUWorker:
         if native_file_card:
             identity_verified, resident_context = self._native_file_card_context(model, runtime, config)
             if not identity_verified:
+                self._defer_lost_cuda_residency()
                 return self._native_context_deferred()
         role = "file-card" if native_file_card else "background"
         resource_device = ("gpu" if native_file_card else
@@ -1595,6 +1629,7 @@ class IdleGPUWorker:
         if native_file_card:
             verified_now, context_now = self._native_file_card_context(model, runtime, config)
             if not verified_now or context_now != resident_context:
+                self._defer_lost_cuda_residency()
                 return self._native_context_deferred()
         from .request_budget import BudgetExceededError, current_execution_budget
         budget = current_execution_budget()
@@ -1637,6 +1672,9 @@ class IdleGPUWorker:
         if any(response.get(key) for key in ("outcome_unknown", "cleanup_unconfirmed", "in_progress", "_lah_partial_response")):
             return {**response, "success": False, "terminal": not response.get("in_progress") and response.get("terminal") is not False,
                     "retryable": False, "_cacheable": False}
+        if response.get("error_code") == "resident_preprocessing_unavailable" and response.get("request_not_sent") is True:
+            self._defer_lost_cuda_residency()
+            return {**response, "preempted": True}
         if (preemptible and self._foreground_requested()) or response.get("preempted"):
             return {"success": False, "preempted": True, "error": "background request preempted by foreground work"}
         if "error" in response:

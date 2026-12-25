@@ -343,6 +343,7 @@ class ExternalGpuReservationStore:
         expected_reservation_generation: str | None = None,
         expected_internal_digest: str | None = None,
         require_unreserved: bool = False,
+        free_sample_timestamp: float | None = None,
     ) -> dict[str, Any] | None:
         """Atomically reserve residency budget without unloading another model."""
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 256:
@@ -398,6 +399,19 @@ class ExternalGpuReservationStore:
             lease_total = sum(item["requested_bytes"] for item in capacity["leases"])
             if lease_total + requested_bytes > total_bytes:
                 return None
+            if free_sample_timestamp is not None:
+                # Full bounds compete for total physical capacity; only not-yet-
+                # allocated bytes compete for the post-load measured free pool.
+                if (type(free_sample_timestamp) not in (int, float)
+                        or not math.isfinite(free_sample_timestamp)
+                        or not 0 <= self._clock() - free_sample_timestamp <= 5.0):
+                    return None
+                credit = sum(item.get("resident_bytes", 0) for item in capacity["leases"]
+                             if item.get("resident_observed_at", math.inf) <= free_sample_timestamp)
+                if credit > total_bytes - available_bytes:
+                    credit = 0  # The device sample cannot account for this residency.
+                if lease_total - credit + requested_bytes > available_bytes:
+                    return None
             lease = {
                 "lease_id": uuid.uuid4().hex,
                 "generation": uuid.uuid4().hex,
@@ -414,6 +428,37 @@ class ExternalGpuReservationStore:
             }):
                 return None
             return dict(lease)
+
+    def reconcile_preprocessing_capacity_lease(
+        self, lease: dict[str, Any], resident_bytes: int, observed_at: float,
+    ) -> dict[str, Any] | None:
+        """Publish the owned fixed CUDA allocation once after explicit native load.
+
+        Only the scheduler's exact preprocessing generation can reduce its cold
+        bound; the existing CUDA safety margin remains unallocated budget.
+        """
+        margin = 1024**3
+        if (not isinstance(lease, dict) or not str(lease.get("owner", "")).startswith("preprocess-runtime:")
+                or type(resident_bytes) is not int or resident_bytes <= 0
+                or type(observed_at) not in (int, float) or not math.isfinite(observed_at)
+                or type(lease.get("requested_bytes")) is not int
+                or resident_bytes + margin > lease["requested_bytes"]):
+            return None
+        with self._locked():
+            capacity = self._read_capacity_leases_unlocked()
+            if capacity is None:
+                return None
+            matches = [item for item in capacity["leases"] if all(
+                item.get(key) == lease.get(key) for key in ("lease_id", "owner", "generation",
+                    "requested_bytes", "reservation_generation", "created_at"))]
+            if (len(matches) != 1 or "resident_bytes" in matches[0]
+                    or not matches[0]["created_at"] <= observed_at <= self._clock()):
+                return None
+            previous = matches[0]
+            updated = {**previous, "requested_bytes": resident_bytes + margin,
+                       "resident_bytes": resident_bytes, "resident_observed_at": observed_at}
+            rows = [updated if item is previous else item for item in capacity["leases"]]
+            return dict(updated) if self._write_capacity_leases({"schema_version": 1, "leases": rows}) else None
 
     def release_capacity_lease(self, lease_id: str, owner: str, generation: str) -> bool:
         if not isinstance(lease_id, str) or not lease_id:
@@ -1130,6 +1175,13 @@ class ExternalGpuReservationStore:
                     or not isinstance(lease.get("created_at"), (int, float))
                     or not math.isfinite(lease["created_at"])):
                 return None
+            if "resident_bytes" in lease or "resident_observed_at" in lease:
+                resident, observed = lease.get("resident_bytes"), lease.get("resident_observed_at")
+                if (not lease["owner"].startswith("preprocess-runtime:") or type(resident) is not int
+                        or resident <= 0 or lease["requested_bytes"] != resident + 1024**3
+                        or type(observed) not in (int, float) or not math.isfinite(observed)
+                        or observed < lease["created_at"]):
+                    return None
             if lease["lease_id"] in lease_ids or lease["generation"] in generations:
                 return None
             lease_ids.add(lease["lease_id"])

@@ -631,3 +631,37 @@ def test_gpu_reservation_status_explains_expired_internal_fence_without_releasin
     assert result["reason_code"] == "expired_internal_fence_requires_operator_resolution"
     assert result["reaped"] is False
     assert store.status_snapshot()[0]["generation"] == record["generation"]
+
+
+def test_observed_preprocessing_capacity_reconciles_exact_generation_and_two_bounds(tmp_path, monkeypatch):
+    import local_ai_hub.gpu_monitor as monitor
+    from local_ai_hub.gpu_sharing import claim_shared_capacity, release_shared_capacity
+    mib = 1024**2
+    total, cold, allocated = 15996*mib, 13453790896, 4073255168
+    stamp = time.time() - .5
+    clock = [stamp - .1]
+    store = ExternalGpuReservationStore(tmp_path / "gpu", clock=lambda: clock[0])
+    old = store.acquire_capacity_lease(owner="preprocess-runtime:123:test", requested_bytes=cold,
+                                       total_bytes=total, available_bytes=14500*mib)
+    assert old is not None
+    clock[0] = stamp + .2
+    telemetry = {"available": True, "sample_age_seconds": 0.1, "vram_total_mb": 15996,
+                 "vram_available_mb": 10048, "timestamp": stamp + .01}
+    monkeypatch.setattr(monitor, "get_gpu_telemetry", lambda **kw: telemetry)
+    assert claim_shared_capacity(store, 7010*mib, {}, "reranker", ordinary_cuda=True) is False
+    assert store.reconcile_preprocessing_capacity_lease({**old, "generation": "wrong"}, allocated, stamp) is None
+    exact = store.reconcile_preprocessing_capacity_lease(old, allocated, stamp)
+    assert exact is not None and exact["requested_bytes"] == allocated + 1024**3
+    assert exact["resident_bytes"] == allocated and exact["generation"] == old["generation"]
+    telemetry["timestamp"] = stamp - .01   # stale relative to allocation, cannot credit
+    assert claim_shared_capacity(store, 7010*mib, {}, "reranker", ordinary_cuda=True) is False
+    telemetry["timestamp"] = stamp + .01
+    telemetry["vram_available_mb"] = 13000  # physically insufficient occupied memory to prove that credit
+    assert claim_shared_capacity(store, 8500*mib, {}, "reranker", ordinary_cuda=True) is False
+    telemetry["vram_available_mb"] = 10048
+    accepted = claim_shared_capacity(store, 7010*mib, {}, "reranker", ordinary_cuda=True)
+    assert isinstance(accepted, tuple)
+    assert claim_shared_capacity(store, 2500*mib, {}, "embedding", ordinary_cuda=True) is False
+    assert release_shared_capacity(store, *accepted)
+    assert store.release_capacity_lease(old["lease_id"], old["owner"], old["generation"])
+    assert store.capacity_snapshot()["leases"] == []

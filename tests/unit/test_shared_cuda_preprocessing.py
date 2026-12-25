@@ -497,3 +497,86 @@ def test_native_partial_fit_requires_observed_host_placement(tmp_path, monkeypat
     assert not instance._acquire_session()
     instance.runtime.stop_managed_server.assert_called_once()
     assert instance._shared_fit_plan is None
+
+
+def test_exact_loaded_cuda_reconciles_then_eviction_and_context_change_cannot_reload(tmp_path, monkeypatch):
+    from local_ai_hub.llama_cpp import LlamaCppRouter, _runner_memory_fields
+    from local_ai_hub.background_gpu import _native_preprocessing_alias
+    import time
+    instance = worker(tmp_path)
+    instance.scheduler = scheduler(tmp_path, monkeypatch)
+    instance.scheduler._resource_status = lambda: {"available": True, "sample_age_seconds": .1,
+                    "vram_total_mb": 15996, "vram_available_mb": 14500}
+    instance._cuda_preprocessing_required_bytes = lambda _: 13453790896
+    alias = _native_preprocessing_alias(MODEL)
+    instance._bg_config["llama_cpp"] = {"mode": "on", "parallel": 1,
+        "models": {MODEL: {"served_model": alias, "url": "http://127.0.0.1:12441", "context_length": 65536}}}
+    identity = [(123, 456)]
+    qualified = [True]
+    managed = SimpleNamespace(process_identity=lambda: identity[0], preprocessing_explicit_load=lambda: qualified[0])
+    router = LlamaCppRouter(instance._bg_config, managed_runtime=managed)
+    instance.runtime.llama_cpp = router
+    raw = {"id": alias, "status": {"value": "loaded"}, "memory": {"status": "measured", "effective": {
+        "n_ctx": 65536, "devices": [
+          {"kind": "device", "name": "CUDA0", "total": 17066360832, "free": 11659116544,
+           "model": 3021123584, "context": 658898944, "compute": 393232640},
+          {"kind": "host", "name": "Host", "model": 357580800, "context": 0, "compute": 93347904}]}}}
+    instance._verified_background_model_details = lambda _: [{"name": MODEL, **_runner_memory_fields(raw)}]
+    assert instance._acquire_session()
+    lease = instance._shared_capacity_lease
+    assert lease["requested_bytes"] == 4073255168 + GIB
+    assert instance.scheduler._external_gpu_store.capacity_snapshot()["leases"][0]["resident_bytes"] == 4073255168
+    assert lease["resident_observed_at"] <= time.time()
+    monkeypatch.setattr(router, "_healthy", lambda *a, **k: True)
+    monkeypatch.setattr(router, "_model_info", lambda *a, **k: {alias: raw})
+    # No load request may be dispatched by a generation with a credited lease.
+    load = Mock(side_effect=AssertionError("unexpected native implicit load"))
+    monkeypatch.setattr("local_ai_hub.llama_cpp._open_managed_route_response", load)
+    assert router.ensure_model(MODEL, resident_only=True)
+    raw["memory"]["effective"]["n_ctx"] = 32768
+    assert not router.ensure_model(MODEL, resident_only=True)
+    raw["memory"]["effective"]["n_ctx"] = 65536
+    router.settings["parallel"] = 2
+    assert not router.ensure_model(MODEL, resident_only=True)
+    router.settings["parallel"] = 1
+    identity[0] = (123, 999)
+    assert not router.ensure_model(MODEL, resident_only=True)
+    identity[0] = (123, 456)
+    raw["status"]["value"] = "unloaded"
+    got = router.request_stream("/api/generate", {"model": MODEL, "prompt": "synthetic", "options": {"num_ctx": 65536}}, None)
+    assert got["error_code"] == "resident_preprocessing_unavailable" and got["request_not_sent"] is True
+    load.assert_not_called()
+    instance._defer_lost_cuda_residency()
+    instance._schedule_idle_release()
+    assert instance.scheduler._external_gpu_store.capacity_snapshot()["leases"] == []
+    assert router._preprocessing_resident_bound is None
+    # Unsupported old native runtime keeps the conservative cold reservation.
+    qualified[0] = False
+    raw["status"]["value"] = "loaded"
+    assert instance._acquire_session()
+    assert instance._shared_capacity_lease["requested_bytes"] == 13453790896
+    assert "resident_bytes" not in instance._shared_capacity_lease
+    assert router._preprocessing_resident_bound is None
+    assert not router._fixed_cuda_preprocessing()
+    assert instance._stop_and_release_gpu()
+
+
+def test_only_owned_isolated_cuda_router_with_capability_disables_autoload(tmp_path):
+    from pathlib import Path
+    from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime
+    managed = object.__new__(LlamaCppManagedRuntime)
+    managed.runtime_dir = tmp_path
+    managed._preprocessing_cuda = {"model_dir": str(tmp_path)}
+    managed._runner_memory_reporting_needed = lambda: True
+    caps = frozenset({"--models-autoload", "--no-models-autoload", "--models-memory-margin"})
+    args = managed._router_start_args(Path("llama-server.exe"), 12441, "CUDA0", caps)
+    assert args.count("--no-models-autoload") == 1
+    assert "--no-models-autoload" not in managed._router_start_args(Path("llama-server.exe"), 12441, "CUDA0", frozenset())
+    assert "--no-models-autoload" not in managed._router_start_args(Path("llama-server.exe"), 12441, "SYCL0", caps)
+    managed._managed_process = SimpleNamespace(args=args)
+    managed.current_device = lambda: "CUDA0"
+    assert managed.preprocessing_explicit_load()
+    managed.current_device = lambda: None
+    assert not managed.preprocessing_explicit_load()
+    managed._preprocessing_cuda = None
+    assert "--no-models-autoload" not in managed._router_start_args(Path("llama-server.exe"), 12438, "CUDA0", caps)

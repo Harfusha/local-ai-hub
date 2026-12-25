@@ -843,6 +843,27 @@ def _runner_memory_fields(detail: Any) -> dict[str, Any]:
     return result
 
 
+def measured_cuda_resident_bytes(row: dict[str, Any], context: int) -> int | None:
+    """Only a complete observed allocation for one fixed CUDA0 context."""
+    memory = row.get("runner_memory_effective")
+    if (row.get("runner_memory_effective_state") != "observed" or row.get("placement_observed") is not True
+            or type(context) is not int or row.get("context_length") != context
+            or not isinstance(memory, dict) or memory.get("context_length") != context
+            or not isinstance(memory.get("devices"), list)):
+        return None
+    devices = [item for item in memory["devices"] if isinstance(item, dict) and item.get("kind") == "device"]
+    if len(devices) != 1 or devices[0].get("name") != "CUDA0":
+        return None
+    device = devices[0]
+    components = [device.get(key) for key in ("model_bytes", "context_bytes", "compute_bytes")]
+    total, free = device.get("total_bytes"), device.get("free_bytes")
+    if (any(type(value) is not int or value < 0 for value in components) or components[0] <= 0
+            or type(total) is not int or type(free) is not int or not 0 <= free <= total
+            or sum(components) > total - free):
+        return None
+    return sum(components)
+
+
 class LlamaCppRouter:
     """Translate mapped Ollama chat/generate calls to local OpenAI-compatible APIs."""
 
@@ -851,11 +872,38 @@ class LlamaCppRouter:
         self.managed_runtime = managed_runtime
         self._generation_lock = threading.RLock()
         self._active_recoveries: dict[str, dict[str, Any]] = {}
+        self._preprocessing_resident_bound: tuple[Any, ...] | None = None
         self.settings = config.get("llama_cpp", {}) if isinstance(config.get("llama_cpp", {}), dict) else {}
         self._health_lock = threading.Lock()
         self._health: dict[str, tuple[float, bool]] = {}
         self._models: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
         self._managed_cache_generation: dict[str, tuple[int, int]] = {}
+
+    def _fixed_cuda_preprocessing(self) -> bool:
+        # The trusted startup flag is a cheap immutable handle property, not a
+        # runtime probe. A pinned credit continues to forbid reload on owner loss.
+        return bool(self.config.get("_preprocessing_cuda") and (
+            getattr(self, "_preprocessing_resident_bound", None) is not None
+            or getattr(self.managed_runtime, "preprocessing_explicit_load_selected", lambda: False)()))
+
+    def pin_preprocessing_residency(self, model: str, resident_bytes: int) -> bool:
+        """Bind the once-measured allocation to the exact owned native generation."""
+        selected = self._entry(model)
+        managed = self.managed_runtime
+        if (not self.config.get("_preprocessing_cuda") or selected is None or managed is None
+                or type(resident_bytes) is not int or resident_bytes <= 0
+                or not managed.preprocessing_explicit_load() or self.settings.get("parallel") != 1):
+            return False
+        entry, url = selected
+        identity = managed.process_identity()
+        if identity is None or type(entry.get("context_length")) is not int:
+            return False
+        self._preprocessing_resident_bound = (model, url, str(entry.get("served_model") or model),
+                                              entry["context_length"], identity, resident_bytes)
+        return True
+
+    def clear_preprocessing_residency(self) -> None:
+        self._preprocessing_resident_bound = None
 
     def refresh_owned_startup_cache(self) -> bool:
         """A newly verified managed listener cannot inherit its predecessor's URL cache."""
@@ -906,7 +954,8 @@ class LlamaCppRouter:
         url = _loopback_url(raw.get("url"))
         if not url:
             return None
-        return dict(self._valid_recovery_entry(str(model).strip()) or raw), url
+        recovery = None if self._fixed_cuda_preprocessing() else self._valid_recovery_entry(str(model).strip())
+        return dict(recovery or raw), url
 
     def _valid_recovery_entry(self, model: str) -> dict[str, Any] | None:
         configured_models = self.settings.get("models", {})
@@ -1149,7 +1198,7 @@ class LlamaCppRouter:
 
     def ensure_model(
         self, model: str, timeout: float | None = None, should_stop: Any | None = None,
-        *, deadline: float | None = None,
+        *, deadline: float | None = None, resident_only: bool = False,
     ) -> bool:
         _MODEL_PREPARATION_DEFER.set(None)
         required_device = required_inference_device()
@@ -1163,7 +1212,8 @@ class LlamaCppRouter:
             if not acquired:
                 _MODEL_PREPARATION_DEFER.set("route_admission_pending")
                 return False
-            return self._ensure_model_once(model, timeout, should_stop, deadline=limit)
+            return self._ensure_model_once(model, timeout, should_stop, deadline=limit,
+                                            **({"resident_only": True} if resident_only else {}))
 
     def _ensure_model_once(
         self,
@@ -1171,7 +1221,7 @@ class LlamaCppRouter:
         timeout: float | None = None,
         should_stop: Any | None = None,
         *,
-        deadline: float | None = None,
+        deadline: float | None = None, resident_only: bool = False,
     ) -> bool:
         def stopped() -> bool:
             return _stop_requested(should_stop)
@@ -1202,6 +1252,8 @@ class LlamaCppRouter:
         if budget <= 0:
             _MODEL_PREPARATION_DEFER.set("route_admission_pending")
             return False
+        # Reuse the existing short generation-bound inventory cache; a fixed
+        # router cannot auto-load even if eviction races this readiness check.
         models = self._model_info(url, timeout=min(budget, 0.8), should_stop=should_stop, deadline=deadline)
         if alias not in models:
             _MODEL_PREPARATION_DEFER.set("route_inventory_pending")
@@ -1210,7 +1262,17 @@ class LlamaCppRouter:
         status = row.get("status", {}) if isinstance(row.get("status"), dict) else {}
         state = str(status.get("value", "")).lower()
         if state == "loaded":
+            proof = getattr(self, "_preprocessing_resident_bound", None) if resident_only else None
+            if proof is not None and (proof != (model, url, alias, entry.get("context_length"),
+                    self.managed_runtime.process_identity(), measured_cuda_resident_bytes(
+                        _runner_memory_fields(row), entry.get("context_length")))
+                    or self.settings.get("parallel") != 1):
+                _MODEL_PREPARATION_DEFER.set("resident_preprocessing_unavailable")
+                return False
             return True
+        if resident_only:
+            _MODEL_PREPARATION_DEFER.set("resident_preprocessing_unavailable")
+            return False
         if state != "loading":
             try:
                 budget = remaining()
@@ -1791,7 +1853,8 @@ class LlamaCppRouter:
                 original_entry = self.settings.get("models", {}).get(model, {})
                 original_context = int(original_entry.get("context_length", 0) or 0)
                 vision = current_managed_vision_proof()
-                active = self._valid_recovery_entry(model) if vision is None else None
+                fixed_preprocessing = self._fixed_cuda_preprocessing()
+                active = self._valid_recovery_entry(model) if vision is None and not fixed_preprocessing else None
                 recovery = None
                 current_payload = payload
                 if active is not None:
@@ -1808,7 +1871,7 @@ class LlamaCppRouter:
                 self._report_request_attempts(on_request_attempt, dispatches, result)
                 if recovery is not None and isinstance(result, dict):
                     result["context_recovery"] = recovery
-                if vision is not None or active is not None or self.managed_runtime is None or not isinstance(result, dict):
+                if vision is not None or fixed_preprocessing or active is not None or self.managed_runtime is None or not isinstance(result, dict):
                     return result
                 if result.get("_lah_partial_response") or any(result.get(key) for key in ("timed_out", "preempted", "cancelled", "outcome_unknown")):
                     return result
@@ -1967,9 +2030,10 @@ class LlamaCppRouter:
             return capability_rejection("The native chat adapter cannot execute a raw completion contract.")
         load_timeout = min(total_timeout, max(0.05, float(self.settings.get("model_load_timeout_seconds", 600))))
         load_deadline = min(deadline, time.monotonic() + load_timeout)
+        fixed_preprocessing = self._fixed_cuda_preprocessing()
         if vision is None and not self.ensure_model(
             str(payload.get("model", "")), timeout=load_timeout, should_stop=should_stop,
-            deadline=load_deadline,
+            deadline=load_deadline, **({"resident_only": True} if fixed_preprocessing else {}),
         ):
             if time.monotonic() >= deadline:
                 return timed_out()
@@ -1981,6 +2045,10 @@ class LlamaCppRouter:
                     "timed_out": True,
                     "_lah_provider": "llama.cpp-sycl",
                 }
+            if fixed_preprocessing:
+                return {"success": False, "error": "Native preprocessing model is no longer ready.",
+                        "error_code": "resident_preprocessing_unavailable", "request_not_sent": True,
+                        "operation_not_started": True, "retryable": True}
             if _MODEL_LOAD_FAILED.get():
                 return {"success": False, "error": "llama.cpp model load failed", "model_load_failed": True,
                         "_lah_provider": "llama.cpp-sycl", "retryable": False}

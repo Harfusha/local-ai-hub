@@ -1299,6 +1299,9 @@ class LlamaCppManagedRuntime:
             "--models-max", "1", "--host", "127.0.0.1", "--port", str(port),
             "--device", device,
         ]
+        if (device == "CUDA0" and getattr(self, "_preprocessing_cuda", None) is not None
+                and "--no-models-autoload" in supported_options):
+            args.append("--no-models-autoload")
         if (device.startswith("CUDA") and self._runner_memory_reporting_needed()
                 and "--models-memory-margin" in supported_options):
             # b13584 exposes memory.effective only when router memory reporting
@@ -1348,6 +1351,15 @@ class LlamaCppManagedRuntime:
         if estimate is None:
             return None
         return {**estimate, "cpu_threads": threads}
+
+    def preprocessing_explicit_load_selected(self) -> bool:
+        args = getattr(self._managed_process, "args", None)
+        return (self._preprocessing_cuda is not None and isinstance(args, (list, tuple))
+                and args.count("--no-models-autoload") == 1 and "--models-autoload" not in args)
+
+    def preprocessing_explicit_load(self) -> bool:
+        """One owned fixed CUDA router generation has disabled implicit loads."""
+        return self.preprocessing_explicit_load_selected() and self.current_device() == "CUDA0"
 
     def current_device(self) -> str | None:
         """Return device only when the marker belongs to this live owned listener."""

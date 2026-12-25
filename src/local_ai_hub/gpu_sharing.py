@@ -166,9 +166,12 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
         if budget is None or requested > budget[1]:
             return False
         owner_kind = "auxiliary-share" if ordinary_cuda else "opencode-share"
+        timestamp = resource.get("timestamp")
+        measured = ordinary_cuda and type(timestamp) in (int, float) and math.isfinite(timestamp)
         lease = store.acquire_capacity_lease(owner=f"{owner_kind}:{kind}:{uuid.uuid4().hex}",
-            requested_bytes=requested, total_bytes=min(budget), available_bytes=budget[1],
-            **({"require_unreserved": True} if ordinary_cuda else {}))
+            requested_bytes=requested, total_bytes=budget[0] if measured else min(budget), available_bytes=budget[1],
+            **({"require_unreserved": True} if ordinary_cuda else {}),
+            **({"free_sample_timestamp": timestamp} if measured else {}))
         if not isinstance(lease, dict):
             return False
         return f"{_PREFIX}{lease['lease_id']}:{lease['owner']}", lease["generation"]

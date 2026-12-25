@@ -2712,6 +2712,26 @@ class AffinityScheduler:
                 self._cond.notify_all()
             return lease
 
+    def reconcile_preprocessing_gpu_capacity(
+        self, lease: dict[str, Any], resident_bytes: int, observed_at: float,
+    ) -> dict[str, Any] | None:
+        with self._cond:
+            if lease != getattr(self, "_shared_preprocessing_gpu_lease", None):
+                return None
+            store = self._external_gpu_store
+            if store is None:
+                return None
+            try:
+                updated = store.reconcile_preprocessing_capacity_lease(lease, resident_bytes, observed_at)
+            except OSError:
+                return None
+            if updated is None:
+                return None
+            # Keep the original scheduler metadata and release authority.
+            self._shared_preprocessing_gpu_lease = {**lease, **updated}
+            self._cond.notify_all()
+            return self._shared_preprocessing_gpu_lease
+
     def release_preprocessing_gpu_capacity(self, lease: dict[str, Any]) -> bool:
         with self._cond:
             if lease != getattr(self, "_shared_preprocessing_gpu_lease", None):
