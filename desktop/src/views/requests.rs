@@ -599,9 +599,22 @@ impl Desktop {
             .to_owned()
     }
 
-    fn render_retained_results(&self, ui: &mut egui::Ui) {
+    fn render_retained_results(&mut self, ui: &mut egui::Ui) {
         if self.background_results.is_empty() {
             return;
+        }
+        if self.background_results.len() > 8 {
+            let all = translations::text(self.locale, "Open all results ({})")
+                .replace("{}", &self.background_results.len().to_string());
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(all).clicked() {
+                    crate::activity_center::open_all(ui.ctx(), &mut self.shell.results_open);
+                }
+                ui.small(translations::text(
+                    self.locale,
+                    "Preview: up to eight results, problems first.",
+                ));
+            });
         }
         let title = translations::text(self.locale, "Retained background results ({})")
             .replace("{}", &self.background_results.len().to_string());
@@ -618,10 +631,6 @@ impl Desktop {
     }
 
     fn retained_result_rows(&self, ui: &mut egui::Ui) {
-        ui.small(translations::text(
-            self.locale,
-            "Shows up to eight results, with problems first. Open Operations in the status bar for the full list.",
-        ));
         let newest_first = self.background_results.values().rev();
         let problems = newest_first
             .clone()
@@ -656,16 +665,6 @@ impl Desktop {
                     .wrap(),
                 );
             });
-        }
-        let remaining = self.background_results.len().saturating_sub(8);
-        if remaining > 0 {
-            ui.small(
-                translations::text(
-                    self.locale,
-                    "More results not shown: {}.",
-                )
-                .replace("{}", &remaining.to_string()),
-            );
         }
         ui.add_space(12.0);
     }
@@ -3970,7 +3969,36 @@ mod retained_result_tests {
         assert!(has_label("Background result 1"));
         assert!(has_label("Background result 9"));
         assert!(!has_label("Background result 2"));
-        assert!(has_label("More results not shown: 1."));
+        let (_, button) = nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Open all results (9)"))
+            .expect("full results must be reachable beside the preview");
+        let bounds = button.bounds().unwrap();
+        let pos = egui::pos2(
+            ((bounds.x0 + bounds.x1) / 2.0) as f32,
+            ((bounds.y0 + bounds.y1) / 2.0) as f32,
+        );
+        for pressed in [true, false] {
+            let events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            let input = RawInput { events, ..Default::default() };
+            let _ = crate::run_ui_frame(&ctx, input, |ui| app.render_retained_results(ui));
+        }
+        assert!(app.shell.results_open);
+        assert_eq!(app.background_results.len(), 9);
+        // All-success previews can stay folded; the Czech action must still be visible.
+        app.locale = crate::settings::Locale::Czech;
+        app.background_results.get_mut(&1).unwrap().result = Ok(json!({"success": true}));
+        let output = crate::run_ui_frame(&ctx, RawInput::default(), |ui| {
+            app.render_retained_results(ui)
+        });
+        assert!(output.platform_output.accesskit_update.unwrap().nodes.iter().any(|(_, node)| {
+            node.role() == Role::Button && node.label() == Some("Otevřít všechny výsledky (9)")
+        }));
     }
 
     #[test]
@@ -3993,11 +4021,11 @@ mod retained_result_tests {
 
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
-        let render = |app: &Desktop| {
+        let render = |app: &mut Desktop| {
             crate::run_ui_frame(&ctx, RawInput::default(), |ui| app.render_retained_results(ui))
                 .platform_output.accesskit_update.unwrap().nodes
         };
-        let collapsed = render(&app);
+        let collapsed = render(&mut app);
         assert!(collapsed.iter().any(|(_, node)| {
             node.label().or_else(|| node.value()) == Some("Retained background results (8)")
         }));
@@ -4005,7 +4033,7 @@ mod retained_result_tests {
             node.label().or_else(|| node.value()) == Some("Background result 8")
         }));
         app.background_results.get_mut(&8).unwrap().result = Err("Outcome unknown".into());
-        let warnings = render(&app);
+        let warnings = render(&mut app);
         assert!(warnings.iter().any(|(_, node)| {
             node.label().or_else(|| node.value()) == Some("Background result 8")
         }));

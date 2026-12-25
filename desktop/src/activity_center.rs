@@ -575,6 +575,17 @@ fn render_entries(
     }
 }
 
+fn preferences_id() -> egui::Id {
+    egui::Id::unique("activity_center_preferences")
+}
+
+pub(super) fn open_all(ctx: &egui::Context, open: &mut bool) {
+    // This explicit action promises the whole list, even after a filtered visit.
+    // Ordinary status-bar opens continue to restore the previous filters.
+    ctx.data_mut(|data| data.insert_temp(preferences_id(), State::default()));
+    *open = true;
+}
+
 pub(super) fn render(
     locale: crate::settings::Locale,
     ctx: &egui::Context,
@@ -588,7 +599,7 @@ pub(super) fn render(
     }
     // Only presentation preferences live in egui memory. Request identity and
     // result ownership are always taken from the Desktop's current collections.
-    let state_id = egui::Id::unique("activity_center_preferences");
+    let state_id = preferences_id();
     let mut state = ctx.data_mut(|data| data.get_temp::<State>(state_id).unwrap_or_default());
     let available = ctx.input(|input| input.content_rect());
     egui::Window::new(translations::text(locale, "Operations"))
@@ -609,6 +620,22 @@ pub(super) fn render(
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn explicit_full_list_discards_previous_search_scope_and_outcome_filters() {
+        let ctx = egui::Context::default();
+        let filtered = State {
+            query: "old query".into(),
+            current_only: true,
+            filter: Filter::Attention,
+        };
+        ctx.data_mut(|data| data.insert_temp(preferences_id(), filtered));
+        let mut open = false;
+        open_all(&ctx, &mut open);
+        assert!(open);
+        let shown = ctx.data_mut(|data| data.get_temp::<State>(preferences_id()).unwrap());
+        assert!(!shown.is_filtered());
+    }
 
     fn result(request_id: u64, scope_id: u64, result: Result<Value, String>) -> Completed {
         Completed {
