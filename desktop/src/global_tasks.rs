@@ -380,6 +380,26 @@ impl State {
     }
 }
 
+fn global_tasks_exclusion_label(locale: crate::settings::Locale, reason: &'static str) -> &'static str {
+    let display = match reason {
+        "Missing root identity" => "Project path missing",
+        "Duplicate registered root" => "Duplicate project path",
+        "Batch limit; open project separately" => "Batch limit. Open project separately.",
+        _ => reason,
+    };
+    translations::text(locale, display)
+}
+
+fn global_tasks_load_label(attempted: bool, filters_changed: bool) -> &'static str {
+    if filters_changed {
+        "Search all projects"
+    } else if attempted {
+        "Refresh"
+    } else {
+        "Load tasks"
+    }
+}
+
 impl Desktop {
     fn global_tasks_key(&self) -> Option<Key> {
         (self.current() == "Tasks" && self.repo.trim().is_empty())
@@ -426,10 +446,7 @@ impl Desktop {
         let state = &mut self.global_tasks;
         let t = |label| translations::text(locale, label);
         ui.heading(t("Tasks across projects"));
-        ui.label(t("Read-only tasks from registered, available projects. Open a project to change its tasks."));
-        ui.small(t(
-            "Each project's task snapshot is read separately; refresh for updated results.",
-        ));
+        ui.small(t("Open a project to edit its tasks."));
         ui.horizontal_wrapped(|ui| {
             let label = ui.label(t("Search tasks"));
             ui.add(
@@ -472,11 +489,7 @@ impl Desktop {
             if ui
                 .add_enabled(
                     enabled && !state.busy(),
-                    egui::Button::new(t(if state.attempted {
-                        "Refresh / apply filters"
-                    } else {
-                        "Load tasks"
-                    })),
+                    egui::Button::new(t(global_tasks_load_label(state.attempted, state.dirty_filter()))),
                 )
                 .clicked()
             {
@@ -485,23 +498,22 @@ impl Desktop {
             if ui
                 .add_enabled(
                     state.busy() && !state.cancelled,
-                    egui::Button::new(t("Stop after current read")),
+                    egui::Button::new(t("Stop loading")),
                 )
+                .on_hover_text(t("The current request finishes."))
                 .clicked()
             {
                 state.cancel();
             }
         });
-        if state.dirty_filter() {
-            ui.small(t(
-                "Apply filters to search the entire registered scope, not only loaded rows.",
-            ));
+        if state.dirty_filter() && state.attempted {
+            ui.small(t("Filters not applied."));
         }
         if !enabled {
-            ui.small(t("Hub not ready or another operation is running."));
+            ui.small(t("Hub unavailable or busy."));
         }
         if state.cancelled {
-            ui.small(t("Loading stopped. Results below may be incomplete."));
+            ui.small(t("Loading stopped. Results may be incomplete."));
         }
         if let Some(error) = &state.inventory_error {
             ui.label(format!("{}: {}", t("Project inventory unavailable"), error));
@@ -512,7 +524,7 @@ impl Desktop {
                 ui.label(t("Loading tasks"));
             });
         } else if state.busy() {
-            ui.small(t("Waiting to read the next project."));
+            ui.small(t("Waiting for next project"));
         }
         if state.inventory_loaded {
             let done = state
@@ -535,7 +547,7 @@ impl Desktop {
             if total == 0 && state.excluded.is_empty() {
                 ui.label(t("No registered projects."));
             } else if total == 0 {
-                ui.label(t("No eligible project roots. See exclusions below."));
+                ui.label(t("No available projects. See exclusions below."));
             }
             if done < total
                 || state
@@ -544,7 +556,7 @@ impl Desktop {
                     .any(|p| p.error.is_some() || p.partial || p.more)
             {
                 ui.small(t(
-                    "Partial inventory: unavailable or unscanned tasks are not zero.",
+                    "Results are incomplete.",
                 ));
             }
         }
@@ -580,9 +592,9 @@ impl Desktop {
                         "{}: {} · {}: {} · {}: {}",
                         t("Loaded tasks"),
                         project.rows.len(),
-                        t("Reported total"),
+                        t("Total tasks"),
                         count(project.total),
-                        t("Reported active"),
+                        t("Active tasks"),
                         count(project.active)
                     ));
                     if project.rows.is_empty()
@@ -593,7 +605,7 @@ impl Desktop {
                         ui.small(t("No tasks match the applied filters."));
                     }
                     if project.partial {
-                        ui.small(t("This project's page is incomplete."));
+                        ui.small(t("Project results incomplete."));
                     }
                     if ui.available_width() >= 700.0 {
                         let width = (ui.available_width() - 28.0).max(400.0);
@@ -642,7 +654,7 @@ impl Desktop {
                 }
                 if project.more || !project.loaded {
                     if project.rows.len() + PAGE as usize > MAX_ROWS {
-                        ui.small(t("Display limit reached. Open project tasks for the rest."));
+                        ui.small(t("Preview limit reached. Open project tasks."));
                     } else if ui
                         .add_enabled(
                             enabled && !busy && !filter_dirty,
@@ -661,9 +673,9 @@ impl Desktop {
             ui.add_space(8.0);
         }
         if !state.excluded.is_empty() {
-            ui.heading(t("Excluded project roots"));
+            ui.heading(t("Excluded projects"));
             for (root, reason) in &state.excluded {
-                ui.label(format!("{root} · {}", t(reason)));
+                ui.label(format!("{root} · {}", global_tasks_exclusion_label(locale, *reason)));
             }
         }
         if let Some(root) = more {
@@ -675,6 +687,18 @@ impl Desktop {
             self.poll_global_tasks(ctx);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn global_task_search_button_distinguishes_new_filters_from_refresh() {
+    assert_eq!(global_tasks_load_label(false, false), "Load tasks");
+    assert_eq!(global_tasks_load_label(true, false), "Refresh");
+    assert_eq!(global_tasks_load_label(true, true), "Search all projects");
+    assert_eq!(global_tasks_load_label(false, true), "Search all projects");
+    assert_eq!(translations::text(crate::settings::Locale::Czech, "Search all projects"), "Hledat ve všech projektech");
+    assert_eq!(global_tasks_exclusion_label(crate::settings::Locale::Czech, "Missing root identity"), "Chybí cesta projektu");
+    assert_eq!(global_tasks_exclusion_label(crate::settings::Locale::English, "Duplicate registered root"), "Duplicate project path");
 }
 
 #[cfg(test)]

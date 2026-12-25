@@ -41,8 +41,8 @@ fn endpoint_overview_distinguishes_loading_error_unknown_and_missing_counts() {
             "Počty endpointů nebyly nahlášeny.",
         ),
         (
-            "Historical route counts do not verify current endpoint availability.",
-            "Historické počty volání neověřují aktuální dostupnost endpointů.",
+            "Traffic history, not a live availability check.",
+            "Historie volání, nikoli test aktuální dostupnosti.",
         ),
     ] {
         assert_eq!(translations::text(settings::Locale::Czech, english), czech);
@@ -950,13 +950,13 @@ fn overview_distinguishes_resident_models_from_recorded_inference() {
 fn cached_snapshot_note_reports_age_at_retrieval_not_a_running_clock() {
     let cached = json!({"snapshot_cached":true,"status_age_ms":1250});
     assert_eq!(cached_snapshot_note(settings::Locale::English, Some(&cached)).as_deref(),
-               Some("Cached snapshot · 1250 ms old when retrieved"));
+               Some("Cached data · Age at load: 1250 ms"));
     assert_eq!(cached_snapshot_note(settings::Locale::Czech, Some(&cached)).as_deref(),
-               Some("Snímek z mezipaměti · při načtení starý 1250 ms"));
+               Some("Data z mezipaměti · Stáří při načtení: 1250 ms"));
     for age in [Value::Null, json!(-1), json!("0")] {
         let cached = json!({"snapshot_cached":true,"status_age_ms":age});
         assert_eq!(cached_snapshot_note(settings::Locale::English, Some(&cached)).as_deref(),
-                   Some("Cached snapshot · age at retrieval unavailable"));
+                   Some("Cached data · Age unknown"));
     }
     for snapshot in [json!({"status_age_ms":0}), json!({"snapshot_cached":true,"snapshot_warming":true})] {
         assert_eq!(cached_snapshot_note(settings::Locale::English, Some(&snapshot)), None);
@@ -980,7 +980,7 @@ fn overview_cached_and_stale_zero_counts_are_last_report_not_current_idle() {
     cached["status_age_ms"] = json!(1250);
     let mut stale = empty.clone();
     stale["snapshot_stale"] = json!(true);
-    for (snapshot, expected_note) in [(cached, Some("Cached snapshot · 1250 ms old when retrieved")), (stale, None)] {
+    for (snapshot, expected_note) in [(cached, Some("Cached data · Age at load: 1250 ms")), (stale, None)] {
         let mut desktop = app(snapshot);
         let output = frame(&mut desktop, &context(), egui::vec2(1000.0, 1000.0), vec![], false);
         let text = labels(&output);
@@ -2445,7 +2445,7 @@ fn warming_snapshot_without_cached_inventory_waits_without_reporting_empty_or_fa
     let output = frame(&mut desktop, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
     let visible = labels(&output);
     assert!(!visible.contains(&"Loading registered project roots…"), "no active inventory read: {visible:?}");
-    assert!(visible.contains(&"Overview still warming · Counts have not been reported yet. Refresh the overview to retry."), "{visible:?}");
+    assert!(visible.contains(&"Overview still loading. Refresh to retry."), "{visible:?}");
     assert!(!visible.contains(&"No registered projects yet"), "{visible:?}");
     assert!(!visible.contains(&"Project inventory not reported"), "{visible:?}");
 }
@@ -2521,7 +2521,7 @@ fn overview_refresh_and_warming_keep_project_content_geometry_stable_at_compact_
     assert!(warming_labels.contains(&refreshing_label));
     let first_load_waiting = translations::text(
         settings::Locale::Czech,
-        "Overview warming · Counts have not been reported yet.",
+        "Preparing overview…",
     );
     assert!(!warming_labels.contains(&first_load_waiting));
 
@@ -3114,7 +3114,7 @@ fn overview_prices_recorded_and_modeled_tokens_using_the_same_selected_profile()
             "Conservative",
             "Modeled",
             "Total",
-            "Conservative total is input/output only; cache is unknown.",
+            "Conservative: input + output; cache unknown.",
             "-235",
             "+3465",
             "Input",
@@ -3129,7 +3129,7 @@ fn overview_prices_recorded_and_modeled_tokens_using_the_same_selected_profile()
             "Scenario assumptions:",
             "Input tokens per event: 600",
             "Output tokens per event: 250",
-            "Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings.",
+            "Positive values mean estimated savings; negative values mean overhead.",
         ] {
             assert!(
                 labels.contains(&expected),
@@ -3370,7 +3370,7 @@ fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
         ),
         (
             json!({"success":true,"hub_online":true,"snapshot_warming":true,"preprocessing":{"success":true,"projects":[]}}),
-            "Overview still warming · Counts have not been reported yet. Refresh the overview to retry.",
+            "Overview still loading. Refresh to retry.",
             "Projects",
         ),
         (
@@ -3417,7 +3417,7 @@ fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
         false,
     );
     let warming_labels = labels(&warming_output);
-    assert!(warming_labels.contains(&"Overview still warming · Counts have not been reported yet. Refresh the overview to retry."));
+    assert!(warming_labels.contains(&"Overview still loading. Refresh to retry."));
     assert!(!warming_labels.contains(&"Current work not reported"));
     assert!(!warming_labels.contains(&"No current work reported"));
     assert!(!warming_labels.contains(&"API request state not reported."));
@@ -3432,7 +3432,7 @@ fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
     let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
     let text = labels(&output);
     assert!(text
-        .contains(&"Last reported · Some observations are stale. Refresh before acting on them."));
+        .contains(&"Some data is out of date. Refresh before acting."));
 
     open_panel(&mut app, &ctx, "Requests");
     let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1800.0), vec![], false);
@@ -3446,7 +3446,7 @@ fn global_home_distinguishes_disabled_missing_warming_and_stale_data() {
     let text = labels(&output);
     assert!(text.contains(&"Offline") && text.contains(&"Start Hub"));
     assert!(text.contains(
-        &"Last reported · Showing cached observations. Refresh after the Hub reconnects."
+        &"Last known data. Refresh when reconnected."
     ));
     assert!(!text.contains(&"Online") && !text.contains(&"View all requests"));
     assert!(app.operations.is_empty());
@@ -3637,7 +3637,7 @@ fn global_home_pages_reported_roots_without_leaving_home_or_fetching() {
     assert!(!text.contains(&"Folder unavailable"));
     assert!(text.contains(&"Indexing disabled"));
     assert!(text
-        .contains(&"Last reported · Some observations are stale. Refresh before acting on them."));
+        .contains(&"Some data is out of date. Refresh before acting."));
     assert!(output
         .platform_output
         .accesskit_update
@@ -4490,9 +4490,9 @@ fn populated_czech_light_overview_keeps_work_and_model_summary_visible_at_both_w
 
 #[test]
 fn savings_incomplete_reason_distinguishes_missing_channels_and_boundary() {
-    let missing_channels = "Some records lack input/output token accounting; a complete USD range is unavailable.";
-    let missing_boundary = "Scenario accounting boundary is incomplete; totals may omit records.";
-    let unknown = "A complete savings comparison is unavailable; the cause was not reported.";
+    let missing_channels = "USD range unavailable: incomplete input/output accounting.";
+    let missing_boundary = "Some accounting records may be missing.";
+    let unknown = "Savings estimate unavailable; reason unknown.";
     let mut scenario = json!({"status":"incomplete","recorded_accounting":{"unavailable_reasons":["pricing_incomplete"]}});
     assert_eq!(savings_unavailable_notes(&scenario, false), vec![missing_channels]);
     assert_eq!(savings_unavailable_notes(&scenario, true), vec![missing_channels, missing_boundary]);
@@ -4521,8 +4521,8 @@ fn overview_missing_channel_counters_does_not_invent_complete_usd_range() {
     open_panel(&mut app, &ctx, "Usage & estimates");
     let output = frame(&mut app, &ctx, egui::vec2(1200.0, 1200.0), vec![], false);
     let visible = labels(&output);
-    assert!(visible.contains(&"Some records lack input/output token accounting; a complete USD range is unavailable."));
-    assert!(!visible.contains(&"Scenario accounting boundary is incomplete; totals may omit records."));
+    assert!(visible.contains(&"USD range unavailable: incomplete input/output accounting."));
+    assert!(!visible.contains(&"Some accounting records may be missing."));
     assert!(visible.contains(&"+2000"), "known modeled cache tokens remain visible");
     assert!(visible.iter().all(|label| !label.contains('$')), "no complete USD range from incomplete channels");
 }

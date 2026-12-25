@@ -292,8 +292,8 @@ pub(super) fn cached_snapshot_note(locale: settings::Locale, snapshot: Option<&V
     }
     let t = |label| translations::text(locale, label);
     Some(match snapshot["status_age_ms"].as_u64() {
-        Some(age) => t("Cached snapshot · {} ms old when retrieved").replace("{}", &age.to_string()),
-        None => t("Cached snapshot · age at retrieval unavailable").to_owned(),
+        Some(age) => t("Cached data · Age at load: {} ms").replace("{}", &age.to_string()),
+        None => t("Cached data · Age unknown").to_owned(),
     })
 }
 
@@ -663,13 +663,13 @@ fn savings_unavailable_notes(scenario: &Value, boundary_incomplete: bool) -> Vec
     let has_reason = |reason: &str| reasons.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(reason)));
     let mut notes = Vec::new();
     if has_reason("pricing_incomplete") {
-        notes.push("Some records lack input/output token accounting; a complete USD range is unavailable.");
+        notes.push("USD range unavailable: incomplete input/output accounting.");
     }
     if boundary_incomplete || has_reason("accounting_boundary_incomplete") {
-        notes.push("Scenario accounting boundary is incomplete; totals may omit records.");
+        notes.push("Some accounting records may be missing.");
     }
     if notes.is_empty() {
-        notes.push("A complete savings comparison is unavailable; the cause was not reported.");
+        notes.push("Savings estimate unavailable; reason unknown.");
     }
     notes
 }
@@ -769,7 +769,7 @@ fn savings_preview(
         };
         ui.small(format!("{} {profile_name}", t("Scenario pricing profile:")));
         ui.small(savings_measurement_summary(locale, measured));
-        ui.small(t("Recorded-token estimate to modeled scenario; negative means overhead. Not billed savings."));
+        ui.small(t("Recorded and modeled estimates, not actual bills. Negative means overhead."));
     });
     details
 }
@@ -856,11 +856,10 @@ pub(super) fn runtime_metrics(
         ui.add_space(8.0);
         ui.separator();
         ui.label(theme::title(t("Calculation details"), 14.0));
-        ui.small(t("Recorded-token estimate / modeled scenario"));
         if let (Some(scenario), Some(breakdown)) = (scenario, breakdown) {
             let display = |value: Option<f64>| value.map(|value| format!("{value:+.0}")).unwrap_or_else(|| unknown.to_owned());
             ui.label(t("Token delta breakdown"));
-            ui.small(t("Conservative total is input/output only; cache is unknown."));
+            ui.small(t("Conservative: input + output; cache unknown."));
             ui.columns(3, |columns| {
                 columns[0].strong("");
                 columns[1].strong(t("Conservative"));
@@ -909,14 +908,11 @@ pub(super) fn runtime_metrics(
                     ui.small(t(note));
                 }
                 if scenario["delta_convention"] == "positive_is_modeled_savings" {
-                    ui.small(t("Positive token and cost deltas mean modeled savings; negative values mean modeled overhead. Scenario deltas are heuristic, not billed savings."));
+                    ui.small(t("Positive values mean estimated savings; negative values mean overhead."));
                 }
         } else { ui.small(t("Modeled scenario details unavailable.")); }
         ui.small(&period);
-        ui.small(t("Modeled scenario values are heuristic, not measured savings or an upper bound."));
-        ui.small(t(
-            "A loaded model is not proof of use. Negative estimates mean overhead, not savings.",
-        ));
+        ui.small(t("Modeled values are estimates, not actual bills or guaranteed bounds."));
     });
     action
 }
@@ -989,7 +985,7 @@ pub(super) fn endpoint_metrics(
         }
         let scope = t(if all_projects { "All projects" } else { "Current repository" });
         let period = t(if summary.is_some_and(|sample| sample["window"] == "stored_since_reset") {
-            "Since statistics were reset. Slow and failing can overlap."
+            "Since reset. Slow and failing may overlap."
         } else {
             "Count window unavailable"
         });
@@ -998,7 +994,7 @@ pub(super) fn endpoint_metrics(
             ui.small("·");
             ui.small(t("Counts include manual reads."));
         });
-        ui.small(t("Historical route counts do not verify current endpoint availability."));
+        ui.small(t("Traffic history, not a live availability check."));
         if let Some(unknown) = summary.and_then(|sample| sample["unknown_outcomes"].as_u64()).filter(|n| *n > 0) {
             let label = format!("{}: {unknown}", t("Requests with an unknown outcome"));
             ui.colored_label(ui.visuals().warn_fg_color, &label).widget_info(|| {
@@ -3168,12 +3164,12 @@ impl Desktop {
         let inline_refresh_detail = if inventory_warming {
             translations::text(
                 self.locale,
-                "Showing previous project counts while the Hub prepares the overview.",
+                "Showing previous results while the overview loads.",
             )
         } else {
             translations::text(
                 self.locale,
-                "Refreshing overview · Previously reported values remain visible until the read completes.",
+                "Refreshing… Showing previous results.",
             )
         };
         let tabs = [
@@ -3258,18 +3254,18 @@ impl Desktop {
         ctx.data_mut(|data| data.insert_temp(panel_id, panel));
         let note = match snapshot {
             Some(_) | None if show_inline_refresh => "",
-            Some(_) if connection.online != Some(true) => "Last reported · Showing cached observations. Refresh after the Hub reconnects.",
-            Some(_) if read_pending && snapshot_stale => "Refreshing overview · Existing values remain visible; some observations are stale.",
-            Some(_) if snapshot_stale => "Last reported · Some observations are stale. Refresh before acting on them.",
-            Some(_) if using_cached_inventory => "Refreshing overview · Previously reported values remain visible until the read completes.",
-            None if read_pending && using_cached_inventory => "Refreshing overview · Previously reported values remain visible until the read completes.",
-            None if read_pending => "Overview is loading · Counts have not been reported yet.",
-            None => "Overview not loaded · Refresh to load registered projects and Hub activity.",
-            Some(value) if project_snapshot_is_warming(Some(value)) && read_pending => "Overview warming · Counts have not been reported yet.",
-            Some(value) if project_snapshot_is_warming(Some(value)) => "Overview still warming · Counts have not been reported yet. Refresh the overview to retry.",
-            Some(_) if read_pending && snapshot_partial => "Refreshing overview · Existing values remain visible; unavailable sources are shown as —.",
-            Some(_) if snapshot_partial => "Partial snapshot · Unavailable sources are shown as —.",
-            Some(_) if read_pending => "Refreshing overview · Previously reported values remain visible until the read completes.",
+            Some(_) if connection.online != Some(true) => "Last known data. Refresh when reconnected.",
+            Some(_) if read_pending && snapshot_stale => "Refreshing… Some data is out of date.",
+            Some(_) if snapshot_stale => "Some data is out of date. Refresh before acting.",
+            Some(_) if using_cached_inventory => "Refreshing… Showing previous results.",
+            None if read_pending && using_cached_inventory => "Refreshing… Showing previous results.",
+            None if read_pending => "Loading overview…",
+            None => "Overview not loaded. Refresh to try again.",
+            Some(value) if project_snapshot_is_warming(Some(value)) && read_pending => "Preparing overview…",
+            Some(value) if project_snapshot_is_warming(Some(value)) => "Overview still loading. Refresh to retry.",
+            Some(_) if read_pending && snapshot_partial => "Refreshing… Some data is unavailable (—).",
+            Some(_) if snapshot_partial => "Some data is unavailable (—).",
+            Some(_) if read_pending => "Refreshing… Showing previous results.",
             Some(_) => "",
         };
         if !note.is_empty() {

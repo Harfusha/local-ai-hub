@@ -112,13 +112,13 @@ fn translated_line(locale: Locale, mut line: String) -> String {
             "Additional impact candidates omitted from preview.",
             "Další kandidáti dopadu jsou v náhledu vynecháni.",
         ),
-        ("Additional progress status: ", "Další stav postupu: "),
+        ("Other progress status: ", "Jiný stav postupu: "),
         (
-            "Task-bound operations active: ",
-            "Aktivní operace navázané na úkol: ",
+            "Running operations: ",
+            "Probíhající operace: ",
         ),
         (
-            "Repeated completion attempts: ",
+            "Repeated attempts to finish: ",
             "Opakované pokusy o dokončení: ",
         ),
         (
@@ -165,26 +165,23 @@ fn translated_line(locale: Locale, mut line: String) -> String {
     ];
     for (english, _) in labels {
         if let Some(rest) = line.strip_prefix(english) {
+            let rest = if rest == "unknown" { translations::text(locale, "unknown") } else { rest };
             return format!("{}{rest}", translations::text(locale, english));
         }
     }
     match line.as_str() {
         "No independent critic result recorded." => translations::text(locale, "No independent critic result recorded.").into(),
-        "No recent verified evidence" => translations::text(locale, "No recent verified evidence").into(),
-        "Alternating checkpoint cycle" => translations::text(locale, "Alternating checkpoint cycle").into(),
-        "Open blocking problem" => translations::text(locale, "Open blocking problem").into(),
-        "Repository scope drift detected" => translations::text(locale, "Repository scope drift detected").into(),
+        "No new verified results" => translations::text(locale, "No new verified results").into(),
+        "Alternating steps without new evidence" => translations::text(locale, "Alternating steps without new evidence").into(),
+        "Task blocked" => translations::text(locale, "Task blocked").into(),
+        "Repository contents changed" => translations::text(locale, "Repository contents changed").into(),
         "Repository scope incomplete" => translations::text(locale, "Repository scope incomplete").into(),
-        "Knowledge check incomplete" => translations::text(locale, "Knowledge check incomplete").into(),
-        "Waiting on checkpoint blocker" => translations::text(locale, "Waiting on checkpoint blocker").into(),
-        "Checkpoint churn without verified evidence" => translations::text(locale, "Checkpoint churn without verified evidence").into(),
-        "Completion-attempt history unavailable" => translations::text(locale, "Completion-attempt history unavailable").into(),
-        "Repeated failed verification of the next obligation" => translations::text(locale, "Repeated failed verification of the next obligation").into(),
-        "Repeated checkpoint pattern without new verified evidence" => translations::text(locale, "Repeated checkpoint pattern without new verified evidence").into(),
-        "No recent verified evidence. Check for blocked or repetitive work." => translations::text(locale, "No recent verified evidence. Check for blocked or repetitive work.").into(),
-        "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off." => translations::text(locale, "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off.").into(),
-        "Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker." => translations::text(locale, "Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker.").into(),
-        "Repeated failed verification. Diagnose the failure before retrying." => translations::text(locale, "Repeated failed verification. Diagnose the failure before retrying.").into(),
+        "Knowledge needs review" => translations::text(locale, "Knowledge needs review").into(),
+        "Step blocked" => translations::text(locale, "Step blocked").into(),
+        "Steps changed without new evidence" => translations::text(locale, "Steps changed without new evidence").into(),
+        "Completion history unavailable" => translations::text(locale, "Completion history unavailable").into(),
+        "Verification repeatedly failed" => translations::text(locale, "Verification repeatedly failed").into(),
+        "Repeated work without new evidence" => translations::text(locale, "Repeated work without new evidence").into(),
         _ => line,
     }
 }
@@ -413,25 +410,48 @@ fn semantic_impact_lines(inventory: &Value) -> Vec<String> {
     lines
 }
 
+// Preserve the exact server messages as match keys. Return short display copy;
+// unfamiliar recommendations stay visible so newly added server recovery steps
+// never disappear from the UI.
+fn progress_recommendation_key(action: &str) -> Option<&'static str> {
+    match action {
+        "Resolve the blocking problem or record an authorized signed disposition before proceeding." => Some("Resolve the blocker or record an authorized signed decision."),
+        "Resolve the checkpoint blocker or wait for its approval before proceeding." => Some("Resolve the blocker or wait for approval."),
+        "Reconcile the changed repository inventory, then verify affected obligations before proceeding." => Some("Review changes to the repository inventory, then reverify affected criteria."),
+        "Restore a complete approved inventory or revise the task scope through authorized steering." => Some("Restore the approved inventory or make an authorized scope change."),
+        "Review the reported knowledge gap or contradiction and resolve it with current evidence." => Some("Resolve the knowledge gap or contradiction with current evidence."),
+        "Change the verification approach or record the blocker; do not repeat the same check." => Some("Try a different check or record the blocker."),
+        "Stop retrying completion against the same evidence snapshot; resolve the blockers or obtain new evidence first." => Some("Resolve blockers or obtain new evidence before trying again."),
+        "Completion-attempt history is incomplete; inspect the task event stream before retrying completion." => Some("Check task events before trying to finish again."),
+        "Wait for the task-bound operation to finish, or inspect its job state before changing strategy." => Some("Wait for the running operation or view its status."),
+        "Stop alternating steps; choose the current unresolved obligation and produce new evidence or a concrete blocker." => Some("Focus on one unresolved criterion: add evidence or record a blocker."),
+        "Choose the current unresolved obligation and record new evidence or a concrete blocker." => Some("Add new evidence for the next criterion or record a blocker."),
+        "Confirm no long-running operation or approval wait is active; otherwise choose one unresolved obligation and obtain a verified receipt before changing checkpoints." => Some("Check for running work or pending approvals; otherwise verify one unmet criterion."),
+        "Check for an active long-running operation or approval wait before changing strategy." => Some("Check for running work or pending approvals."),
+        _ => None,
+    }
+}
+
 fn progress_status_label(progress: &Value) -> Option<String> {
     let status = progress.get("status")?.as_str()?;
     let label = match status {
-        "open_blocking_problem" => "Open blocking problem",
-        "scope_drift" => "Repository scope drift detected",
+        "recent_or_not_active" => return None,
+        "open_blocking_problem" => "Task blocked",
+        "scope_drift" => "Repository contents changed",
         "scope_incomplete" => "Repository scope incomplete",
-        "knowledge_incomplete" => "Knowledge check incomplete",
-        "checkpoint_blocked" => "Waiting on checkpoint blocker",
-        "checkpoint_cycle" => "Alternating checkpoint cycle",
-        "checkpoint_churn_without_evidence" => "Checkpoint churn without verified evidence",
-        "completion_attempt_history_unavailable" => "Completion-attempt history unavailable",
-        "repeated_failed_verification" => "Repeated failed verification of the next obligation",
+        "knowledge_incomplete" => "Knowledge needs review",
+        "checkpoint_blocked" => "Step blocked",
+        "checkpoint_cycle" => "Alternating steps without new evidence",
+        "checkpoint_churn_without_evidence" => "Steps changed without new evidence",
+        "completion_attempt_history_unavailable" => "Completion history unavailable",
+        "repeated_failed_verification" => "Verification repeatedly failed",
         "repeated_checkpoint_pattern" => {
-            "Repeated checkpoint pattern without new verified evidence"
+            "Repeated work without new evidence"
         }
-        "no_recent_verified_evidence" => "No recent verified evidence",
+        "no_recent_verified_evidence" => "No new verified results",
         "active_operation" => {
             return Some(format!(
-                "Task-bound operations active: {}",
+                "Running operations: {}",
                 count(progress, "active_operation_count")
                     .map(|n| n.to_string())
                     .unwrap_or_else(|| "unknown".into()),
@@ -439,13 +459,13 @@ fn progress_status_label(progress: &Value) -> Option<String> {
         }
         "repeated_completion_attempts" => {
             return Some(format!(
-                "Repeated completion attempts: {}",
+                "Repeated attempts to finish: {}",
                 count(progress, "repeated_completion_attempts")
                     .map(|n| n.to_string())
                     .unwrap_or_else(|| "unknown".into()),
             ))
         }
-        _ => return Some(format!("Additional progress status: {status}")),
+        _ => return Some(format!("Other progress status: {status}")),
     };
     Some(label.to_owned())
 }
@@ -683,44 +703,22 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
     ui.label(if ready {
         translations::text(
             locale,
-            "Ready for completion attempt — not a completed task.",
+            "Ready for final check",
         )
     } else {
-        translations::text(locale, "Incomplete or blocked.")
+        translations::text(locale, "Not ready to finish")
     });
-    if execution["progress"]["status"].as_str() == Some("no_recent_verified_evidence") {
-        ui.label(translations::text(
-            locale,
-            "No recent verified evidence. Check for blocked or repetitive work.",
-        ));
-    }
-    if execution["progress"]["status"].as_str() == Some("repeated_checkpoint_pattern") {
-        ui.label(translations::text(
-            locale,
-            "Repeated checkpoint pattern without a new receipt; diagnose the loop or hand off.",
-        ));
-    }
-    if execution["progress"]["status"].as_str() == Some("checkpoint_cycle") {
-        ui.label(translations::text(locale, "Alternating checkpoint cycle without new evidence; choose one unresolved obligation or record a blocker."));
-    }
-    if execution["progress"]["status"].as_str() == Some("repeated_failed_verification") {
-        ui.label(translations::text(
-            locale,
-            "Repeated failed verification. Diagnose the failure before retrying.",
-        ));
-    }
     if let Some(status) = progress_status_label(&execution["progress"]) {
         ui.label(format!(
             "{}: {}",
-            translations::text(locale, "Progress status"),
+            translations::text(locale, "Progress"),
             translated_line(locale, status)
         ));
     }
-    if let Some(action) = execution["progress"]["recommended_action"].as_str() {
-        ui.label(format!(
-            "{}: {action}",
-            translations::text(locale, "Recommended next action")
-        ));
+    if let Some(action) = execution["progress"]["recommended_action"].as_str().filter(|value| !value.trim().is_empty()) {
+        let copy = progress_recommendation_key(action)
+            .map(|key| translations::text(locale, key)).unwrap_or(action);
+        ui.label(format!("{}: {copy}", translations::text(locale, "Next step")));
     }
     let coverage = &execution["coverage"];
     if let Some((verified, total)) = progress(coverage) {
@@ -733,14 +731,16 @@ pub fn render(ui: &mut egui::Ui, snapshot: &Value, locale: Locale) -> Option<Exe
     } else {
         ui.label(translations::text(locale, "Coverage unavailable."));
     }
-    for key in ["unverified", "stale", "dependency_blocked"] {
-        if let Some(n) = count(coverage, key) {
-            ui.label(format!("{key}: {n}"));
+    ui.horizontal_wrapped(|ui| {
+        for (key, display) in [("unverified", "Not verified"), ("stale", "Outdated"), ("dependency_blocked", "Blocked by dependencies")] {
+            if let Some(n) = count(coverage, key) {
+                ui.label(format!("{}: {n}", translations::text(locale, display)));
+            }
         }
-    }
+    });
     ui.label(localized(
         locale,
-        "Checkpoint blockers: {}",
+        "Step blockers: {}",
         &[count(execution, "checkpoint_blocker_count")
             .map(|n| n.to_string())
             .unwrap_or_else(|| translations::text(locale, "unknown").into())],
@@ -1540,10 +1540,23 @@ mod tests {
     }
 
     #[test]
+    fn execution_progress_copy_keeps_normal_state_quiet_and_recovery_clear() {
+        assert_eq!(progress_status_label(&json!({"status":"recent_or_not_active"})), None);
+        assert_eq!(progress_status_label(&json!({"status":"repeated_checkpoint_pattern"})).as_deref(), Some("Repeated work without new evidence"));
+        let raw = "Choose the current unresolved obligation and record new evidence or a concrete blocker.";
+        let key = progress_recommendation_key(raw).unwrap();
+        assert_eq!(translations::text(Locale::English, key), "Add new evidence for the next criterion or record a blocker.");
+        assert_eq!(translations::text(Locale::Czech, key), "Doplňte nové podklady k dalšímu kritériu nebo zaznamenejte překážku.");
+        assert_eq!(progress_recommendation_key("Future server recovery."), None);
+        let raw = "Resolve the blocking problem or record an authorized signed disposition before proceeding.";
+        assert_eq!(progress_recommendation_key(raw), Some("Resolve the blocker or record an authorized signed decision."));
+    }
+
+    #[test]
     fn progress_status_label_exposes_unmapped_server_states() {
         assert_eq!(
             progress_status_label(&json!({"status": "future_server_state"})).as_deref(),
-            Some("Additional progress status: future_server_state")
+            Some("Other progress status: future_server_state")
         );
     }
 
@@ -1551,7 +1564,7 @@ mod tests {
     fn progress_status_label_names_scope_drift() {
         assert_eq!(
             progress_status_label(&json!({"status": "scope_drift"})).as_deref(),
-            Some("Repository scope drift detected")
+            Some("Repository contents changed")
         );
     }
 
@@ -1576,20 +1589,20 @@ mod tests {
     fn progress_status_label_names_checkpoint_cycles_and_blockers() {
         assert_eq!(
             progress_status_label(&json!({"status": "checkpoint_cycle"})).as_deref(),
-            Some("Alternating checkpoint cycle")
+            Some("Alternating steps without new evidence")
         );
         assert_eq!(
             progress_status_label(&json!({"status": "checkpoint_churn_without_evidence"}))
                 .as_deref(),
-            Some("Checkpoint churn without verified evidence")
+            Some("Steps changed without new evidence")
         );
         assert_eq!(
             progress_status_label(&json!({"status": "open_blocking_problem"})).as_deref(),
-            Some("Open blocking problem")
+            Some("Task blocked")
         );
         assert_eq!(
             progress_status_label(&json!({"status": "checkpoint_blocked"})).as_deref(),
-            Some("Waiting on checkpoint blocker")
+            Some("Step blocked")
         );
     }
 
@@ -1662,21 +1675,21 @@ mod tests {
                 "status": "active_operation", "active_operation_count": 2,
             }))
             .as_deref(),
-            Some("Task-bound operations active: 2")
+            Some("Running operations: 2")
         );
         assert_eq!(
             progress_status_label(&json!({
                 "status": "repeated_completion_attempts", "repeated_completion_attempts": 3,
             }))
             .as_deref(),
-            Some("Repeated completion attempts: 3")
+            Some("Repeated attempts to finish: 3")
         );
         assert_eq!(
             progress_status_label(&json!({
                 "status": "completion_attempt_history_unavailable",
             }))
             .as_deref(),
-            Some("Completion-attempt history unavailable")
+            Some("Completion history unavailable")
         );
     }
 
@@ -1684,15 +1697,15 @@ mod tests {
     fn progress_status_label_surfaces_server_drift_warnings() {
         assert_eq!(
             progress_status_label(&json!({"status": "repeated_failed_verification"})).as_deref(),
-            Some("Repeated failed verification of the next obligation")
+            Some("Verification repeatedly failed")
         );
         assert_eq!(
             progress_status_label(&json!({"status": "repeated_checkpoint_pattern"})).as_deref(),
-            Some("Repeated checkpoint pattern without new verified evidence")
+            Some("Repeated work without new evidence")
         );
         assert_eq!(
             progress_status_label(&json!({"status": "no_recent_verified_evidence"})).as_deref(),
-            Some("No recent verified evidence")
+            Some("No new verified results")
         );
     }
 
@@ -1700,7 +1713,7 @@ mod tests {
     fn progress_status_label_keeps_unmapped_server_states_visible() {
         assert_eq!(
             progress_status_label(&json!({"status": "waiting_for_policy_review"})).as_deref(),
-            Some("Additional progress status: waiting_for_policy_review")
+            Some("Other progress status: waiting_for_policy_review")
         );
     }
 
