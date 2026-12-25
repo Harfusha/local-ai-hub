@@ -123,6 +123,15 @@ def _semantic_handoff_contract(fs: FeatureSet) -> str:
     )
 
 
+def _disabled_text_inference_label(fs: FeatureSet) -> str:
+    """Foreground roles and independently configured auxiliary inference are separate."""
+    if fs.preprocessing or any(fs.model_task_available(kind) for kind in (
+        "embedding", "reranking", "laya_advice", "transcription", "vision",
+    )):
+        return "Foreground text-model inference is disabled"
+    return "Local model inference is disabled"
+
+
 def _trigger_map_lines(fs: FeatureSet) -> list[str]:
     lines = fs.trigger_map_lines()
     if not fs.status:
@@ -371,7 +380,7 @@ def generate_skill_markdown(cfg: dict[str, Any]) -> str:
         )
     else:
         delegation_task = (
-            "- Local model inference is disabled; use deterministic/indexed evidence and native reasoning."
+            f"- {_disabled_text_inference_label(fs)}; use deterministic/indexed evidence and native reasoning."
         )
 
     work_delegation = ""
@@ -751,7 +760,7 @@ def generate_skill_references(cfg: dict[str, Any]) -> dict[str, str]:
     if local_semantic_enabled:
         tool_bullets.append(f"- {semantic_handoff}")
     else:
-        tool_bullets.append("- Local model inference is disabled; use native or indexed evidence.")
+        tool_bullets.append(f"- {_disabled_text_inference_label(fs)}; use native or indexed evidence.")
 
     tool_lines = "\n".join(tool_bullets) if tool_bullets else "- *(All tools disabled)*"
     agent_os_reference = ""
@@ -963,7 +972,7 @@ For an opted-in validation failure with `local_handoff`, inspect the referenced 
     multi_agent_desc = (
         f"Local AI Hub provides bounded microtasks via `{fs.fast_model}` (local_ai_task)"
         if (fs.tasks and fs.has_any_model())
-        else "Local AI Hub operates in deterministic/indexed mode (local inference disabled)"
+        else f"Local AI Hub: {_disabled_text_inference_label(fs)}"
     )
     agent_os_multi_agent_note = " Use `local_ai_coord` for requested tracking, cross-owner coordination, or formal acceptance; ordinary multi-step solo work needs no task lifecycle." if fs.agent_os else ""
     whole_task_multi_agent_note = " For bounded implementation that benefits from a separate local work order, use `local_ai_work`; routine planning and integration stay with the main agent." if (fs.work_orchestrator and "submit" in fs.supported_work_actions()) else ""
@@ -1378,7 +1387,7 @@ def generate_mcp_tool_schemas(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "Semantic output is advisory; state the concrete runtime reason if unavailable. "
             "No quality receipt is required."
             if local_semantic_enabled
-            else " Local model inference is disabled; use native or indexed evidence."
+            else f" {_disabled_text_inference_label(fs)}; use native or indexed evidence."
         )
         schemas["local_ai_repo"] = {
             "name": "local_ai_repo",

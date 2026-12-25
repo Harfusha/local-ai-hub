@@ -144,7 +144,7 @@ class TestSkillGeneration:
         skill = generate_skill_markdown(cfg)
         assert "local_ai_task" not in skill
         assert "Local advisory subagents" not in skill
-        assert "Local model inference is disabled" in skill
+        assert "Foreground text-model inference is disabled" in skill
 
     def test_skill_with_custom_models(self):
         cfg = {
@@ -749,3 +749,33 @@ def test_workflow_checks_and_context_are_optional_for_routine_edits():
     assert "Use sufficient native or indexed evidence" in workflow
     assert "Use `context` only when exact evidence is insufficient." in workflow
     assert "Validate with the host-native command tool." not in workflow
+
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "high"])
+def test_auxiliary_only_profiles_do_not_claim_all_model_inference_disabled(profile):
+    from local_ai_hub.hardware import profile_overrides
+
+    hardware = {"platform": "win32", "arch": "AMD64", "ram": {"total_gb": 32},
+                "gpus": [{"vendor": "intel", "name": "Intel Arc", "integrated": True, "vram_mb": 0}]}
+    cfg = profile_overrides(profile, hardware)
+    fs = FeatureSet.from_config(cfg)
+    assert not fs.tasks and "assist" not in fs.supported_task_actions()
+    assert fs.preprocessing and fs.embedding_retrieval_enabled and fs.reranking_enabled and fs.laya_enabled
+    refs = generate_skill_references(cfg)
+    for rendered in (generate_skill_markdown(cfg), refs["tools.md"], refs["multi-agent.md"],
+                     generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]):
+        assert "Foreground text-model inference is disabled" in rendered
+        assert "Local model inference is disabled" not in rendered
+        assert "local inference disabled)" not in rendered
+
+
+def test_configuration_without_any_inference_keeps_explicit_disabled_guidance():
+    cfg = {"features": {"tasks": False, "local_models": False, "rag": False, "preprocessing": False},
+           "laya": {"enabled": False}, "transcription": {"enabled": False}}
+    fs = FeatureSet.from_config(cfg)
+    assert not fs.tasks and not fs.preprocessing
+    assert not any(fs.model_task_available(kind) for kind in ("embedding", "reranking", "laya_advice", "transcription"))
+    refs = generate_skill_references(cfg)
+    for rendered in (generate_skill_markdown(cfg), refs["tools.md"], refs["multi-agent.md"],
+                     generate_mcp_tool_schemas(cfg)["local_ai_repo"]["description"]):
+        assert "Local model inference is disabled" in rendered or "local inference disabled)" in rendered
+        assert "Foreground text-model inference is disabled" not in rendered
