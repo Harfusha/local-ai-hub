@@ -259,7 +259,10 @@ class Reranker:
         self.active_device: str | None = None
         self._candidates: list[tuple[str, str]] | None = None
         self._candidate_index = -1
-        self.enabled = bool(features_cfg.get("reranker", True)) and bool(self.model_name)
+        # Prewarm must obey the same explicit retrieval feature switches as requests.
+        self.enabled = bool(self.model_name) and all(
+            features_cfg.get(name, True) is True for name in ("rag", "local_models", "reranker")
+        )
         self.batch_size = max(1, _safe_int(cpu_cfg.get("reranker_batch_size"), 16))
         self.max_length = max(128, _safe_int(cpu_cfg.get("reranker_max_length"), 1024))
         self._model = None

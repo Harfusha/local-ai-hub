@@ -389,3 +389,30 @@ def test_deferred_cleanup_timeout_reports_unverified_and_blocks_reuse(tmp_path, 
     assert reranker.release(timeout_seconds=0.2) is True
     assert reranker._model is None
     assert reranker.deferred_cleanup_status() == "released"
+
+
+@pytest.mark.parametrize("flags,expected", [
+    ({"rag": False}, False),
+    ({"local_models": False}, False),
+    ({"reranker": False}, False),
+    ({}, True),
+    ({"rag": True, "local_models": True, "reranker": True}, True),
+])
+def test_reranker_runtime_prewarm_matches_effective_retrieval_features(tmp_path, monkeypatch, flags, expected):
+    from local_ai_hub.features import FeatureSet
+
+    cfg = {"server": {"state_dir": str(tmp_path)}, "features": flags,
+           "models": {"reranker": MODEL, "reranker_device": "cpu", "reranker_backend": "torch"}}
+    assert FeatureSet(cfg).reranking_enabled is expected
+    reranker = Reranker(cfg)
+    loads, gpu_admission_checks = [], []
+    monkeypatch.setattr(reranker, "_needs_gpu_admission", lambda: gpu_admission_checks.append(True) or False)
+    monkeypatch.setattr(reranker, "_ensure_model", lambda **kw: loads.append(kw) or True)
+    assert reranker.prewarm() is expected
+    assert len(gpu_admission_checks) == int(expected)
+    assert reranker.is_enabled() is expected
+    assert len(loads) == int(expected), "Disabled reranker must not dispatch its model loader."
+    if not expected:
+        monkeypatch.setattr(reranker, "_rerank_owned", lambda *a, **k: pytest.fail("disabled reranker dispatched"))
+        result = reranker.rerank("synthetic query", ["synthetic document"])
+        assert result["success"] is False and result["results"] == []
