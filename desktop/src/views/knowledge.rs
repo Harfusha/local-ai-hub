@@ -43,6 +43,27 @@ fn knowledge_rag_result_path(locale: crate::settings::Locale, root: &str, path: 
     }
 }
 
+fn rag_response_has_fallback(response: &Value, code: &str) -> bool {
+    response["fallback"].as_str() == Some(code) || response["fallbacks"].as_array()
+        .is_some_and(|codes| codes.iter().any(|entry| entry.as_str() == Some(code)))
+}
+
+fn rag_reranking_summary(response: &Value) -> (&'static str, bool) {
+    let component = response["component_status"]["reranker"].as_str();
+    let heuristic = rag_response_has_fallback(response, "heuristic_rerank");
+    let failed = rag_response_has_fallback(response, "reranker");
+    match (response["reranked"].as_bool(), component) {
+        (Some(true), None | Some("OK")) if !heuristic && !failed => ("Model reranking applied", false),
+        (Some(false), Some("NOT_REQUESTED")) if !heuristic && !failed => ("Model reranking not requested", false),
+        (Some(false), Some("NO_CANDIDATES")) if !heuristic && !failed => ("No candidates to rerank", false),
+        (Some(false), Some("OK" | "NOT_REQUESTED" | "NO_CANDIDATES")) | (Some(true), _) => ("Model reranking not reported", false),
+        (Some(false), _) if heuristic => ("Model reranking unavailable; fallback ranking used", true),
+        (Some(false), Some(_)) => ("Model reranking not applied", true),
+        (Some(false), None) => ("Model reranking not applied", failed),
+        _ => ("Model reranking not reported", false),
+    }
+}
+
 fn knowledge_enum_copy(group: KnowledgeEnum, raw: &str) -> Option<&'static str> {
     let pairs: &[(&str, &str)] = match group {
         KnowledgeEnum::RecordKind => &[
@@ -3002,10 +3023,10 @@ impl Desktop {
             return;
         }
         let mode = response["retrieval_mode"].as_str().unwrap_or_default();
-        if mode == "lexical_fallback"
+        let lexical_fallback = mode == "lexical_fallback"
             || response["result_source"] == "lexical_fallback"
-            || response["semantic_fallback_used"] == true
-        {
+            || response["semantic_fallback_used"] == true;
+        if lexical_fallback {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 translations::text(
@@ -3036,13 +3057,12 @@ impl Desktop {
                 ));
             }
         }
-        let mode_label = match mode {
-            "semantic" => "Semantic search",
-            "hybrid" => "Hybrid search",
-            "lexical_fallback" => "Keyword fallback",
-            "lexical" => "Keyword search",
+        let mode_label = if lexical_fallback { "Keyword fallback" } else { match (mode, response["hybrid"].as_bool()) {
+            ("semantic", _) | ("", Some(false)) => "Semantic search",
+            ("hybrid", _) | ("", Some(true)) => "Hybrid search",
+            ("lexical", _) => "Keyword search",
             _ => "Not reported",
-        };
+        }};
         ui.small(format!(
             "{} · {}",
             translations::text(self.locale, "Retrieval mode"),
@@ -3057,10 +3077,10 @@ impl Desktop {
             "{} · {provider}",
             translations::text(self.locale, "Provider")
         ));
-        if response["reindex_required"] == true
+        let stale_index = response["reindex_required"] == true
             || response["index_state"] == "stale"
-            || response["stale_reason"].as_str().is_some()
-        {
+            || response["stale_reason"].as_str().is_some();
+        if stale_index {
             ui.colored_label(
                 ui.visuals().warn_fg_color,
                 translations::text(
@@ -3068,6 +3088,23 @@ impl Desktop {
                     "This index needs updating. Select this project under Projects, then use Indexing controls.",
                 ),
             );
+        }
+        let (reranking, ranking_warning) = rag_reranking_summary(response);
+        let ranking_label = translations::text(self.locale, reranking);
+        if ranking_warning {
+            ui.colored_label(ui.visuals().warn_fg_color, ranking_label);
+        } else {
+            ui.small(ranking_label);
+        }
+        let incomplete_sources = rag_response_has_fallback(response, "source_read_uncertain");
+        if incomplete_sources {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                translations::text(self.locale, "Some indexed sources could not be verified; results may be incomplete."));
+        }
+        let degraded = response["degraded"] == true;
+        if degraded && !lexical_fallback && !stale_index && !ranking_warning && !incomplete_sources {
+            ui.colored_label(ui.visuals().warn_fg_color,
+                translations::text(self.locale, "Search was limited; results may be incomplete."));
         }
         let Some(results) = response["results"].as_array() else {
             ui.colored_label(
@@ -3082,7 +3119,7 @@ impl Desktop {
         if results.is_empty() {
             ui.label(translations::text(
                 self.locale,
-                "No indexed content matched this query.",
+                if degraded || incomplete_sources || stale_index { "No results in the available index." } else { "No indexed content matched this query." },
             ));
             return;
         }
@@ -8147,6 +8184,74 @@ mod tests {
         assert!(verified_knowledge_initialization(
             "Initialize knowledge", "Knowledge", "", &failed
         ).is_none());
+    }
+
+    #[test]
+    fn rag_reranking_copy_requires_consistent_reported_evidence() {
+        for (response, expected) in [
+            (json!({"reranked":true,"component_status":{"reranker":"OK"}}), ("Model reranking applied", false)),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), ("Model reranking not requested", false)),
+            (json!({"reranked":false,"component_status":{"reranker":"NO_CANDIDATES"}}), ("No candidates to rerank", false)),
+            (json!({"reranked":false,"component_status":{"reranker":"load_timeout"},"fallbacks":["heuristic_rerank","reranker"]}),
+                ("Model reranking unavailable; fallback ranking used", true)),
+            (json!({"reranked":false,"component_status":{"reranker":"STRUCTURAL_WINDOW_BUDGET"},"fallback":"reranker_window_budget"}),
+                ("Model reranking not applied", true)),
+            (json!({"reranked":false}), ("Model reranking not applied", false)),
+            (json!({"reranked":true,"component_status":{"reranker":"DISABLED"}}), ("Model reranking not reported", false)),
+            (json!({"reranked":false,"component_status":{"reranker":"OK"}}), ("Model reranking not reported", false)),
+            (json!({"reranked":true,"component_status":{"reranker":"OK"},"fallback":"heuristic_rerank"}), ("Model reranking not reported", false)),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"},"fallback":"heuristic_rerank"}), ("Model reranking not reported", false)),
+            (json!({"component_status":{"reranker":"OK"}}), ("Model reranking not reported", false)),
+            (json!({}), ("Model reranking not reported", false)),
+        ] { assert_eq!(rag_reranking_summary(&response), expected); }
+        assert!(rag_response_has_fallback(&json!({"fallback":"source_read_uncertain"}), "source_read_uncertain"));
+        assert!(rag_response_has_fallback(&json!({"fallbacks":["reranker","source_read_uncertain"]}), "source_read_uncertain"));
+        assert!(!rag_response_has_fallback(&json!({"fallbacks":["source_read_uncertain_private"]}), "source_read_uncertain"));
+    }
+
+    #[test]
+    fn indexed_search_shows_actual_reranking_and_partial_source_without_private_reason() {
+        use crate::settings::Locale;
+        let source_warning = "Some indexed sources could not be verified; results may be incomplete.";
+        let generic_warning = "Search was limited; results may be incomplete.";
+        for (response, expected, warning, mode) in [
+            (json!({"reranked":true,"degraded":false,"hybrid":true,"component_status":{"reranker":"OK"},"results":[{"path":"src/one.py","text":"synthetic first"}]}),
+                "Model reranking applied", None, "Hybrid search"),
+            (json!({"reranked":false,"degraded":false,"hybrid":false,"component_status":{"reranker":"NOT_REQUESTED"},"results":[{"path":"src/one.py","text":"synthetic first"}]}),
+                "Model reranking not requested", None, "Semantic search"),
+            (json!({"reranked":false,"hybrid":false,"degraded":true,"fallbacks":["source_read_uncertain","heuristic_rerank","reranker"],
+                "component_status":{"reranker":"private-path-error"},"reason":"private source path","results":[]}),
+                "Model reranking unavailable; fallback ranking used", Some(source_warning), "Semantic search"),
+            (json!({"degraded":true,"fallback":"unknown_private_code","reason":"private source path","results":[]}),
+                "Model reranking not reported", Some(generic_warning), "Not reported"),
+        ] {
+            for locale in [Locale::English, Locale::Czech] {
+                let mut app = Desktop::new();
+                app.auto_probe = false;
+                app.locale = locale;
+                app.repo = "C:\\repo".into();
+                app.snapshot_view = "RAG search".into();
+                let mut response = response.clone();
+                response["success"] = json!(true);
+                let partial_empty = response["degraded"] == true && response["results"].as_array().is_some_and(|rows| rows.is_empty());
+                app.snapshot = Some(response);
+                let ctx = egui::Context::default();
+                crate::theme::install(&ctx);
+                let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0))),
+                    ..Default::default()
+                }, |ui| app.knowledge_rag_search_results(ui));
+                let visible = rendered_text(&output);
+                let t = |label| translations::text(locale, label);
+                assert!(visible.contains(t(expected)), "missing {expected}: {visible}");
+                assert!(visible.contains(t(mode)));
+                if let Some(warning) = warning { assert!(visible.contains(t(warning))); }
+                else { assert!(!visible.contains(t(source_warning)) && !visible.contains(t(generic_warning))); }
+                if warning == Some(source_warning) { assert!(!visible.contains(t(generic_warning))); }
+                if partial_empty { assert!(visible.contains(t("No results in the available index."))); }
+                assert!(!visible.contains("private-path-error") && !visible.contains("private source path") && !visible.contains("unknown_private_code"));
+            }
+        }
     }
 
     #[test]
