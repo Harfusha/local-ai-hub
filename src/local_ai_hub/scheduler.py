@@ -4170,6 +4170,10 @@ class AffinityScheduler:
 
     def _prewarm_model_available(self, model: str) -> bool:
         """Allow prewarm for an installed model; runtime admission checks capacity."""
+        from .features import feature_allowed
+
+        if not feature_allowed(self.config, "local_models"):
+            return False
         if not isinstance(model, str) or not model.strip():
             return False
         installed = getattr(self.runtime, "installed_models", None)

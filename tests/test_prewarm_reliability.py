@@ -215,3 +215,39 @@ def test_prewarm_failure_is_not_reported_as_recovered(monkeypatch, tmp_path) -> 
         assert events[0].get("recovered") is False
     finally:
         app.close()
+
+
+def test_prewarm_scheduler_respects_explicit_model_optout_before_inventory(tmp_path):
+    from types import SimpleNamespace
+    from local_ai_hub.scheduler import AffinityScheduler
+
+    for features, expected in (({"local_models": False}, False),
+                               ({"local_models": True}, True), ({"tasks": False}, True), ({}, True)):
+        calls = []
+        cfg = {"features": features, "server": {"state_dir": str(tmp_path)}}
+        fake = SimpleNamespace(config=cfg, runtime=SimpleNamespace(
+            is_online=lambda: calls.append("online") or True,
+            installed_models=lambda: calls.append("inventory") or ["fixture-model"],
+        ))
+        assert AffinityScheduler._prewarm_model_available(fake, "fixture-model") is expected
+        assert len(calls) == int(expected), "Disabled foreground model must never probe inventory."
+
+
+def test_startup_foreground_model_skips_disabled_route_lookup_but_retains_explicit_prewarm():
+    from local_ai_hub.app_runtime import _startup_foreground_model
+
+    calls = []
+    class Models(dict):
+        def get(self, *args, **kwargs):
+            calls.append(args[0])
+            return super().get(*args, **kwargs)
+
+    models = Models(fast_code="fixture-model")
+    prewarm = {"enabled": True, "reranker": True, "startup_model": "fast_code"}
+    assert _startup_foreground_model({"features": {"local_models": False}, "models": models}, prewarm) is None
+    assert calls == []
+    for flags in ({"local_models": True}, {"tasks": False}, {}):
+        assert _startup_foreground_model({"features": flags, "models": models}, prewarm) == "fixture-model"
+    assert calls == ["fast_code"] * 3
+    assert _startup_foreground_model({"models": models}, {"startup_model": "explicit-model"}) == "explicit-model"
+    assert _startup_foreground_model({"models": {"fast_code": ""}}, prewarm) == ""

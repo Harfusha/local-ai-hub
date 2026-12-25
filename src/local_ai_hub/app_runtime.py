@@ -14,6 +14,16 @@ def _record_optional_telemetry(telemetry: Any, method: str, *args: Any, **kwargs
         pass
 
 
+def _startup_foreground_model(config: dict[str, Any], prewarm: dict[str, Any]) -> Any:
+    """An explicit local-model opt-out wins over a retained startup model setting."""
+    from .features import feature_allowed
+
+    if not feature_allowed(config, "local_models"):
+        return None
+    model_ref = str(prewarm.get("startup_model", "fast_code"))
+    return config.get("models", {}).get(model_ref, model_ref)
+
+
 def _create_laya_lifecycle(laya_cfg: Any, close_session: Any, *, force_cpu_only: bool = False) -> LayaSessionLifecycle:
     settings = laya_cfg if isinstance(laya_cfg, dict) else {}
     runtime = settings.get("runtime", {})
@@ -300,8 +310,7 @@ class AppRuntimeMixin:
             def warm() -> None:
                 if self._shutdown.wait(max(0.0, float(prewarm.get("delay_seconds", 1.5)))):
                     return
-                model_ref = str(prewarm.get("startup_model", "fast_code"))
-                model = self.config.get("models", {}).get(model_ref, model_ref)
+                model = _startup_foreground_model(self.config, prewarm)
                 backend_wait = max(0.0, float(prewarm.get("backend_wait_seconds", 30.0)))
                 if model and not _wait_for_prewarm_backend(self.runtime, self._shutdown, backend_wait):
                     self.logger.warning("prewarm skipped: local model backend unavailable")
