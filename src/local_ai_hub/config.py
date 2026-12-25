@@ -476,6 +476,16 @@ def validate_config(data: dict[str, Any]) -> None:
                     raise ConfigError(f"llama_cpp.models.{model}.{filename_key} must be a .gguf filename inside the managed model directory")
                 if digest is not None and (not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
                     raise ConfigError(f"llama_cpp.models.{model}.{digest_key} must be a lowercase SHA-256 digest")
+            image_min_tokens = entry.get("image_min_tokens")
+            if image_min_tokens is not None:
+                context_length = entry.get("context_length")
+                if (type(image_min_tokens) is not int or type(context_length) is not int
+                        or not 1 <= image_min_tokens < context_length):
+                    raise ConfigError(f"llama_cpp.models.{model}.image_min_tokens must be a positive integer below context_length")
+                if (mode != "on" or backend != "cuda" or model not in selected_models
+                        or get_table(data, "models").get("vision") != model or not get_feature(data, "vision")
+                        or not all(entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256"))):
+                    raise ConfigError(f"llama_cpp.models.{model}.image_min_tokens requires the selected pinned managed CUDA vision route")
             gpu_layers = entry.get("gpu_layers")
             if gpu_layers is not None and (type(gpu_layers) is not int or not 0 <= gpu_layers <= 999):
                 raise ConfigError(f"llama_cpp.models.{model}.gpu_layers must be an integer between 0 and 999")

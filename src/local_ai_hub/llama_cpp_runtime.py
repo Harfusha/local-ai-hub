@@ -863,6 +863,18 @@ class LlamaCppManagedRuntime:
             sections.extend([f"[{alias}]", f"model = {path_value}", f'alias = "{alias}"', f"load-on-startup = {'true' if load_on_startup else 'false'}"])
             if mmproj_path is not None:
                 sections.append(f"mmproj = {str(mmproj_path).replace(chr(92), '/')}")
+            image_min_tokens = entry.get("image_min_tokens")
+            if image_min_tokens is not None:
+                if (type(image_min_tokens) is not int or type(raw_context) is not int
+                        or not 1 <= image_min_tokens < context_length):
+                    raise ValueError(f"Invalid llama.cpp image_min_tokens for {logical}: expected a positive integer below context_length")
+                if (not vision or self.llama_config.get("mode") != "on" or not self.cuda_selected
+                        or logical not in managed_model_names(self.llama_config)
+                        or set(vision_assets) != {"model_filename", "mmproj_filename"}):
+                    raise ValueError(f"llama.cpp image_min_tokens for {logical} requires the selected pinned managed CUDA vision route")
+                if require_capabilities and "--image-min-tokens" not in (supported_options or ()):
+                    raise ValueError(f"llama.cpp runner does not advertise --image-min-tokens required by {logical}.image_min_tokens")
+                sections.append(f"image-min-tokens = {image_min_tokens}")
             if entry.get("spec_type") == "draft-dspark" and require_capabilities:
                 require_option("spec_type", "spec-type:draft-dspark", logical, "draft-dspark")
             if draft_model_path is not None:
