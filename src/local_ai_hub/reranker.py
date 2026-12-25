@@ -278,6 +278,7 @@ class Reranker:
         self._load_error: str | None = None
         self._load_error_time: float = 0.0
         self._load_retry_seconds = _LOAD_RETRY_SECONDS
+        self._last_load_attempt: tuple[str, float, float, float | None] | None = None
         self._fallback_reason: str | None = None
         self.flight_group = SingleFlightGroup(shards=16, default_timeout_seconds=60.0)
         self._gpu_reservation_path = configured_state_dir(cfg) / "external-gpu-reservation"
@@ -715,6 +716,13 @@ class Reranker:
         backend, device = candidates[index]
         self._candidates = candidates
         self._candidate_index = index
+        from .monotonic_deadline import current_deadline
+
+        started = time.monotonic()
+        deadline = current_deadline()
+        remaining = deadline.remaining_seconds if deadline is not None else None
+        if remaining is not None and not math.isfinite(remaining):
+            remaining = None
         try:
             if (backend == "torch" or str(device).lower() == "cpu") and not uses_torch_cuda(backend, device):
                 try:
@@ -964,6 +972,7 @@ class Reranker:
             self._fallback_reason = self._load_error if index > 0 else None
             self._load_error = None
             self._load_retry_seconds = _LOAD_RETRY_SECONDS
+            self._last_load_attempt = ("ready", started, time.monotonic(), remaining)
             return True
         except Exception as exc:
             self._model = None
@@ -975,13 +984,36 @@ class Reranker:
             self._load_error = f"{backend}/{device}: {exc}"
             self._load_error_time = time.time()
             self._load_retry_seconds = _reranker_load_retry_seconds(exc)
+            outcome = ("reranker_load_timeout" if isinstance(exc, TimeoutError)
+                       else "reranker_load_resource_pressure" if self._load_retry_seconds == _MEMORY_LOAD_RETRY_SECONDS
+                       else "reranker_load_failed")
+            self._last_load_attempt = (outcome, started, time.monotonic(), remaining)
+            self._execution_local.load_failure_code = outcome
             self.active_backend = None
             self.active_device = None
             return False
 
+    def _load_failure_result(self) -> dict[str, Any]:
+        # Request-local reason: a previous worker error is not proof that this
+        # call attempted a load. Do not classify an idle/cooldown refusal as a
+        # fresh timeout or change the existing retry/capacity policy.
+        return {"success": False, "results": [],
+                "error": self._load_error or "reranker disabled",
+                "error_code": getattr(self._execution_local, "load_failure_code", "reranker_load_unavailable")}
+
+    def _last_load_attempt_status(self) -> dict[str, Any] | None:
+        attempt = self._last_load_attempt
+        if attempt is None:
+            return None
+        outcome, started, finished, remaining = attempt
+        return {"outcome": outcome, "duration_ms": round(max(0.0, finished - started) * 1000, 3),
+                "age_seconds": round(max(0.0, time.monotonic() - finished), 3),
+                "deadline_remaining_at_start_seconds": round(remaining, 3) if remaining is not None else None}
+
     def _ensure_model(self, *, allow_cpu_fallback: bool = True,
                       qualification: dict[str, Any] | None = None,
                       deadline: float | None = None) -> bool:
+        self._execution_local.load_failure_code = "reranker_load_unavailable"
         if not self.enabled or self._release_is_pending():
             return False
         if _deadline_expired(deadline):
@@ -1019,9 +1051,11 @@ class Reranker:
             if (qualification is not None and self._load_error is not None
                     and self._candidates == candidates and attempts == [self._candidate_index]
                     and time.time() - self._load_error_time < self._load_retry_seconds):
+                self._execution_local.load_failure_code = "reranker_load_backoff"
                 return False
             if self._load_error is not None and not attempts:
                 if time.time() - self._load_error_time < self._load_retry_seconds:
+                    self._execution_local.load_failure_code = "reranker_load_backoff"
                     return False
                 # All candidates failed. Start a new cycle after the cooldown
                 # so a transient resource failure does not disable reranking
@@ -1397,7 +1431,7 @@ class Reranker:
             auxiliary_preflight(self.config, kind="reranking", model=self.model_name, purpose="relevance")
             if not self._ensure_model(allow_cpu_fallback=allow_cpu_fallback is not False,
                                       qualification=qualification, **({"deadline": deadline} if deadline is not None else {})):
-                return {"success": False, "results": [], "error": self._load_error or "reranker disabled"}
+                return _deadline_failure() if _deadline_expired(deadline) else self._load_failure_result()
             clean_query = str(query or "").replace("\x00", "").strip()
             clean_docs = [str(document or "").replace("\x00", "") for document in documents if document is not None]
             if top_k is not None:
@@ -1634,7 +1668,7 @@ class Reranker:
                                   **({"deadline": deadline} if deadline is not None else {})):
             if _deadline_expired(deadline):
                 return _deadline_failure()
-            return {"success": False, "error": self._load_error or "reranker disabled", "results": []}
+            return self._load_failure_result()
         if (not allow_cpu_fallback and not self._cpu_device_is_explicit()
                 and str(self.active_device or "").strip().lower().startswith("cpu")):
             return {"success": False, "error": "CPU reranking disabled for this request", "results": []}
@@ -1927,6 +1961,7 @@ class Reranker:
             "loaded": self.is_loaded(),
             "deferred_cleanup": self.deferred_cleanup_status(),
             "load_error": self._load_error,
+            "last_load_attempt": self._last_load_attempt_status(),
             "fallback_reason": self._fallback_reason,
             "cache_enabled": self.cache_enabled,
             "cache": self.cache.stats(),

@@ -487,7 +487,8 @@ def test_mcp_rag_search_preserves_bounded_embedding_failure_metadata(tmp_path, m
     assert structured["embedding_failure_kind"] == "QueueFullError"
 
 
-def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path):
+@pytest.mark.parametrize("error_code", [None, "reranker_load_timeout", "reranker_load_backoff"])
+def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path, error_code):
     store = _store(tmp_path)
     workspace = "gpu-reranker-fallback-workspace"
     _insert_vectors(store, workspace, np.asarray([[1.0, 0.0], [0.8, 0.6]], dtype=np.float32))
@@ -498,7 +499,8 @@ def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path)
         device = "cuda"
 
         def rerank(self, *_args, **_kwargs):
-            return {"success": False, "error": "GPU admission unavailable", "results": []}
+            return {"success": False, "error": "GPU admission unavailable", "results": [],
+                    **({"error_code": error_code} if error_code else {})}
 
     store.reranker = _UnavailableCudaReranker()
     result = store._search_uncached("fixture", workspace, top_k=2, use_reranker=True)
@@ -508,6 +510,8 @@ def test_cuda_reranker_failure_is_reported_with_deterministic_fallback(tmp_path)
     assert result["fallback"] == "heuristic_rerank"
     assert "reranker" in result["fallbacks"]
     assert "heuristic_rerank" in result["fallbacks"]
+    assert result["reranked"] is False and result["degraded"] is True
+    assert result["component_status"]["reranker"] == (error_code or "BACKEND_UNAVAILABLE")
 
 
 @pytest.mark.parametrize("overrun", [False, True])
