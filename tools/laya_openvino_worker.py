@@ -166,9 +166,7 @@ class StaticOpenVINOSession:
                 temporary.unlink(missing_ok=True)
         return self.session
 
-    def run(self, names, feeds):
-        import numpy as np
-
+    def _shape_for_feeds(self, feeds):
         rows, length = feeds["input_ids"].shape
         marker_rows, markers = feeds["marker_pos"].shape
         if (rows < 1 or length < 1 or markers < 2 or marker_rows != rows
@@ -185,6 +183,17 @@ class StaticOpenVINOSession:
                 raise UnqualifiedOpenVINOShape("Laya input exceeds qualified OpenVINO shape; not truncated")
             raise ValueError(f"Laya input length {length} exceeds the static 1024-token envelope; not truncated")
         bucket, marker_bucket = shape
+        return rows, length, markers, bucket, marker_bucket
+
+    def prepare(self, feeds):
+        """Load only the qualified shape needed by the real first request; no inference."""
+        _, _, _, bucket, marker_bucket = self._shape_for_feeds(feeds)
+        self._compile(bucket, marker_bucket)
+
+    def run(self, names, feeds):
+        import numpy as np
+
+        rows, length, markers, bucket, marker_bucket = self._shape_for_feeds(feeds)
         session = self._compile(bucket, marker_bucket)
         outputs = [[] for _ in names]
         for row in range(rows):
@@ -201,6 +210,24 @@ class StaticOpenVINOSession:
             for name, output, value in zip(names, outputs, session.run(names, row_feeds), strict=True):
                 output.append(np.array(value[:, :markers] if name == "logits" else value, copy=True))
         return [np.concatenate(output, axis=0) for output in outputs]
+
+
+def prepare_first_static_shape(agent, state: str, questions: dict) -> None:
+    """Use the pinned ONNXAgent's own encoding and padding, without running a graph."""
+    from laya.agent import Agent
+    from laya.onnx_agent import _collate_items_numpy
+
+    if type(state) is not str or type(questions) is not dict or not questions:
+        raise ValueError("typed Laya shape preparation requires state and questions")
+    ids = list(questions)
+    for qid in ids:
+        Agent._check_question(qid, questions[qid])
+    internal = {qid: agent._to_internal(questions[qid]) for qid in ids}
+    items = agent._encode_state(state, ids, internal, agent.cfg.get("max_len", 512),
+                                agent.cfg.get("head_max_len", 192))
+    # Mirror the pinned single-state predict_batch collation. Normal prediction
+    # still uses its upstream encoder/decoder; these local tensors are discarded.
+    agent.session.prepare(_collate_items_numpy([items], agent.tok.pad_token_id))
 
 
 def _decoder_without_ort(checkpoint: Path):

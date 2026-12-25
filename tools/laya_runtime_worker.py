@@ -72,6 +72,10 @@ class _OpenVINOCacheNotReady(RuntimeError):
     pass
 
 
+class _OpenVINOFirstShapeUnqualified(RuntimeError):
+    pass
+
+
 class _OpenVINORouter:
     def __init__(self, agent: Any):
         self.agent = agent
@@ -80,6 +84,10 @@ class _OpenVINORouter:
     @property
     def execution_devices(self) -> tuple[str, ...]:
         return self.agent.session.execution_devices if self.loaded else ()
+
+    @property
+    def device_name(self) -> str:
+        return str(self.agent.session.core.get_property("NPU", "FULL_DEVICE_NAME"))[:160]
 
     def predict(self, state: str, questions: dict[str, Any], *, model: str) -> dict[str, Any]:
         if model not in self.loaded:
@@ -95,7 +103,7 @@ class _OpenVINORouter:
 def _open_npu(payload: dict[str, Any], checkpoint: Path, revision: str, hashes: dict[str, str], receipt: Any):
     from local_ai_hub.laya_openvino import recheck_npu_graph
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from laya_openvino_worker import load_agent, UnqualifiedOpenVINOShape
+    from laya_openvino_worker import load_agent, prepare_first_static_shape, UnqualifiedOpenVINOShape
     import openvino as ov
 
     graph_receipt = payload.get("openvino_graph")
@@ -108,13 +116,24 @@ def _open_npu(payload: dict[str, Any], checkpoint: Path, revision: str, hashes: 
     router = _OpenVINORouter(agent)
     try:
         # A static uncompiled graph is not proof of actual NPU placement.
-        # Load an already-qualified cached shape before reporting the device.
-        for length, markers in graph_receipt["qualified_shapes"]:
+        initial = payload.get("initial_decision")
+        if initial is not None:
+            if type(initial) is not dict or set(initial) != {"state", "questions"}:
+                raise ValueError("invalid first Laya decision input")
             try:
-                agent.session._compile(length, markers)
-                break
-            except UnqualifiedOpenVINOShape:
-                continue
+                # Choose the cached shape for the actual typed input, not an
+                # arbitrary smaller cache which would immediately be replaced.
+                prepare_first_static_shape(agent, initial["state"], initial["questions"])
+            except UnqualifiedOpenVINOShape as exc:
+                raise _OpenVINOFirstShapeUnqualified("First Laya NPU input is not cache-qualified") from exc
+        else:
+            # Installation-only verification has no actual decision input.
+            for length, markers in graph_receipt["qualified_shapes"]:
+                try:
+                    agent.session._compile(length, markers)
+                    break
+                except UnqualifiedOpenVINOShape:
+                    continue
         if router.execution_devices != ("NPU",):
             raise _OpenVINOCacheNotReady("No cached, parity-qualified Laya NPU shape is available")
         _check_parent_checkpoint(checkpoint, revision, hashes, receipt)
@@ -145,8 +164,8 @@ def _open(payload: dict[str, Any], *, managed_verified: bool = False) -> tuple[A
         if not managed_verified:
             raise ValueError("NPU Laya requires the managed checkpoint and graph receipts")
         return _open_npu(payload, checkpoint, revision, hashes, receipt)
-    if "openvino_graph" in payload:
-        raise ValueError("OpenVINO graph receipt is restricted to the exact NPU route")
+    if "openvino_graph" in payload or "initial_decision" in payload:
+        raise ValueError("OpenVINO graph receipt and initial decision are restricted to the exact NPU route")
 
     module = importlib.import_module("laya")
     router_type = getattr(module, "Router", None)
@@ -242,7 +261,8 @@ def main(*, managed_verified: bool = False) -> int:
             if action == "load" and router is None:
                 router, device, version = (_open(request, managed_verified=True) if managed_verified else _open(request))
                 _reply({"success": True, "loaded": True, "device": device, "version": version,
-                        **({"execution_devices": router.execution_devices} if isinstance(router, _OpenVINORouter) else {})})
+                        **({"execution_devices": router.execution_devices, "device_name": router.device_name}
+                           if isinstance(router, _OpenVINORouter) else {})})
             elif action == "predict" and router is not None:
                 state, questions = request.get("state"), request.get("questions")
                 if type(state) is not str or type(questions) is not dict:
@@ -273,7 +293,9 @@ def main(*, managed_verified: bool = False) -> int:
                 raise ValueError("unsupported worker action")
         except Exception as exc:
             _reply({"success": False, "error": f"{type(exc).__name__}: {str(exc)[:384]}",
-                    **({"error_code": "laya_npu_cache_not_ready"} if isinstance(exc, _OpenVINOCacheNotReady) else {})})
+                    **({"error_code": "laya_npu_cache_not_ready"} if isinstance(exc, _OpenVINOCacheNotReady) else {}),
+                    **({"error_code": "laya_openvino_shape_unqualified", "operation_not_started": True}
+                       if isinstance(exc, _OpenVINOFirstShapeUnqualified) else {})})
             failed = True
             break
 

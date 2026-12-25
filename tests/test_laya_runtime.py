@@ -1500,3 +1500,117 @@ def test_worker_bounds_complete_predict_response_frame(monkeypatch):
     assert "size limit" in reply["error"]
     assert exit_code == 1
     assert all(len(frame) <= worker.MAX_LINE_BYTES for frame in frames)
+
+
+def _managed_npu_fixture(tmp_path, monkeypatch):
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    install = tmp_path / "install"
+    worker = install / "tools" / "laya_runtime_worker.py"
+    worker.parent.mkdir(parents=True)
+    worker.touch()
+    python = install / "tool-envs" / "laya" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    checkpoint = make_checkpoint(tmp_path / "data")
+    graph_settings = {"qualified_shapes": [[64, 2], [128, 4]]}
+    graph_receipt = {"graph_sha256": "a" * 64, **graph_settings}
+    monkeypatch.setattr("local_ai_hub.laya_openvino.configured_npu_graph", lambda _: graph_settings)
+    monkeypatch.setattr("local_ai_hub.laya_openvino.verified_npu_graph", lambda *_: graph_receipt)
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda *_: None)
+    return runtime_module, install, checkpoint, graph_receipt
+
+
+def test_first_managed_npu_uses_verified_worker_handshake_and_actual_typed_input(tmp_path, monkeypatch):
+    runtime, install, checkpoint, graph_receipt = _managed_npu_fixture(tmp_path, monkeypatch)
+    opened = []
+    predictions = []
+
+    class Session(FakeAgent):
+        device = "NPU"
+        runtime_version = "worker-confirmed-openvino"
+        device_name = "worker-confirmed NPU"
+
+        def __init__(self, **kwargs):
+            opened.append(kwargs)
+            super().__init__(self.device)
+
+        def predict(self, state, questions):
+            predictions.append((state, questions))
+            return super().predict(state, questions)
+
+    monkeypatch.setattr(runtime.subprocess, "run", lambda *a, **k: pytest.fail("redundant separate device probe"))
+    monkeypatch.setattr(runtime, "_LayaWorkerSession", Session)
+    managed = runtime.managed_laya_adapter(install, checkpoint_path=str(checkpoint), revision=REVISION,
+                                          expected_sha256=HASHES, allow_cpu=True)
+    assert managed.device_candidates == () and managed._selected_device is None
+    request, evidence = request_and_evidence()
+    expected_state, expected_questions = managed._decision_input(request, evidence)
+    shared = lifecycle()
+    first = managed.evaluate_decision(request, evidence, session_lifecycle=shared)
+    second = managed.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert first.decision.success and second.decision.success
+    assert len(opened) == 1 and opened[0]["device"] == "NPU"
+    assert opened[0]["openvino_graph"] == graph_receipt
+    assert opened[0]["initial_decision"] == {"state": expected_state, "questions": expected_questions}
+    assert predictions == [(expected_state, expected_questions)] * 2
+    assert first.runtime.provider == "openvino" and first.runtime.device_class == "npu"
+    assert first.runtime.device_name == "worker-confirmed NPU" and first.runtime.runtime_version == "worker-confirmed-openvino"
+    assert first.runtime.adapter_device_probe_ms == 0 and first.runtime.provider_session_load_ms is not None
+    assert second.runtime.provider_session_load_ms is None
+
+
+@pytest.mark.parametrize("allow_cpu", [True, False])
+def test_first_npu_cache_miss_probes_only_requested_fallback_and_preserves_qualification(tmp_path, monkeypatch, allow_cpu):
+    runtime, install, checkpoint, graph_receipt = _managed_npu_fixture(tmp_path, monkeypatch)
+    opened = []
+    probes = []
+
+    def run(command, **kwargs):
+        probes.append(command[-1])
+        return type("Completed", (), {"stdout": json.dumps([{
+            "provider": "torch", "device": "cpu", "device_class": "cpu", "device_name": "fixture CPU",
+            "runtime_version": "fixture", "available": True, "supports_laya": True,
+        }])})()
+
+    class Session(FakeAgent):
+        def __init__(self, **kwargs):
+            opened.append(kwargs["device"])
+            if kwargs["device"] == "NPU":
+                raise runtime._LayaCapacityUnavailable("npu_input_shape_unqualified")
+            assert "initial_decision" not in kwargs  # Local typed input belongs only to NPU preparation.
+            self.device = "cpu"
+            self.runtime_version = "fixture"
+            super().__init__("cpu")
+
+    monkeypatch.setattr(runtime.subprocess, "run", run)
+    monkeypatch.setattr(runtime, "_LayaWorkerSession", Session)
+    managed = runtime.managed_laya_adapter(install, checkpoint_path=str(checkpoint), revision=REVISION,
+                                          expected_sha256=HASHES, allow_cpu=allow_cpu)
+    assert probes == []
+    request, evidence = request_and_evidence()
+    outcome = managed.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert probes == ["--devices"] and ("openvino", "NPU") not in managed._failed_devices
+    if allow_cpu:
+        assert outcome.decision.success and outcome.runtime.device == "cpu"
+        assert opened == ["NPU", "cpu"] and outcome.runtime.fallback_reason == "EARLIER_DEVICE_UNAVAILABLE"
+    else:
+        assert not outcome.decision.success and outcome.runtime is None and opened == ["NPU"]
+
+
+@pytest.mark.parametrize("missing", ["device_name", "version"])
+def test_managed_npu_load_requires_actual_native_handshake_metadata(tmp_path, monkeypatch, missing):
+    from types import SimpleNamespace
+    from local_ai_hub import laya_runtime
+    python, worker = tmp_path / "python.exe", tmp_path / "worker.py"
+    python.touch(); worker.touch()
+    response = {"success": True, "loaded": True, "device": "NPU", "execution_devices": ["NPU"],
+                "device_name": "fixture NPU", "version": "fixture native runtime"}
+    response.pop(missing)
+    stopped = []
+    monkeypatch.setattr(laya_runtime, "popen_managed", lambda *a, **k: SimpleNamespace(stdout=None, stderr=None))
+    monkeypatch.setattr(laya_runtime._LayaWorkerSession, "_request", lambda *a, **k: response)
+    monkeypatch.setattr(laya_runtime._LayaWorkerSession, "_terminate", lambda self: stopped.append(True) or True)
+    with pytest.raises(laya_runtime.LayaRuntimeUnavailable, match="device placement"):
+        laya_runtime._LayaWorkerSession(python=python, worker=worker, checkpoint_path=tmp_path / REVISION,
+            revision=REVISION, expected_sha256=HASHES, device="NPU", openvino_graph={"qualified_shapes": [[128, 4]]})
+    assert stopped == [True]

@@ -361,3 +361,75 @@ def test_static_buckets_keep_masks_and_exact_marker_width(modules, tmp_path):
     feeds["attention_mask"] = np.ones((2, 1025), dtype=np.int64)
     with pytest.raises(ValueError, match="not truncated"):
         adapter.run(["logits", "act_logits"], feeds)
+
+
+@pytest.mark.parametrize("input_length", [80,160])
+def test_managed_npu_load_prepares_actual_first_128_shape_not_eager_64(monkeypatch, modules, tmp_path, input_length):
+    np = pytest.importorskip("numpy")
+    _, worker = modules
+    import laya_runtime_worker as runtime_worker
+    import local_ai_hub.laya_openvino as graph_policy
+    prepared = []
+    encoded = []
+    inferred = []
+
+    class Model:
+        def reshape(self, shapes):
+            self.shapes = shapes
+
+    class Compiled:
+        def get_property(self, key):
+            assert key == "EXECUTION_DEVICES"
+            return ["NPU"]
+
+        def output(self, name):
+            return name
+
+        def __call__(self, values):
+            inferred.append(values["input_ids"].shape)
+            return {"logits": values["marker_pos"], "act_logits": np.array([[1., 2.]])}
+
+    class Core:
+        def read_model(self, _):
+            return Model()
+
+        def compile_model(self, model, *, device_name, config):
+            assert device_name == "NPU" and config == {"PERFORMANCE_HINT": "LATENCY"}
+            prepared.append((model.shapes["input_ids"], model.shapes["marker_pos"]))
+            return Compiled()
+
+    feed = {"input_ids": np.ones((1, input_length), dtype=np.int64), "attention_mask": np.ones((1, input_length), dtype=np.int64),
+            "marker_pos": np.array([[1, 5]]), "marker_mask": np.array([[True, True]]), "qtype": np.array([0])}
+    session = worker.StaticOpenVINOSession(Core(), tmp_path / "graph.onnx", "NPU", 0, qualified_shapes=[[64, 2], [128, 4]])
+    q = {"context_budget": {"type": "choice", "instructions": "choose", "criteria": ["compact", "standard"]}}
+    state = "canonical synthetic first input"
+    def encode(actual_state, ids, internal, max_len, head_max_len):
+        encoded.append((actual_state, ids, max_len, head_max_len))
+        assert internal == q
+        return ["encoded-by-pinned-agent"]
+    def predict(actual_state, questions):
+        assert (actual_state, questions) == (state, q)
+        session.run(["logits", "act_logits"], feed)
+        return {"answers": {"context_budget": {"choice": "standard"}}}
+    agent = SimpleNamespace(session=session, cfg={"max_len": 512, "head_max_len": 192},
+                            tok=SimpleNamespace(pad_token_id=0), _to_internal=lambda x: x,
+                            _encode_state=encode, predict=predict)
+    monkeypatch.setitem(sys.modules, "laya.agent", SimpleNamespace(Agent=SimpleNamespace(_check_question=lambda *_: None)))
+    monkeypatch.setitem(sys.modules, "laya.onnx_agent", SimpleNamespace(_collate_items_numpy=lambda items, pad: feed if items == [["encoded-by-pinned-agent"]] and pad == 0 else pytest.fail("canonical collation not used")))
+    monkeypatch.setitem(sys.modules, "openvino", SimpleNamespace(get_version=lambda: "fixture-version"))
+    monkeypatch.setattr(worker, "load_agent", lambda *args, **kwargs: agent)
+    monkeypatch.setattr(graph_policy, "recheck_npu_graph", lambda _: tmp_path / "graph.onnx")
+    monkeypatch.setattr(runtime_worker, "_check_parent_checkpoint", lambda *_: None)
+    payload = {"openvino_graph": {"qualified_shapes": [[64, 2], [128, 4]], "cache_root": str(tmp_path), "graph_sha256": "a" * 64},
+               "initial_decision": {"state": state, "questions": q}}
+    if input_length > 128:
+        with pytest.raises(runtime_worker._OpenVINOFirstShapeUnqualified):
+            runtime_worker._open_npu(payload, tmp_path, "pinned", {}, {})
+        assert prepared == inferred == []  # No smaller unqualified shape import or native inference.
+        return
+    router, actual, _ = runtime_worker._open_npu(payload, tmp_path, "pinned", {}, {})
+    assert actual == "NPU" and router.execution_devices == ("NPU",)
+    assert prepared == [([1, 128], [1, 4])] and inferred == []
+    assert encoded == [(state, ["context_budget"], 512, 192)]
+    assert router.predict(state, q, model=runtime_worker.MODEL_NAME)["answers"]["context_budget"]["choice"] == "standard"
+    assert prepared == [([1, 128], [1, 4])] and inferred == [(1, 128)]
