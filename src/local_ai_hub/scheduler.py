@@ -2453,10 +2453,25 @@ class AffinityScheduler:
             def read_inventory() -> list[dict[str, Any]]:
                 snapshot = reader(deadline=deadline, force_refresh=True)
                 if (not isinstance(snapshot, dict) or snapshot.get("complete") is not True
-                        or snapshot.get("backend_available") is not True
                         or not isinstance(snapshot.get("errors"), dict) or snapshot["errors"]
                         or not isinstance(snapshot.get("models"), list)):
                     raise RuntimeError("model inventory incomplete")
+                if snapshot.get("backend_available") is not True:
+                    # The auxiliary-only profile may deliberately have no
+                    # foreground model provider. A complete inventory with
+                    # zero configured backends is different from an outage.
+                    # Do not waive strict inventory for a configured, offline
+                    # or borrowed foreground endpoint.
+                    no_foreground_backend = (
+                        self.config.get("ollama", {}).get("enabled") is False
+                        and self.config.get("llama_cpp", {}).get("mode") == "off"
+                        and self.config.get("basalt", {}).get("enabled", False) is False
+                        and self.config.get("smart_ollama", {}).get("enabled", False) is False
+                    )
+                    if not (no_foreground_backend and active is None
+                            and snapshot.get("backend_available") is False
+                            and snapshot.get("backends") == {} and not snapshot["models"]):
+                        raise RuntimeError("model inventory incomplete")
                 rows = snapshot["models"]
                 if any(not isinstance(row, dict) or not isinstance(row.get("name"), str)
                        or not row["name"].strip() for row in rows):

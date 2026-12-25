@@ -764,6 +764,7 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
     worker.scheduler = SimpleNamespace(acquire_background_gpu=lambda *_args: True)
     worker._foreground_requested = lambda: False
     worker._cuda_preprocessing_fit = lambda _model: True
+    worker._igpu_preprocessing_fit = lambda _model, **_kwargs: True
     worker.runtime = SimpleNamespace(
         is_online=lambda: switch, ensure_running=lambda: True,
         managed_profile_status=lambda: {"managed": True},

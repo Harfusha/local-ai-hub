@@ -785,6 +785,27 @@ EXCLUSIVE_PREPROCESSING_LIMITS: dict[str, dict[str, int]] = {
 }
 
 
+def measured_meteor_lake_igpu(detected: dict[str, Any]) -> bool:
+    """Match the measured Windows Meteor Lake / integrated Arc E2B topology."""
+    cpu_info = detected.get("cpu", {})
+    cpu_name = str(cpu_info.get("name", "")) if isinstance(cpu_info, dict) else ""
+    ram = detected.get("ram", {})
+    try:
+        ram_gb = float(ram.get("total_gb", 0))
+    except (AttributeError, TypeError, ValueError):
+        return False
+    gpus = detected.get("gpus", [])
+    intel = [gpu for gpu in gpus if isinstance(gpu, dict) and gpu.get("vendor") == "intel"] if isinstance(gpus, list) else []
+    return (
+        detected.get("platform") == "win32"
+        and str(detected.get("arch", "")).casefold() == "amd64"
+        and re.search(r"\bFamily 6 Model 170\b", cpu_name, flags=re.I) is not None
+        and math.isfinite(ram_gb) and ram_gb >= 16 and len(intel) == 1
+        and intel[0].get("integrated") is True
+        and _device_name_key(intel[0].get("name", "")) == "intel arc graphics"
+    )
+
+
 def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None) -> dict[str, Any]:
     import copy
     profile_name = profile_name if profile_name in PROFILE_OVERRIDES else "balanced"
@@ -929,6 +950,20 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
                      "max_context_tokens": max_context, "max_prompt_tokens": max_context - 4096}
         result["model_execution"] = _deep_merge_dict(result.get("model_execution", {}),
             {role: execution for role in ("background", "fast", "smart", "generic", "opencode")})
+    # Exact measured Meteor Lake (Core Ultra 7 155H) / integrated Arc route:
+    # the isolated b13584 SYCL E2B preset is faster when resident with child
+    # VMM disabled. Keep CPU as fallback elsewhere; user overrides merge
+    # later. Physical power, model and memory eligibility are runtime checks.
+    if profile_name == "integrated" and measured_meteor_lake_igpu(detected):
+        result["background_gpu"].update(enabled=True, idle_seconds=0.0, idle_release_seconds=600)
+        # Production cards reserve 3072 output + 2048 context tokens before
+        # their source and schema, unlike the small 4k standalone benchmark.
+        # Give the resident iGPU a useful, memory-admitted context; larger
+        # requests can use the separate CPU fallback without truncation.
+        result["model_execution"]["background"].update(
+            context_tokens=16384, large_context_tokens=16384, max_context_tokens=16384,
+            background_context_tokens=16384, max_prompt_tokens=12000,
+        )
     has_integrated = any(bool(gpu.get("integrated")) for gpu in gpus)
     has_npu = bool(detected.get("npus"))
     # Auxiliary role device policies must not replace the pinned trained model

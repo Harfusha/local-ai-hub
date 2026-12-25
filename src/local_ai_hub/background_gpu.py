@@ -25,7 +25,7 @@ def _background_outcome_uncertain(result: dict[str, Any]) -> bool:
             or result.get("state") in ("queued", "running"))
 
 
-def _host_memory_admission() -> str | None:
+def _host_memory_admission(minimum_bytes: int = 256 * 1024**2) -> str | None:
     """Return a defer reason when current shared RAM is low or unknown."""
     from .hardware import _cached_memory_bytes, _windows_commit_available_bytes
 
@@ -55,7 +55,7 @@ def _host_memory_admission() -> str | None:
                 available = min(available, max(0, limit - used))
         # Leave a small OS/runtime reserve; model capacity is checked by the
         # exact route estimate or the GPU admission path, not total-RAM percent.
-        return "system_memory_pressure" if available < 256 * 1024**2 else None
+        return "system_memory_pressure" if available < minimum_bytes else None
     except (OSError, RuntimeError, TypeError, ValueError, OverflowError, MemoryError):
         return "system_memory_telemetry_unavailable"
 
@@ -90,14 +90,22 @@ def _isolated_igpu_config(config: dict[str, Any], model: str) -> dict[str, Any] 
         return None
     endpoint = f"http://127.0.0.1:{port}"
     context = int(config.get("model_execution", {}).get("background", {}).get("context_tokens", 8192))
+    from .hardware import measured_meteor_lake_igpu
+    measured_e2b = (model == "gemma4:e2b-it-qat-q4_0" and len(entries) == 1
+                    and measured_meteor_lake_igpu(config.get("_hardware", {})))
+    # Preserve the measured b13584 E2B cache and attention settings. Quantized
+    # KV / flash-attention were not the qualified A/B configuration.
+    measured_route = {"cache_type_k": "f16", "cache_type_v": "f16", "flash_attention": "off"} if measured_e2b else {}
     return {"_preprocessing_igpu": {"name": candidates[0]["name"], "model_dir": str(root)},
             "llama_cpp": {"mode": "on", "backend": "auto", "fallback_to_ollama": False,
                           "managed_model_logicals": list(entries), "parallel": 1,
                           "startup_timeout_seconds": 180, "model_load_timeout_seconds": 180,
+                          **({"threads": 8, "threads_batch": 8,
+                              "cache_type_k": "f16", "cache_type_v": "f16"} if measured_e2b else {}),
                           "models": {name: {"url": endpoint, "served_model": _native_preprocessing_alias(name),
                                              "model_filename": entry[0],
                                              "model_sha256": entry[2],
-                                             "context_length": context}
+                                             "context_length": context, **measured_route}
                                      for name, entry in entries.items()}}}
 
 
@@ -264,7 +272,11 @@ class IdleGPUWorker:
         self._lock = threading.RLock()
         self._setup_lock = threading.RLock()
         self._idle_release_timer: threading.Timer | None = None
-        self._idle_release_seconds = 30.0
+        try:
+            idle_release_seconds = float(self.cfg.get("idle_release_seconds", 30.0))
+        except (TypeError, ValueError, OverflowError):
+            idle_release_seconds = 30.0
+        self._idle_release_seconds = idle_release_seconds if math.isfinite(idle_release_seconds) and idle_release_seconds >= 0 else 30.0
         self._cpu_slot = threading.Lock()
         self._cancel = threading.Event()
         self._closed = False
@@ -488,6 +500,61 @@ class IdleGPUWorker:
         return bool(estimate and type(free) is int and
                     free * 1024**2 >= estimate["required_memory_bytes"] + 1024**3)
 
+    def _igpu_preprocessing_fit(self, model: str, *, resident: bool) -> bool:
+        config = getattr(self, "_bg_config", {})
+        marker = config.get("_preprocessing_igpu")
+        if not marker:
+            return True
+        from .gpu_monitor import get_system_power_status
+        from .backend_execution_identity import inspect_gguf_cpu_memory
+
+        # A warm integrated accelerator shares host RAM. Check actual AC,
+        # available physical/commit memory, not a percent-used ceiling.
+        try:
+            if get_system_power_status().get("on_battery") is not False:
+                return False
+            if resident:
+                return _host_memory_admission(1024**3) is None
+            entry = config.get("llama_cpp", {}).get("models", {}).get(model)
+            if not isinstance(entry, dict):
+                return False
+            path = (Path(marker["model_dir"]) / entry["model_filename"]).resolve()
+            estimate = inspect_gguf_cpu_memory(path, entry["context_length"], slots=1)
+            if not estimate:
+                return False
+            required = estimate["required_memory_bytes"]
+            if model == "gemma4:e2b-it-qat-q4_0":
+                # Measured 3.81 GiB physical delta at 4k; add headroom for
+                # the accelerator allocation rather than using a RAM percentage.
+                required = max(required, 4 * 1024**3)
+            return _host_memory_admission(required + 1024**3) is None
+        except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
+            return False
+
+    def _igpu_task_fits(self, task: dict[str, Any], model: str) -> bool:
+        """Route oversized cards to the CPU before loading or sending a GPU request."""
+        config = getattr(self, "_bg_config", {})
+        if not config.get("_preprocessing_igpu"):
+            return True
+        try:
+            entry = config["llama_cpp"]["models"][model]
+            context = entry["context_length"]
+            fixed_tokens = estimate_tokens(str(task.get("system", "")))
+            if task.get("schema") is not None:
+                fixed_tokens += estimate_tokens(json.dumps(task["schema"], ensure_ascii=False, separators=(",", ":")))
+            input_tokens = fixed_tokens + estimate_tokens(str(task.get("prompt", "")))
+            # Planning against the declared preset is not proof of residency;
+            # the ordinary native route still verifies actual loaded context.
+            profile = self.policy.profile(
+                model, role="file-card" if task.get("source") == "preprocess:file-card" else "background",
+                task_strategy="background", input_tokens=input_tokens,
+                output_tokens=max(32, int(task.get("max_tokens", 320))), background=True,
+                fixed_resident_context_tokens=context, resource_device="gpu",
+            )
+            return input_tokens <= profile.prompt_budget_tokens
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            return False
+
     def _verified_background_model_details(self, model: str) -> list[dict[str, Any]]:
         """Resolve isolated native preset IDs only from fresh actual residency."""
         config = getattr(self, "_bg_config", {})
@@ -582,6 +649,12 @@ class IdleGPUWorker:
                 if self._startup_circuit_open or time.monotonic() < self._retry_after:
                     return False
                 existing = self._lease and self.runtime.is_online()
+            if not self._igpu_preprocessing_fit(model, resident=existing and getattr(self, "_resident_model", None) == model):
+                with self._lock:
+                    release = self._lease and not self._active
+                if release:
+                    self._stop_and_release_gpu()
+                return False
             if existing:
                 if not self.scheduler.acquire_background_gpu(0.0) or self._foreground_requested():
                     return False
@@ -962,6 +1035,16 @@ class IdleGPUWorker:
                     return
             self._cancel_idle_release_locked()
 
+            deadline = time.monotonic() + self._idle_release_seconds
+            shared_igpu = bool(getattr(self, "_bg_config", {}).get("_preprocessing_igpu"))
+
+            def schedule(delay: float) -> None:
+                nonlocal timer
+                timer = threading.Timer(delay, release_if_idle)
+                timer.daemon = True
+                self._idle_release_timer = timer
+                timer.start()
+
             def release_if_idle() -> None:
                 with self._setup_lock:
                     if self._idle_release_timer is not timer:
@@ -970,12 +1053,17 @@ class IdleGPUWorker:
                     with self._lock:
                         if self._closed or not self._lease or self._active:
                             return
+                    remaining = deadline - time.monotonic()
+                    if (shared_igpu and remaining > 0
+                            and self._igpu_preprocessing_fit(self._resident_model or self.model, resident=True)):
+                        # Reuse the slow-to-start shared model while eligible,
+                        # but release promptly after loss of AC or RAM pressure.
+                        schedule(min(30.0, remaining))
+                        return
                     self._stop_and_release_gpu()
 
-            timer = threading.Timer(self._idle_release_seconds, release_if_idle)
-            timer.daemon = True
-            self._idle_release_timer = timer
-            timer.start()
+            timer: threading.Timer | None = None
+            schedule(min(30.0, self._idle_release_seconds) if shared_igpu else self._idle_release_seconds)
 
     def _stop_and_release_gpu(self) -> bool:
         try:
@@ -1370,7 +1458,8 @@ class IdleGPUWorker:
                     batch_start += 1
                     continue
                 foreground = self._foreground_requested()
-                using_gpu = False if foreground else (self._acquire_session(model) if model != getattr(self, "model", "") else self._acquire_session())
+                gpu_fits = not foreground and self._igpu_task_fits(tasks[batch_start], model)
+                using_gpu = (self._acquire_session(model) if model != getattr(self, "model", "") else self._acquire_session()) if gpu_fits else False
                 cpu_slot_acquired = False
                 using_cpu = False
                 cpu_attempted = False

@@ -238,7 +238,11 @@ def inspect_gguf_cpu_memory(
             if cached is not None:
                 _MEMORY_CACHE.move_to_end(cache_key)
                 return dict(cached)
-        limit = MonotonicDeadline(1.0) if deadline is None else MonotonicDeadline(deadline=deadline)
+        # A cold header can contain a large tokenizer vocabulary. E2B's
+        # bounded metadata-only scan takes over one second even on a desktop.
+        # Do not mistake that for an unsupported model. The successful result
+        # is stat/context cached; explicit caller deadlines still take priority.
+        limit = MonotonicDeadline(5.0) if deadline is None else MonotonicDeadline(deadline=deadline)
         descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(descriptor, "rb") as handle:
             opened = os.fstat(handle.fileno())

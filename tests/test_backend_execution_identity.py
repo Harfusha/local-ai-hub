@@ -71,6 +71,23 @@ def test_cpu_memory_estimate_reserves_explicit_wider_kv_and_swa_heads(tmp_path):
     assert module.inspect_gguf_cpu_memory(invalid, 4096) is None
 
 
+def test_cpu_memory_estimate_cold_header_budget_and_cache(tmp_path, monkeypatch):
+    model = tmp_path / "cold-header.gguf"
+    model.write_bytes(gguf_bytes())
+    budgets = []
+    def bounded(timeout_seconds=None, *, deadline=None):
+        budgets.append((timeout_seconds, deadline))
+        return MonotonicDeadline(timeout_seconds, deadline=deadline)
+    monkeypatch.setattr(module, "MonotonicDeadline", bounded)
+    first = module.inspect_gguf_cpu_memory(model, 4096)
+    assert first is not None
+    assert module.inspect_gguf_cpu_memory(model, 4096) == first
+    assert budgets == [(5.0, None)]
+    explicit = time.monotonic() + 2.0
+    assert module.inspect_gguf_cpu_memory(model, 2048, deadline=explicit) is not None
+    assert budgets[-1] == (None, explicit)
+
+
 def test_managed_runtime_cpu_estimate_uses_configured_model_file(tmp_path):
     config = {
         "server": {"state_dir": str(tmp_path)},
