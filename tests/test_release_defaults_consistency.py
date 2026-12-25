@@ -45,7 +45,9 @@ def test_packaged_defaults_match_repository_defaults_and_enable_concise_local_ou
 
     assert packaged_defaults == repository_defaults
     assert repository_defaults["token_saving"]["concise_local_output"] is True
-    assert repository_defaults["background_gpu"]["enabled"] is False
+    # Background preprocessing is enabled by policy; physical admission and
+    # the supported accelerator/CPU fallback decide where each task can run.
+    assert repository_defaults["background_gpu"]["enabled"] is True
     assert repository_defaults["background_gpu"]["cpu_fallback_enabled"] is True
     assert repository_defaults["models"]["allow_hf_downloads"] is False
     assert repository_defaults["laya"]["enabled"] is True

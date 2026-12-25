@@ -7,10 +7,12 @@ from tools.release_check import _release_status_error, run_checks
 
 def test_source_and_packaged_defaults_have_identical_values():
     root = Path(__file__).resolve().parents[1]
-    with (root / "defaults.toml").open("rb") as source, (
-        root / "src" / "local_ai_hub" / "defaults.toml"
-    ).open("rb") as packaged:
-        assert tomllib.load(source) == tomllib.load(packaged)
+    canonical = (root / "defaults.toml").read_bytes()
+    packaged = (root / "src" / "local_ai_hub" / "defaults.toml").read_bytes()
+    assert tomllib.loads(canonical.decode("utf-8")) == tomllib.loads(packaged.decode("utf-8"))
+    # Setup atomically copies the canonical bytes to the package. Equal values
+    # alone do not guarantee that the installed runtime fingerprint is stable.
+    assert canonical == packaged
 
 
 def test_candidate_status_is_allowed_only_outside_strict_release_checks():
