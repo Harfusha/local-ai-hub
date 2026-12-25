@@ -47,6 +47,7 @@ class _TransportPhaseTimeout(TimeoutError):
         super().__init__(f"HTTP {phase} phase timed out")
 
 _MODEL_LOAD_FAILED: ContextVar[bool] = ContextVar("llama_model_load_failed", default=False)
+_MODEL_PREPARATION_DEFER: ContextVar[str | None] = ContextVar("llama_model_preparation_defer", default=None)
 _MANAGED_ROUTE_SEND_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
     "lah_managed_route_send_state", default=None,
 )
@@ -854,6 +855,30 @@ class LlamaCppRouter:
         self._health_lock = threading.Lock()
         self._health: dict[str, tuple[float, bool]] = {}
         self._models: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
+        self._managed_cache_generation: dict[str, tuple[int, int]] = {}
+
+    def refresh_owned_startup_cache(self) -> bool:
+        """A newly verified managed listener cannot inherit its predecessor's URL cache."""
+        read = getattr(self.managed_runtime, "owned_startup_generation", None)
+        generation = read() if callable(read) else None
+        if (not isinstance(generation, tuple) or len(generation) != 3
+                or not isinstance(generation[0], str)
+                or any(type(value) is not int or value <= 0 for value in generation[1:])):
+            return False
+        url, pid, birth = generation
+        models = self.settings.get("models", {})
+        if not isinstance(models, dict) or not any(isinstance(entry, dict)
+                and isinstance(entry.get("url"), str) and entry["url"].rstrip("/") == url
+                for entry in models.values()):
+            return False
+        with self._health_lock:
+            if self._managed_cache_generation.get(url) == (pid, birth):
+                return False
+            self._managed_cache_generation[url] = (pid, birth)
+            self._health.pop(url, None)
+            self._models.pop(url, None)
+            self._models.pop("__loaded_details__", None)
+        return True
 
     def _hardware_allows(self) -> bool:
         mode = str(self.settings.get("mode", "auto")).strip().lower()
@@ -1003,6 +1028,7 @@ class LlamaCppRouter:
         if request_deadline <= now or _stop_requested(should_stop):
             return False
         with self._health_lock:
+            generation = self._managed_cache_generation.get(url)
             cached = self._health.get(url)
             if cached and now - cached[0] < 1.0:
                 return cached[1]
@@ -1017,7 +1043,8 @@ class LlamaCppRouter:
             if _stop_requested(should_stop) or time.monotonic() >= request_deadline:
                 return False
             with self._health_lock:
-                self._health[url] = (time.monotonic(), False)
+                if self._managed_cache_generation.get(url) == generation:
+                    self._health[url] = (time.monotonic(), False)
             return False
         try:
             req = Request(f"{url}/health", headers={"Accept": "application/json"})
@@ -1033,6 +1060,8 @@ class LlamaCppRouter:
         if _stop_requested(should_stop) or time.monotonic() >= request_deadline:
             return False
         with self._health_lock:
+            if self._managed_cache_generation.get(url) != generation:
+                return False
             self._health[url] = (time.monotonic(), healthy)
         return healthy
 
@@ -1055,6 +1084,7 @@ class LlamaCppRouter:
                 raise TimeoutError("llama.cpp model inventory deadline expired")
             return {}
         with self._health_lock:
+            generation = self._managed_cache_generation.get(url)
             cached = self._models.get(url)
             if not force_refresh and cached and now - cached[0] < 1.0:
                 return cached[1]
@@ -1090,6 +1120,10 @@ class LlamaCppRouter:
                 raise TimeoutError("llama.cpp model inventory deadline expired")
             return {}
         with self._health_lock:
+            if self._managed_cache_generation.get(url) != generation:
+                if strict:
+                    raise RuntimeError("llama.cpp model inventory generation changed")
+                return {}
             self._models[url] = (time.monotonic(), result)
         return result
 
@@ -1109,18 +1143,27 @@ class LlamaCppRouter:
         alias = str(entry.get("served_model") or model)
         return alias in self._model_info(url, should_stop=should_stop, deadline=deadline)
 
+    @staticmethod
+    def model_preparation_defer_reason() -> str | None:
+        return _MODEL_PREPARATION_DEFER.get()
+
     def ensure_model(
         self, model: str, timeout: float | None = None, should_stop: Any | None = None,
         *, deadline: float | None = None,
     ) -> bool:
+        _MODEL_PREPARATION_DEFER.set(None)
         required_device = required_inference_device()
         if required_device is not None and self.cpu_route_device_for_model(model) != required_device:
+            _MODEL_PREPARATION_DEFER.set("route_identity_pending")
             return False
         limit = time.monotonic() + min(300.0, max(0.05, float(timeout if timeout is not None else 60.0)))
         if deadline is not None:
             limit = min(limit, float(deadline))
         with self._managed_slot(limit, should_stop) as acquired:
-            return bool(acquired and self._ensure_model_once(model, timeout, should_stop, deadline=limit))
+            if not acquired:
+                _MODEL_PREPARATION_DEFER.set("route_admission_pending")
+                return False
+            return self._ensure_model_once(model, timeout, should_stop, deadline=limit)
 
     def _ensure_model_once(
         self,
@@ -1134,6 +1177,7 @@ class LlamaCppRouter:
             return _stop_requested(should_stop)
 
         if stopped():
+            _MODEL_PREPARATION_DEFER.set("route_admission_pending")
             return False
         selected = self._entry(model)
         if not selected:
@@ -1151,13 +1195,16 @@ class LlamaCppRouter:
 
         budget = remaining()
         if budget <= 0 or not self._healthy(url, min(budget, 0.6), should_stop=should_stop, deadline=deadline):
+            _MODEL_PREPARATION_DEFER.set("route_health_pending")
             return False
         alias = str(entry.get("served_model") or model)
         budget = remaining()
         if budget <= 0:
+            _MODEL_PREPARATION_DEFER.set("route_admission_pending")
             return False
         models = self._model_info(url, timeout=min(budget, 0.8), should_stop=should_stop, deadline=deadline)
         if alias not in models:
+            _MODEL_PREPARATION_DEFER.set("route_inventory_pending")
             return False
         row = models[alias]
         status = row.get("status", {}) if isinstance(row.get("status"), dict) else {}
@@ -1168,6 +1215,7 @@ class LlamaCppRouter:
             try:
                 budget = remaining()
                 if budget <= 0 or stopped():
+                    _MODEL_PREPARATION_DEFER.set("route_admission_pending")
                     return False
                 body = json_dumps({"model": alias}).encode("utf-8")
                 req = Request(f"{url}/models/load", data=body, headers={"Content-Type": "application/json"})

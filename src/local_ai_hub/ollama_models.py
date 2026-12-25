@@ -765,6 +765,14 @@ class OllamaModelsMixin:
             deadline=prepare_deadline,
         ):
             return []
+        if self.config.get("_preprocessing_cuda") or self.config.get("_preprocessing_igpu"):
+            defer_reason = getattr(self.llama_cpp, "model_preparation_defer_reason", None)
+            reason = defer_reason() if callable(defer_reason) else None
+            if reason:
+                # Route publication/admission failed before sending a model-load
+                # request. This is a safe deferred preprocessing attempt, not a
+                # failed physical model startup.
+                raise ModelPreparationNotStarted(f"native preprocessing {reason}")
         if required_inference_device() is not None:
             raise ModelPreparationAdmissionRejected({
                 "state": "rejected",

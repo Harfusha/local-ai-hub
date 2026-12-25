@@ -273,6 +273,10 @@ class LlamaCppManagedRuntime:
         self._vision_preset_proof: dict[str, Any] | None = None
         self._retry_after = 0.0
         self._last_error = ""
+        self._startup_failure_reason: str | None = None
+        self._startup_attempted = False
+        self._startup_cleanup_confirmed = False
+        self._owned_startup_generation: tuple[str, int, int] | None = None
         self._recovery_routes: dict[str, dict[str, Any]] = {}
         self._prepared_recovery_routes: dict[str, dict[str, Any]] = {}
         self._recovery_process: subprocess.Popen[Any] | None = None
@@ -1770,7 +1774,54 @@ class LlamaCppManagedRuntime:
         except (OSError, subprocess.TimeoutExpired):
             return False
 
+    def _startup_listener_identity(self, process: subprocess.Popen[Any], port: int, *,
+                                   should_stop: Any) -> tuple[dict[str, Any] | None, str | None]:
+        """After native readiness, retry one missing observation, never a foreign PID/birth."""
+        previous: dict[str, Any] | None = None
+        for attempt in range(2):
+            if should_stop():
+                return None, "startup_cancelled"
+            if process.poll() is not None:
+                return None, "process_exited"
+            try:
+                identity = read_process_identity(process.pid)
+                listener_pid = find_listening_pid(port)
+            except (OSError, ValueError, TypeError):
+                identity = None
+                listener_pid = None
+            if listener_pid not in (None, 0, process.pid):
+                return None, "listener_foreign"
+            valid = isinstance(identity, dict) and type(identity.get("creation_identity")) is int
+            if valid and previous is not None and identity != previous:
+                return None, "process_identity_changed"
+            if valid and listener_pid == process.pid and process.poll() is None and not should_stop():
+                return identity, None
+            if valid:
+                previous = identity
+            if attempt == 0:
+                time.sleep(0.1)
+        return None, "listener_identity_unverified"
+
+    def startup_failure_status(self) -> dict[str, Any]:
+        """Return the last startup attempt's typed outcome without another endpoint probe."""
+        reason = self._startup_failure_reason
+        return {"reason": reason, "detail": self._last_error, "attempted": self._startup_attempted,
+                "cleanup_confirmed": self._startup_cleanup_confirmed,
+                "retryable": reason in {"listener_identity_unverified", "listener_foreign", "startup_cooldown",
+                                        "route_identity_unverified", "port_unavailable", "startup_cancelled"},
+                "retry_after_seconds": max(0.0, self._retry_after - time.monotonic())}
+
+    def owned_startup_generation(self) -> tuple[str, int, int] | None:
+        """The newly ready listener's verified PID/birth, not a fresh probe per request."""
+        return self._owned_startup_generation
+
     def ensure_running(self, *, should_stop: Any | None = None) -> bool:
+        self._owned_startup_generation = None
+        self._startup_failure_reason = "backend_start_failed"
+        self._startup_attempted = False
+        self._startup_cleanup_confirmed = (self._managed_process is None and not self.pid_path.exists()
+                                           and not self.pid_path.is_symlink())
+
         def stopped() -> bool:
             if should_stop is None:
                 return False
@@ -1785,27 +1836,32 @@ class LlamaCppManagedRuntime:
         ):
             self._last_error = "required CPU route is not guaranteed by managed device policy"
             return False
+
+        def existing_route_ready() -> bool:
+            if self._preprocessing_cuda is not None:
+                ready = self.current_device() == "CUDA0"
+            elif self._preprocessing_cpu is not None:
+                ready = self.current_device() == "none"
+            elif self._preprocessing_igpu is not None:
+                ready = self.current_device() is not None
+            else:
+                ready = required_device is None or self.current_device() == required_device
+            self._startup_failure_reason = None if ready else "route_identity_unverified"
+            if not ready:
+                self._last_error = "Existing llama-server route identity is not verified."
+            return ready
+
         if stopped():
+            self._startup_failure_reason = "startup_cancelled"
             return False
         if self.is_online():
-            if self._preprocessing_cuda is not None:
-                return self.current_device() == "CUDA0"
-            if self._preprocessing_cpu is not None:
-                return self.current_device() == "none"
-            if self._preprocessing_igpu is not None:
-                return self.current_device() is not None
-            return required_device is None or self.current_device() == required_device
+            return existing_route_ready()
         with self._lock:
             if stopped():
+                self._startup_failure_reason = "startup_cancelled"
                 return False
             if self.is_online():
-                if self._preprocessing_cuda is not None:
-                    return self.current_device() == "CUDA0"
-                if self._preprocessing_cpu is not None:
-                    return self.current_device() == "none"
-                if self._preprocessing_igpu is not None:
-                    return self.current_device() is not None
-                return required_device is None or self.current_device() == required_device
+                return existing_route_ready()
             if managed_cuda_admission(self.llama_config) or self._preprocessing_igpu is not None or self._preprocessing_cpu is not None or self._preprocessing_cuda is not None:
                 port: int | None = None
                 try:
@@ -1817,9 +1873,12 @@ class LlamaCppManagedRuntime:
                 except (OSError, ValueError, TypeError) as exc:
                     port_label = str(port) if port is not None else "configured"
                     self._last_error = f"llama-server port {port_label} is unavailable: {exc}"
+                    self._startup_failure_reason = "port_unavailable"
                     return False
             if time.monotonic() < self._retry_after:
+                self._startup_failure_reason = "startup_cooldown"
                 return False
+            self._startup_attempted = True
             try:
                 if self.llama_config.get("lazy_load_models") is True:
                     self.provision(allow_download=False)
@@ -1830,6 +1889,7 @@ class LlamaCppManagedRuntime:
                 self._retry_after = time.monotonic() + 60.0
                 return False
             if stopped():
+                self._startup_failure_reason = "startup_cancelled"
                 return False
             try:
                 stale_pid = int(self.pid_path.read_text(encoding="utf-8").strip() or 0)
@@ -1873,8 +1933,10 @@ class LlamaCppManagedRuntime:
                 self._last_error = "moe_ram_cache_mib requires an available CUDA startup route"
                 return False
             failed_attempts: list[str] = []
+            failure_reasons: list[str] = []
             for device, wait_seconds in attempts:
                 if stopped():
+                    self._startup_failure_reason = "startup_cancelled"
                     return False
                 if ram_cache_mib is not None and ram_cache_mib > 0 and not device.startswith("CUDA"):
                     continue
@@ -1899,6 +1961,7 @@ class LlamaCppManagedRuntime:
                 if os.name != "nt":
                     kwargs["start_new_session"] = True
                 proc: subprocess.Popen[Any] | None = None
+                self._startup_cleanup_confirmed = False
                 with self.log_path.open("ab") as log_file:
                     try:
                         proc = popen_managed(
@@ -1915,24 +1978,37 @@ class LlamaCppManagedRuntime:
                         return False
                 ready = (self._ready(url, wait_seconds, proc, should_stop=stopped) if should_stop is not None
                          else self._ready(url, wait_seconds, proc)) if proc is not None else False
-                process_identity = read_process_identity(proc.pid) if proc is not None else None
-                listener_is_owned = bool(
-                    proc is not None and find_listening_pid(port) == proc.pid
-                    and isinstance(process_identity, dict)
-                    and isinstance(process_identity.get("creation_identity"), int)
-                )
-                # Ordinary managed startup keeps its existing health-check
-                # contract. The stronger listener/process binding is required
-                # only for scheduler CPU admission, which bypasses GPU telemetry.
+                # Every isolated route must bind the native-ready listener to
+                # the same Popen handle and OS creation identity. A transient
+                # missing observation permits one recheck of this process only.
+                require_owned = (required_device is not None or any(value is not None for value in (
+                    self._preprocessing_igpu, self._preprocessing_cpu, self._preprocessing_cuda)))
+                process_identity = None
+                identity_failure = None
+                listener_owned = False
+                if proc is not None and ready:
+                    if require_owned:
+                        process_identity, identity_failure = self._startup_listener_identity(proc, port, should_stop=stopped)
+                        listener_owned = process_identity is not None
+                    else:
+                        process_identity = read_process_identity(proc.pid)
+                        listener_owned = (isinstance(process_identity, dict)
+                            and type(process_identity.get("creation_identity")) is int
+                            and find_listening_pid(port) == proc.pid)
+                elif proc is not None:
+                    process_identity = read_process_identity(proc.pid)
                 if (proc is not None and ready and not stopped()
-                        and ((required_device is None and self._preprocessing_igpu is None and self._preprocessing_cpu is None and self._preprocessing_cuda is None) or listener_is_owned)):
+                        and (not require_owned or process_identity is not None)):
                     self._managed_process = proc
                     self._managed_process_identity = process_identity
                     self._managed_device = device
+                    if listener_owned:
+                        self._owned_startup_generation = (url, proc.pid, process_identity["creation_identity"])
                     self._recovery_process = proc
                     self._prepared_recovery_routes = dict(self._recovery_routes)
                     self.mode_path.write_text(device, encoding="utf-8")
                     self._last_error = ""
+                    self._startup_failure_reason = None
                     self._retry_after = 0.0
                     return True
                 if proc is not None:
@@ -1949,18 +2025,24 @@ class LlamaCppManagedRuntime:
                         return False
                     if exit_code is not None:
                         failed_attempts.append(f"{device} exit code {exit_code}")
-                    elif ready and required_device is not None and not listener_is_owned:
-                        failed_attempts.append(f"{device} endpoint listener identity was not verified")
+                    elif ready and identity_failure is not None:
+                        failed_attempts.append(f"{device} endpoint listener identity was not verified ({identity_failure})")
+                        failure_reasons.append(identity_failure)
                     else:
                         failed_attempts.append(f"{device} did not become healthy")
+                        failure_reasons.append("backend_start_failed")
                 self.pid_path.unlink(missing_ok=True)
+                self._startup_cleanup_confirmed = self._managed_process is None
                 if stopped():
+                    self._startup_failure_reason = "startup_cancelled"
                     return False
             failure_detail = "; ".join(failed_attempts) or "no backend attempt completed"
             self._last_error = (
                 f"llama-server did not become healthy ({failure_detail}). "
                 "See state/logs/llama.cpp-server.log."
             )
+            if len(failure_reasons) == len(failed_attempts) and failure_reasons and len(set(failure_reasons)) == 1:
+                self._startup_failure_reason = failure_reasons[0]
             self._retry_after = time.monotonic() + 60.0
             return False
 

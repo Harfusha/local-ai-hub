@@ -296,11 +296,15 @@ class IdleGPUWorker:
         self._cpu_admission_reason: str | None = None
         self._cpu_admission_retryable = False
         self._cpu_retry_interval = self.start_failure_retry_initial
-        self._last_error: str | None = None
+        self._last_error: str | None = None  # GPU startup/admission/ownership diagnostics
+        self._cpu_last_error: str | None = None
         self._model_details: list[dict[str, Any]] = []
         self._retry_after = 0.0
         self._consecutive_start_failures = 0
         self._startup_circuit_open = False
+        self._startup_recovery_used = False
+        self._startup_route_key: tuple[Any, ...] | None = None
+        self._startup_route_states: dict[tuple[Any, ...], tuple[int, bool, bool, float, str | None]] = {}
         self._stats = {
             "sessions": 0,
             "batches": 0,
@@ -396,18 +400,109 @@ class IdleGPUWorker:
         # churned thread stacks during long-running sessions.
         self._executor = ThreadPoolExecutor(max_workers=self.parallel, thread_name_prefix="local-ai-bg-gpu")
 
+    def _gpu_startup_key(self, model: str) -> tuple[Any, ...]:
+        entry = getattr(self, "_bg_config", {}).get("llama_cpp", {}).get("models", {}).get(model, {})
+        return (id(getattr(self, "runtime", None)), model, entry.get("model_filename"),
+                entry.get("model_sha256"), entry.get("context_length"), entry.get("url"),
+                entry.get("served_model"), getattr(self, "parallel", 1))
+
+    def _current_startup_state(self) -> tuple[int, bool, bool, float, str | None]:
+        return (getattr(self, "_consecutive_start_failures", 0), getattr(self, "_startup_circuit_open", False),
+                getattr(self, "_startup_recovery_used", False), getattr(self, "_retry_after", 0.0),
+                getattr(self, "_last_error", None))
+
+    def _startup_state_for(self, model: str) -> tuple[int, bool, bool, float, str | None]:
+        key = self._gpu_startup_key(model)
+        current = getattr(self, "_startup_route_key", None)
+        if current is None or current == key:
+            return self._current_startup_state()
+        return getattr(self, "_startup_route_states", {}).get(key, (0, False, False, 0.0, None))
+
+    def _select_startup_route_locked(self, model: str) -> None:
+        key = self._gpu_startup_key(model)
+        current = getattr(self, "_startup_route_key", None)
+        if current is None:
+            self._startup_route_key = key
+            return
+        if current == key:
+            return
+        states = getattr(self, "_startup_route_states", {})
+        if current[0] != key[0]:
+            # A real managed runtime/profile rebuild starts a new route generation.
+            states.clear()
+        else:
+            states[current] = self._current_startup_state()
+        self._startup_route_states = states
+        (self._consecutive_start_failures, self._startup_circuit_open, self._startup_recovery_used,
+         self._retry_after, self._last_error) = states.pop(key, (0, False, False, 0.0, None))
+        self._startup_route_key = key
+
+    @staticmethod
+    def _startup_state_blocked(state: tuple[int, bool, bool, float, str | None]) -> bool:
+        _, open_, recovery_used, retry_at, _ = state
+        return time.monotonic() < retry_at or (open_ and recovery_used)
+
+    def _gpu_startup_candidate_ready(self) -> bool:
+        return any(not self._startup_state_blocked(self._startup_state_for(model))
+                   for model in getattr(self, "_preprocessing_models", {self.model}))
+
     def _cool_down_after_start_failure(self, error: str) -> None:
-        """Prevent a broken dedicated server from repeatedly spawning processes."""
+        """Count actual hard startup failures; one half-open retry after full cooldown per route."""
         with self._lock:
             self._consecutive_start_failures += 1
             exponent = min(self._consecutive_start_failures - 1, 8)
             delay = min(self.start_failure_retry_max, self.start_failure_retry_initial * (2 ** exponent))
-            self._retry_after = max(self._retry_after, time.monotonic() + delay)
             if self._consecutive_start_failures >= self.start_failure_max_attempts:
+                if self._startup_circuit_open:
+                    self._startup_recovery_used = True
                 self._startup_circuit_open = True
-                error = f"background GPU startup disabled after {self._consecutive_start_failures} failures: {error}"
+                delay = self.start_failure_retry_max
+                error = f"background GPU startup circuit after {self._consecutive_start_failures} failures: {error}"
+            self._retry_after = max(self._retry_after, time.monotonic() + delay)
             self._last_error = error
             self._stats["start_failures"] += 1
+
+    def _defer_gpu_start(self, error: str, retry_after: float = 0.0) -> None:
+        with self._lock:
+            self._last_error = error
+            self._retry_after = max(getattr(self, "_retry_after", 0.0), time.monotonic() + max(5.0, retry_after))
+
+    def _native_start_failed(self) -> bool:
+        """Classify the private native attempt, not the later CPU fallback symptom."""
+        native = getattr(self.runtime, "llama_cpp_managed", None)
+        details = getattr(native, "startup_failure_status", None)
+        failure = details() if callable(details) else None
+        if isinstance(failure, dict) and isinstance(failure.get("reason"), str):
+            message = "background native GPU startup: " + failure["reason"]
+            if failure.get("detail"):
+                message += ": " + str(failure["detail"])
+            if failure.get("retryable") is True or failure.get("attempted") is False:
+                wait = failure.get("retry_after_seconds", 0.0)
+                self._defer_gpu_start(message, float(wait) if type(wait) in (float, int) and math.isfinite(wait) else 0.0)
+            else:
+                self._cool_down_after_start_failure(message)
+                with self._lock:
+                    self._stats["failed"] += 1
+            # The native manager already proved its attempted process was stopped
+            # (or never launched). Do not demand a second stop of a missing PID.
+            if failure.get("cleanup_confirmed") is True:
+                with self._lock:
+                    self._resident_model = None
+                    self._model_details = []
+                return self._release_gpu_reservation()
+        else:
+            self._cool_down_after_start_failure("could not start dedicated background Ollama server")
+            with self._lock:
+                self._stats["failed"] += 1
+        return self._stop_and_release_gpu()
+
+    def _gpu_preparation_failed(self, error: Exception) -> None:
+        from .ollama_models import (ModelPreparationAdmissionRejected, ModelPreparationCancelled,
+                                    ModelPreparationNotStarted)
+        if isinstance(error, (ModelPreparationAdmissionRejected, ModelPreparationCancelled, ModelPreparationNotStarted)):
+            self._defer_gpu_start(str(error))
+        else:
+            self._cool_down_after_start_failure(str(error))
 
     def _idle_grace(self) -> float:
         try:
@@ -446,9 +541,11 @@ class IdleGPUWorker:
         """Reset the startup failure circuit breaker and retry counters."""
         with self._lock:
             self._startup_circuit_open = False
+            self._startup_recovery_used = False
             self._consecutive_start_failures = 0
             self._retry_after = 0.0
             self._last_error = None
+            getattr(self, "_startup_route_states", {}).clear()
 
     def _configure_parallel_for_mode(self) -> bool:
         """Switch a managed server profile only after all submitted work drains.
@@ -512,9 +609,8 @@ class IdleGPUWorker:
     def shared_gpu_ready(self) -> bool:
         """An active native shared lane may attempt admission even with foreground work."""
         return bool(self._shared_cuda_mode() and self.model and self.enabled and not self._closed
-                    and not self._stop_unconfirmed and not self._startup_circuit_open
-                    and not getattr(self, "_shared_yield_requested", False)
-                    and time.monotonic() >= self._retry_after)
+                    and not self._stop_unconfirmed and not getattr(self, "_shared_yield_requested", False)
+                    and self._gpu_startup_candidate_ready())
 
     def _cuda_preprocessing_required_bytes(self, model: str) -> int | None:
         config = getattr(self, "_bg_config", {})
@@ -726,34 +822,25 @@ class IdleGPUWorker:
         model = requested_model or self.model
         if not self.supports_preprocessing_model(model):
             return False
-        if self._closed or not self.enabled or not model or self._startup_circuit_open or self._stop_unconfirmed:
+        if self._closed or not self.enabled or not model or self._stop_unconfirmed:
             return False
         # A foreign Ollama listener must never be adopted or stopped. If that
         # listener disappears during the cooldown, though, the manager can
         # safely retry its own startup instead of waiting out the whole backoff.
-        with self._lock:
-            unmanaged_retry = (
-                time.monotonic() < self._retry_after
-                and (self._last_error or "").startswith(
-                    "background Ollama endpoint already in use by unmanaged process: "
-                )
-                and not self._lease
-            )
-        if unmanaged_retry and not self.runtime.is_online():
-            with self._lock:
-                if (
-                    not self._lease
-                    and (self._last_error or "").startswith(
-                        "background Ollama endpoint already in use by unmanaged process: "
-                    )
-                ):
-                    self._retry_after = 0.0
-        with self._lock:
-            if time.monotonic() < self._retry_after:
-                return False
         with self._setup_lock:
             with self._lock:
-                if self._startup_circuit_open or time.monotonic() < self._retry_after:
+                # Select/record one route for the entire serialized attempt;
+                # another caller cannot transfer this candidate's failures.
+                self._select_startup_route_locked(model)
+                unmanaged_retry = (time.monotonic() < self._retry_after and not self._lease
+                    and (self._last_error or "").startswith(
+                        "background Ollama endpoint already in use by unmanaged process: "))
+            if unmanaged_retry and not self.runtime.is_online():
+                with self._lock:
+                    if not self._lease:
+                        self._retry_after = 0.0
+            with self._lock:
+                if self._startup_state_blocked(self._current_startup_state()):
                     return False
                 if getattr(self, "_shared_yield_requested", False):
                     return False
@@ -802,7 +889,7 @@ class IdleGPUWorker:
                         self._first_card_session = object()
                     return not self._foreground_requested()
                 except Exception as exc:
-                    self._cool_down_after_start_failure(str(exc))
+                    self._gpu_preparation_failed(exc)
                     self._stop_and_release_gpu()
                     return False
 
@@ -845,17 +932,22 @@ class IdleGPUWorker:
                 def reject_unmanaged() -> bool:
                     with self._lock:
                         self._stats["unmanaged_endpoint_rejections"] += 1
-                    self._cool_down_after_start_failure(
+                    self._defer_gpu_start(
                         f"background Ollama endpoint already in use by unmanaged process: {self.endpoint}"
                     )
-                    self._release_gpu_reservation()
+                    native = getattr(self.runtime, "llama_cpp_managed", None)
+                    if getattr(native, "_managed_process", None) is not None:
+                        self._stop_and_release_gpu()
+                    else:
+                        self._release_gpu_reservation()
                     return False
 
                 # An unrelated service cannot be safely adopted or stopped.
                 if self.runtime.is_online() and not self.runtime.managed_profile_status().get("managed"):
                     return reject_unmanaged()
                 if not self.runtime.ensure_running():
-                    raise RuntimeError("could not start dedicated background Ollama server")
+                    self._native_start_failed()
+                    return False
                 # ensure_running can borrow a listener that appeared after the
                 # first probe. Do not load or unload any model without ownership.
                 if not self.runtime.managed_profile_status().get("managed"):
@@ -895,9 +987,10 @@ class IdleGPUWorker:
                     self._last_error = None
                     self._consecutive_start_failures = 0
                     self._startup_circuit_open = False
+                    self._startup_recovery_used = False
                 return True
             except Exception as exc:
-                self._cool_down_after_start_failure(str(exc))
+                self._gpu_preparation_failed(exc)
                 with self._lock:
                     self._stats["failed"] += 1
                 self._stop_and_release_gpu()
@@ -927,21 +1020,24 @@ class IdleGPUWorker:
         cpu_available = (bool(getattr(self, "cpu_fallback_enabled", False)) and
                          (exclusive_ready or (mode.mode == "active" and
                           (not self.scheduler.foreground_busy() or self._cpu_during_foreground_allowed()))))
-        if not self.model or self._stop_unconfirmed or (not cpu_available and (not self.enabled or self._startup_circuit_open)):
+        gpu_startup_blocked = self.enabled and not self._gpu_startup_candidate_ready()
+        if not self.model or self._stop_unconfirmed:
             return False
         if self.shared_gpu_ready():
             return True
+        if not cpu_available and (not self.enabled or gpu_startup_blocked):
+            return False
         if self.scheduler.foreground_busy():
             return (mode.mode == "active" and self._cpu_during_foreground_allowed()
                     and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0))
-        if cpu_available and (not self.enabled or self._startup_circuit_open):
+        if cpu_available and (not self.enabled or gpu_startup_blocked):
             return time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0)
         try:
             admission = self.scheduler.status().get("gpu_admission_state")
         except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError):
             return False
         with self._lock:
-            if time.monotonic() < self._retry_after:
+            if not self._gpu_startup_candidate_ready():
                 return cpu_available and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0)
             leased = self._lease
             if leased:
@@ -965,7 +1061,8 @@ class IdleGPUWorker:
             if not stopped:
                 self._cpu_stop_unconfirmed = True
         with self._lock:
-            self._last_error = reason
+            if not getattr(self, "_cpu_stop_unconfirmed", False):
+                self._cpu_last_error = reason
             if not getattr(self, "_cpu_capacity_lease", None):
                 self._cpu_lease = False
             self._cpu_retry_after = time.monotonic() + self._cpu_retry_interval
@@ -1042,13 +1139,13 @@ class IdleGPUWorker:
         with self._lock:
             if not stopped:
                 self._cpu_stop_unconfirmed = True
-                self._last_error = "background CPU stop unconfirmed; capacity reservation retained"
+                self._cpu_last_error = "background CPU stop unconfirmed; capacity reservation retained"
                 return False
             lease_id = getattr(self, "_cpu_capacity_lease", None)
             if lease_id:
                 release = getattr(self.scheduler, "release_background_cpu", None)
                 if not callable(release) or release(lease_id, self._cpu_capacity_owner) is not True:
-                    self._last_error = "background CPU capacity release unconfirmed"
+                    self._cpu_last_error = "background CPU capacity release unconfirmed"
                     return False
             self._cpu_capacity_lease = None
             self._cpu_capacity_required_memory = None
@@ -1170,6 +1267,7 @@ class IdleGPUWorker:
                 self._cpu_lease = True
                 self._cpu_resident_model = model
                 self._cpu_retry_after = 0.0
+                self._cpu_last_error = None
             return True
 
     def _cancel_idle_release_locked(self) -> None:
@@ -1823,6 +1921,7 @@ class IdleGPUWorker:
                 "capacity_reserved": bool(getattr(self, "_cpu_capacity_lease", None)),
                 "cleanup_unconfirmed": bool(getattr(self, "_cpu_stop_unconfirmed", False)),
                 "cpu_threads": getattr(self, "_cpu_threads", 1),
+                "last_error": getattr(self, "_cpu_last_error", None),
             },
             "lease": lease,
             "lease_mode": ("shared_capacity" if getattr(self, "_shared_capacity_lease", None)
@@ -1834,9 +1933,12 @@ class IdleGPUWorker:
             "ready": self.ready(server_online=server_online),
             "server_online": server_online,
             "models": details,
-            "last_error": last_error,
+            "last_error": last_error or (getattr(self, "_cpu_last_error", None) if not server_online else None),
+            "gpu_last_error": last_error,
             "retry_after_seconds": round(max(0.0, self._retry_after - time.monotonic()), 2),
             "startup_circuit_open": self._startup_circuit_open,
+            "startup_circuit_model": (getattr(self, "_startup_route_key", None) or (None, self.model))[1],
+            "startup_recovery_used": getattr(self, "_startup_recovery_used", False),
             "stats": stats,
         }
 

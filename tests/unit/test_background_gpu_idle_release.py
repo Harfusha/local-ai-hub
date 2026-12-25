@@ -769,7 +769,12 @@ def test_native_background_verifies_exact_opaque_residency(monkeypatch, switch, 
     device = "CUDA0" if cuda else "SYCL0"
     if scenario == "wrong_backend":
         device = "none"
-    router = LlamaCppRouter(adapter_config, managed_runtime=SimpleNamespace(status=lambda: {"mode": device}))
+    # The current exclusive managed inventory requires the exact owned route
+    # and unchanged process birth before and after the opaque alias read.
+    managed = SimpleNamespace(status=lambda: {"mode": device},
+        _configured_routes=lambda: (12441 if cuda else 12439, [(alias, model)]),
+        process_identity=lambda: (42, 991))
+    router = LlamaCppRouter(adapter_config, managed_runtime=managed)
     model_reads = []
 
     def model_info(url, **kwargs):

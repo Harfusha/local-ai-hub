@@ -67,8 +67,12 @@ def test_background_gpu_failed_start_enters_exponential_cooldown(tmp_path):
         assert worker.status()["startup_circuit_open"] is True
 
         worker._retry_after = time.monotonic() - 1
+        assert not worker._acquire_session()  # one bounded half-open recovery attempt
+        assert worker.status()["stats"]["start_failures"] == 3
+        assert worker.status()["startup_recovery_used"] is True
+        worker._retry_after = time.monotonic() - 1
         assert not worker._acquire_session()
-        assert worker.status()["stats"]["start_failures"] == 2
+        assert worker.status()["stats"]["start_failures"] == 3
     finally:
         worker.close()
 

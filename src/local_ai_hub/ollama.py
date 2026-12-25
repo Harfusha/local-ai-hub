@@ -1944,7 +1944,13 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         if stopped():
             return False
         if llama_cpp_managed_selected(self.config):
-            return self.llama_cpp_managed.ensure_running(should_stop=stopped)
+            ready = self.llama_cpp_managed.ensure_running(should_stop=stopped)
+            refresh = getattr(self.llama_cpp, "refresh_owned_startup_cache", None)
+            if ready and callable(refresh) and refresh():
+                for key in ("online", "version", "loaded_details"):
+                    self._meta_cache.pop(key, None)
+                    self._meta_cache_at.pop(key, None)
+            return ready
         if not bool(self.config.get("ollama", {}).get("enabled", False)):
             return self.llama_cpp.is_online()
         llama = self.config.get("llama_cpp", {})
