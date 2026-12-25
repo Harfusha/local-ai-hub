@@ -82,3 +82,58 @@ def test_owned_known_reranker_exact_host_tokens_and_unknown_fails_closed(monkeyp
     rr._model.config._commit_hash = "a" * 40
     with pytest.raises(AuxiliaryAdmissionError):
         rr._reranking_input_tokens({"input": [("q", "ě" * 80)]})
+
+def test_window_direct_fit_uses_one_exact_pair_encode_per_candidate():
+    class Counting(_CharacterTokenizer):
+        def __init__(self):
+            self.calls = []
+        def encode(self, query, text_pair=None, add_special_tokens=True, truncation=False):
+            self.calls.append((query, text_pair, add_special_tokens, truncation))
+            return super().encode(query, text_pair, add_special_tokens, truncation)
+    tokenizer = Counting()
+    docs = [f"short document {i}" for i in range(16)]
+    assert plan_windows(tokenizer, "q", docs, 128) == [(i, 0, len(doc)) for i, doc in enumerate(docs)]
+    assert tokenizer.calls == [("q", "", True, False)] + [("q", doc, True, False) for doc in docs]
+
+
+def test_window_direct_fit_checks_deadline_and_cancellation_before_commit(monkeypatch):
+    from threading import Event
+    import local_ai_hub.reranker_contracts as contracts
+    tick = [0.0]
+    cancel = Event()
+    monkeypatch.setattr(contracts.time, "perf_counter", lambda: tick[0])
+    class Expiring(_CharacterTokenizer):
+        def __init__(self, mode):
+            self.mode = mode
+        def encode(self, query, text_pair=None, add_special_tokens=True, truncation=False):
+            if text_pair:
+                if self.mode == "deadline":
+                    tick[0] = 2.0
+                else:
+                    cancel.set()
+            return super().encode(query, text_pair, add_special_tokens, truncation)
+    for mode in ("deadline", "cancel"):
+        tick[0] = 0.0
+        cancel.clear()
+        with pytest.raises(WindowPlanError, match="deadline or cancellation"):
+            plan_windows(Expiring(mode), "q", ["short"], 128, deadline=1.0, cancel_event=cancel)
+
+
+def test_window_long_nonmonotonic_slices_still_independently_verified():
+    class NonMonotonic(_CharacterTokenizer):
+        def __init__(self):
+            self.calls = []
+        def encode(self, query, text_pair=None, add_special_tokens=True, truncation=False):
+            self.calls.append(text_pair)
+            tokens = super().encode(query, text_pair, add_special_tokens, truncation)
+            # Deliberately non-monotonic near the binary-search boundary.
+            return tokens + [0] * 64 if 100 <= len(text_pair or "") <= 108 else tokens
+    tokenizer = NonMonotonic()
+    text = "a" * 75 + " " + "b" * 103
+    spans = plan_windows(tokenizer, "q", [text], 128)
+    assert spans[0][1] == 0 and spans[-1][2] == len(text)
+    assert all(a[2] >= b[1] for a, b in zip(spans, spans[1:]))
+    first = text[spans[0][1]:spans[0][2]]
+    assert tokenizer.calls.count(first) >= 2
+    for _, start, end in spans:
+        assert len(tokenizer.encode("q", text_pair=text[start:end])) <= 128

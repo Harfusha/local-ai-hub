@@ -56,9 +56,12 @@ class WindowPlanError(ValueError):
 
 def plan_windows(tokenizer: Any, query: str, documents: list[str], maximum: int, *, deadline: float | None = None, cancel_event: Any = None) -> list[tuple[int, int, int]]:
     """Cover every original passage; widths count the complete native pair."""
-    def fits(text: str) -> bool:
+    def check_deadline() -> None:
         if (deadline is not None and time.perf_counter() >= deadline) or (cancel_event is not None and cancel_event.is_set()):
             raise WindowPlanError("window planning deadline or cancellation")
+
+    def fits(text: str) -> bool:
+        check_deadline()
         return len(tokenizer.encode(query, text_pair=text, add_special_tokens=True, truncation=False)) <= maximum
 
     if not fits(""):
@@ -90,8 +93,11 @@ def plan_windows(tokenizer: Any, query: str, documents: list[str], maximum: int,
                 boundary = max(text.rfind("\n", start, end), text.rfind(" ", start, end))
                 if boundary > start + (end - start) * 3 // 4 and fits(text[start:boundary + 1]):
                     end = boundary + 1
-            if not fits(text[start:end]):
-                raise WindowPlanError("window exceeds reranker input")
+                if not fits(text[start:end]):
+                    raise WindowPlanError("window exceeds reranker input")
+            # A directly fitting immutable slice already has exact pair proof.
+            # Keep cancellation/deadline fencing even without a second encode.
+            check_deadline()
             windows.append((index, start, end))
             count += 1
             if end == len(text):
