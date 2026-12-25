@@ -85,12 +85,12 @@ def test_main_reuse_one_selected_environment_check_and_changed_requirements_rebu
     (new/'requirements-laya-openvino.txt').write_text('openvino==2.0\n',encoding='utf-8')
     cfg={'features':{'rag':True,'reranker':True},'models':{'embedding_backend':'openvino','reranker_backend':'openvino'},'_hardware':{'profile':'integrated'},'laya':{'enabled':True}}
     seen=[]
-    monkeypatch.setattr(setup,'verify_selected_environment',lambda python,environment,manifests,**kw: seen.append((environment,tuple(x.name for x in manifests),kw)) or True)
+    monkeypatch.setattr(setup,'verify_selected_environment_groups',lambda python,environment,groups,**kw: seen.append((environment,tuple(groups),kw)) or frozenset(groups))
     plan=setup.verified_main_dependency_reuse(old,new,cfg,{'laya_runtime':True},token_economy=False)
     assert plan==frozenset(('requirements-core.txt','requirements-openvino.txt'))
     assert len(seen)==1 and seen[0][0]==old/'.venv' and seen[0][2]['absent_packages']==('laya','vegaml')
     (new/'requirements-openvino.txt').write_text('openvino>=3\n',encoding='utf-8')
-    assert setup.verified_main_dependency_reuse(old,new,cfg,{},token_economy=False)==frozenset()
+    assert setup.verified_main_dependency_reuse(old,new,cfg,{},token_economy=False) is None
     assert len(seen)==1
 
 
@@ -131,3 +131,89 @@ def test_verified_interpreter_repairs_only_requested_manifest_without_pip_wheel_
     monkeypatch.setattr(setup,'run',lambda cmd,**_kw:calls.append(cmd))
     assert setup.install_requirements(python,req,optional=True,upgrade_tools=False)
     assert calls==[[str(python),'-m','pip','install','--disable-pip-version-check','-r',str(req)]]
+
+
+def test_group_probe_reports_installed_and_stale_requirements_separately(tmp_path, monkeypatch):
+    import json
+    import sys
+    from tools import setup_dependencies as dependencies
+    good = tmp_path / 'requirements-core.txt'
+    stale = tmp_path / 'requirements-openvino.txt'
+    good.write_text('packaging>=1\n', encoding='utf-8')
+    stale.write_text('local-ai-hub-synthetic-absent-fixture>=1\n', encoding='utf-8')
+    groups = {good.name: (good,), stale.name: (stale,)}
+    calls = []
+    def probe(command, **kwargs):
+        # Execute real grouped metadata and identity verification, without
+        # depending on pytest's host/user-site packages being visible to -I.
+        calls.append(command)
+        verified = dependencies._probe(json.loads(kwargs['input']))
+        return SimpleNamespace(returncode=0 if verified is not None else 1, stdout=json.dumps({'verified_groups': verified}))
+    monkeypatch.setattr(dependencies.subprocess, 'run', probe)
+    assert dependencies.verify_selected_environment_groups(Path(sys.executable), Path(sys.prefix), groups) == frozenset((good.name,))
+    assert len(calls) == 1 and calls[0][1:3] == ['-I', '-B']
+    assert dependencies.verify_selected_environment_groups(Path(sys.executable), tmp_path, groups) is None
+
+
+def test_main_dependency_plan_preserves_healthy_core_for_stale_optional(tmp_path, monkeypatch):
+    from tools import setup
+    old, new = tmp_path / 'installed', tmp_path / 'incoming'
+    old.mkdir(); new.mkdir()
+    manifests = ('requirements-core.txt', 'requirements-openvino.txt')
+    for path in (old, new):
+        (path / 'pyproject.toml').write_text('[project]\nname="local-ai-hub"\nversion="8.2.1"\n', encoding='utf-8')
+        for name in manifests:
+            (path / name).write_text('packaging>=1\n', encoding='utf-8')
+    cfg = {'features': {'rag': True, 'reranker': True}, 'models': {'embedding_backend': 'openvino', 'reranker_backend': 'openvino'}, '_hardware': {'profile': 'integrated'}, 'laya': {'enabled': True}}
+    calls = []
+    monkeypatch.setattr(setup, 'verify_selected_environment', lambda *_a, **_kw: False)
+    def probe(_python, env, groups, **kw):
+        calls.append((env, groups, kw))
+        return frozenset((manifests[0],))
+    monkeypatch.setattr(setup, 'verify_selected_environment_groups', probe, raising=False)
+    plan = setup.verified_main_dependency_reuse(old, new, cfg, {'laya_runtime': True}, token_economy=False)
+    assert plan == frozenset((manifests[0],))
+    assert len(calls) == 1 and calls[0][0] == old/'.venv'
+    assert set(calls[0][1]) == set(manifests)
+    assert calls[0][2]['absent_packages'] == ('laya', 'vegaml')
+
+
+def test_unchanged_isolated_laya_never_calls_resolver_or_device_probe(tmp_path, monkeypatch):
+    from tools import setup
+    monkeypatch.setattr(setup, 'needs_laya_openvino_for_setup', lambda _cfg: True)
+    monkeypatch.setattr(setup, 'install_laya_requirements', lambda *_a, **_kw: pytest.fail('must not reinstall healthy Laya'))
+    monkeypatch.setattr(setup, 'install_requirements', lambda *_a, **_kw: pytest.fail('must not reinstall healthy OpenVINO'))
+    monkeypatch.setattr(setup, 'run', lambda *_a, **_kw: pytest.fail('must not create another environment'))
+    python = setup.venv_python(tmp_path/'tool-envs'/'laya')
+    python.parent.mkdir(parents=True)
+    python.write_text('existing isolated interpreter', encoding='utf-8')
+    assert setup.prepare_isolated_laya_runtime(tmp_path, {}, allow_cpu=True, reused=frozenset(('requirements-laya-runtime.txt', 'requirements-laya-openvino.txt'))) == (True, None)
+
+
+def test_unchanged_isolated_laya_verifies_both_selected_manifests_once(tmp_path, monkeypatch):
+    from tools import setup
+    old, new = tmp_path/'old', tmp_path/'new'
+    old.mkdir(); new.mkdir()
+    names = ('requirements-laya-runtime.txt', 'requirements-laya-openvino.txt')
+    for path in (old,new):
+        for name in names:
+            (path/name).write_text('packaging>=1\n',encoding='utf-8')
+    monkeypatch.setattr(setup, '_laya_xpu_wheel_supported', lambda _cfg: True)
+    monkeypatch.setattr(setup, 'needs_laya_openvino_for_setup', lambda _cfg: True)
+    calls=[]
+    monkeypatch.setattr(setup,'verify_selected_environment', lambda _python,env,manifests,**kw: calls.append((env,tuple(p.name for p in manifests),kw['extra_requirements'])) or True)
+    assert setup.verified_laya_dependency_reuse(old,new,{},allow_cpu=True) == frozenset(names)
+    assert calls == [(old/'tool-envs'/'laya',names,('torch==2.14.0+xpu','pip'))]
+
+
+def test_new_laya_npu_dependency_enters_only_its_own_resolver(tmp_path, monkeypatch):
+    from tools import setup
+    python=setup.venv_python(tmp_path/'tool-envs'/'laya')
+    python.parent.mkdir(parents=True)
+    python.write_text('existing isolated interpreter',encoding='utf-8')
+    monkeypatch.setattr(setup,'needs_laya_openvino_for_setup',lambda _cfg:True)
+    monkeypatch.setattr(setup,'install_laya_requirements',lambda *_a,**_kw:pytest.fail('must not reinstall healthy Laya base'))
+    calls=[]
+    monkeypatch.setattr(setup,'run',lambda cmd,**_kw:calls.append(cmd))
+    assert setup.prepare_isolated_laya_runtime(tmp_path,{},allow_cpu=True,reused=frozenset(('requirements-laya-runtime.txt',)))==(True,None)
+    assert calls==[[str(python),'-m','pip','install','--disable-pip-version-check','-r',str(tmp_path/'requirements-laya-openvino.txt')]]

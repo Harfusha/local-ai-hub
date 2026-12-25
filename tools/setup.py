@@ -144,7 +144,10 @@ from local_ai_hub.rag_storage import rag_index_fingerprint  # noqa: E402
 from tools.config_migrations import _set_table_value, run_config_migrations  # noqa: E402
 from tools.setup_preflight import expand_directory, validate_install_paths  # noqa: E402
 from tools.setup_runtime import SetupRuntimeTransaction, validate_installed_runtime_identity  # noqa: E402
-from tools.setup_dependencies import dependency_manifest_digests, unchanged_dependency_manifests, verify_selected_environment  # noqa: E402
+from tools.setup_dependencies import (  # noqa: E402
+    dependency_manifest_digests, unchanged_dependency_manifests, verify_selected_environment,
+    verify_selected_environment_groups,
+)
 from tools.embedding_reset import (  # noqa: E402
     apply_embedding_reset, discard_embedding_reset_backup, restore_embedding_reset_backup,
 )
@@ -701,18 +704,18 @@ def prepare_state_migration_runtime(install_dir: Path) -> Path:
 
 
 def prepare_setup_runtime(install_dir: Path, transaction: SetupRuntimeTransaction, *,
-                          repair_existing_core: bool = False) -> Path:
+                          repair_groups: tuple[str, ...] = ()) -> Path:
     transaction.prepare()
     if transaction.preserved_runtime:
         python = venv_python(install_dir / ".venv")
         _add_runtime_site_packages(python)
-    elif repair_existing_core and transaction.reused_runtime:
-        # The editable install and manifest did not change; repair only the
-        # declared core group in the existing transactional candidate. Pip
-        # retains versions that already satisfy the requirements.
+    elif repair_groups and transaction.reused_runtime:
+        # The editable install and manifests did not change; resolve only the
+        # deficient groups together in the rollback candidate. Healthy groups
+        # must not enter the resolver again.
         python = venv_python(install_dir / ".venv")
-        run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r",
-             str(install_dir / "requirements-core.txt")], timeout=1800)
+        requirements = [part for name in repair_groups for part in ("-r", str(install_dir / name))]
+        run([str(python), "-m", "pip", "install", "--disable-pip-version-check", *requirements], timeout=1800)
         _add_runtime_site_packages(python)
     else:
         python = prepare_state_migration_runtime(install_dir)
@@ -5217,37 +5220,22 @@ def selected_main_dependency_manifests(cfg: dict[str, Any], setup_choices: dict[
 
 def verified_main_dependency_reuse(install_dir: Path, source_root: Path, cfg: dict[str, Any],
                                    setup_choices: dict[str, Any], *, token_economy: bool,
-                                   manifest_match: bool | None = None) -> frozenset[str]:
+                                   manifest_match: bool | None = None) -> frozenset[str] | None:
     selected = selected_main_dependency_manifests(cfg, setup_choices, token_economy=token_economy)
     if manifest_match is None:
         manifest_match = unchanged_dependency_manifests(install_dir, source_root, ("pyproject.toml", *selected))
     if not manifest_match:
-        return frozenset()
+        return None
     try:
         version = tomllib.loads((source_root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
         environment = install_dir / ".venv"
         laya = cfg.get("laya", {}).get("enabled", True) is not False and setup_choices.get("laya_runtime", False)
-        verified = verify_selected_environment(venv_python(environment), environment,
-            [source_root / name for name in selected], hub_module=install_dir / "src/local_ai_hub/__init__.py",
+        return verify_selected_environment_groups(venv_python(environment), environment,
+            {name: (source_root / name,) for name in selected}, hub_module=install_dir / "src/local_ai_hub/__init__.py",
             hub_version=version, extra_requirements=("pip",),
             absent_packages=("laya", "vegaml") if laya else ())
-        return frozenset(selected) if verified else frozenset()
     except (OSError, ValueError, TypeError, KeyError):
-        return frozenset()
-
-
-def verified_incremental_core_candidate(install_dir: Path, source_root: Path,
-                                        cfg: dict[str, Any], setup_choices: dict[str, Any]) -> bool:
-    """The previous editable interpreter is healthy enough to repair a matching manifest in a rollback copy."""
-    try:
-        version = tomllib.loads((source_root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        environment = install_dir / ".venv"
-        laya = cfg.get("laya", {}).get("enabled", True) is not False and setup_choices.get("laya_runtime", False)
-        return verify_selected_environment(venv_python(environment), environment, (),
-            hub_module=install_dir / "src/local_ai_hub/__init__.py", hub_version=version,
-            extra_requirements=("pip",), absent_packages=("laya", "vegaml") if laya else ())
-    except (OSError, ValueError, TypeError, KeyError):
-        return False
+        return None
 
 
 def verified_laya_dependency_reuse(install_dir: Path, source_root: Path, cfg: dict[str, Any], *,
@@ -5277,6 +5265,21 @@ def verified_laya_dependency_reuse(install_dir: Path, source_root: Path, cfg: di
             and verified((base, npu))):
         return frozenset((base, npu))
     return frozenset((base,)) if verified((base,)) else frozenset()
+
+
+def prepare_isolated_laya_runtime(install_dir: Path, cfg: dict[str, Any], *, allow_cpu: bool,
+                                  reused: frozenset[str]) -> tuple[bool, bool | None]:
+    python = ensure_venv(install_dir / "tool-envs" / "laya")
+    if "requirements-laya-runtime.txt" in reused:
+        # Verified installed metadata is not a new physical GPU qualification.
+        runtime_ok, gpu_verified = True, None
+    else:
+        runtime_ok, gpu_verified = install_laya_requirements(python, install_dir, cfg, allow_cpu=allow_cpu)
+    if runtime_ok and needs_laya_openvino_for_setup(cfg) and "requirements-laya-openvino.txt" not in reused:
+        if not install_requirements(python, install_dir / "requirements-laya-openvino.txt", optional=True,
+                **({"upgrade_tools": False} if "requirements-laya-runtime.txt" in reused else {})):
+            log("Optional Laya NPU runtime could not be installed; other verified devices remain available.")
+    return runtime_ok, gpu_verified
 
 
 def _configured_ollama_model_candidates(cfg: dict[str, Any]) -> list[str]:
@@ -6916,26 +6919,27 @@ def install_managed_runtime(
     selected_main = selected_main_dependency_manifests(cfg, setup_choices, token_economy=token_economy_selected)
     main_manifest_match = (previous_install_identity is not None and not args.full_reinstall
         and unchanged_dependency_manifests(install_dir, SOURCE_ROOT, ("pyproject.toml", *selected_main)))
-    main_reused = verified_main_dependency_reuse(
+    main_verified = verified_main_dependency_reuse(
         install_dir, SOURCE_ROOT, cfg, setup_choices, token_economy=token_economy_selected,
         manifest_match=main_manifest_match,
-    ) if main_manifest_match else frozenset()
-    repair_existing_core = bool(main_manifest_match and not main_reused
-        and verified_incremental_core_candidate(install_dir, SOURCE_ROOT, cfg, setup_choices))
+    ) if main_manifest_match else None
+    main_reused = main_verified or frozenset()
+    repair_groups = tuple(name for name in selected_main if name not in main_verified) if main_verified is not None else ()
+    preserve_main_runtime = main_verified == frozenset(selected_main)
     laya_reused = verified_laya_dependency_reuse(
         install_dir, SOURCE_ROOT, cfg, allow_cpu=cfg.get("laya", {}).get("runtime", {}).get("allow_cpu", True) is True,
     ) if (previous_install_identity is not None and not args.full_reinstall
           and cfg.get("laya", {}).get("enabled", True) is not False and setup_choices.get("laya_runtime", False)) else frozenset()
-    if main_reused:
+    if preserve_main_runtime:
         log("Verified unchanged installed main dependency groups; preserving managed environment in place.")
-    if repair_existing_core:
-        log("Matching installed manifests but missing/outdated dependencies; repairing the existing interpreter in a transactional candidate.")
+    if repair_groups:
+        log(f"Matching installed manifests; repairing only deficient groups in a transactional candidate: {', '.join(repair_groups)}")
     if laya_reused:
         log("Verified unchanged isolated Laya dependency groups; preserving existing packages.")
     runtime_transaction = SetupRuntimeTransaction(
         install_dir,
-        copy_reusable_runtime=state_backup_enabled or repair_existing_core,
-        preserve_runtime_in_place=bool(main_reused),
+        copy_reusable_runtime=state_backup_enabled or bool(repair_groups),
+        preserve_runtime_in_place=preserve_main_runtime,
     )
     hub_python = venv_python(install_dir / ".venv")
     previous_state_version = _state_migrations_module.read_state_version(state_dir)
@@ -7009,15 +7013,20 @@ def install_managed_runtime(
         nonlocal resume_previous_service, main_reused
         install_phase(args, "Installing the Hub runtime")
         try:
-            hub_python = prepare_setup_runtime(install_dir, runtime_transaction, repair_existing_core=repair_existing_core)
-            if repair_existing_core and runtime_transaction.reused_runtime:
-                # Genuine package repair changed the candidate. Confirm all
-                # unmodified selected groups once, so healthy optional groups
-                # do not enter the resolver again.
-                main_reused = verified_main_dependency_reuse(
+            hub_python = prepare_setup_runtime(install_dir, runtime_transaction, repair_groups=repair_groups)
+            if repair_groups and runtime_transaction.reused_runtime:
+                # A repair can affect shared transitive dependencies. Verify
+                # every selected group before state migration; otherwise the
+                # unchanged previous runtime can still be restored safely.
+                verified_after_repair = verified_main_dependency_reuse(
                     install_dir, SOURCE_ROOT, cfg, setup_choices, token_economy=token_economy_selected,
                     manifest_match=True,
                 )
+                if verified_after_repair != frozenset(selected_main):
+                    raise RuntimeError("repaired runtime does not satisfy every selected incoming dependency group")
+                main_reused = verified_after_repair
+            elif not runtime_transaction.preserved_runtime:
+                main_reused = frozenset()
         except (Exception, KeyboardInterrupt) as exc:
             core_runtime_error = exc
             return False, f"core runtime installation failed: {str(exc) or type(exc).__name__}"
@@ -7338,7 +7347,7 @@ def install_managed_runtime(
         fp4_model_catalog = {"status": "unavailable", "catalog_version": "unavailable", "reason": str(exc)}
         log(f"NOTICE: static FP4 catalog unavailable; configured routes are retained: {exc}")
     existing_dependency_tools = (runtime_transaction.preserved_runtime
-                                 or repair_existing_core and runtime_transaction.reused_runtime)
+                                 or repair_groups and runtime_transaction.reused_runtime)
 
     def main_requirements(requirement: Path) -> bool:
         return requirement.name in main_reused or install_requirements(
@@ -7586,20 +7595,9 @@ def install_managed_runtime(
     laya_gpu_device_verified: bool | None = None
     laya_cpu_verified: bool | None = None
     if laya_runtime_selected:
-        laya_python = ensure_venv(install_dir / "tool-envs" / "laya")
-        if "requirements-laya-runtime.txt" in laya_reused:
-            # Matching package metadata is evidence of installed dependencies,
-            # not a new physical accelerator qualification.
-            laya_runtime_ok, laya_gpu_device_verified = True, None
-        else:
-            laya_runtime_ok, laya_gpu_device_verified = install_laya_requirements(
-                laya_python, install_dir, cfg, allow_cpu=laya_runtime_cfg.get("allow_cpu", True) is True,
-            )
-        if laya_runtime_ok and needs_laya_openvino_for_setup(cfg):
-            if ("requirements-laya-openvino.txt" not in laya_reused
-                    and not install_requirements(laya_python, install_dir / "requirements-laya-openvino.txt", optional=True,
-                        **({"upgrade_tools": False} if "requirements-laya-runtime.txt" in laya_reused else {}))):
-                log("Optional Laya NPU runtime could not be installed; other verified devices remain available.")
+        laya_runtime_ok, laya_gpu_device_verified = prepare_isolated_laya_runtime(
+            install_dir, cfg, allow_cpu=laya_runtime_cfg.get("allow_cpu", True) is True, reused=laya_reused,
+        )
         if laya_runtime_ok and not main_reused:
             cleanup = run(
                 [str(hub_python), "-m", "pip", "uninstall", "-y", "laya", "vegaml"],
@@ -7933,7 +7931,8 @@ def install_managed_runtime(
             install_dir, tuple(name for name in _update_transaction_module.PAYLOAD_FILES
                                if name.startswith("requirements-") or name == "pyproject.toml")),
         "dependency_reuse": {"main_environment_preserved": runtime_transaction.preserved_runtime,
-                             "incremental_core_repair": bool(repair_existing_core and runtime_transaction.reused_runtime),
+                             "incremental_core_repair": bool("requirements-core.txt" in repair_groups and runtime_transaction.reused_runtime),
+                             "repaired_main_manifests": list(repair_groups) if runtime_transaction.reused_runtime else [],
                              "verified_main_manifests": sorted(main_reused),
                              "verified_isolated_laya_manifests": sorted(laya_reused)},
         "install_dir": str(install_dir),

@@ -106,54 +106,74 @@ def installed_requirements_satisfied(requirements: Iterable[str], *,
         return False
 
 
-def verify_selected_environment(python: Path, environment: Path, manifests: Sequence[Path], *,
-                                hub_module: Path | None = None, hub_version: str | None = None,
-                                extra_requirements: Sequence[str] = (),
-                                absent_packages: Sequence[str] = ()) -> bool:
-    """Probe selected package metadata using the actual managed interpreter once per update."""
+def verify_selected_environment_groups(python: Path, environment: Path,
+                                       groups: dict[str, Sequence[Path]], *,
+                                       hub_module: Path | None = None, hub_version: str | None = None,
+                                       extra_requirements: Sequence[str] = (),
+                                       absent_packages: Sequence[str] = ()) -> frozenset[str] | None:
+    """One actual managed-interpreter probe; None means the prior identity is unverified."""
     try:
-        if not python.is_file() or not environment.is_dir() or len(manifests) > 16:
-            return False
-        requirements = list(extra_requirements)
-        for path in manifests:
-            if not _regular_file(path) or path.stat().st_size > 256 * 1024:
-                return False
-            requirements.extend(path.read_text(encoding="utf-8").splitlines())
+        if not python.is_file() or not environment.is_dir() or sum(map(len, groups.values())) > 16:
+            return None
+        requirements = {}
+        for name, manifests in groups.items():
+            lines = []
+            for path in manifests:
+                if not _regular_file(path) or path.stat().st_size > 256 * 1024:
+                    return None
+                lines.extend(path.read_text(encoding="utf-8").splitlines())
+            requirements[name] = lines
         request = {"prefix": str(environment.resolve(strict=True)), "python_version": list(sys.version_info[:2]),
-                   "requirements": requirements,
+                   "groups": requirements, "extra_requirements": list(extra_requirements),
                    "hub_module": str(hub_module.resolve(strict=True)) if hub_module is not None else None,
                    "hub_version": hub_version, "absent_packages": list(absent_packages)}
         result = subprocess.run([str(python), "-I", "-B", str(Path(__file__).resolve())],
             input=json.dumps(request), encoding="utf-8", errors="replace", capture_output=True,
             timeout=60, check=False, **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}))
-        return result.returncode == 0 and json.loads(result.stdout) == {"verified": True}
-    except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError):
-        return False
+        verified = json.loads(result.stdout).get("verified_groups") if result.returncode == 0 else None
+        if (isinstance(verified, list) and all(isinstance(name, str) for name in verified)
+                and set(verified).issubset(groups)):
+            return frozenset(verified)
+        return None
+    except (OSError, ValueError, TypeError, AttributeError, RuntimeError, subprocess.SubprocessError):
+        return None
 
 
-def _probe(request: dict[str, Any]) -> bool:
+def verify_selected_environment(python: Path, environment: Path, manifests: Sequence[Path], *,
+                                hub_module: Path | None = None, hub_version: str | None = None,
+                                extra_requirements: Sequence[str] = (),
+                                absent_packages: Sequence[str] = ()) -> bool:
+    return verify_selected_environment_groups(python, environment, {"all": manifests},
+        hub_module=hub_module, hub_version=hub_version, extra_requirements=extra_requirements,
+        absent_packages=absent_packages) == frozenset(("all",))
+
+
+def _probe(request: dict[str, Any]) -> list[str] | None:
     if (Path(sys.prefix).resolve(strict=True) != Path(request["prefix"]).resolve(strict=True)
             or list(sys.version_info[:2]) != request["python_version"]):
-        return False
+        return None
     if request["hub_module"] is not None:
         spec = importlib.util.find_spec("local_ai_hub")
         if (spec is None or not spec.origin
                 or Path(spec.origin).resolve(strict=True) != Path(request["hub_module"]).resolve(strict=True)
                 or importlib.metadata.version("local-ai-hub") != request["hub_version"]):
-            return False
+            return None
     for name in request["absent_packages"]:
         try:
             importlib.metadata.distribution(name)
-            return False
+            return None
         except importlib.metadata.PackageNotFoundError:
             pass
-    return installed_requirements_satisfied(request["requirements"])
+    if not installed_requirements_satisfied(request["extra_requirements"]):
+        return None
+    return [name for name, requirements in request["groups"].items()
+            if installed_requirements_satisfied(requirements)]
 
 
 if __name__ == "__main__":
     try:
         verified = _probe(json.load(sys.stdin))
     except Exception:
-        verified = False
-    print(json.dumps({"verified": verified}))
-    raise SystemExit(0 if verified else 1)
+        verified = None
+    print(json.dumps({"verified_groups": verified}))
+    raise SystemExit(0 if verified is not None else 1)

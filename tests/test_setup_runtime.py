@@ -632,7 +632,7 @@ def test_unchanged_manifest_dependency_repair_reuses_copy_and_only_resolves_core
     monkeypatch.setattr(setup,'run',lambda cmd,**_kw:calls.append(tuple(cmd[1:])))
     monkeypatch.setattr(setup,'verify_installed_runtime',lambda python,root:calls.append(('identity',root)))
     tx=setup_runtime.SetupRuntimeTransaction(installed_runtime,copy_reusable_runtime=True)
-    python=setup.prepare_setup_runtime(installed_runtime,tx,repair_existing_core=True)
+    python=setup.prepare_setup_runtime(installed_runtime,tx,repair_groups=('requirements-core.txt',))
     assert tx.reused_runtime and not tx.preserved_runtime
     assert calls==[('-m','pip','install','--disable-pip-version-check','-r',str(installed_runtime/'requirements-core.txt')),
                    ('site',python),('-m','pip','check'),('identity',installed_runtime)]
@@ -651,3 +651,40 @@ def test_preserve_runtime_rejects_replaced_directory_between_verification_and_pr
     with pytest.raises(ValueError,match='verified reusable runtime'):
         tx.prepare()
     assert (original/'package.py').is_file() and (tx.venv/'package.py').is_file()
+
+
+@pytest.mark.parametrize('repair_groups', [('requirements-openvino.txt',), ('requirements-ast-index.txt', 'requirements-openvino.txt')])
+def test_only_stale_optional_groups_enter_resolver_before_migration(installed_runtime, monkeypatch, repair_groups):
+    from tools import setup
+    calls = []
+    monkeypatch.setattr(setup, 'prepare_state_migration_runtime', lambda *_: pytest.fail('must not rebuild healthy core'))
+    monkeypatch.setattr(setup, '_add_runtime_site_packages', lambda python: calls.append(('site', python)))
+    monkeypatch.setattr(setup, 'run', lambda cmd, **_kw: calls.append(tuple(cmd[1:])))
+    monkeypatch.setattr(setup, 'verify_installed_runtime', lambda python, root: calls.append(('identity', root)))
+    tx = setup_runtime.SetupRuntimeTransaction(installed_runtime, copy_reusable_runtime=True)
+    python = setup.prepare_setup_runtime(installed_runtime, tx, repair_groups=repair_groups)
+    expected = ('-m', 'pip', 'install', '--disable-pip-version-check', *(part for name in repair_groups for part in ('-r', str(installed_runtime/name))))
+    assert calls == [expected, ('site', python), ('-m', 'pip', 'check'), ('identity', installed_runtime)]
+    assert tx.rollback()[0] is True
+    assert (tx.venv/'package.py').read_text() == 'previous dependency'
+    assert tx.cleanup()[0] is True
+
+
+def test_failed_optional_repair_restores_previous_runtime_before_state_changes(installed_runtime, monkeypatch):
+    import subprocess
+    from tools import setup
+    tx = setup_runtime.SetupRuntimeTransaction(installed_runtime, copy_reusable_runtime=True)
+    original_id = tx.venv.stat().st_ino
+    def fail_repair(command, **_kw):
+        assert command[1:4] == ['-m', 'pip', 'install']
+        (tx.venv/'package.py').write_text('failed candidate dependency', encoding='utf-8')
+        raise subprocess.CalledProcessError(1,command)
+    monkeypatch.setattr(setup,'run',fail_repair)
+    monkeypatch.setattr(setup,'verify_installed_runtime',lambda *_a:pytest.fail('must not activate failed candidate'))
+    with pytest.raises(subprocess.CalledProcessError):
+        setup.prepare_setup_runtime(installed_runtime,tx,repair_groups=('requirements-openvino.txt',))
+    assert tx.rollback()[0] is True
+    assert tx.venv.stat().st_ino == original_id
+    assert (tx.venv/'package.py').read_text() == 'previous dependency'
+    assert (installed_runtime/'state/user.db').read_text() == 'user data'
+    assert tx.cleanup()[0] is True
