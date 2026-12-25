@@ -415,23 +415,33 @@ def managed_laya_adapter(
     bin_dir, executable = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
     python = install_root / "tool-envs" / "laya" / bin_dir / executable
     worker = install_root / "tools" / "laya_runtime_worker.py"
-    try:
-        result = subprocess.run(
-            [str(python), "-I", str(worker), "--devices"], check=True, capture_output=True,
-            encoding="utf-8", timeout=auxiliary_timeout(45), **hidden_run_kwargs(),
-        )
-        devices = tuple(DeviceCandidate(**device) for device in json.loads(result.stdout))
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
-        raise LayaRuntimeUnavailable("isolated Laya runtime could not report its devices") from exc
-    devices = tuple(
-        candidate for candidate in devices
-        if (allow_cpu or candidate.device_class != "cpu") and (not cpu_only or candidate.device_class == "cpu")
-    )
+    if cpu_only:
+        # A CPU-only policy needs no accelerator inventory. Defer the real CPU
+        # capability/placement check to the owned worker's load handshake, rather
+        # than importing Torch in a separate process just to discard its probes.
+        if not python.is_file() or not worker.is_file():
+            raise LayaRuntimeUnavailable("isolated Laya runtime could not report its devices")
+        devices = ()
+        probe_ms = 0.0
+    else:
+        started = time.perf_counter()
+        try:
+            result = subprocess.run(
+                [str(python), "-I", str(worker), "--devices"], check=True, capture_output=True,
+                encoding="utf-8", timeout=auxiliary_timeout(45), **hidden_run_kwargs(),
+            )
+            devices = tuple(DeviceCandidate(**device) for device in json.loads(result.stdout))
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as exc:
+            raise LayaRuntimeUnavailable("isolated Laya runtime could not report its devices") from exc
+        probe_ms = max(0.0, (time.perf_counter() - started) * 1000.0)
+        devices = tuple(candidate for candidate in devices if allow_cpu or candidate.device_class != "cpu")
     return LayaRuntimeAdapter(
         checkpoint_path=checkpoint_path, revision=revision, expected_sha256=expected_sha256,
         device_candidates=devices, runtime_python=python, runtime_worker=worker,
         capacity_manager=capacity_manager,
         config=config,
+        deferred_managed_cpu=cpu_only and allow_cpu,
+        adapter_device_probe_ms=probe_ms,
     )
 
 
@@ -455,6 +465,10 @@ class LayaRuntimeMetadata:
     fallback_reason: str | None
     model_digest: str | None = None
     tokenizer_digest: str | None = None
+    # Probe is one-time per adapter. Cold-load stages are None on warm requests.
+    adapter_device_probe_ms: float | None = None
+    checkpoint_verification_ms: float | None = None
+    provider_session_load_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -531,6 +545,8 @@ class LayaRuntimeAdapter:
         capacity_request_bytes: int | None = None,
         config: Mapping[str, Any] | None = None,
         clock: Callable[[], float] = time.perf_counter,
+        deferred_managed_cpu: bool = False,
+        adapter_device_probe_ms: float | None = None,
     ) -> None:
         self.checkpoint_path = Path(checkpoint_path)
         if not self.checkpoint_path.is_absolute():
@@ -574,6 +590,10 @@ class LayaRuntimeAdapter:
         self._runtime_worker = Path(runtime_worker) if runtime_worker is not None else _WORKER
         if not self._runtime_worker.is_absolute():
             raise ValueError("isolated Laya worker path must be absolute")
+        if deferred_managed_cpu and (self.device_candidates or self._runtime_python is None or loader is not None):
+            raise ValueError("deferred CPU discovery requires an isolated managed worker without probed devices")
+        self._deferred_managed_cpu = deferred_managed_cpu
+        self._adapter_device_probe_ms = adapter_device_probe_ms
         if capacity_manager is not None and not callable(
             getattr(capacity_manager, "acquire_gpu_capacity_lease", None)
         ):
@@ -600,7 +620,11 @@ class LayaRuntimeAdapter:
         self._loaded_device_fallback: str | None = None
         self._call_lock = threading.Lock()
 
-    def _load(self) -> Any:
+    def _stage_elapsed_ms(self, started: float) -> float:
+        elapsed = max(0.0, (self._clock() - started) * 1000.0)
+        return elapsed if math.isfinite(elapsed) else 0.0
+
+    def _load(self, *, stages: dict[str, float] | None = None) -> Any:
         if self._capacity_provider_cleanup_unconfirmed:
             raise _LayaCleanupUnconfirmed(
                 "previous Laya provider cleanup remains unconfirmed; refusing a second load"
@@ -609,9 +633,12 @@ class LayaRuntimeAdapter:
         required = ("rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json")
         if not path.is_dir() or any(not (path / item).is_file() for item in required):
             raise FileNotFoundError("installed Laya checkpoint is incomplete")
+        verification_started = self._clock()
         verified_hashes, observations = verified_hash_manifest_receipt(
             path, self.expected_sha256, identity=("Harfusha/local-ai-hub-laya-run-expanded", self.revision),
         )
+        if stages is not None:
+            stages["checkpoint_verification_ms"] = self._stage_elapsed_ms(verification_started)
         verified_checkpoint = None if observations is None else {
             "path": str(path), "revision": self.revision, "hashes": verified_hashes,
             "files": [[relative, resolved, list(identity)] for relative, resolved, identity in observations],
@@ -620,6 +647,7 @@ class LayaRuntimeAdapter:
         tokenizer_files = {name: digest for name, digest in verified_hashes.items() if name.startswith("tokenizer/")}
         self._model_digest = hashlib.sha256(canonical_json({"revision": self.revision, "files": model_files}).encode("utf-8")).hexdigest()
         self._tokenizer_digest = hashlib.sha256(canonical_json({"revision": self.revision, "files": tokenizer_files}).encode("utf-8")).hexdigest()
+        provider_started = self._clock()
         candidates = sorted(
             (
                 candidate
@@ -633,6 +661,14 @@ class LayaRuntimeAdapter:
             ),
             key=lambda item: (_DEVICE_PRIORITY[item.device_class], item.provider, item.device),
         )
+        if self._deferred_managed_cpu and ("torch", "cpu") not in self._failed_devices:
+            # This is the sole attempted route, not a probed or resident device.
+            # It is kept out of device_candidates and only published after the
+            # worker verifies that actual model parameter placement is CPU.
+            candidates.append(DeviceCandidate(
+                provider="torch", device="cpu", device_class="cpu", device_name="CPU",
+                runtime_version="pending_worker_load", available=True, supports_laya=True,
+            ))
         if not candidates:
             raise LayaRuntimeUnavailable("no compatible and eligible Laya device is available")
         loader = self._loader
@@ -757,11 +793,13 @@ class LayaRuntimeAdapter:
                 device=selected.device,
                 device_class=selected.device_class,
                 device_name=selected.device_name,
-                runtime_version=selected.runtime_version or runtime_version,
+                runtime_version=runtime_version if self._deferred_managed_cpu else selected.runtime_version or runtime_version,
                 available=selected.available,
                 supports_laya=selected.supports_laya,
                 quality_passed=None,
             )
+            if stages is not None:
+                stages["provider_session_load_ms"] = self._stage_elapsed_ms(provider_started)
             return model
         raise LayaRuntimeUnavailable("all eligible Laya devices failed: " + ",".join(errors)) from last_error
 
@@ -1022,7 +1060,8 @@ class LayaRuntimeAdapter:
                 if not callable(bind_close_session):
                     raise RuntimeError("provider close callback unavailable")
                 bind_close_session(self._close_with_capacity)
-            with session_lifecycle.inference_session(self._load) as model:
+            load_stages: dict[str, float] = {}
+            with session_lifecycle.inference_session(lambda: self._load(stages=load_stages)) as model:
                 state, questions = self._decision_input(request, decision_input)
                 inference_started = self._clock()
                 try:
@@ -1097,6 +1136,9 @@ class LayaRuntimeAdapter:
                         fallback_reason="PREDICTION_FAILED",
                         model_digest=self._model_digest,
                         tokenizer_digest=self._tokenizer_digest,
+                        adapter_device_probe_ms=self._adapter_device_probe_ms,
+                        checkpoint_verification_ms=load_stages.get("checkpoint_verification_ms"),
+                        provider_session_load_ms=load_stages.get("provider_session_load_ms"),
                     )
                     outcome = LayaRuntimeOutcome(decision=failed, runtime=runtime)
                     if outcome_recorder is not None:
@@ -1139,6 +1181,9 @@ class LayaRuntimeAdapter:
                     fallback_reason=self._loaded_device_fallback,
                     model_digest=self._model_digest,
                     tokenizer_digest=self._tokenizer_digest,
+                    adapter_device_probe_ms=self._adapter_device_probe_ms,
+                    checkpoint_verification_ms=load_stages.get("checkpoint_verification_ms"),
+                    provider_session_load_ms=load_stages.get("provider_session_load_ms"),
                 )
                 outcome = LayaRuntimeOutcome(decision=decision, runtime=runtime)
                 if outcome_recorder is not None:

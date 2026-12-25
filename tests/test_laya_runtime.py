@@ -238,13 +238,120 @@ def test_managed_adapter_uses_worker_from_install_root_for_probe_and_inference(t
 
     managed = runtime_module.managed_laya_adapter(
         install_dir, checkpoint_path=str(checkpoint), revision=REVISION,
-        expected_sha256=HASHES, allow_cpu=True, cpu_only=True,
+        expected_sha256=HASHES, allow_cpu=True,
     )
     assert Path(probe_calls[0][2]) == worker
     assert managed._runtime_worker == worker
 
     managed._load()
     assert session_calls[0]["worker"] == worker
+
+
+def test_cpu_only_managed_worker_defers_probe_and_reports_real_cold_and_warm_stages(tmp_path, monkeypatch):
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    install = tmp_path / "install"
+    worker = install / "tools" / "laya_runtime_worker.py"
+    worker.parent.mkdir(parents=True)
+    worker.write_text("# fixture worker\n", encoding="utf-8")
+    python = install / "tool-envs" / "laya" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"fixture python path")
+    checkpoint = make_checkpoint(tmp_path / "data")
+    opened = []
+
+    def forbidden_probe(*args, **kwargs):
+        pytest.fail("CPU-only managed loading must not start a separate device probe")
+
+    class Session(FakeAgent):
+        device = "cpu"
+        runtime_version = "worker-confirmed-runtime"
+
+        def __init__(self, **kwargs):
+            opened.append(kwargs)
+            super().__init__(self.device)
+
+    monkeypatch.setattr(runtime_module.subprocess, "run", forbidden_probe)
+    monkeypatch.setattr(runtime_module, "_LayaWorkerSession", Session)
+    managed = runtime_module.managed_laya_adapter(
+        install, checkpoint_path=str(checkpoint), revision=REVISION,
+        expected_sha256=HASHES, allow_cpu=True, cpu_only=True,
+    )
+    assert managed.device_candidates == ()  # No unverified inventory claim.
+    assert managed._selected_device is None
+    shared = lifecycle()
+    request, evidence = request_and_evidence()
+    first = managed.evaluate_decision(request, evidence, session_lifecycle=shared)
+    second = managed.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert first.decision.success and second.decision.success
+    assert len(opened) == 1 and opened[0]["device"] == "cpu"
+    assert first.runtime.provider == "torch"
+    assert first.runtime.parameter_device == "cpu"
+    assert first.runtime.runtime_version == "worker-confirmed-runtime"
+    assert first.runtime.execution_verification == "NOT_VERIFIED"
+    assert first.runtime.adapter_device_probe_ms == 0
+    assert first.runtime.checkpoint_verification_ms >= 0
+    assert first.runtime.provider_session_load_ms >= 0
+    assert second.runtime.checkpoint_verification_ms is None
+    assert second.runtime.provider_session_load_ms is None
+
+
+@pytest.mark.parametrize("reported_device", ["xpu:0", "cuda:0"])
+def test_cpu_only_managed_worker_rejects_mismatched_parameter_device(tmp_path, monkeypatch, reported_device):
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    install = tmp_path / "install"
+    worker = install / "tools" / "laya_runtime_worker.py"
+    worker.parent.mkdir(parents=True)
+    worker.write_text("# fixture worker\n", encoding="utf-8")
+    python = install / "tool-envs" / "laya" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"fixture python path")
+    checkpoint = make_checkpoint(tmp_path / "data")
+    closed = []
+
+    class WrongSession:
+        device = reported_device
+        runtime_version = "unverified-worker"
+
+        def __init__(self, **kwargs):
+            assert kwargs["device"] == "cpu"
+
+        def close(self):
+            closed.append(True)
+            return True
+
+    monkeypatch.setattr(runtime_module.subprocess, "run", lambda *a, **k: pytest.fail("unexpected probe"))
+    monkeypatch.setattr(runtime_module, "_LayaWorkerSession", WrongSession)
+    managed = runtime_module.managed_laya_adapter(
+        install, checkpoint_path=str(checkpoint), revision=REVISION,
+        expected_sha256=HASHES, allow_cpu=True, cpu_only=True,
+    )
+    request, evidence = request_and_evidence()
+    outcome = managed.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert not outcome.decision.success and outcome.runtime is None
+    assert managed._selected_device is None
+    assert closed == [True]
+
+
+def test_cpu_only_managed_adapter_does_not_invent_cpu_permission_or_missing_runtime(tmp_path, monkeypatch):
+    runtime_module = importlib.import_module("local_ai_hub.laya_runtime")
+    install = tmp_path / "install"
+    worker = install / "tools" / "laya_runtime_worker.py"
+    python = install / "tool-envs" / "laya" / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
+    checkpoint = make_checkpoint(tmp_path / "data")
+    monkeypatch.setattr(runtime_module.subprocess, "run", lambda *a, **k: pytest.fail("unexpected probe"))
+    monkeypatch.setattr(runtime_module, "_LayaWorkerSession", lambda **k: pytest.fail("unexpected worker"))
+    kwargs = dict(checkpoint_path=str(checkpoint), revision=REVISION, expected_sha256=HASHES, cpu_only=True)
+    with pytest.raises(runtime_module.LayaRuntimeUnavailable, match="could not report its devices"):
+        runtime_module.managed_laya_adapter(install, allow_cpu=True, **kwargs)
+    worker.parent.mkdir(parents=True)
+    worker.write_text("# fixture worker\n", encoding="utf-8")
+    python.parent.mkdir(parents=True)
+    python.write_bytes(b"fixture python path")
+    managed = runtime_module.managed_laya_adapter(install, allow_cpu=False, **kwargs)
+    request, evidence = request_and_evidence()
+    outcome = managed.evaluate_decision(request, evidence, session_lifecycle=lifecycle())
+    assert not outcome.decision.success and outcome.runtime is None
+    assert managed._selected_device is None
 
 
 def test_managed_laya_reuses_exact_checkpoint_receipt_across_worker_reloads(tmp_path, monkeypatch):
