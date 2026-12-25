@@ -206,10 +206,9 @@ class RAGIndexMixin:
                 def fits(part: str) -> bool:
                     return len(tokenizer.encode("passage: " + part, add_special_tokens=True,
                                                 truncation=False)) <= max_length
-                result = [part for part in self._split_chunks_by_fit(chunks, fits) if part.strip()]
-                if not all(fits(part) for part in result):
-                    raise ValueError("tokenizer could not partition source")
-                return result
+                # The exact pinned tokenizer certifies each nonblank leaf as it
+                # is emitted. Do not encode the identical result a second time.
+                return [part for part in self._split_chunks_by_fit(chunks, fits, require_fit=True) if part.strip()]
             except Exception as exc:
                 raise EmbeddingChunkContractUnavailable(
                     "Exact E5 tokenizer unavailable; cache the pinned tokenizer before indexing."
@@ -278,13 +277,23 @@ class RAGIndexMixin:
         return chunks
 
     @staticmethod
-    def _split_chunks_by_fit(chunks: list[str], fits: Any) -> list[str]:
-        """Deterministically bisect oversized chunks without dropping characters."""
+    def _split_chunks_by_fit(chunks: list[str], fits: Any, *, require_fit: bool = False) -> list[str]:
+        """Deterministically bisect oversized chunks without dropping characters.
+
+        Exact E5 mode refuses a nonblank irreducible leaf, rather than relying
+        on a second pass over successful outputs. Generic callers keep their
+        historical one-character fallback.
+        """
         result: list[str] = []
         pending = list(reversed(chunks))
         while pending:
             part = pending.pop()
-            if fits(part) or len(part) <= 1:
+            if fits(part):
+                result.append(part)
+                continue
+            if len(part) <= 1:
+                if require_fit and part.strip():
+                    raise ValueError("tokenizer could not partition source")
                 result.append(part)
                 continue
             midpoint = len(part) // 2

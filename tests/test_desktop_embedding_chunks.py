@@ -237,3 +237,41 @@ def test_exact_e5_loaded_owned_worker_preserves_cold_tokenizer_chunks(monkeypatc
     owned.max_seq_length = 512
     warm = RAGIndexMixin._embedding_safe_chunks(_owner(model=owned, model_name=route["model"]), [source], route)
     assert cold == warm and "".join(warm) == source and "answer = 17" in warm[-1]
+
+def test_exact_cold_e5_direct_chunks_encode_once_and_keep_passage_prefix(monkeypatch):
+    import local_ai_hub.rag_index as module
+    class Counting(_ByteTokenizer):
+        def __init__(self):
+            super().__init__()
+            self.calls = []
+        def encode(self, text, **kwargs):
+            self.calls.append(text)
+            return super().encode(text, **kwargs)
+    tokenizer = Counting()
+    monkeypatch.setattr(module, "_local_e5_tokenizer", lambda: tokenizer)
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+             "backend": "openvino", "device": "NPU"}
+    chunks = [f"source chunk {i}" for i in range(16)]
+    assert RAGIndexMixin._embedding_safe_chunks(_owner(), chunks, route) == chunks
+    assert tokenizer.calls == ["passage: " + chunk for chunk in chunks]
+    assert tokenizer.batch_calls == 0
+
+
+def test_exact_cold_e5_oversized_leaf_still_fails_and_blank_filter_unchanged(monkeypatch):
+    import pytest
+    import local_ai_hub.rag_index as module
+    from local_ai_hub.rag_constants import EmbeddingChunkContractUnavailable
+    tokenizer = _ByteTokenizer()
+    monkeypatch.setattr(module, "_local_e5_tokenizer", lambda: tokenizer)
+    route = {"model": "intfloat/multilingual-e5-small", "model_revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+             "backend": "openvino", "device": "NPU"}
+    owner = _owner()
+    owner.services.embeddings.max_seq_length = 10
+    assert RAGIndexMixin._embedding_safe_chunks(owner, ["  ", "\n"], route) == []
+    with pytest.raises(EmbeddingChunkContractUnavailable) as failure:
+        RAGIndexMixin._embedding_safe_chunks(owner, ["x"], route)
+    assert failure.value.result("synthetic")["error_code"] == "embedding_chunk_limit_unavailable"
+    assert failure.value.result("synthetic")["request_not_sent"] is True
+    # The generic/BGE/loaded path retains its historical fallback.
+    assert RAGIndexMixin._split_chunks_by_fit(["x\n"], lambda _part: False) == ["x", "\n"]
+    assert RAGIndexMixin._split_chunks_by_fit(["x", "\n"], lambda part: part == "x", require_fit=True) == ["x", "\n"]
