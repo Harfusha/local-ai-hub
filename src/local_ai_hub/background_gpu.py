@@ -1200,8 +1200,9 @@ class IdleGPUWorker:
                 input_tokens=estimate_tokens(prompt) + fixed_input_tokens,
                 output_tokens=max_tokens,
                 background=True,
-                **({"fixed_resident_context_tokens": resident_context, "resource_device": resource_device,
-                    "context_budget_factor": context_budget_factor} if native_file_card else {}),
+                resource_device=resource_device,
+                context_budget_factor=context_budget_factor,
+                **({"fixed_resident_context_tokens": resident_context} if native_file_card else {}),
             )
         except ValueError as exc:
             if native_file_card and str(exc) == "context cannot fit requested output, reserve and prompt":

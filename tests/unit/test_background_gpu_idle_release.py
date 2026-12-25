@@ -190,6 +190,54 @@ def test_background_context_budget_failure_is_actionable():
         worker._generate_one({"prompt": "test"})
 
 
+
+@pytest.mark.parametrize("words,expected_context", [(4200, 32768), (9000, None)])
+def test_owned_native_cpu_preprocessing_hint_uses_cpu_context_without_gpu_telemetry(monkeypatch, words, expected_context):
+    from contextlib import nullcontext
+    from local_ai_hub.budget import estimate_tokens
+    from local_ai_hub.inference_route import required_inference_device
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+
+    model = "gemma4:e2b-it-qat-q4_0"
+    cfg = {"_preprocessing_cpu": True, "llama_cpp": {"mode": "on", "models": {
+        model: {"url": "http://127.0.0.1:12440", "served_model": "fixture", "context_length": 32768},
+    }}, "model_execution": {"background": {"context_tokens": 32768, "large_context_tokens": 32768,
+        "max_context_tokens": 32768, "background_context_tokens": 32768, "context_reserve_tokens": 2048,
+        "max_prompt_tokens": 30720}}, "server": {"state_dir": "unused"}}
+    calls = []
+    def request(endpoint, payload, *args, **kwargs):
+        calls.append((endpoint, payload, required_inference_device()))
+        return {"done": True, "response": "{}"}
+    worker = IdleGPUWorker.__new__(IdleGPUWorker)
+    worker.config = worker._bg_config = cfg
+    worker.model = model
+    worker.policy = ModelExecutionPolicy(cfg)
+    worker.runtime = SimpleNamespace(cpu_route_device_for_model=lambda _: "none",
+        managed_profile_status=lambda: {"managed": True}, request_interruptible=request)
+    worker._cpu_threads = 2
+    worker.supports_preprocessing_model = lambda _: True
+    worker._foreground_requested = lambda: False
+    worker.request_timeout = 75
+    monkeypatch.setattr("local_ai_hub.background_gpu._host_memory_admission", lambda: None)
+    monkeypatch.setattr("local_ai_hub.operational_mode.load_operational_mode", lambda _: SimpleNamespace(mode="active", degraded=False))
+    monkeypatch.setattr("local_ai_hub.execution_admission.generation_boundary", lambda *a, **k: nullcontext())
+    prompt = ("synthetic source " * words).strip()
+    task = {"model": model, "source": "preprocess:file-card", "_compact_semantic": True,
+            "prompt": prompt, "system": "Return a grounded result.", "schema": {"type": "object"}, "max_tokens": 3072}
+    tokens = estimate_tokens(prompt)
+    assert tokens > 11264
+    result = worker._generate_one_admitted(task, preprocessing=True, preemptible=False)
+    if expected_context is None:
+        assert tokens > 27648
+        assert result["success"] is False and result["error_code"] == "context_budget_exceeded" and not calls
+    else:
+        assert tokens < 27000
+        assert result["success"] is True and len(calls) == 1, result
+        endpoint, payload, device = calls[0]
+        assert endpoint == "/api/generate" and device == "none"
+        assert payload["options"]["num_ctx"] == expected_context
+        assert payload["options"]["num_gpu"] == 0 and payload["prompt"] == prompt
+
 class FakeTimer:
     instances = []
 
