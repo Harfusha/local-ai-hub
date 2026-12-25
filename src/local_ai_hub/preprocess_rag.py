@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from contextlib import closing
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import subprocess
 from typing import Any
 
 from .rag_outcomes import unconfirmed_embedding_result
@@ -79,6 +85,75 @@ class PreprocessRAGMixin:
             )
             con.commit()
         return more
+
+    def _uncertain_path_excluded_from_inventory(self, root: str, relative: str, absent: bool) -> bool:
+        """Prove one path's exclusion; the capped inventory alone cannot prove absence."""
+        from .process_utils import run_hidden
+
+        try:
+            # Independent read only: do not acquire the preprocessing lock while
+            # holding the RAG workspace lock. A current or retained source row
+            # defeats the exclusion even if the earlier inventory omitted it.
+            with closing(self._connect()) as con:
+                if any(con.execute(
+                    f"SELECT 1 FROM {table} WHERE root=? AND path=? LIMIT 1", (root, relative)
+                ).fetchone() is not None for table in ("file_refs", "source_index")):
+                    return False
+            if absent:
+                return True
+            base = Path(root)
+            path = base.joinpath(*relative.split("/"))
+            if not self.repo_tools.prefer_git or not (base / ".git").exists():
+                return False
+            _api, context = self._project_config_context(root)
+            if context is None:
+                return False
+            settings = context.settings
+            # Explicit includes and custom extension discovery can bypass Git.
+            # Do not infer exclusion where that policy could add this file.
+            if (settings.force_include_paths
+                    or any(action == "include" for action in settings.path_overrides.values())
+                    or path.suffix.casefold() not in self.repo_tools.extensions):
+                return False
+            checked = self.repo_tools._resolve_inventory_path_safe_with_stat(base, path)
+            if checked is None:
+                return False
+            _resolved_base, resolved, before = checked
+            if (str(resolved.resolve(strict=True)) != str(resolved)
+                    or not stat.S_ISREG(before.st_mode)
+                    or before.st_size > self.repo_tools.max_file_bytes
+                    or not all(self._project_path_allowed(root, relative, settings, phase=phase,
+                                                          size_bytes=before.st_size)
+                               for phase in ("preprocess", "rag"))):
+                return False
+            # Git check-ignore deliberately does not report tracked files. This
+            # exact path check is independent of capped full-list enumeration.
+            ignored = run_hidden(
+                ["git", "-C", root, "check-ignore", "-q", "--", relative],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                timeout=self.repo_tools.git_files_timeout, check=False,
+            )
+            if ignored.returncode != 0:
+                return False
+            # A denied open or a replaced file cannot certify exclusion. No
+            # source content or hash is read here.
+            with resolved.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                after = self.repo_tools._resolve_inventory_path_safe_with_stat(base, path)
+                if after is None:
+                    return False
+                after_stat = after[2]
+                # Windows lstat and fstat may expose different ctime meanings.
+                # Compare change time within the same API and the opened file's
+                # actual identity, size and mtime across both APIs.
+                return (
+                    os.path.samestat(before, opened) and os.path.samestat(after_stat, opened)
+                    and (before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                    == (after_stat.st_size, after_stat.st_mtime_ns, after_stat.st_ctime_ns)
+                    and (before.st_size, before.st_mtime_ns) == (opened.st_size, opened.st_mtime_ns)
+                )
+        except (OSError, RuntimeError, ValueError, sqlite3.Error, subprocess.TimeoutExpired):
+            return False
 
     def _step_rag(self, row: dict[str, Any]) -> bool:
         from . import preprocess as services_module
@@ -282,7 +357,10 @@ class PreprocessRAGMixin:
             with self._db_lock:
                 batch_limits.pop(root, None)
                 batch_successes.pop(root, None)
-            deleted = active_rag.prune_missing(root, workspace, all_paths)
+            deleted = active_rag.prune_missing(
+                root, workspace, all_paths,
+                inventory_path_excluded=lambda rel, absent: self._uncertain_path_excluded_from_inventory(root, rel, absent),
+            )
             if deleted:
                 with self._stats_lock:
                     self._stats["rag_deleted_files"] = self._stats.get("rag_deleted_files", 0) + deleted

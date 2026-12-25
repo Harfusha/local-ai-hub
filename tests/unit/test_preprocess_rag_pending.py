@@ -386,7 +386,7 @@ def test_rag_idle_skips_full_inventory_scan_when_digest_matches(tmp_path):
         def indexed_paths(self, workspace, paths):
             return set(paths)
 
-        def prune_missing(self, root, workspace, all_paths):
+        def prune_missing(self, root, workspace, all_paths, **_kwargs):
             prune_calls.append(len(all_paths))
             return 0
 
@@ -447,7 +447,7 @@ def test_rag_idle_detects_lost_chunk_inventory_inside_audit_cadence(tmp_path):
         def indexed_paths(self, *, workspace, paths):
             return set(paths) if self.chunks else set()
 
-        def prune_missing(self, root, workspace, all_paths):
+        def prune_missing(self, root, workspace, all_paths, **_kwargs):
             self.prune_calls += 1
             return 0
 

@@ -1,12 +1,16 @@
 """Exercise preprocessing against strict current RAG and hybrid call signatures."""
 
 import hashlib
+import os
 import sqlite3
+import subprocess
+from pathlib import Path
 import threading
 import time
 from collections import defaultdict
 from contextlib import closing
-from unittest.mock import Mock, create_autospec
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock, create_autospec
 
 import pytest
 
@@ -18,6 +22,7 @@ from local_ai_hub.preprocess import (
     initialize_fts_rows,
 )
 from local_ai_hub.rag import RAGStore
+from local_ai_hub.repo_tools import RepositoryTools
 from local_ai_hub.services import LocalAIServices
 
 
@@ -125,9 +130,111 @@ def test_rag_idle_prunes_current_workspace(prep, tmp_path):
     root = str(tmp_path)
     prep.rag.prune_missing.return_value = 2
     assert prep._step_rag({"root": root, "workspace": "repo-workspace"})
-    prep.rag.prune_missing.assert_called_once_with(root, "repo-workspace", [])
+    prep.rag.prune_missing.assert_called_once_with(root, "repo-workspace", [], inventory_path_excluded=ANY)
     prep._set_project.assert_called_once_with(root, phase="files")
     assert prep._stats["rag_deleted_files"] == 2
+
+
+def test_rag_idle_retires_only_proven_never_indexed_inventory_exclusions(prep, tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".gitignore").write_text("ignored*.md\ntracked.md\n*.png\n", encoding="utf-8")
+    for name in ("ignored-readable.md", "ignored-unreadable.md", "ignored-retained.md", "ignored-changing.md", "tracked.md", "included.md", "unlisted.md", "unsupported.png"):
+        (root / name).write_text("synthetic", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", "-f", "tracked.md"], check=True)
+    config = {"server": {"state_dir": str(tmp_path / "rag-state")},
+              "rag": {"extensions": [".py", ".md"]}}
+    prep.rag = RAGStore(config)
+    prep.repo_tools = RepositoryTools(config)
+    ws = prep.rag.workspace_id(str(root))
+    prep.rag._sync_workspace_project_policy_identity(str(root), ws, prep.rag.project_context(root))
+    names = {"absent.py", "ignored-readable.md", "ignored-unreadable.md", "tracked.md",
+             "included.md", "unlisted.md", "ignored-retained.md", "ignored-changing.md", "indexed-absent.py", "unsupported.png", "reappeared.py", "*", "../foreign.py"}
+    with closing(prep.rag._connect()) as con:
+        prep.rag._update_workspace_read_uncertainty(con, ws, uncertain_paths=names)
+        con.execute("INSERT INTO files(workspace,path,mtime_ns,size,content_hash) VALUES(?,?,0,1,?)",
+                    (ws, "indexed-absent.py", "existing-index-source"))
+        con.commit()
+    with closing(prep._connect()) as con:
+        con.execute("INSERT INTO file_refs(root,path,content_hash,needs_hash,rag_hash) VALUES(?,?,?,0,NULL)",
+                    (str(root), "included.md", ""))
+        con.execute("INSERT INTO source_index(root,path,content_hash) VALUES(?,?,?)",
+                    (str(root), "ignored-retained.md", "existing-lexical-source"))
+        con.commit()
+    original_open = Path.open
+
+    def denied(path, *args, **kwargs):
+        if path == root / "ignored-unreadable.md":
+            raise PermissionError("fixture cannot be read")
+        if path == root / "ignored-changing.md":
+            with original_open(path, "wb") as stream:
+                stream.write(b"changed while exclusion was being checked")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", denied)
+    # Windows path/handle APIs can report different ctime meanings for the
+    # same open file. Path-before/path-after ctime must remain unchanged.
+    real_fstat = os.fstat
+    readable_stat = (root / "ignored-readable.md").lstat()
+
+    def handle_stat(fd):
+        info = real_fstat(fd)
+        if os.path.samestat(info, readable_stat):
+            return SimpleNamespace(st_dev=info.st_dev, st_ino=info.st_ino,
+                                   st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
+                                   st_ctime_ns=readable_stat.st_ctime_ns + 5_000_000_000)
+        return info
+
+    monkeypatch.setattr(os, "fstat", handle_stat)
+    original_absent = prep.rag._uncertainty_path_is_absent
+
+    def reappears(base, rel):
+        absent = original_absent(base, rel)
+        if absent and rel == "reappeared.py":
+            (base / rel).write_text("synthetic", encoding="utf-8")
+        return absent
+
+    monkeypatch.setattr(prep.rag, "_uncertainty_path_is_absent", reappears)
+    # Ordinary preprocessing audit, no source read/index/model call.
+    assert prep._step_rag({"root": str(root), "workspace": ws})
+    with closing(prep.rag._connect()) as con:
+        assert prep.rag._workspace_read_uncertain_paths(con, ws) == names - {"absent.py", "ignored-readable.md"}
+
+
+def test_standalone_prune_cannot_retire_read_uncertainty(prep, tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    prep.rag = RAGStore({"server": {"state_dir": str(tmp_path / "rag-state")}})
+    ws = prep.rag.workspace_id(str(root))
+    prep.rag._sync_workspace_project_policy_identity(str(root), ws, prep.rag.project_context(root))
+    with closing(prep.rag._connect()) as con:
+        prep.rag._update_workspace_read_uncertainty(con, ws, uncertain_paths={"absent.py"})
+        con.commit()
+    assert prep.rag.prune_missing(str(root), ws, []) == 0
+    with closing(prep.rag._connect()) as con:
+        assert prep.rag._workspace_read_uncertain_paths(con, ws) == {"absent.py"}
+
+
+def test_rag_idle_preserves_force_included_git_ignored_marker(prep, tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    (root / ".gitignore").write_text("forced.md\n", encoding="utf-8")
+    (root / ".local-ai.toml").write_text('force_include_paths = ["forced.md"]\n', encoding="utf-8")
+    (root / "forced.md").write_text("synthetic", encoding="utf-8")
+    config = {"server": {"state_dir": str(tmp_path / "rag-state")},
+              "rag": {"extensions": [".py", ".md"]}}
+    prep.rag = RAGStore(config)
+    prep.repo_tools = RepositoryTools(config)
+    ws = prep.rag.workspace_id(str(root))
+    prep.rag._sync_workspace_project_policy_identity(str(root), ws, prep.rag.project_context(root))
+    with closing(prep.rag._connect()) as con:
+        prep.rag._update_workspace_read_uncertainty(con, ws, uncertain_paths={"forced.md"})
+        con.commit()
+    assert prep._step_rag({"root": str(root), "workspace": ws})
+    with closing(prep.rag._connect()) as con:
+        assert prep.rag._workspace_read_uncertain_paths(con, ws) == {"forced.md"}
 
 
 def test_rag_idle_requeues_semantic_paths_missing_from_workspace(prep, tmp_path):

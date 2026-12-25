@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from typing import Any
+from typing import Any, Callable
 
 from .cache import stable_hash
 from .rag_chunking import (
@@ -20,7 +20,7 @@ from .rag_chunking import (
 from .rag_constants import (
     EmbeddingChunkContractUnavailable,
     ProjectPolicySyncError,
-    RAG_CHUNKER_VERSION,
+    RAG_CHUNKER_VERSION as RAG_CHUNKER_VERSION,
     _INDEX_EMBED_BATCH_SIZE,
     _RAGSourceChangedBeforePublish,
 )
@@ -47,17 +47,44 @@ class _RAGDeletedPathChanged(RuntimeError):
 
 
 class RAGMaintenanceMixin:
-    def prune_missing(self, root: str, workspace: str, current_paths: list[str]) -> int:
-        """Delete RAG rows for files no longer present without rescanning the filesystem."""
+    def prune_missing(
+        self, root: str, workspace: str, current_paths: list[str], *,
+        inventory_path_excluded: Callable[[str, bool], bool] | None = None,
+    ) -> int:
+        """Delete missing rows; only normal inventory maintenance may retire unindexed uncertainty."""
         current = set(current_paths)
         with self._get_workspace_lock(workspace,), closing(self._connect()) as con:
+            # Snapshot never-indexed markers before policy/ownership deletion. An
+            # arbitrary prune list (e.g. disabled RAG or structural staging) is
+            # not evidence that a source was absent or intentionally excluded.
+            uncertain_candidates: set[str] = set()
+            uncertain = (self._workspace_read_uncertain_paths(con, workspace)
+                         if inventory_path_excluded is not None else set())
+            base = Path(root).resolve(strict=False)
+            if uncertain:
+                bound = con.execute("SELECT value FROM rag_meta WHERE key=?",
+                                    (self._workspace_root_identity_key(workspace),)).fetchone()
+                if (bound is not None and workspace == self.workspace_id(root)
+                        and str(bound[0]) == self._project_root_identity(base)
+                        and base.is_dir() and not Path(root).is_symlink()
+                        and os.path.normcase(str(Path(root).absolute())) == os.path.normcase(str(base))):
+                    inventory = {os.path.normcase(path) for path in current}
+                    for rel in uncertain:
+                        if (any(char in rel for char in "*?[]\\:\x00")
+                                or any(part in {"", ".", ".."} for part in rel.split("/"))
+                                or os.path.normcase(rel) in inventory):
+                            continue
+                        if not any(con.execute(
+                            f"SELECT 1 FROM {table} WHERE workspace=? AND path=? LIMIT 1", (workspace, rel)
+                        ).fetchone() is not None for table in ("files", "chunks", "rag_documents", "project_file_owners")):
+                            uncertain_candidates.add(rel)
             policy_removed = 0
             if Path(root).is_dir():
                 policy_context = self.project_context(root)
                 policy_removed = self._sync_workspace_project_policy_identity(
                     root, workspace, policy_context
                 )
-            owner_root = str(Path(root).resolve())
+            owner_root = str(base)
             owned = {str(r[0]) for r in con.execute(
                 "SELECT path FROM project_file_owners WHERE workspace=? AND root=?",
                 (workspace, owner_root),
@@ -74,8 +101,20 @@ class RAGMaintenanceMixin:
                 ).fetchone()
                 if still_owned is None:
                     self._delete_rag_path_rows(con, workspace, rel)
-            if deleted:
+            clear_paths: set[str] = set()
+            if inventory_path_excluded is not None:
+                for rel in uncertain_candidates:
+                    absent = self._uncertainty_path_is_absent(base, rel)
+                    if inventory_path_excluded(rel, absent) and (
+                        not absent or self._uncertainty_path_is_absent(base, rel)
+                    ):
+                        clear_paths.add(rel)
+            uncertainty_changed = bool(clear_paths) and self._update_workspace_read_uncertainty(
+                con, workspace, clear_paths=clear_paths, bump_generation=False,
+            )
+            if deleted or uncertainty_changed:
                 self._bump_workspace_index_generation(con, workspace)
+            if deleted:
                 self._finish_file_chunker_migration(con, workspace)
             con.commit()
         return policy_removed + len(deleted)
