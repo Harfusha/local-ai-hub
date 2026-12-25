@@ -527,7 +527,9 @@ class ProjectPreprocessor(PreprocessCardsMixin, PreprocessCardStoreMixin, Prepro
         self.cfg = config.get("preprocessing", {}) if isinstance(config, dict) else {}
         if not isinstance(self.cfg, dict):
             self.cfg = {}
-        self.enabled = bool(self.cfg.get("enabled", True))
+        from .features import feature_allowed
+
+        self.enabled = bool(self.cfg.get("enabled", True)) and feature_allowed(config, "preprocessing")
         self.cpu_priority = str(self.cfg.get("cpu_priority", "idle"))
         self.cpu_runs_during_foreground = self.cfg.get("cpu_runs_during_foreground", False) is True
         from .state_paths import configured_state_dir

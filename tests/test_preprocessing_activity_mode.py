@@ -1001,3 +1001,76 @@ def test_exclusive_entry_rechecks_complete_projects_without_discarding_cache(tmp
     assert rows == {"done": ("inventory", 0), "working": ("hash", 0)}
     processor.enabled = False
     assert processor.start_exclusive()["success"] is False
+
+
+def test_project_preprocessor_never_starts_workers_after_explicit_feature_optout(tmp_path, monkeypatch):
+    from local_ai_hub import preprocess, preprocess_write_actor
+    from local_ai_hub.features import FeatureSet
+
+    started = []
+    extras = []
+
+    class FakeThread:
+        def __init__(self, *, target, name, daemon):
+            self.name = name
+            self.alive = False
+
+        def start(self):
+            self.alive = True
+            started.append(self.name)
+
+        def is_alive(self):
+            return self.alive
+
+        def join(self, **kwargs):
+            self.alive = False
+
+    class FakePool:
+        def __init__(self, **kwargs):
+            pass
+
+        def shutdown(self, **kwargs):
+            pass
+
+    class FakeWriteActor:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(preprocess.threading, "Thread", FakeThread)
+    monkeypatch.setattr(preprocess, "ThreadPoolExecutor", FakePool)
+    monkeypatch.setattr(preprocess_write_actor, "PreprocessWriteActor", FakeWriteActor)
+    monkeypatch.setattr(preprocess.ProjectPreprocessor, "_init_db", lambda self: None)
+    monkeypatch.setattr(preprocess.ProjectPreprocessor, "_repair_registry", lambda self: None)
+    monkeypatch.setattr(preprocess.ProjectPreprocessor, "_requeue_available_external_indexes", lambda self: None)
+    monkeypatch.setattr(preprocess.ProjectPreprocessor, "_ensure_extra_cpu_threads", lambda self: extras.append(True))
+
+    for i, (flags, section_enabled, expected) in enumerate((
+        ({"preprocessing": False}, True, False),
+        ({"preprocessing": True}, True, True),
+        ({}, True, True),
+        ({"local_models": False}, True, True),
+        ({}, False, False),
+    )):
+        started.clear()
+        extras.clear()
+        cfg = {"server": {"state_dir": str(tmp_path / str(i))}, "features": flags,
+               "preprocessing": {"enabled": section_enabled, "fs_watcher_enabled": True}}
+        assert FeatureSet(cfg).preprocessing is expected
+        worker = preprocess.ProjectPreprocessor(cfg, None, None, None, None, None)
+        try:
+            assert worker.is_enabled() is expected
+            assert worker.ensure_running() is expected  # watchdog uses this same guard
+            if expected:
+                assert started == ["local-ai-preprocessor-cpu", "local-ai-preprocessor-gpu", "local-ai-fs-watcher"]
+                assert extras == [True, True]
+            else:
+                assert started == [] and extras == []
+                assert worker._cpu_thread is worker._gpu_thread is worker._fs_watcher_thread is None
+        finally:
+            worker.close()
