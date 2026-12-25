@@ -211,6 +211,88 @@ def rank_summary(ranks: list[int | None], *, k: int = 8) -> dict:
     }
 
 
+def _ranking_has_no_fallback(result: dict) -> bool:
+    return (
+        result.get("fallback") is None
+        and result.get("fallbacks") in (None, [])
+        and all(result.get(key) is None or result.get(key) is False for key in (
+            "fallback_used", "outcome_unknown", "cleanup_unconfirmed", "in_progress",
+        ))
+    )
+
+
+def _active_hub_pair_eligible(source: dict, reranked: dict) -> bool:
+    for result, applied, component in ((source, False, "NOT_REQUESTED"), (reranked, True, "OK")):
+        components = result.get("component_status")
+        items = result.get("results")
+        if not (
+            result.get("success") is True and result.get("reranked") is applied
+            and result.get("degraded") is False and _ranking_has_no_fallback(result)
+            and isinstance(components, dict) and components.get("reranker") == component
+            and isinstance(items, list)
+            and all(isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"] for item in items)
+        ):
+            return False
+    return bool(reranked["results"])
+
+
+def _hub_result_rank(result: dict, expected_paths: list[str]) -> int | None:
+    items = result.get("results")
+    return rank_of_paths([item for item in items if isinstance(item, dict)], expected_paths) if isinstance(items, list) else None
+
+
+def _offline_reranker_indices(result: dict, candidate_count: int) -> list[int] | None:
+    items = result.get("results")
+    if result.get("success") is not True or not isinstance(items, list):
+        return None
+    indices = []
+    for item in items:
+        index = item.get("index") if isinstance(item, dict) else None
+        if type(index) is not int or not 0 <= index < candidate_count or index in indices:
+            return None
+        indices.append(index)
+    return indices
+
+
+def _offline_reranker_pair_eligible(result: dict, candidates: list[dict], indices: list[int] | None,
+                                    *, requested_device: str) -> bool:
+    # A model comparison needs the complete permutation of the exact input pool,
+    # not a successful-but-empty/partial response or a fallback to another route.
+    if (not candidates or indices is None or len(indices) != len(candidates)
+            or result.get("degraded") not in (None, False) or not _ranking_has_no_fallback(result)):
+        return False
+    device = result.get("device")
+    if not isinstance(device, str) or device.split(":", 1)[0].lower() != requested_device:
+        return False
+    if not isinstance(result.get("backend"), str) or not result["backend"]:
+        return False
+    if not all(isinstance(item, dict) and isinstance(item.get("path"), str) and item["path"] for item in candidates):
+        return False
+    scores = [item.get("score") for item in result["results"]]
+    return (all(type(score) in (int, float) and math.isfinite(score) for score in scores)
+            and all(left >= right for left, right in zip(scores, scores[1:])))
+
+
+def _matched_reranking_metrics(rows: list[dict]) -> dict:
+    pairs = {}
+    for name, eligibility, baseline, reranked, scope in (
+        ("offline", "offline_reranker_pair_eligible", "baseline_rank", "reranked_rank", "same candidate pool"),
+        ("active_hub", "active_hub_pair_eligible", "active_hub_baseline_rank", "active_hub_reranker_rank",
+         "end-to-end same queries; candidate pools may differ"),
+    ):
+        eligible = [row for row in rows if row.get(eligibility) is True]
+        pairs[name] = {
+            "scope": scope,
+            "total_cases": len(rows),
+            "eligible_cases": len(eligible),
+            "excluded_cases": len(rows) - len(eligible),
+            "coverage": len(eligible) / len(rows) if rows else None,
+            "baseline": rank_summary([row[baseline] for row in eligible]),
+            "reranked": rank_summary([row[reranked] for row in eligible]),
+        }
+    return pairs
+
+
 def _ndcg_at_k(ranked_paths: list[str], expected_paths: list[str], *, k: int) -> float | None:
     if not expected_paths:
         return None
@@ -1149,13 +1231,18 @@ def run(root: Path, config_path: Path, *, repeats: int = 3, offline_device: str 
                 rerank_ms = offline_metrics["latency"]["median_ms"]
                 offline_reranker_available = ranked.get("success") is True
                 offline_error = None if offline_reranker_available else ranked.get("error")
-                reordered = ([candidates[int(item["index"])] for item in ranked.get("results", [])]
-                             if offline_reranker_available else [])
+                offline_indices = _offline_reranker_indices(ranked, len(candidates))
+                reordered = [candidates[index] for index in offline_indices] if offline_indices is not None else []
                 rows.append({"case_id": case["id"], "language": case.get("language"),
                              "query": query, "expected_paths": expected_paths,
                              "baseline_rank": rank_of_paths(candidates, expected_paths),
                              "reranked_rank": rank_of_paths(reordered, expected_paths),
-                             "active_hub_reranker_rank": rank_of_paths(active_reranked.get("results", []), expected_paths),
+                             "active_hub_baseline_rank": _hub_result_rank(source, expected_paths),
+                             "active_hub_reranker_rank": _hub_result_rank(active_reranked, expected_paths),
+                             "active_hub_pair_eligible": _active_hub_pair_eligible(source, active_reranked),
+                             "offline_reranker_pair_eligible": _offline_reranker_pair_eligible(
+                                 ranked, candidates, offline_indices, requested_device=offline_device,
+                             ),
                              "baseline_latency": latency_summary(baseline_samples),
                              "active_hub_latency": latency_summary(active_samples),
                              "baseline_samples": baseline_samples,
@@ -1245,6 +1332,8 @@ def run(root: Path, config_path: Path, *, repeats: int = 3, offline_device: str 
                     })
                 },
                 "repeats": repeats, "metrics": {
+                    "matched_reranking": _matched_reranking_metrics(rows),
+                    "legacy_unmatched_metrics": ["baseline", "offline_reranked", "active_hub_reranker"],
                     "baseline": rank_summary([row["baseline_rank"] for row in rows]),
                     "offline_reranked": rank_summary([
                         row["reranked_rank"] for row in rows if row["offline_reranker_available"]

@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from tools.benchmark_rag_reranker import (
+    _active_hub_pair_eligible,
     _benchmark_embeddings,
+    _matched_reranking_metrics,
+    _offline_reranker_indices,
+    _offline_reranker_pair_eligible,
     _qualification_group_metrics,
     _qualification_source_pool,
     MAX_BENCHMARK_CASES,
@@ -26,6 +30,113 @@ from tools.benchmark_rag_reranker import (
     rank_embeddings,
     run_offline_qualification_candidate,
 )
+
+
+def _hub_rank_result(paths, *, applied):
+    return {
+        "success": True, "reranked": applied, "degraded": False, "fallback": None, "fallbacks": [],
+        "component_status": {"reranker": "OK" if applied else "NOT_REQUESTED"},
+        "results": [{"path": path, "text": path} for path in paths],
+    }
+
+
+def test_general_reranker_report_matches_actual_rank_denominators(tmp_path, monkeypatch):
+    import tools.benchmark_rag_reranker as benchmark
+
+    wanted, noise, other = "wanted.py", "noise.py", "other.py"
+    cases = [{"id": name, "query": name, "expected_paths": [wanted]} for name in ("a", "b", "c", "d")]
+    monkeypatch.setattr(benchmark, "load_benchmark_dataset", lambda *_: ({"cases": cases}, cases))
+    source_paths = {"a": [noise, wanted], "b": [wanted], "c": [wanted], "d": [wanted]}
+    model_paths = {"a": [wanted], "b": [noise], "c": [wanted], "d": [wanted]}
+    lexical_paths = {"a": [wanted, noise], "b": [noise, other], "c": [noise, wanted], "d": [noise, wanted]}
+    calls = []
+
+    class Client:
+        def __init__(self, **_):
+            pass
+
+        def post(self, path, payload, timeout):
+            query = payload["query"]
+            calls.append((path, query))
+            if path == "/api/search":
+                return {"success": True, "results": [{"path": p, "text": p} for p in lexical_paths[query]]}
+            applied = payload["use_reranker"]
+            result = _hub_rank_result((model_paths if applied else source_paths)[query], applied=applied)
+            if query == "a" and applied:
+                result["search_cache"] = {"hit": True}  # Valid returned quality, not fresh-inference proof.
+            if query == "c" and applied:
+                result.update(degraded=True, fallbacks=["source_read_uncertain"])
+            if query == "d" and not applied:
+                result.pop("component_status")
+            return result
+
+        def close(self):
+            pass
+
+    class Reranker:
+        def __init__(self, _):
+            pass
+
+        def rerank(self, query, candidates, top_k):
+            assert top_k == len(candidates) == 2
+            indices = [1] if query == "c" else [1, 0]
+            return {"success": True, "backend": "torch", "device": "cpu",
+                    "results": [{"index": i, "score": 2.0 - n} for n, i in enumerate(indices)]}
+
+    monkeypatch.setattr(benchmark, "HubClient", Client)
+    monkeypatch.setattr(benchmark, "OfflineEvaluationReranker", Reranker)
+    report = benchmark.run(tmp_path, tmp_path / "unused.toml", repeats=1)
+
+    matched = report["metrics"]["matched_reranking"]
+    active = matched["active_hub"]
+    assert active["total_cases"] == 4 and active["eligible_cases"] == 2 and active["excluded_cases"] == 2
+    assert active["coverage"] == .5
+    assert active["baseline"]["cases"] == active["reranked"]["cases"] == 2
+    assert active["baseline"]["mrr"] == .75 and active["reranked"]["mrr"] == .5
+    assert active["reranked"]["hits"] == 1  # A genuine miss remains in the denominator.
+    offline = matched["offline"]
+    assert offline["eligible_cases"] == 3 and offline["excluded_cases"] == 1 and offline["coverage"] == .75
+    assert offline["baseline"]["cases"] == offline["reranked"]["cases"] == 3
+    assert offline["baseline"]["mrr"] == offline["reranked"]["mrr"] == .5
+    assert report["cases"][0]["baseline_rank"] == 1 and report["cases"][0]["active_hub_baseline_rank"] == 2
+    assert report["cases"][0]["active_hub_samples"][0]["cache_hit"] is True
+    assert report["cases"][2]["offline_reranker_available"] is True
+    assert report["cases"][2]["offline_reranker_pair_eligible"] is False
+    assert report["metrics"]["legacy_unmatched_metrics"] == ["baseline", "offline_reranked", "active_hub_reranker"]
+    assert len(calls) == 12  # Existing two RAG requests and one lexical request per case, no new work.
+
+
+def test_matched_reranking_without_eligible_rows_has_unknown_quality_not_zero():
+    for pair in _matched_reranking_metrics([{}]).values():
+        assert pair["coverage"] == 0 and pair["eligible_cases"] == 0
+        assert pair["baseline"]["mrr"] is None and pair["reranked"]["mrr"] is None
+        assert pair["baseline"]["cases"] == pair["reranked"]["cases"] == 0
+
+
+@pytest.mark.parametrize("override", [
+    {"reranked": False}, {"degraded": True}, {"fallback": "stale"}, {"fallbacks": ["stale"]},
+    {"component_status": {"reranker": "BACKEND_UNAVAILABLE"}}, {"outcome_unknown": True}, {"results": []},
+])
+def test_pair_eligibility_rejects_unproven_active_hub_rankings(override):
+    source = _hub_rank_result(["wanted.py"], applied=False)
+    reranked = {**_hub_rank_result(["wanted.py"], applied=True), **override}
+    assert not _active_hub_pair_eligible(source, reranked)
+
+
+@pytest.mark.parametrize("override", [
+    {"results": [{"index": 0, "score": 1.0}]},
+    {"results": [{"index": 0, "score": 1.0}, {"index": 0, "score": 0.0}]},
+    {"results": [{"index": 0, "score": 1.0}, {"index": 2, "score": 0.0}]},
+    {"results": [{"index": 0, "score": 0.0}, {"index": 1, "score": 1.0}]},
+    {"results": [{"index": 0, "score": float("nan")}, {"index": 1, "score": 0.0}]},
+    {"device": "cuda:0"}, {"fallback": "other_model"}, {"success": False},
+])
+def test_pair_eligibility_rejects_unproven_offline_rankings(override):
+    candidates = [{"path": "a.py"}, {"path": "b.py"}]
+    result = {"success": True, "backend": "torch", "device": "cpu",
+              "results": [{"index": 0, "score": 1.0}, {"index": 1, "score": 0.0}], **override}
+    indices = _offline_reranker_indices(result, len(candidates))
+    assert not _offline_reranker_pair_eligible(result, candidates, indices, requested_device="cpu")
 
 
 def test_embedding_quality_summary_reports_recall_mrr_and_ndcg() -> None:
