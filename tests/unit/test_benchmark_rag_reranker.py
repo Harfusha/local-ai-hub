@@ -10,6 +10,7 @@ import pytest
 from tools.benchmark_rag_reranker import (
     _active_hub_pair_eligible,
     _benchmark_embeddings,
+    _known_path_recall_at_k,
     _matched_reranking_metrics,
     _offline_reranker_indices,
     _offline_reranker_pair_eligible,
@@ -94,6 +95,7 @@ def test_general_reranker_report_matches_actual_rank_denominators(tmp_path, monk
     assert active["baseline"]["cases"] == active["reranked"]["cases"] == 2
     assert active["baseline"]["mrr"] == .75 and active["reranked"]["mrr"] == .5
     assert active["reranked"]["hits"] == 1  # A genuine miss remains in the denominator.
+    assert active["reranked"]["recall_at_8"] == active["reranked"]["hit_rate_at_8"] == .5
     offline = matched["offline"]
     assert offline["eligible_cases"] == 3 and offline["excluded_cases"] == 1 and offline["coverage"] == .75
     assert offline["baseline"]["cases"] == offline["reranked"]["cases"] == 3
@@ -104,6 +106,27 @@ def test_general_reranker_report_matches_actual_rank_denominators(tmp_path, monk
     assert report["cases"][2]["offline_reranker_pair_eligible"] is False
     assert report["metrics"]["legacy_unmatched_metrics"] == ["baseline", "offline_reranked", "active_hub_reranker"]
     assert len(calls) == 12  # Existing two RAG requests and one lexical request per case, no new work.
+
+
+def test_known_path_recall_distinguishes_one_of_two_labels_from_a_hit():
+    expected = ["a.py", "b.py", "a.py"]
+    recall = _known_path_recall_at_k(["a.py", "a.py"], expected, k=8)
+    assert recall == .5
+    row = {"active_hub_pair_eligible": True, "active_hub_baseline_rank": None,
+           "active_hub_reranker_rank": 1,
+           "active_hub_baseline_rank_known_path_recall_at_8": 0.0,
+           "active_hub_reranker_rank_known_path_recall_at_8": recall}
+    quality = _matched_reranking_metrics([row])["active_hub"]["reranked"]
+    assert quality["hit_rate_at_8"] == 1 and quality["recall_at_8"] == .5
+    embeddings = offline_embedding_rank_summary([{
+        "expected_paths": expected, "offline_embedding_rank": 1,
+        "offline_embedding_ranked_paths": ["a.py", "a.py"],
+        "offline_embedding_metrics": {"successful_repeats": 1},
+        "offline_embedding_samples": [{"success": True}],
+    }], model_configured=True)
+    assert embeddings["hit_rate_at_8"] == 1 and embeddings["known_path_recall_at_8"] == .5
+    assert embeddings["legacy_recall_semantics"] == "first_relevant_hit_rate"
+    assert _known_path_recall_at_k(["noise.py", "a.py"], expected, k=1) == 0
 
 
 def test_matched_reranking_without_eligible_rows_has_unknown_quality_not_zero():
@@ -146,12 +169,14 @@ def test_embedding_quality_summary_reports_recall_mrr_and_ndcg() -> None:
             "offline_embedding_rank": 2,
             "offline_embedding_ranked_paths": ["noise", "relevant-a", "relevant-b"],
             "offline_embedding_metrics": {"successful_repeats": 2},
+            "offline_embedding_samples": [{"success": True}, {"success": True}],
         },
         {
             "expected_paths": ["relevant-c"],
             "offline_embedding_rank": 1,
             "offline_embedding_ranked_paths": ["relevant-c"],
             "offline_embedding_metrics": {"successful_repeats": 1},
+            "offline_embedding_samples": [{"success": True}],
         },
         {
             "expected_paths": ["unmeasured"],
@@ -171,6 +196,23 @@ def test_embedding_quality_summary_reports_recall_mrr_and_ndcg() -> None:
     ) / (1 + 1 / math.log2(3))
     assert summary["ndcg_at_10"] == pytest.approx((expected_first_ndcg + 1) / 2)
     assert summary["cases"] == 2
+
+
+def test_offline_embedding_quality_requires_successful_final_ranking():
+    base = {"expected_paths": ["wanted.py"], "offline_embedding_rank": None,
+            "offline_embedding_ranked_paths": [], "offline_embedding_metrics": {"successful_repeats": 1}}
+    success = {**base, "offline_embedding_rank": 1, "offline_embedding_ranked_paths": ["wanted.py"],
+               "offline_embedding_samples": [{"success": True}]}
+    failed_final = {**base, "offline_embedding_samples": [{"success": True}, {"success": False}]}
+    successful_miss = {**base, "offline_embedding_samples": [{"success": True}],
+                       "offline_embedding_ranked_paths": ["noise.py"]}
+    summary = offline_embedding_rank_summary([success, failed_final, successful_miss, base], model_configured=True)
+    assert summary["cases"] == summary["eligible_cases"] == 2
+    assert summary["excluded_cases"] == 2 and summary["coverage"] == .5
+    assert summary["mrr"] == summary["known_path_recall_at_8"] == .5
+    assert summary["hits"] == 1
+    assert failed_final["offline_embedding_metrics"]["successful_repeats"] == 1
+    assert offline_embedding_rank_summary([failed_final, base], model_configured=True) is None
 
 
 def test_candidate_group_gate_rejects_one_group_regression() -> None:

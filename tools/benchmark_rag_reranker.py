@@ -273,6 +273,23 @@ def _offline_reranker_pair_eligible(result: dict, candidates: list[dict], indice
             and all(left >= right for left, right in zip(scores, scores[1:])))
 
 
+def _known_path_recall_at_k(ranked_paths: list[str], expected_paths: list[str], *, k: int) -> float | None:
+    expected = set(expected_paths)
+    if not expected:
+        return None
+    unique = list(dict.fromkeys(path for path in ranked_paths if type(path) is str))
+    return len(expected.intersection(unique[:k])) / len(expected)
+
+
+def _matched_quality(rows: list[dict], rank_key: str, recall_key: str) -> dict:
+    summary = rank_summary([row[rank_key] for row in rows])
+    summary["hit_rate_at_8"] = summary["recall_at_8"]
+    recalls = [row.get(recall_key) for row in rows]
+    summary["recall_at_8"] = (sum(recalls) / len(recalls)
+                              if recalls and all(type(value) in (int, float) for value in recalls) else None)
+    return summary
+
+
 def _matched_reranking_metrics(rows: list[dict]) -> dict:
     pairs = {}
     for name, eligibility, baseline, reranked, scope in (
@@ -287,8 +304,9 @@ def _matched_reranking_metrics(rows: list[dict]) -> dict:
             "eligible_cases": len(eligible),
             "excluded_cases": len(rows) - len(eligible),
             "coverage": len(eligible) / len(rows) if rows else None,
-            "baseline": rank_summary([row[baseline] for row in eligible]),
-            "reranked": rank_summary([row[reranked] for row in eligible]),
+            "quality_metric_version": "source_anchored_known_path_recall.v2",
+            "baseline": _matched_quality(eligible, baseline, baseline + "_known_path_recall_at_8"),
+            "reranked": _matched_quality(eligible, reranked, reranked + "_known_path_recall_at_8"),
         }
     return pairs
 
@@ -312,7 +330,11 @@ def offline_embedding_rank_summary(rows: list[dict], *, model_configured: bool, 
     for row in rows:
         metrics = row.get("offline_embedding_metrics")
         successful_repeats = metrics.get("successful_repeats") if isinstance(metrics, dict) else None
-        if type(successful_repeats) is int and successful_repeats > 0:
+        samples = row.get("offline_embedding_samples")
+        final_sample = samples[-1] if isinstance(samples, list) and samples else None
+        # An earlier successful repeat measures latency, not the final ranking.
+        if (type(successful_repeats) is int and successful_repeats > 0
+                and isinstance(final_sample, dict) and final_sample.get("success") is True):
             measured_rows.append(row)
     if not measured_rows:
         return None
@@ -320,6 +342,17 @@ def offline_embedding_rank_summary(rows: list[dict], *, model_configured: bool, 
     ranks = [row.get("offline_embedding_rank") for row in measured_rows]
     summary["recall_at_5"] = sum(rank is not None and rank <= 5 for rank in ranks) / len(ranks)
     summary["recall_at_10"] = sum(rank is not None and rank <= 10 for rank in ranks) / len(ranks)
+    summary["legacy_recall_semantics"] = "first_relevant_hit_rate"
+    summary["total_cases"] = len(rows)
+    summary["eligible_cases"] = len(measured_rows)
+    summary["excluded_cases"] = len(rows) - len(measured_rows)
+    summary["coverage"] = len(measured_rows) / len(rows)
+    for cutoff in dict.fromkeys((5, k, 10)):
+        summary[f"hit_rate_at_{cutoff}"] = summary[f"recall_at_{cutoff}"]
+        recalls = [_known_path_recall_at_k(row.get("offline_embedding_ranked_paths", []),
+                                           row.get("expected_paths", []), k=cutoff) for row in measured_rows]
+        summary[f"known_path_recall_at_{cutoff}"] = (sum(recalls) / len(recalls)
+            if recalls and all(value is not None for value in recalls) else None)
     ndcg = [
         _ndcg_at_k(row.get("offline_embedding_ranked_paths", []), row.get("expected_paths", []), k=10)
         for row in measured_rows
@@ -1239,6 +1272,18 @@ def run(root: Path, config_path: Path, *, repeats: int = 3, offline_device: str 
                              "reranked_rank": rank_of_paths(reordered, expected_paths),
                              "active_hub_baseline_rank": _hub_result_rank(source, expected_paths),
                              "active_hub_reranker_rank": _hub_result_rank(active_reranked, expected_paths),
+                             "baseline_rank_known_path_recall_at_8": _known_path_recall_at_k(
+                                 [item.get("path") for item in candidates], expected_paths, k=8),
+                             "reranked_rank_known_path_recall_at_8": _known_path_recall_at_k(
+                                 [item.get("path") for item in reordered], expected_paths, k=8),
+                             "active_hub_baseline_rank_known_path_recall_at_8": _known_path_recall_at_k(
+                                 [item.get("path") for item in source.get("results", [])
+                                  if isinstance(item, dict)] if isinstance(source.get("results"), list) else [],
+                                 expected_paths, k=8),
+                             "active_hub_reranker_rank_known_path_recall_at_8": _known_path_recall_at_k(
+                                 [item.get("path") for item in active_reranked.get("results", [])
+                                  if isinstance(item, dict)] if isinstance(active_reranked.get("results"), list) else [],
+                                 expected_paths, k=8),
                              "active_hub_pair_eligible": _active_hub_pair_eligible(source, active_reranked),
                              "offline_reranker_pair_eligible": _offline_reranker_pair_eligible(
                                  ranked, candidates, offline_indices, requested_device=offline_device,
@@ -1334,6 +1379,7 @@ def run(root: Path, config_path: Path, *, repeats: int = 3, offline_device: str 
                 "repeats": repeats, "metrics": {
                     "matched_reranking": _matched_reranking_metrics(rows),
                     "legacy_unmatched_metrics": ["baseline", "offline_reranked", "active_hub_reranker"],
+                    "legacy_unmatched_recall_semantics": "first_relevant_hit_rate",
                     "baseline": rank_summary([row["baseline_rank"] for row in rows]),
                     "offline_reranked": rank_summary([
                         row["reranked_rank"] for row in rows if row["offline_reranker_available"]
