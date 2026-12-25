@@ -346,6 +346,7 @@ class Job:
     preparation_failure: dict[str, Any] | None = None
     gpu_capacity_lease: dict[str, Any] | None = None
     resident_basalt_context: int | None = None
+    resident_vision_context: int | None = None
     request_dependent_resident_relevance: bool = False
     request_dependent_resident_general: bool = False
 
@@ -1502,6 +1503,42 @@ class AffinityScheduler:
                 "error_code": "resident_basalt_unavailable", "operation_not_started": True,
                 "request_not_sent": True, "retryable": False, "terminal": True}
 
+    @staticmethod
+    def _resident_vision_unstarted() -> dict[str, Any]:
+        return {"success": False, "error": "Resident managed vision is unavailable without a model switch",
+                "error_code": "resident_vision_unavailable", "operation_not_started": True,
+                "request_not_sent": True, "retryable": False, "terminal": True}
+
+    def _resident_vision_idle_locked(self, model: str, *, pending_job: Job | None = None,
+                                     dispatched: bool = False) -> bool:
+        # Unlike ordinary foreground work, this request must never preempt,
+        # prepare, change an execution route, or displace another queued job.
+        return (self._running and self._active_model == model and self._verified_resident_model == model
+                and self._active_execution_resource is None
+                and self._same_strategy_route(model, None, self._active_task_strategy)
+                and not (self._switching or self._gpu_prepare_in_progress or self._background_gpu_lease
+                         or self._foreground_preempting or self._internal_gpu_uncertain)
+                and self._inflight == (1 if dispatched else 0)
+                and all(job is pending_job for job in self._pending)
+                and not self._external_gpu_reserved() and not self._capacity_sharing_active())
+
+    def _resident_vision_dispatch(self, job: Job) -> bool:
+        with self._cond:
+            return self._resident_vision_idle_locked(job.model, dispatched=True)
+
+    def submit_resident_vision(self, model: str, *, execute: Callable[[], dict[str, Any]],
+                               context_tokens: int, wait_timeout: float | None = None,
+                               cancel_event: threading.Event | None = None) -> dict[str, Any]:
+        """Use the already active native vision route; no load or switch is legal."""
+        if type(context_tokens) is not int or context_tokens <= 0:
+            raise ValueError("context_tokens must be positive")
+        try:
+            return self.submit(model, source="vision:resident-only", execute=execute, priority=5,
+                               wait_timeout=wait_timeout, cancel_event=cancel_event,
+                               request_context_tokens=context_tokens, resident_vision_context=context_tokens)
+        except (QueueFullError, ModelUnavailableError):
+            return self._resident_vision_unstarted()
+
     def _resident_basalt_idle_reason_locked(self, model: str, *, dispatched: bool = False) -> str:
         if not self._running:
             return "scheduler_stopped"
@@ -1655,6 +1692,7 @@ class AffinityScheduler:
         task_strategy: str | None = None,
         stale_resource: dict[str, Any] | None = None,
         resident_basalt_context: int | None = None,
+        resident_vision_context: int | None = None,
     ) -> Job:
         def check_caller() -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -1746,6 +1784,7 @@ class AffinityScheduler:
             execution_resource=execution_resource,
             cpu_memory_estimate=cpu_memory_estimate,
             task_strategy=task_strategy, resident_basalt_context=resident_basalt_context,
+            resident_vision_context=resident_vision_context,
             request_dependent_resident_relevance=(background and resident_basalt_context is not None
                 and source == "context-relevance" and current_resident_relevance_deadline() is not None),
             request_dependent_resident_general=(background and resident_basalt_context is not None
@@ -1780,6 +1819,7 @@ class AffinityScheduler:
         request_context_tokens: int | None = None,
         task_strategy: str | None = None,
         resident_basalt_context: int | None = None,
+        resident_vision_context: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(model, str) or not model or "\x00" in model:
             raise ValueError("invalid_model")
@@ -1796,6 +1836,10 @@ class AffinityScheduler:
         if resident_basalt_context is not None and (not background or execution_resource is not None
                 or type(resident_basalt_context) is not int or resident_basalt_context <= 0):
             raise ValueError("resident Basalt only admits background GPU work")
+        if resident_vision_context is not None and (background or execution_resource is not None
+                or resident_basalt_context is not None or task_strategy is not None or source != "vision:resident-only"
+                or type(resident_vision_context) is not int or resident_vision_context <= 0):
+            raise ValueError("resident vision only admits the exact active foreground GPU route")
         if wait_timeout is not None:
             if isinstance(wait_timeout, bool) or not isinstance(wait_timeout, (int, float)):
                 raise ValueError("wait_timeout must be finite and positive")
@@ -1856,6 +1900,8 @@ class AffinityScheduler:
         preempt_hook: Callable[[], bool | None] | None = None
         with self._cond:
             relevance_deadline = current_resident_relevance_deadline()
+            if resident_vision_context is not None and not self._resident_vision_idle_locked(model):
+                return self._resident_vision_unstarted()
             if resident_basalt_context is not None and (not self._resident_basalt_idle_locked(model)
                     or (relevance_deadline is not None and (self._pending or relevance_deadline.is_expired
                         or (cancel_event is not None and cancel_event.is_set())))):
@@ -1876,6 +1922,7 @@ class AffinityScheduler:
                     request_context_tokens=request_context_tokens,
                     task_strategy=task_strategy,
                     **({"resident_basalt_context": resident_basalt_context} if resident_basalt_context is not None else {}),
+                    **({"resident_vision_context": resident_vision_context} if resident_vision_context is not None else {}),
                     **({"stale_resource": stale_resource} if stale_resource is not None else {}),
                 )
                 job.queue_deadline = (min(request_deadline, job.created_at + queue_timeout_seconds)
@@ -3288,10 +3335,14 @@ class AffinityScheduler:
         # Remove stale resident-only jobs before they can reach any initial load
         # or affinity switch selection. The caller may safely try a dedicated lane.
         for job in list(self._pending):
-            if getattr(job, "resident_basalt_context", None) is not None and not self._resident_basalt_idle_locked(job.model):
+            stale_vision = (getattr(job, "resident_vision_context", None) is not None
+                            and not self._resident_vision_idle_locked(job.model, pending_job=job))
+            stale_basalt = (getattr(job, "resident_basalt_context", None) is not None
+                            and not self._resident_basalt_idle_locked(job.model))
+            if stale_vision or stale_basalt:
                 self._pending.remove(job)
                 self._release_unstarted_gpu_capacity_locked(job)
-                job.result = self._resident_basalt_unstarted()
+                job.result = self._resident_vision_unstarted() if stale_vision else self._resident_basalt_unstarted()
                 job.finished_at = now
                 job.done.set()
                 self._cond.notify_all()
@@ -4345,6 +4396,8 @@ class AffinityScheduler:
                     "error": "caller cancelled before execution" if cancelled else "caller timed out before execution",
                     "error_code": "scheduler_caller_cancelled" if cancelled else "scheduler_caller_timeout",
                 }
+            elif job.resident_vision_context is not None and not self._resident_vision_dispatch(job):
+                job.result = self._resident_vision_unstarted()
             elif job.resident_basalt_context is not None and not (
                     job.context.run(self._verify_resident_basalt_dispatch, job) if (job.source == "context-relevance" or job.request_dependent_resident_general)
                     else self._verify_resident_basalt_dispatch(job)):

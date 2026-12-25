@@ -1291,6 +1291,42 @@ class LlamaCppManagedRuntime:
             child_env["LLAMA_MOE_RAM_CACHE_MIB"] = str(ram_cache_mib)
         return child_env
 
+    def _explicit_vision_loads_selected(self) -> bool:
+        llama = getattr(self, "llama_config", {})
+        if llama.get("explicit_model_loads") is not True:
+            return False
+        model = getattr(self, "vision_model_logical", None)
+        models = llama.get("models", {})
+        entry = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
+        return bool(llama.get("lazy_load_models") is True and llama.get("mode") == "on" and llama.get("backend") == "cuda"
+                    and llama.get("managed_with_ollama") is not True
+                    and llama.get("fallback_to_ollama") is False and llama.get("allow_cpu_fallback") is False
+                    and not getattr(self, "config", {}).get("ollama", {}).get("enabled", False)
+                    and all(getattr(self, key, None) is None for key in ("_preprocessing_igpu", "_preprocessing_cuda", "_preprocessing_cpu"))
+                    and model in managed_model_names(llama) and isinstance(entry, dict)
+                    and all(entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256")))
+
+    @staticmethod
+    def _exact_no_autoload_argv(argv: Any) -> bool:
+        return (isinstance(argv, (list, tuple)) and argv.count("--no-models-autoload") == 1
+                and "--models-autoload" not in argv)
+
+    def explicit_vision_load_identity(self, model: str) -> tuple[Any, ...] | None:
+        """An exact owned generation, not merely a requested no-autoload setting."""
+        try:
+            if model != self.vision_model_logical or not self._explicit_vision_loads_selected():
+                return None
+            identity = self.process_identity()
+            if identity is not None:
+                argv = getattr(self._managed_process, "args", None)
+                if (self.current_device() == "CUDA0" and self._exact_no_autoload_argv(argv)
+                        and self._vision_preset_matches(self._vision_preset_proof) and self.process_identity() == identity):
+                    return identity
+                return None
+            return self.supervisor_vision_identity(model, require_explicit_load=True)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return None
+
     def _router_start_args(
         self, binary: Path, port: int, device: str, supported_options: frozenset[str],
     ) -> list[str]:
@@ -1299,7 +1335,7 @@ class LlamaCppManagedRuntime:
             "--models-max", "1", "--host", "127.0.0.1", "--port", str(port),
             "--device", device,
         ]
-        if (device == "CUDA0" and getattr(self, "_preprocessing_cuda", None) is not None
+        if (device == "CUDA0" and (getattr(self, "_preprocessing_cuda", None) is not None or self._explicit_vision_loads_selected())
                 and "--no-models-autoload" in supported_options):
             args.append("--no-models-autoload")
         if (device.startswith("CUDA") and self._runner_memory_reporting_needed()
@@ -1596,14 +1632,16 @@ class LlamaCppManagedRuntime:
                 return False
             receipt = {"supervisor": supervisor, "native": native, "preset": preset,
                        "url": self._port_and_url()[1], "device": "CUDA0"}
+            if self._explicit_vision_loads_selected() and self._exact_no_autoload_argv(argv):
+                receipt["explicit_model_loads"] = True
             atomic_write_file(self.state_dir / "llama.cpp.vision-owner.json", json.dumps(receipt, sort_keys=True))
             return True
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
             return False
 
-    def supervisor_vision_identity(self, model: str) -> tuple[int, int, str] | None:
+    def supervisor_vision_identity(self, model: str, *, require_explicit_load: bool = False) -> tuple[int, int, str] | None:
         """Read-only proof for the exact selected vision role, never lifecycle authority."""
-        if model != self.vision_model_logical:
+        if model != self.vision_model_logical or (require_explicit_load and not self._explicit_vision_loads_selected()):
             return None
         try:
             from .cache import stable_hash
@@ -1612,6 +1650,7 @@ class LlamaCppManagedRuntime:
             supervisor = self._verified_supervisor_owner()
             if (receipt is None or supervisor is None or receipt.get("supervisor") != supervisor
                     or receipt.get("device") != "CUDA0" or receipt.get("url") != self._port_and_url()[1]
+                    or (require_explicit_load and receipt.get("explicit_model_loads") is not True)
                     or not self._vision_preset_matches(receipt.get("preset"))):
                 return None
             sibling = self._verified_hub_sibling(supervisor)

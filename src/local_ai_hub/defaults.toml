@@ -166,6 +166,9 @@ mode = "auto" # off | auto (external only) | on (managed llama.cpp)
 model_load_timeout_seconds = 60
 managed_model_filename = "hub-qwen-15.gguf"
 fallback_to_ollama = true
+# Opt-in only for an exclusively managed pinned CUDA vision router. The native
+# process must prove explicit loads before resident-only vision can dispatch.
+explicit_model_loads = false
 
 [llama_cpp.models."qwen2.5-coder:1.5b"]
 url = "http://127.0.0.1:12438"

@@ -205,3 +205,46 @@ def resident_general_route(app: Any) -> dict[str, Any]:
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             route["reason"] = "deadline_exceeded" if deadline.is_expired else "resident_unavailable"
     return result
+
+def resident_vision_route(app: Any) -> dict[str, Any]:
+    """Negotiate strict vision capability, not model residency or permission to load."""
+    from .features import FeatureSet
+
+    config = app.config
+    model = config.get("models", {}).get("vision")
+    dispatch = callable(getattr(getattr(app, "scheduler", None), "submit_resident_vision", None))
+    enabled = FeatureSet(config).vision
+    route: dict[str, Any] = {
+        "version": 1, "role": "vision", "configured_model": None,
+        "resident_only_dispatch": dispatch, "vision_tasks": enabled,
+        "explicit_load_generation_verified": False, "resident_model_verified": False,
+        "eligible": False, "reason": "vision_model_missing", "model": None,
+    }
+    result = {"success": True, "role_projection": route}
+    if not isinstance(model, str) or not model:
+        return result
+    route["configured_model"] = model
+    if not enabled:
+        route["reason"] = "vision_disabled"
+        return result
+    if not dispatch or config.get("llama_cpp", {}).get("explicit_model_loads") is not True:
+        route["reason"] = "explicit_load_policy_unavailable"
+        return result
+    runtime = app.runtime
+    verify = getattr(runtime, "_managed_vision_identity", None)
+    if not callable(verify):
+        route["reason"] = "native_explicit_load_unavailable"
+        return result
+    try:
+        # The generation proof already checks the selected pinned preset/assets.
+        # Do not repeat candidate file metadata or native inventory here.
+        if verify(model, require_explicit_load=True) is None:
+            route["reason"] = "native_explicit_load_unavailable"
+            return result
+        # No model inventory here. Even a verified router generation may be
+        # empty/serving another alias; the strict POST must prove actual loaded
+        # context and atomically admit the existing route or refuse unsent.
+        route.update(explicit_load_generation_verified=True, reason="explicit_load_capability_verified")
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        route["reason"] = "native_explicit_load_unavailable"
+    return result

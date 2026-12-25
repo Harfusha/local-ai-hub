@@ -429,7 +429,7 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("llama_cpp.managed_with_ollama requires enabled Ollama, managed CUDA, and an explicit model")
             if mixed and isinstance(data.get("smart_ollama"), dict) and bool(data["smart_ollama"].get("enabled", False)):
                 raise ConfigError("llama_cpp.managed_with_ollama does not support smart_ollama")
-        for policy in ("lazy_load_models", "allow_cpu_fallback"):
+        for policy in ("lazy_load_models", "allow_cpu_fallback", "explicit_model_loads"):
             if policy in llama_cpp and type(llama_cpp[policy]) is not bool:
                 raise ConfigError(f"llama_cpp.{policy} must be a boolean")
         if llama_cpp.get("lazy_load_models") is True:
@@ -441,6 +441,13 @@ def validate_config(data: dict[str, Any]) -> None:
                 raise ConfigError("llama_cpp.lazy_load_models requires exclusively managed CUDA, explicit models, and no CPU/Ollama fallback")
             if any(not models[name].get("model_filename") or not models[name].get("model_sha256") for name in selected_models):
                 raise ConfigError("Lazy managed CUDA routes require exact per-model asset filename and digest")
+        if llama_cpp.get("explicit_model_loads") is True:
+            vision_model = get_table(data, "models").get("vision")
+            vision_entry = models.get(vision_model) if isinstance(vision_model, str) else None
+            if (llama_cpp.get("lazy_load_models") is not True or vision_model not in selected_models
+                    or not get_feature(data, "vision") or not isinstance(vision_entry, dict)
+                    or not all(vision_entry.get(key) for key in ("model_filename", "model_sha256", "mmproj_filename", "mmproj_sha256"))):
+                raise ConfigError("llama_cpp.explicit_model_loads requires the selected pinned lazy managed CUDA vision route")
         for model, entry in models.items():
             if not isinstance(entry, dict):
                 raise ConfigError(f"llama_cpp.models.{model} must be a TOML table")
@@ -893,7 +900,8 @@ def load_config(
                         and effective.get("features", {}).get("tasks", True) is True
                         and effective.get("features", {}).get("local_models", True) is True
                         and chosen_provider in {"", "auto", "configured"}
-                        and not explicit_provider.intersection(configured.get("llama_cpp", {}))):
+                        and not explicit_provider.intersection(configured.get("llama_cpp", {}))
+                        and configured.get("llama_cpp", {}).get("explicit_model_loads") is not True):
                     from .hardware import native_text_profile
                     native = native_text_profile(detected)
                     if native:

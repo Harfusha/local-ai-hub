@@ -581,6 +581,9 @@ class HTTPAdminMixin:
             if query.get("role") == ["general"]:
                 from .resident_model_projection import resident_general_route
                 self._send(200, resident_general_route(app))
+            elif query.get("role") == ["vision"]:
+                from .resident_model_projection import resident_vision_route
+                self._send(200, resident_vision_route(app))
             elif "role" in query:
                 self._send(400, {"success": False, "error_code": "unsupported_resident_role"})
             else:

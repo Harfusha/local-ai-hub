@@ -1533,11 +1533,21 @@ class LlamaCppRouter:
             capabilities.append("vision")
         if "audio" in lowered:
             capabilities.append("audio")
+        # A fresh native loaded alias may expose actual context independently of
+        # memory-placement reporting. Require matching runner argv, never the
+        # configured or training-context value alone.
+        status = row.get("status")
+        context = row.get("context_length")
+        argv = status.get("args") if isinstance(status, dict) else None
+        exact_context = (self.settings.get("explicit_model_loads") is True and isinstance(status, dict) and status.get("value") == "loaded"
+                         and type(context) is int and context > 0 and isinstance(argv, list)
+                         and argv.count("--ctx-size") == 1 and argv.index("--ctx-size") + 1 < len(argv)
+                         and argv[argv.index("--ctx-size") + 1] == str(context))
         return {
             "model": model,
             "capabilities": capabilities,
             "capabilities_complete": False,
-            "details": {"architecture": architecture},
+            "details": {"architecture": architecture, **({"loaded_context_length": context} if exact_context else {})},
         }
 
     def unload_model(

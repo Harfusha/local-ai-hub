@@ -444,8 +444,11 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         # This is only a declaration, not a loaded/capable model claim.
         return identity
 
-    def _managed_vision_identity(self, model: str) -> tuple[Any, ...] | None:
+    def _managed_vision_identity(self, model: str, *, require_explicit_load: bool = False) -> tuple[Any, ...] | None:
         managed = self.llama_cpp_managed
+        if require_explicit_load:
+            verify = getattr(managed, "explicit_vision_load_identity", None)
+            return verify(model) if callable(verify) else None
         identity = managed.process_identity()
         if identity is not None and managed.current_device() == "CUDA0":
             return identity
@@ -454,17 +457,28 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
 
     def managed_vision_preflight(self, model: str, candidate: dict[str, Any], *,
                                  deadline: float | None = None, should_stop: Any | None = None,
-                                 proof: dict[str, Any] | None = None) -> dict[str, Any] | None:
+                                 proof: dict[str, Any] | None = None,
+                                 resident_context_tokens: int | None = None) -> dict[str, Any] | None:
         """Check actual scheduler-prepared native residency and image capability before dispatch."""
+        strict = resident_context_tokens is not None
         def unstarted(code: str, message: str, *, retryable: bool = False) -> dict[str, Any]:
+            retryable = retryable and not strict
             return {"success": False, "error_code": code, "error": message, "terminal": not retryable,
                     "retryable": retryable, "operation_not_started": True, "request_not_sent": True}
+
+        if strict and (type(resident_context_tokens) is not int or resident_context_tokens <= 0):
+            return unstarted("invalid_request", "Resident vision requires a positive context.")
+
+        def request_identity() -> tuple[Any, ...] | None:
+            return self._managed_vision_identity(model, require_explicit_load=True) if strict else self._managed_vision_identity(model)
 
         if self.managed_vision_candidate(model) != candidate:
             return unstarted("managed_vision_identity_invalid", "Managed vision route changed before dispatch.")
         managed = self.llama_cpp_managed
-        identity = self._managed_vision_identity(model)
+        identity = request_identity()
         if identity is None:
+            if strict:
+                return unstarted("resident_vision_unsupported", "An exact owned native explicit-load vision generation is not verified.")
             return unstarted("managed_vision_not_resident", "Managed vision process ownership is not verified.", retryable=True)
         try:
             snapshot = self.loaded_model_inventory(force_refresh=True, should_stop=should_stop, deadline=deadline)
@@ -489,13 +503,19 @@ class OllamaRuntime(OllamaModelsMixin, OllamaBenchmarkMixin):
         modalities = architecture.get("input_modalities") if isinstance(architecture, dict) else None
         if not isinstance(metadata, dict) or metadata.get("error"):
             return unstarted("vision_preflight_failed", "Managed vision capability metadata is unavailable.", retryable=True)
-        if self._managed_vision_identity(model) != identity:
+        if request_identity() != identity:
             return unstarted("managed_vision_not_resident", "Managed vision process changed before dispatch.", retryable=True)
         if (metadata.get("model") != model or not isinstance(modalities, list) or not any(isinstance(value, str) and value.lower() == "image" for value in modalities)):
             return unstarted("vision_model_unsupported", "The loaded managed model does not verify image input capability.")
+        if strict:
+            observed = rows[0].get("context_length")
+            native_context = details.get("loaded_context_length") if isinstance(details, dict) else None
+            contexts = [value for value in (observed, native_context) if type(value) is int and value > 0]
+            if not contexts or len(set(contexts)) != 1 or contexts[0] < resident_context_tokens:
+                return unstarted("resident_vision_unavailable", "The exact loaded vision context is not verified.")
         if proof is not None:
             proof.update(runtime=managed, model=model, alias=candidate["alias"], url=candidate["url"],
-                         verify=lambda: self.managed_vision_candidate(model) == candidate and self._managed_vision_identity(model) == identity)
+                         verify=lambda: self.managed_vision_candidate(model) == candidate and request_identity() == identity)
         return None
 
     def request(

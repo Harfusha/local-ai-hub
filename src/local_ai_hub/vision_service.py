@@ -316,6 +316,28 @@ class VisionService:
                 "error_code": "invalid_request",
                 "error": field_error,
             }
+        resident_context: int | None = None
+        resident_candidate = None
+        def resident_error(code: str, message: str) -> dict[str, Any]:
+            return {"success": False, "error_code": code, "error": message,
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+
+        if "resident_only" in args:
+            scope = args["resident_only"]
+            if (not isinstance(scope, dict) or set(scope) != {"role", "context_tokens"}
+                    or scope.get("role") != "vision" or type(scope.get("context_tokens")) is not int
+                    or not 1 <= scope["context_tokens"] <= 131072):
+                return resident_error("invalid_request", "Resident-only vision requires its exact role and positive context.")
+            resident_context = scope["context_tokens"]
+            # Comparison can recursively invoke another request; never drop the
+            # strict scope. This initial contract covers one describe request.
+            if (args.get("baseline_screenshot_artifact_id") or args.get("operation", "describe") != "describe"
+                    or args.get("cloud_fallback")):
+                return resident_error("resident_vision_unsupported", "Resident-only vision supports a single local describe request.")
+            if (self.config.get("llama_cpp", {}).get("explicit_model_loads") is not True
+                    or not callable(getattr(self.scheduler, "submit_resident_vision", None))):
+                return resident_error("resident_vision_unsupported", "Native explicit-load resident vision is not enabled.")
+
         operation = args.get("operation")
         if "operation" in args and (
             not isinstance(operation, str)
@@ -334,7 +356,19 @@ class VisionService:
         prompt = str(args.get("prompt", args.get("task", "Describe this image in detail.")))
         model, model_error = select_vision_model(args, self.config)
         if model_error:
-            return model_error
+            return {**model_error, "operation_not_started": True, "request_not_sent": True, "retryable": False} if resident_context is not None else model_error
+        if resident_context is not None:
+            candidate_fn = getattr(type(self.runtime), "managed_vision_candidate", None)
+            if model != self.configured_vision_model() or not callable(candidate_fn):
+                return resident_error("resident_vision_unsupported", "Only the exact configured managed vision route supports resident-only dispatch.")
+            try:
+                resident_candidate = candidate_fn(self.runtime, model)
+            except (OSError, ValueError, TypeError, AttributeError, RuntimeError):
+                return resident_error("resident_vision_unavailable", "The managed vision route could not be verified.")
+            if resident_candidate is None:
+                return resident_error("resident_vision_unsupported", "An owned native vision route is not configured.")
+            if resident_candidate.get("success") is False:
+                return {**resident_candidate, "model": model, "retryable": False}
 
         prepared_inputs = prepare_vision_inputs(
             args=args,
@@ -370,6 +404,10 @@ class VisionService:
         if isinstance(request_plan, dict):
             return request_plan
         payload = request_plan.payload
+        if resident_context is not None:
+            requested_context = payload.get("options", {}).get("num_ctx", resident_context)
+            if type(requested_context) is not int or requested_context <= 0 or requested_context > resident_context:
+                return resident_error("resident_vision_unavailable", "The requested vision context does not fit the resident-only scope.")
         prompt_context = request_plan.prompt_context
         schema = request_plan.schema
         timeout = vision_request_timeout(self.config)
@@ -396,7 +434,9 @@ class VisionService:
             if is_cancelled():
                 return self.cancelled_result(model)
             candidate_fn = getattr(type(self.runtime), "managed_vision_candidate", None)
-            candidate = candidate_fn(self.runtime, model) if callable(candidate_fn) else None
+            candidate = resident_candidate
+            if resident_context is None:
+                candidate = candidate_fn(self.runtime, model) if callable(candidate_fn) else None
             if candidate is not None:
                 if candidate.get("success") is False:
                     return {**candidate, "model": model}
@@ -436,7 +476,8 @@ class VisionService:
                 remaining_timeout = min(timeout, budget.deadline.remaining_seconds) if budget is not None else timeout
                 if candidate is not None:
                     deadline = min(time.monotonic() + remaining_timeout, budget.deadline.deadline) if budget is not None else time.monotonic() + remaining_timeout
-                    error = self.runtime.managed_vision_preflight(model, candidate, deadline=deadline, should_stop=is_cancelled, proof=proof)
+                    error = self.runtime.managed_vision_preflight(model, candidate, deadline=deadline, should_stop=is_cancelled, proof=proof,
+                        **({"resident_context_tokens": resident_context} if resident_context is not None else {}))
                     if error is not None:
                         return error
                     if is_cancelled():
@@ -487,7 +528,12 @@ class VisionService:
                                         ("outcome_unknown", "cleanup_unconfirmed", "in_progress")))
                 return res
 
-            if self.scheduler is not None:
+            if resident_context is not None:
+                if cpu_resource is not None:
+                    return resident_error("resident_vision_unsupported", "Resident-only vision requires the owned CUDA route.")
+                res = self.scheduler.submit_resident_vision(model, execute=generate, context_tokens=resident_context,
+                    wait_timeout=timeout, cancel_event=cancel_event)
+            elif self.scheduler is not None:
                 res = self.scheduler.submit(model, source="vision", execute=generate, priority=5,
                                             wait_timeout=timeout, cancel_event=cancel_event,
                                             execution_resource=cpu_resource)
@@ -506,6 +552,10 @@ class VisionService:
                 return self.cancelled_result(model)
             generation_error = vision_generation_error(res, model)
             if generation_error:
+                if resident_context is not None:
+                    generation_error["retryable"] = False
+                    if type(res.get("request_not_sent")) is bool:
+                        generation_error["request_not_sent"] = res["request_not_sent"]
                 return generation_error
             raw_output = res.get("response", "")
             if len(raw_output) > VISION_MAX_RUNTIME_OUTPUT_CHARS:
@@ -622,7 +672,8 @@ class VisionService:
                     "terminal": exc.terminal, "retryable": exc.retryable, "error_code": exc.reason,
                     "admission": dict(exc.admission), "error": str(exc)}
         except SchedulerAdmissionTimeoutError as exc:
-            return exc.result(model)
+            result = exc.result(model)
+            return {**result, "retryable": False} if resident_context is not None else result
         except (SchedulerCancelledError, SchedulerTimeoutError) as exc:
             cancelled = isinstance(exc, SchedulerCancelledError)
             pending = exc.state == "pending"
@@ -645,6 +696,8 @@ class VisionService:
                         "error": "Vision generation outcome is unknown; do not repeat automatically."}
             if is_cancelled():
                 return self.cancelled_result(model)
+            if resident_context is not None:
+                return resident_error("resident_vision_unavailable", "Resident vision could not be admitted before dispatch.")
             detail = str(exc).lower()
             transient = isinstance(exc, (TimeoutError, ConnectionError, OSError)) or any(
                 marker in detail for marker in ("timeout", "timed out", "connection", "network", "handoff", "temporarily", "unavailable")
