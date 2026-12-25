@@ -485,37 +485,36 @@ class PreprocessSchedulerMixin:
                 phase_filter = "phase='rag'"
             else:
                 phase_filter = "phase IN ('rag', 'files', 'file_card_enrichment', 'modules', 'project', 'hot_queries')"
-            rows = con.execute(
-                """SELECT * FROM projects
-                   WHERE paused=0 AND retry_after<=? AND status IN ('queued','running','error')
-                     AND """ + phase_filter + " ORDER BY " + order_sql + " LIMIT ?",
-                (now, *phase_params, *order_params, self._selection_candidate_limit()),
-            ).fetchall()
-            if rows:
-                return self._first_unowned_project(rows)
-            if rag_only:
-                return None
+            def runnable_rows() -> list[sqlite3.Row]:
+                return con.execute(
+                    """SELECT * FROM projects
+                       WHERE paused=0 AND retry_after<=? AND status IN ('queued','running','error')
+                         AND """ + phase_filter + " ORDER BY " + order_sql + " LIMIT ?",
+                    (now, *phase_params, *order_params, self._selection_candidate_limit()),
+                ).fetchall()
 
-            # Completed projects can predate model enrichment. Schedule only roots
-            # with eligible provisional cards, through the ordinary bounded GPU
-            # worker path, without replaying inventory or unrelated phases.
+            rows = runnable_rows()
+            selected = self._first_unowned_project(rows)
+            if rag_only or any(row["phase"] != "file_card_enrichment" for row in rows):
+                return selected
+
+            # A completed project can have due provisional cards even while
+            # another project continuously enriches files. Use a spare project
+            # slot, but never displace other phases or skip the normal ordering.
             if not self._file_card_enrichment_enabled():
-                return None
+                return selected
             active = int(con.execute(
                 """SELECT COUNT(*) FROM projects WHERE paused=0
                    AND status IN ('queued','running','error') AND phase<>?""",
                 (self.PHASES[-1],),
             ).fetchone()[0] or 0)
             if active >= self._project_limit():
-                return None
+                return selected
             model = self._configured_preprocessing_model()
             pipeline = self._file_card_pipeline_version()
             max_bytes = int(self.cfg.get("file_card_max_bytes", 180000))
             warm_hash_filter = "AND f.needs_hash=0" if warm_cards_only else ""
-            candidate = con.execute(
-                f"""SELECT p.root FROM projects p
-                   WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
-                     AND EXISTS (
+            eligible_cards = f"""EXISTS (
                        SELECT 1 FROM file_refs f JOIN content_cards c ON c.card_key=f.card_key
                        WHERE f.root=p.root AND f.size<=? {warm_hash_filter}
                          AND c.model IN ({card_placeholders})
@@ -524,21 +523,36 @@ class PreprocessSchedulerMixin:
                            WHERE e.content_hash=f.content_hash AND e.model=? AND e.pipeline_version=?
                              AND e.status!='complete' AND {FILE_CARD_ENRICHMENT_BLOCKED}
                          )
-                     )
-                   ORDER BY p.next_check_at ASC,p.updated_at ASC LIMIT 1""",
-                (now, max_bytes, *card_models, model, pipeline, now, now),
-            ).fetchone()
+                     )"""
+            card_params = (max_bytes, *card_models, model, pipeline, now, now)
+            candidates = con.execute(
+                f"""SELECT p.root FROM projects p
+                   WHERE p.paused=0 AND p.retry_after<=? AND p.status='complete' AND p.phase='complete'
+                     AND {eligible_cards}
+                   ORDER BY p.next_check_at ASC,p.updated_at ASC LIMIT ?""",
+                (now, *card_params, self._selection_candidate_limit()),
+            ).fetchall()
+            candidate = self._first_unowned_project(candidates)
             if candidate is None:
-                return None
+                return selected
             root = str(candidate[0])
-            con.execute(
-                """UPDATE projects SET status='queued',phase='file_card_enrichment',
-                   next_check_at=0,updated_at=? WHERE root=? AND status='complete' AND phase='complete'""",
-                (now, root),
-            )
-            self._rebalance_processing_slots(con, preferred_root=root)
+            # The write actor uses another connection. Recheck spare capacity and
+            # project eligibility atomically at the UPDATE, and leave due waiting
+            # projects to the established slot rebalance instead of leapfrogging.
+            promoted = con.execute(
+                f"""UPDATE projects AS p SET status='queued',phase='file_card_enrichment',
+                   next_check_at=0,updated_at=? WHERE p.root=? AND p.status='complete' AND p.phase='complete'
+                   AND p.paused=0 AND p.retry_after<=? AND {eligible_cards}
+                   AND (SELECT COUNT(*) FROM projects WHERE paused=0
+                        AND status IN ('queued','running','error') AND phase<>?) < ?
+                   AND NOT EXISTS (SELECT 1 FROM projects WHERE paused=0 AND status='waiting'
+                                   AND phase<>? AND retry_after<=?)""",
+                (now, root, now, *card_params, self.PHASES[-1], self._project_limit(), self.PHASES[-1], now),
+            ).rowcount
+            if promoted:
+                self._rebalance_processing_slots(con, preferred_root=root)
             con.commit()
-            return con.execute("SELECT * FROM projects WHERE root=?", (root,)).fetchone()
+            return self._first_unowned_project(runnable_rows())
 
     def _record_failure_telemetry(self, current: sqlite3.Row | dict[str, Any] | None, error: Exception) -> None:
         """Keep telemetry callback failures separate from project recovery."""

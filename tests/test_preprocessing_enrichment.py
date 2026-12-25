@@ -3801,6 +3801,151 @@ def test_completed_project_card_enrichment_respects_project_slot_limit(tmp_path)
         prep.close()
 
 
+
+@pytest.mark.parametrize("case", ["spare", "full", "rag_only", "other_phase", "root_backoff", "card_backoff", "locked_candidate", "locked_running", "warm_spare", "warm_unhashed", "warm_barrel"])
+def test_completed_provisional_root_gets_spare_enrichment_slot(tmp_path, case):
+    import threading
+    gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
+    prep, root, digest, card_key = _provisional_enrichment_fixture(tmp_path, gpu)
+    occupied = str(tmp_path / "occupied")
+    lock = None
+    try:
+        prep.max_preprocessing_projects = 1 if case == "full" else 2
+        now = time.time()
+        phase = "files" if case == "other_phase" else "file_card_enrichment"
+        with closing(prep._connect()) as con:
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,"
+                "next_check_at,paused,last_requested_at,registration_source,retry_after) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (str(root), "workspace", "complete", "complete", 1, 0, now - 1000, now - 1, now + 3600,
+                 0, now - 1000, "test", now + 300 if case == "root_backoff" else 0),
+            )
+            con.execute(
+                "INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,"
+                "next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (occupied, "occupied", "running", phase, 1, 0, now - 1000, now - 10, now,
+                 0, now - 1000, "test"),
+            )
+            if case == "card_backoff":
+                con.execute("INSERT INTO file_card_enrichment(content_hash,model,pipeline_version,status,attempts,"
+                            "retry_after,lease_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (digest, prep._configured_preprocessing_model(), prep._file_card_pipeline_version(),
+                     "pending", 1, now + 300, 0, None, now))
+            if case.startswith("warm_"):
+                con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                            "SELECT ?,path,content_hash,size,generation,card_key,updated_at FROM file_refs WHERE root=?",
+                            (occupied, str(root)))
+                if case == "warm_unhashed":
+                    con.execute("UPDATE file_refs SET needs_hash=1 WHERE root=?", (str(root),))
+                elif case == "warm_barrel":
+                    barrel_key = "synthetic-barrel"
+                    con.execute("INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) "
+                                "SELECT ?,content_hash,'deterministic-barrel',analyzer_version,card_json,created_at,accessed_at,hits FROM content_cards WHERE card_key=?",
+                                (barrel_key, card_key))
+                    con.execute("UPDATE file_refs SET card_key=? WHERE root=?", (barrel_key, str(root)))
+            con.commit()
+        if case in ("locked_candidate", "locked_running"):
+            lock = threading.Lock(); lock.acquire()
+            prep._step_locks[str(root) if case == "locked_candidate" else occupied] = lock
+        selected = prep._next_gpu_project(rag_only=case == "rag_only", warm_cards_only=case.startswith("warm_"))
+        candidate = prep._project_row(str(root))
+        existing = prep._project_row(occupied)
+        assert existing["status"] == "running" and existing["phase"] == phase
+        if case in ("spare", "locked_running", "warm_spare"):
+            assert candidate["status"] == "queued" and candidate["phase"] == "file_card_enrichment"
+            assert candidate["next_check_at"] == 0
+            assert selected is not None and selected["root"] == (str(root) if case == "locked_running" else occupied)
+            if case == "spare":
+                # Existing scheduler age order should eventually select the newly
+                # queued root once the other project finishes its current step.
+                with closing(prep._connect()) as con:
+                    con.execute("UPDATE projects SET updated_at=? WHERE root=?", (float(candidate["updated_at"]) + 1, occupied))
+                    con.commit()
+                assert prep._next_gpu_project()["root"] == str(root)
+        else:
+            assert candidate["status"] == "complete" and candidate["phase"] == "complete"
+            assert selected is None if case == "rag_only" else selected is not None and selected["root"] == occupied
+    finally:
+        if lock is not None and lock.locked():
+            lock.release()
+        prep.close()
+
+
+
+def test_spare_enrichment_slots_promote_at_most_one_unowned_root_per_selection(tmp_path):
+    import threading
+    gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
+    prep, root, _digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
+    other = str(tmp_path / "other")
+    lock = threading.Lock()
+    try:
+        prep.max_preprocessing_projects = 3
+        now = time.time()
+        with closing(prep._connect()) as con:
+            for path, delay in ((str(root), 600), (other, 1200)):
+                con.execute("INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,"
+                            "next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (path, path, "complete", "complete", 1, 0, now, now - 1, now + delay, 0, now - 1000, "test"))
+            con.execute("INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) "
+                        "SELECT ?,path,content_hash,size,generation,card_key,updated_at FROM file_refs WHERE root=?", (other, str(root)))
+            con.commit()
+        lock.acquire(); prep._step_locks[str(root)] = lock
+        # First candidate is locked even though capacity exists; the second
+        # may be promoted once, without returning the locked completed root.
+        assert prep._next_gpu_project()["root"] == other
+        assert prep._project_row(str(root))["status"] == "complete"
+        assert prep._project_row(other)["phase"] == "file_card_enrichment"
+        lock.release()
+        prep._next_gpu_project()
+        assert prep._project_row(str(root))["phase"] == "file_card_enrichment"
+    finally:
+        if lock.locked():
+            lock.release()
+        prep.close()
+
+
+@pytest.mark.parametrize("race", ["another_root_claims_slot", "card_becomes_blocked"])
+def test_completed_enrichment_promotion_rechecks_capacity_and_card_at_write(tmp_path, race):
+    gpu = SimpleNamespace(ready=lambda: True, generate_many=lambda tasks, **_kw: pytest.fail("selector must not dispatch inference"))
+    prep, root, digest, _key = _provisional_enrichment_fixture(tmp_path, gpu)
+    occupied = str(tmp_path / "occupied")
+    new_root = str(tmp_path / "new-root")
+    try:
+        prep.max_preprocessing_projects = 2
+        now = time.time()
+        def add(con, path, status, phase):
+            con.execute("INSERT INTO projects(root,workspace,status,phase,generation,force_refresh,registered_at,updated_at,"
+                        "next_check_at,paused,last_requested_at,registration_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (path, path, status, phase, 1, 0, now, now - 1, now + 3600, 0, now - 1000, "test"))
+        with closing(prep._connect()) as con:
+            add(con, str(root), "complete", "complete")
+            add(con, occupied, "running", "file_card_enrichment")
+            con.commit()
+        choose = prep._first_unowned_project
+        raced = []
+        def choose_with_other_writer(rows):
+            result = choose(rows)
+            if rows and rows[0].keys() == ["root"] and not raced:
+                raced.append(True)
+                with closing(prep._connect()) as con:
+                    if race == "another_root_claims_slot":
+                        add(con, new_root, "queued", "files")
+                    else:
+                        con.execute("INSERT INTO file_card_enrichment(content_hash,model,pipeline_version,status,attempts,"
+                            "retry_after,lease_until,last_error,updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                            (digest, prep._configured_preprocessing_model(), prep._file_card_pipeline_version(),
+                             "pending", 1, now + 300, 0, None, now))
+                    con.commit()
+            return result
+        prep._first_unowned_project = choose_with_other_writer
+        selected = prep._next_gpu_project()
+        assert raced == [True]
+        assert prep._project_row(str(root))["status"] == "complete"
+        assert prep._project_row(occupied)["status"] == "running"
+        assert selected["root"] in {occupied, new_root} and selected["root"] != str(root)
+    finally:
+        prep.close()
+
 @pytest.mark.parametrize(
     ("status", "attempts", "retry_delay", "lease_delay", "error", "eligible"),
     [
