@@ -1255,7 +1255,19 @@ class Reranker:
         store = getattr(self, "_gpu_reservation_store", None)
         if store is None:
             return False
-        if opencode_has_priority():
+        opencode_priority = opencode_has_priority()
+        ordinary_cuda = False
+        if (not opencode_priority and getattr(self, "backend", None) in {"auto", "torch"}
+                and str(getattr(self, "device", "")).casefold() in {"cuda", "cuda:0"}):
+            from .reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+
+            models = self.config.get("models", {})
+            ordinary_cuda = (getattr(self, "model_name", None) == BGE_RERANKER
+                             and models.get("reranker_revision") == BGE_REVISION
+                             and models.get("reranker_sha256") == BGE_WEIGHT_SHA256
+                             and getattr(self, "active_backend", None) in {None, "torch"}
+                             and str(getattr(self, "active_device", None) or self.device).casefold() in {"cuda", "cuda:0"})
+        if opencode_priority or ordinary_cuda:
             from .gpu_sharing import claim_shared_capacity, estimate_weight_budget, local_weight_bytes
 
             from .reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256, local_bge_weight_bytes
@@ -1269,7 +1281,8 @@ class Reranker:
             requested = estimate_weight_budget(weight_bytes)
             resident, since = self._resident_cuda_storage()
             return claim_shared_capacity(store, requested, self.config, "reranker",
-                resident_bytes=min(weight_bytes or 0, resident), resident_since=since)
+                resident_bytes=min(weight_bytes or 0, resident), resident_since=since,
+                **({"ordinary_cuda": True} if ordinary_cuda else {}))
         digest = hashlib.sha256(os.urandom(32)).hexdigest()
         try:
             from .external_gpu_reservation import conservative_gpu_capacity_budget_bytes

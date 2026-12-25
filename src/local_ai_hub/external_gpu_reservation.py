@@ -342,6 +342,7 @@ class ExternalGpuReservationStore:
         available_bytes: int,
         expected_reservation_generation: str | None = None,
         expected_internal_digest: str | None = None,
+        require_unreserved: bool = False,
     ) -> dict[str, Any] | None:
         """Atomically reserve residency budget without unloading another model."""
         if not isinstance(owner, str) or not owner.strip() or len(owner) > 256:
@@ -356,6 +357,8 @@ class ExternalGpuReservationStore:
             raise ValueError("expected_reservation_generation must be a non-empty string or None")
         if expected_internal_digest is not None:
             _validate_digest(expected_internal_digest)
+        if type(require_unreserved) is not bool:
+            raise ValueError("require_unreserved must be a boolean")
 
         with self._locked():
             record = self._read_unlocked()
@@ -364,6 +367,10 @@ class ExternalGpuReservationStore:
                 if not self._remove_unlocked(record["generation"]):
                     return None
                 record = None
+            # An independently measured ordinary auxiliary claim may share
+            # other capacity leases, never an exclusive owner generation.
+            if require_unreserved and record is not None:
+                return None
             internal_record = self._is_internal_record(record)
             reservation = None if internal_record else record
             if expected_internal_digest is not None:

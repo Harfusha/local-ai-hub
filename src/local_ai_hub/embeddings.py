@@ -1558,7 +1558,19 @@ class EmbeddingModel:
             return False
 
         store = getattr(self, "_gpu_reservation_store", None)
-        if opencode_has_priority():
+        opencode_priority = opencode_has_priority()
+        ordinary_cuda = False
+        if (not opencode_priority and self.model_name == "Harfusha/local-ai-hub-bge-small-en-v1-5-code"
+                and self.backend in {"auto", "sentence-transformers"}
+                and str(getattr(self, "device", "")).casefold() in {"cuda", "cuda:0"}):
+            from .trained_models import TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+
+            models = self.config.get("models", {})
+            ordinary_cuda = (models.get("embedding_revision") == TRAINED_BGE_REVISION
+                             and models.get("embedding_sha256") == TRAINED_BGE_WEIGHT_SHA256
+                             and getattr(self, "active_backend", None) in {None, "sentence-transformers"}
+                             and str(getattr(self, "active_device", None) or self.device).casefold() in {"cuda", "cuda:0"})
+        if opencode_priority or ordinary_cuda:
             from .gpu_sharing import (cached_snapshot, claim_shared_capacity, estimate_weight_budget,
                                       local_weight_bytes, ollama_weight_bytes)
 
@@ -1591,8 +1603,10 @@ class EmbeddingModel:
                 weight = local_e5_weight_bytes()
             else:
                 weight = local_weight_bytes(cached_snapshot(self.model_name))
-            claim = claim_shared_capacity(store, estimate_weight_budget(weight), self.config, "embedding")
-            return claim if isinstance(claim, tuple) else denied("opencode_gpu_headroom_or_estimate")
+            claim = claim_shared_capacity(store, estimate_weight_budget(weight), self.config, "embedding",
+                                          **({"ordinary_cuda": True} if ordinary_cuda else {}))
+            return claim if isinstance(claim, tuple) else denied(
+                "gpu_shared_capacity_unavailable" if ordinary_cuda else "opencode_gpu_headroom_or_estimate")
         if store is None:
             if getattr(self, "_gpu_reservation_path", None) is not None:
                 return denied("reservation_store_unavailable")

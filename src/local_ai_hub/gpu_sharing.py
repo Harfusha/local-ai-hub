@@ -112,7 +112,8 @@ def ollama_weight_bytes(base_url: str, model: str) -> int | None:
 
 
 def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, Any], kind: str, *,
-                          resident_bytes: int = 0, resident_since: float | None = None) -> tuple[str, str] | bool:
+                          resident_bytes: int = 0, resident_since: float | None = None,
+                          ordinary_cuda: bool = False) -> tuple[str, str] | bool:
     from .gpu_monitor import get_gpu_telemetry
 
     if store is None or requested is None:
@@ -125,8 +126,31 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
                     and type(timestamp) in (int, float) and math.isfinite(timestamp)
                     and timestamp >= resident_since)
 
+        def capacity_budget(resource: dict[str, Any]) -> tuple[int, int] | None:
+            if not ordinary_cuda:
+                return sharing_budget(resource, config)
+            from .scheduler import _gpu_capacity_bytes, _gpu_telemetry_freshness_reason
+
+            if "sample_age_seconds" not in resource:
+                timestamp = resource.get("timestamp")
+                if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
+                    return None
+                resource = {**resource, "sample_age_seconds": time.time() - timestamp}
+            if (resource.get("live_metrics") is False or resource.get("integrated") is True
+                    or resource.get("shared_memory") is True
+                    or resource.get("policy_measurement_basis") == "shared_unified_observed"
+                    or _gpu_telemetry_freshness_reason(resource)):
+                return None
+            # Ordinary pinned CUDA auxiliary work uses measured dedicated
+            # headroom, not the unrelated OpenCode reservation. All leases
+            # compete for the same current free budget atomically.
+            return _gpu_capacity_bytes(resource)
+
         resource = get_gpu_telemetry()
-        budget = sharing_budget(resource, config)
+        budget = capacity_budget(resource)
+        if ordinary_cuda and budget is None:
+            resource = get_gpu_telemetry(refresh=True)
+            budget = capacity_budget(resource)
         if resident_bytes > 0:
             timestamp = resource.get("timestamp")
             # A resident credit needs an actual post-residency sample. Reuse
@@ -136,13 +160,15 @@ def claim_shared_capacity(store: Any, requested: int | None, config: dict[str, A
                       and 0 <= time.time() - timestamp <= 1.5)
             if budget is None or not recent or not covers_residency(resource):
                 resource = get_gpu_telemetry(refresh=True)
-                budget = sharing_budget(resource, config)
+                budget = capacity_budget(resource)
         if covers_residency(resource):
             requested = max(0, requested - resident_bytes)
         if budget is None or requested > budget[1]:
             return False
-        lease = store.acquire_capacity_lease(owner=f"opencode-share:{kind}:{uuid.uuid4().hex}",
-            requested_bytes=requested, total_bytes=min(budget), available_bytes=budget[1])
+        owner_kind = "auxiliary-share" if ordinary_cuda else "opencode-share"
+        lease = store.acquire_capacity_lease(owner=f"{owner_kind}:{kind}:{uuid.uuid4().hex}",
+            requested_bytes=requested, total_bytes=min(budget), available_bytes=budget[1],
+            **({"require_unreserved": True} if ordinary_cuda else {}))
         if not isinstance(lease, dict):
             return False
         return f"{_PREFIX}{lease['lease_id']}:{lease['owner']}", lease["generation"]
