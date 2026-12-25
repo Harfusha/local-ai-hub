@@ -421,6 +421,7 @@ def _materialize_search_results(
     enrich: bool,
     phase_timings_ms: dict[str, float],
     result_materialization_started: float,
+    persist_nonexact_evidence: bool = False,
 ) -> dict[str, Any]:
     from .project_config import path_matches_pattern, prioritize_paths_with_hints
 
@@ -526,6 +527,10 @@ def _materialize_search_results(
             phase_timings_ms["result_materialization_ms"] = round(
                 (time.perf_counter() - result_materialization_started) * 1000.0, 1,
             )
+            # Only public lexical pages request receipts here; hybrid overfetch
+            # is an internal candidate set, not evidence returned to the caller.
+            if persist_nonexact_evidence:
+                return _persist_lexical_page_evidence(self, root, result, phase_timings_ms)
             return result
         return {
             "success": False,
@@ -586,6 +591,12 @@ def _materialize_search_results(
     phase_timings_ms["result_materialization_ms"] = round(
         (time.perf_counter() - result_materialization_started) * 1000.0, 1,
     )
+    return _persist_lexical_page_evidence(self, root, result, phase_timings_ms)
+
+
+def _persist_lexical_page_evidence(
+    self, root: str, result: dict[str, Any], phase_timings_ms: dict[str, float],
+) -> dict[str, Any]:
     if self.evidence_store is not None and isinstance(result.get("results"), list):
         evidence_store_started = time.perf_counter()
         try:
@@ -635,6 +646,7 @@ def _repo_search_lexical(
     candidate_paths: list[str] | tuple[str, ...] | None = None,
     candidate_query: str | None = None,
     installation_intent_priority: bool = False,
+    persist_nonexact_evidence: bool = False,
 ) -> dict[str, Any]:
     search_started = time.perf_counter()
     phase_timings_ms: dict[str, float] = {
@@ -959,6 +971,7 @@ def _repo_search_lexical(
             enrich,
             phase_timings_ms,
             result_materialization_started,
+            persist_nonexact_evidence,
         )
 
     result = self._repo_cached(
@@ -976,6 +989,7 @@ def _repo_search_lexical(
             "config_digest": project_context.config_digest,
             "path_hints_digest": request_hint_digest,
             "exact_count": exact_count,
+            "persist_nonexact_evidence": persist_nonexact_evidence,
             "candidate_query": candidate_query or "",
             "force_include_patterns": list(force_include_patterns),
         },

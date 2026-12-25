@@ -103,6 +103,7 @@ def repo_search(
             root, lexical_query, top_k, context_lines, enrich, path_hints, scope,
             limit=page_limit, offset=offset, exact_count=exact_count,
             installation_intent_priority=not prefers_lexical_precision(query),
+            persist_nonexact_evidence=True,
         )
         result.update({
             "search_mode": "lexical", "result_source": "lexical",
@@ -126,6 +127,7 @@ def repo_search(
         result = self._repo_search_lexical(
             root, lexical_query, top_k, context_lines, enrich, path_hints, scope,
             limit=page_limit, offset=offset, exact_count=exact_count,
+            persist_nonexact_evidence=True,
         )
         succeeded = result.get("success") is True
         lexical_count = result.get("total_matches")

@@ -676,11 +676,66 @@ def test_repo_search_skips_partial_code_index_for_natural_query_and_keeps_exact_
     assert code_index.calls == 0
 
 
-def test_repo_search_does_not_claim_progressive_disclosure_without_receipts(tmp_path: Path) -> None:
+@pytest.mark.parametrize("search_mode,query", [("lexical", "needle"), ("hybrid", "needle_symbol")])
+def test_bounded_lexical_page_issues_real_receipts_only_for_returned_matches(
+    tmp_path: Path, monkeypatch, search_mode: str, query: str,
+) -> None:
+    import sqlite3
+    from contextlib import closing
+    from local_ai_hub.evidence import EvidenceStore
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    for name in ("a.py", "b.py", "c.py", "d.py", "private.py"):
+        (root / name).write_text("def needle_symbol():\n    return 1\n", encoding="utf-8")
+    (root / ".local-ai.toml").write_text('exclude_paths = ["private.py"]\n', encoding="utf-8")
+    services = _search_service(tmp_path, None)
+    services.evidence_store = EvidenceStore(tmp_path / "state")
+    actual_search = services.repo_tools.search
+    calls = []
+
+    def search(*args, **kwargs):
+        calls.append(kwargs["exact_count"])
+        return actual_search(*args, **kwargs)
+
+    monkeypatch.setattr(services.repo_tools, "search", search)
+    # An internal lexical overfetch (for fusion) is not itself a returned page.
+    candidates = services._repo_search_lexical(str(root), "needle", limit=4, exact_count=False)
+    assert candidates["success"] and len(candidates["results"]) == 4
+    assert all(not row.get("evidence_id") for row in candidates["results"])
+    with closing(sqlite3.connect(services.evidence_store.db_path)) as con:
+        assert con.execute("SELECT COUNT(*) FROM evidence").fetchone()[0] == 0
+
+    result = services.repo_search(str(root), query, limit=2, exact_count=False, search_mode=search_mode)
+    assert result["success"] and result["count_exact"] is False
+    assert result["total_matches"] is None and result["returned_count"] == 2
+    assert result["has_more"] is True
+    assert calls == [False, False]
+    assert result["progressive_disclosure"] is True
+    paths = {row["path"] for row in result["results"]}
+    assert len(paths) == 2 and "private.py" not in paths
+    ids = [row["evidence_id"] for row in result["results"]]
+    assert len(set(ids)) == 2
+    assert all(not row["source_verified"] and row["text"] for row in result["results"])
+    assert services.evidence_store.validate_source_provenance(ids, ["indexed", "indexed"], root=str(root))
+    fetched = services.evidence_store.get_many(ids, verify=True, root=str(root))
+    assert all(row["success"] and row["source_verified"] for row in fetched)
+    assert not services.evidence_store.get(ids[0], root=str(tmp_path))["success"]
+    with closing(sqlite3.connect(services.evidence_store.db_path)) as con:
+        assert {row[0] for row in con.execute("SELECT path FROM evidence")} == paths
+
+
+@pytest.mark.parametrize("exact_count", [True, False])
+@pytest.mark.parametrize("store_error", [False, True])
+def test_repo_search_does_not_claim_progressive_disclosure_without_receipts(
+    tmp_path: Path, exact_count: bool, store_error: bool,
+) -> None:
     class IncompleteEvidenceStore:
         @staticmethod
         def put_many(_root: str, hits: list[dict], *, source_code: str) -> list[dict]:
             assert source_code == "indexed"
+            if store_error:
+                raise OSError("test evidence store unavailable")
             return [dict(hit) for hit in hits]
 
     (tmp_path / "src").mkdir()
@@ -689,7 +744,7 @@ def test_repo_search_does_not_claim_progressive_disclosure_without_receipts(tmp_
     services.evidence_store = IncompleteEvidenceStore()
 
     result = services.repo_search(
-        str(tmp_path), "needle", top_k=5, scope="task", search_mode="lexical",
+        str(tmp_path), "needle", top_k=5, scope="task", search_mode="lexical", exact_count=exact_count,
     )
 
     assert result["success"] is True
