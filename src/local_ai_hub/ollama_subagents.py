@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .features import feature_allowed
 from .managed_routes import managed_model_names
 
 from dataclasses import dataclass, replace
@@ -66,7 +67,7 @@ class OllamaSubagentCatalog:
         section = config.get("ollama_subagents", {})
         if not isinstance(section, dict):
             section = {}
-        self.enabled = bool(section.get("enabled", True))
+        self.enabled = feature_allowed(config, "subagents") and bool(section.get("enabled", True))
         self.default_profile = str(section.get("default_profile", "qwen-explorer"))
         self.language = str(section.get("language", "match_input"))
         raw_profiles = section.get("profiles", {})

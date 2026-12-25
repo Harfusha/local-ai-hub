@@ -411,6 +411,8 @@ def local_ai_task(
             _post("/api/assist", payload, timeout=services_module._timeout("model")),
             "delegate", extra_fields=["complete", "task_kind", "purpose", "result", "model", "advisory_only", "executed_tools"],
         )
+    if profile and not services_module.PROFILE_CATALOG.enabled:
+        return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
     # Async task context must be compiled by the server worker after it binds
     # the durable request budget. Do not spend untracked preprocessing time in
     # the submitting MCP process.
@@ -432,8 +434,6 @@ def local_ai_task(
             return task_context_meta
     context_evidence_ids = list(task_context_meta.get("evidence_ids") or [])
     if profile:
-        if not services_module.PROFILE_CATALOG.enabled:
-            return {"success": False, "unsupported": True, "error": "Ollama subagent profiles disabled"}
         try:
             services_module.PROFILE_CATALOG.resolve(profile)
         except ValueError as exc:
