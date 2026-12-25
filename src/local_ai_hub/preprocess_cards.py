@@ -5,6 +5,7 @@ import json
 import re
 
 from .cache import _completed_cache_result
+from .features import feature_allowed
 from .preprocess_card_store import ENRICHABLE_DETERMINISTIC_MODELS, file_card_outcome_uncertain
 from .preprocess_contract import FILE_CARD_SYSTEM, COMPACT_FILE_CARD_SYSTEM, compact_file_card_schema
 from .telemetry_attempts import inference_attempt_callback
@@ -3560,7 +3561,7 @@ class PreprocessCardsMixin:
         from . import preprocess as services_module
         root = str(row["root"])
         workspace = str(row["workspace"])
-        if not bool(self.cfg.get("hot_queries_enabled", True)):
+        if not feature_allowed(self.config, "rag") or not bool(self.cfg.get("hot_queries_enabled", True)):
             self._set_project(root, phase="diagnostics")
             return True
         revision = self.rag.revision(workspace=workspace)
