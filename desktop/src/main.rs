@@ -33,6 +33,7 @@ mod transport;
 mod tray;
 mod views;
 mod window;
+mod window_geometry;
 mod work_board;
 
 use contracts::*;
@@ -1061,6 +1062,7 @@ struct Desktop {
     tray: Option<tray::Runtime>,
     tray_status_warning: bool,
     hide_on_first_paint: bool,
+    window_geometry: window_geometry::Recovery,
 }
 impl Desktop {
     #[cfg(test)]
@@ -1366,6 +1368,7 @@ impl Desktop {
             tray: None,
             tray_status_warning: false,
             hide_on_first_paint: false,
+            window_geometry: window_geometry::Recovery::default(),
         }
     }
 
@@ -3605,8 +3608,8 @@ fn native_options(window_visible: bool) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_visible(window_visible)
-            .with_inner_size([1200.0, 760.0])
-            .with_min_inner_size([390.0, 500.0]),
+            .with_inner_size(window_geometry::DEFAULT_SIZE)
+            .with_min_inner_size(window_geometry::MIN_SIZE),
         renderer: eframe::Renderer::Glow,
         persistence_path,
         ..Default::default()

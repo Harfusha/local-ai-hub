@@ -785,6 +785,8 @@ impl Desktop {
         // Eframe shows the root window on first paint, then applies this pass's commands.
         if std::mem::take(&mut self.hide_on_first_paint) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else {
+            self.window_geometry.repair_if_needed(ctx);
         }
         self.receive();
         self.receive_inventory_prefetch();
