@@ -8,7 +8,7 @@ content authorization. Existing curated dataset processing is independent.
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
@@ -23,7 +23,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 # This scope is internal to the RAG retrieval call. A root or client-supplied
@@ -32,6 +32,14 @@ _CAPTURE_SCOPE: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar("tra
 _CODE_EXTENSIONS = frozenset(".py .rs .ts .tsx .js .jsx .cs .c .cpp .h .hpp .java .kt .go .rb .php .sh .ps1 .swift .vue .lua .gd".split())
 _EXCLUDED_COMPONENTS = frozenset("docs doc documentation uploads upload imports import assets asset sourceassets source_assets media images image sounds audio video scenarios scenario campaigns campaign saves save logs log evidence reports report benchmarks benchmark snapshots fixtures fixture test-data test_data generated gen build dist bin obj target node_modules vendor third_party third-party data dataset datasets cache scratch temp tmp private secrets secret credentials credential config configs configuration settings env models".split())
 _SENSITIVE_FILENAME = re.compile(r"(?:^|[_-])(secrets?|credentials?|passwords?|api[_-]?keys?|private[_-]?keys?|auth[_-]?tokens?|access[_-]?tokens?|config(?:uration)?|settings)(?:$|[_-])", re.I)
+
+_CANDIDATE_SKIP_REASONS = frozenset({
+    "scope_unavailable", "source_binding_unavailable", "source_identity_unavailable",
+    "source_metadata_invalid", "source_path_excluded", "source_path_unverified",
+    "source_changed", "source_unavailable", "query_rejected", "ranking_incomplete",
+    "ranking_unverified", "excerpt_rejected", "document_identity_duplicate",
+    "capture_stopped", "deadline_or_cancelled", "decision_unavailable",
+})
 
 
 def _excluded_components(parts: Sequence[str]) -> bool:
@@ -201,7 +209,9 @@ class LayaTrainingCollector:
         self._worker_thread: threading.Thread | None = None
 
         self._retrieval_store = None
-        self._candidate_counts = {"queued": 0, "persisted": 0, "duplicate": 0, "dropped": 0}
+        self._candidate_counts = {"queued": 0, "persisted": 0, "duplicate": 0, "dropped": 0,
+                                  "full_ranked_observations": 0, "full_ranked_documents": 0}
+        self._candidate_skips: Counter[str] = Counter()
 
     def bind_retrieval_store(self, store: Any) -> None:
         if not self.personal_roots or not store.state_store.enabled:
@@ -223,37 +233,48 @@ class LayaTrainingCollector:
         """Task/evidence content authorization is not yet available; remain metadata-only."""
         return False
 
-    def _verified_code_path(self, root: str, row: tuple[str, int, int], *, check_metadata: bool = True) -> str | None:
+    def _verified_code_path(
+        self, root: str, row: tuple[str, int, int], *, check_metadata: bool = True,
+        on_reject: Callable[[str], Any] | None = None,
+    ) -> str | None:
         # The source records come from the server's indexed file table, not a
         # user's document payload. Check current file metadata, not content hashes.
-        if not isinstance(row, (tuple, list)) or len(row) != 3:
+        def reject(reason: str) -> None:
+            if on_reject is not None:
+                on_reject(reason)
             return None
+
+        if not isinstance(row, (tuple, list)) or len(row) != 3:
+            return reject("source_metadata_invalid")
         path, mtime_ns, size = row
         if (type(path) is not str or not path or "\\" in path or ":" in path
                 or any(ord(char) < 32 or ord(char) == 127 for char in path)
                 or type(mtime_ns) is not int or type(size) is not int or size < 0):
-            return None
+            return reject("source_metadata_invalid")
         relative = PurePosixPath(path)
         if (relative.is_absolute() or relative.as_posix() != path or ".." in relative.parts
                 or _excluded_components(relative.parts) or relative.suffix.casefold() not in _CODE_EXTENSIONS
                 or _SENSITIVE_FILENAME.search(relative.stem)
                 or relative.stem.casefold().startswith("generated_")
                 or relative.stem.casefold().endswith(("_generated", ".g", ".designer", ".min", ".bundle"))):
-            return None
+            return reject("source_path_excluded")
         original = Path(root).joinpath(*relative.parts)
         try:
             resolved = original.resolve(strict=True)
             canonical = os.path.normcase(str(resolved))
             if os.path.normcase(str(original.absolute())) != canonical or original.is_symlink():
-                return None
+                return reject("source_path_unverified")
             info = original.stat()
-            if (not stat.S_ISREG(info.st_mode) or (check_metadata and (info.st_mtime_ns != mtime_ns or info.st_size != size))
-                    or not any(_strict_relative(canonical, directory) is not None
-                               for directory in self._personal_code_routes[root])):
-                return None
+            if not stat.S_ISREG(info.st_mode):
+                return reject("source_path_unverified")
+            if check_metadata and (info.st_mtime_ns != mtime_ns or info.st_size != size):
+                return reject("source_changed")
+            if not any(_strict_relative(canonical, directory) is not None
+                       for directory in self._personal_code_routes[root]):
+                return reject("source_path_excluded")
             return path
         except (OSError, RuntimeError, ValueError):
-            return None
+            return reject("source_unavailable")
 
     @contextmanager
     def scoped_code_rows(self, root: str | Path | None, rows: Sequence[tuple[str, int, int]] = ()):
@@ -468,27 +489,48 @@ class LayaTrainingCollector:
     def retrieval_capture_enabled(self) -> bool:
         return self._retrieval_store is not None and not self._stop_event.is_set()
 
-    def can_stage_retrieval(self, root: str | Path | None, rows: Sequence[tuple]) -> bool:
+    def _skip_retrieval_candidate(self, reason: str) -> bool:
+        """Volatile counters of internal decision codes only; never rows or identifiers."""
+        if self.enabled and self.mode == "personal":
+            code = reason if reason in _CANDIDATE_SKIP_REASONS else "decision_unavailable"
+            with self._lock:
+                self._candidate_skips[code] += 1
+        return False
+
+    def can_stage_retrieval(self, root: str | Path | None, rows: Sequence[tuple], *, observe_skip: bool = False) -> bool:
         canonical = _canonical_personal_root(root) if root is not None and self.retrieval_capture_enabled else None
-        return bool(canonical in self.personal_roots and 1 <= len(rows) <= 128 and all(
-            len(row) == 4 and type(row[3]) is str and re.fullmatch(r"[a-f0-9]{40}", row[3])
-            and self._verified_code_path(canonical, row[:3]) is not None for row in rows))
+        reject = self._skip_retrieval_candidate if observe_skip else None
+        if canonical not in self.personal_roots:
+            return reject("scope_unavailable") if reject else False
+        if not 1 <= len(rows) <= 128:
+            return reject("source_binding_unavailable") if reject else False
+        for row in rows:
+            if not (len(row) == 4 and type(row[3]) is str and re.fullmatch(r"[a-f0-9]{40}", row[3])):
+                return reject("source_identity_unavailable") if reject else False
+            if self._verified_code_path(canonical, row[:3], on_reject=reject) is None:
+                return False
+        return True
 
     def record_retrieval_candidate(self, root: str | Path, query: str, candidates: Sequence[Mapping],
                                    rows: Sequence[tuple], ranking: Sequence[Mapping], teacher: Mapping) -> bool:
         """Stage one source-bound document-level RAG observation, asynchronously."""
         from .retrieval_candidates import digest, observation_identity
-        if not _safe_capture_query(query) or not self.can_stage_retrieval(root, rows):
+        if not _safe_capture_query(query):
+            return self._skip_retrieval_candidate("query_rejected")
+        if not self.can_stage_retrieval(root, rows, observe_skip=True):
             return False
         canonical = _canonical_personal_root(root)
         bound = {row[0]: row for row in rows}
         if not 2 <= len(candidates) <= 128 or len(ranking) != len(candidates):
-            return False
+            return self._skip_retrieval_candidate("ranking_incomplete")
         if ({v.get("path") for v in candidates} != set(bound) or any(
                 type(item.get("index")) is not int or type(item.get("score")) not in (int, float)
                 or not math.isfinite(item["score"]) for item in ranking)
                 or {item["index"] for item in ranking} != set(range(len(candidates)))):
-            return False
+            return self._skip_retrieval_candidate("ranking_unverified")
+        with self._lock:
+            self._candidate_counts["full_ranked_observations"] += 1
+            self._candidate_counts["full_ranked_documents"] += len(ranking)
         # All candidate paths must be authorized. Only a bounded, rank-spread
         # subset enters the local review inbox; omitted candidates are unknown.
         positions = sorted(set(range(min(4, len(ranking)))) | set(range(max(0, len(ranking)-4), len(ranking)))
@@ -505,14 +547,14 @@ class LayaTrainingCollector:
                     or re.search(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", excerpt)
                     or type(chunk) is not int or chunk < 0 or not isinstance(chunk_hash, str)
                     or not re.fullmatch(r"[0-9a-f]{40,64}", chunk_hash)):
-                return False
+                return self._skip_retrieval_candidate("excerpt_rejected")
             doc = {"path": path, "chunk_no": chunk, "chunk_hash": chunk_hash, "text": excerpt,
                    "source_sha1": source_sha1, "mtime_ns": mtime, "size": size}
             doc["document_id"] = digest([canonical, path, source_sha1, chunk, chunk_hash, excerpt])
             documents.append(doc)
             hints[doc["document_id"]] = {"rank": rank, "score": item["score"]}
         if len(hints) != len(documents):
-            return False
+            return self._skip_retrieval_candidate("document_identity_duplicate")
         documents.sort(key=lambda d: d["document_id"])
         # Only bounded actual provider identifiers, never arbitrary client metadata.
         teacher_info = {key: value for key in ("model", "backend", "device", "ranking_protocol", "query_variant")
@@ -523,6 +565,7 @@ class LayaTrainingCollector:
                        "candidate_id": observation_identity(canonical, query, documents)}
         with self._lock:
             if self._stop_event.is_set():
+                self._candidate_skips["capture_stopped"] += 1
                 return False
             try:
                 self._queue.put_nowait((None, observation))
@@ -620,7 +663,8 @@ class LayaTrainingCollector:
                 "laya_samples_collected": self._laya_count,
                 "dpo_pairs_collected": self._dpo_count,
                 "retrieval_triplets_collected": self._triplet_count,
-                "retrieval_candidates": {**self._candidate_counts, "capture_ready": self.retrieval_capture_enabled},
+                "retrieval_candidates": {**self._candidate_counts, "capture_ready": self.retrieval_capture_enabled,
+                                         "skipped": dict(self._candidate_skips)},
                 "total_samples": self._laya_count + self._dpo_count + self._triplet_count,
                 "laya_inbox_path": str(self.laya_inbox),
                 "dpo_inbox_path": str(self.dpo_inbox),

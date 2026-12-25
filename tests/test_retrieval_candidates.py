@@ -65,6 +65,46 @@ def test_pending_then_human_labels_and_export_both_trainers(tmp_path):
         policy.close()
 
 
+def test_candidate_rejections_emit_only_aggregate_gate_and_complete_teacher_counts(tmp_path):
+    root, _, policy, store, docs, rows = fixture(tmp_path)
+    teacher = {"model": "fixture", "backend": "test", "device": "cpu"}
+    ranking = [{"index": i, "score": float(3 - i)} for i in range(3)]
+    try:
+        # A caller merely checking eligibility does not count as a capture skip.
+        assert not policy.can_stage_retrieval(root, ())
+        assert not policy.can_stage_retrieval(root, (), observe_skip=True)
+        invalid_identity = [(*row[:3], "bad") for row in rows]
+        assert not policy.can_stage_retrieval(root, invalid_identity, observe_skip=True)
+        excluded = [("docs/private.py", *rows[0][1:]), *rows[1:]]
+        assert not policy.can_stage_retrieval(root, excluded, observe_skip=True)
+        stale = [(rows[0][0], rows[0][1] + 1, *rows[0][2:]), *rows[1:]]
+        assert not policy.can_stage_retrieval(root, stale, observe_skip=True)
+        assert not policy.record_retrieval_candidate(root, "Synthetic query", docs, rows, ranking[:2], teacher)
+        unsafe = [dict(doc) for doc in docs]
+        unsafe[0]["text"] = "api_key=SECRET_VALUE"
+        assert not policy.record_retrieval_candidate(root, "Synthetic query", unsafe, rows, ranking, teacher)
+        counts = policy.get_stats()["retrieval_candidates"]
+        assert counts["queued"] == counts["persisted"] == 0
+        assert counts["full_ranked_observations"] == 1
+        assert counts["full_ranked_documents"] == 3
+        assert counts["skipped"] == {
+            "source_binding_unavailable": 1, "source_identity_unavailable": 1,
+            "source_path_excluded": 1, "source_changed": 1,
+            "ranking_incomplete": 1, "excerpt_rejected": 1,
+        }
+        assert "SECRET_VALUE" not in json.dumps(counts) and "private.py" not in json.dumps(counts)
+        policy._skip_retrieval_candidate("SECRET_VALUE")
+        assert policy.get_stats()["retrieval_candidates"]["skipped"]["decision_unavailable"] == 1
+        assert "SECRET_VALUE" not in json.dumps(policy.get_stats()["retrieval_candidates"])
+        assert policy.record_retrieval_candidate(root, "Synthetic query", docs, rows, ranking, teacher)
+        assert policy.flush()
+        counts = policy.get_stats()["retrieval_candidates"]
+        assert counts["full_ranked_observations"] == 2 and counts["full_ranked_documents"] == 6
+        assert counts["persisted"] == 1 and len(store.list(policy, root)) == 1
+    finally:
+        policy.close()
+
+
 def test_changed_review_query_exports_only_explicit_new_positive_and_negative(tmp_path):
     root, _, policy, store, docs, rows = fixture(tmp_path)
     try:

@@ -52,6 +52,13 @@ def _embedding_failure_fields(result: Any) -> dict[str, Any]:
     return fields
 
 
+def _observe_capture_skip(collector: Any, reason: str) -> None:
+    try:
+        collector._skip_retrieval_candidate(reason)
+    except Exception:
+        pass  # An optional diagnostic must not affect retrieval.
+
+
 class RAGRetrievalMixin:
     @staticmethod
     def _document_route_sql(
@@ -1083,9 +1090,13 @@ class RAGRetrievalMixin:
                             except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
                                 code_rows = ()
                         try:
-                            stage_retrieval = bool(capture_root and collector and collector.can_stage_retrieval(capture_root, code_rows))
+                            stage_retrieval = bool(capture_root and collector and collector.can_stage_retrieval(
+                                capture_root, code_rows, observe_skip=True,
+                            ))
                         except Exception:
                             stage_retrieval = False
+                            if capture_root and collector:
+                                _observe_capture_skip(collector, "decision_unavailable")
                         # Keep full document ranking internally ONLY for a scoped
                         # candidate. Window aggregation still makes one scored call.
                         if stage_retrieval:
@@ -1143,7 +1154,9 @@ class RAGRetrievalMixin:
                                         "ranking_protocol": "windowed" if managed or rag_cfg.get("reranker_windowing") is True else "direct",
                                         "query_variant": "embedding_query" if managed and embedding_query and embedding_query != query else "original"})
                                 except Exception:
-                                    pass  # Optional observation must not affect retrieval.
+                                    _observe_capture_skip(collector, "decision_unavailable")
+                            elif stage_retrieval:
+                                _observe_capture_skip(collector, "deadline_or_cancelled")
                             ordered: list[dict[str, Any]] = []
                             for item in rr["results"][:top_k]:
                                 base = dict(candidates[item["index"]])

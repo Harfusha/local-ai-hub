@@ -2186,6 +2186,9 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
                                use_reranker=True, embedding_language="en")
         assert observed[-1] == (1, "relevant again")
         assert collector.flush()
+        counts = collector.get_stats()["retrieval_candidates"]
+        assert counts["full_ranked_observations"] == 1 and counts["full_ranked_documents"] == 2
+        assert counts["skipped"] == {"source_binding_unavailable": 1, "source_changed": 1}
         samples = pending.list(collector, personal)
         assert len(samples) == 1 and samples[0]["status"] == "pending"
         assert not collector.triplet_inbox.exists()
