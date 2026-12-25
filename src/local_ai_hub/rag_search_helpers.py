@@ -14,6 +14,14 @@ _FTS_STOP_WORDS = frozenset({
 })
 
 
+def _literal_scope_path_params(scope_path: str) -> tuple[str, str]:
+    """Match the exact normalized path or literal descendants, not SQL wildcards."""
+    scope = scope_path.replace("\\", "/").rstrip("/")
+    # Same literal escape convention as the code-index LIKE predicates.
+    pattern = scope.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "/%"
+    return scope, pattern
+
+
 def fts_query_terms(query: str) -> list[str]:
     words = list(dict.fromkeys(re.findall(r"\w+", query)))
     useful = [word for word in words if len(word) > 1 and word.casefold() not in _FTS_STOP_WORDS]

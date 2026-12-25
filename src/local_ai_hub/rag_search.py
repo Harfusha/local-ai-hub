@@ -25,7 +25,7 @@ from .rag_constants import (
     RAG_CHUNKER_VERSION,
     _CENTROID_PROBES,
 )
-from .rag_search_helpers import _search_limit_reached, _semantic_embedding_query, fts_query_terms
+from .rag_search_helpers import _literal_scope_path_params, _search_limit_reached, _semantic_embedding_query, fts_query_terms
 from .search_modes import stop_search, stopped_search_result
 from .sqlite_support import sqlite_batches
 
@@ -651,14 +651,14 @@ class RAGSearchMixin:
                     )
                 path_filter = self._search_path_exclusion(con, excluded_paths, "c.path")
                 if scope_path:
-                    norm_scope = scope_path.replace("\\", "/").rstrip("/")
+                    scope_params = _literal_scope_path_params(scope_path)
                     fts_rows = con.execute(
                         f"""SELECT c.path, c.chunk_no, c.text, c.content_hash, bm25(chunk_fts)
                            FROM chunk_fts
                            JOIN chunks c ON c.workspace=chunk_fts.workspace AND c.path=chunk_fts.path AND c.chunk_no=chunk_fts.chunk_no
-                           WHERE chunk_fts.workspace=? AND (chunk_fts.path=? OR chunk_fts.path LIKE ? || '/%'){space_filter}{path_filter} AND chunk_fts MATCH ?
+                           WHERE chunk_fts.workspace=? AND (chunk_fts.path=? OR chunk_fts.path LIKE ? ESCAPE '!'){space_filter}{path_filter} AND chunk_fts MATCH ?
                            ORDER BY bm25(chunk_fts) LIMIT ?""",
-                        (workspace, norm_scope, norm_scope, *space_params, fts_expr, limit),
+                        (workspace, *scope_params, *space_params, fts_expr, limit),
                     ).fetchall()
                 else:
                     fts_rows = con.execute(
@@ -702,9 +702,8 @@ class RAGSearchMixin:
         scope_filter = ""
         scope_params: tuple[str, ...] = ()
         if scope_path:
-            norm_scope = scope_path.replace("\\", "/").rstrip("/")
-            scope_filter = " AND (path=? OR path LIKE ? || '/%')"
-            scope_params = (norm_scope, norm_scope)
+            scope_filter = " AND (path=? OR path LIKE ? ESCAPE '!')"
+            scope_params = _literal_scope_path_params(scope_path)
         space_filter = " AND embedding_space=?" if embedding_space is not None else ""
         space_params = (embedding_space,) if embedding_space is not None else ()
         best: list[tuple[int, int, int]] = []

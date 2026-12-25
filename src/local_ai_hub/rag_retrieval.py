@@ -25,7 +25,7 @@ from .rag_constants import (
     _CENTROID_SAMPLE_SIZE,
     _MAX_RERANK_CANDIDATES,
 )
-from .rag_search_helpers import _search_limit_reached
+from .rag_search_helpers import _literal_scope_path_params, _search_limit_reached
 from .rag_outcomes import unconfirmed_embedding_result
 from .search_modes import search_execution_stopped
 from .sqlite_support import connect_sqlite, write_transaction
@@ -757,7 +757,7 @@ class RAGRetrievalMixin:
             # cursor before vector parsing/scoring so the statement VM is idle.
             path_filter = self._search_path_exclusion(con, uncertain_paths, "path")
             con.execute("BEGIN")
-            norm_scope = scope_path.replace("\\", "/").rstrip("/") if scope_path else None
+            scope_params = _literal_scope_path_params(scope_path) if scope_path else None
             centroid_active = False
             if centroid_index is not None:
                 centroid_generation, centroid_rows = centroid_index
@@ -800,9 +800,9 @@ class RAGRetrievalMixin:
                     )
                 if path_filter:
                     predicates.append(path_filter.removeprefix(" AND "))
-                if norm_scope is not None:
-                    predicates.append("(path=? OR path LIKE ? || '/%')")
-                    params.extend((norm_scope, norm_scope))
+                if scope_params is not None:
+                    predicates.append("(path=? OR path LIKE ? ESCAPE '!')")
+                    params.extend(scope_params)
                 if last_path is not None:
                     # Seek into the composite index. The expanded OR scans
                     # all preceding chunks again on each page in SQLite.

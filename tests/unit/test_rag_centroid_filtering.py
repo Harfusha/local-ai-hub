@@ -345,3 +345,37 @@ def test_corrupt_vectors_fall_back_to_exact_search(tmp_path, monkeypatch):
     result = store.search("nearest vector", top_k=1, use_reranker=False, workspace="workspace-a")
     assert result["success"] is True
     assert sum(scored_rows) == 120
+
+@pytest.mark.parametrize(("scope_path", "literal", "neighbor"), [
+    ("src/foo_bar", "src/foo_bar", "src/fooXbar"),
+    ("src/percent%", "src/percent%", "src/percentXYZ"),
+    ("src/bang!_literal", "src/bang!_literal", "src/bang!Xliteral"),
+    ("src\\mixed_%!/","src/mixed_%!","src/mixed_AX!"),
+    ("src/plain","src/plain","src/plain-adjacent"),
+])
+def test_literal_scope_is_shared_by_vector_fts_and_token_overlap(tmp_path, monkeypatch, scope_path, literal, neighbor):
+    monkeypatch.setattr(rag_module, "_CENTROID_FILTER_MIN_CHUNKS", 1000)
+    store = _store(tmp_path)
+    paths = [literal, literal + "/child.txt", neighbor + "/outside.txt", literal + "-adjacent/other.txt"]
+    with closing(store._connect()) as con:
+        con.executemany(
+            "INSERT INTO chunks(workspace,path,chunk_no,content_hash,text,embedding,embedding_space) VALUES(?,?,?,?,?,?,?)",
+            [("workspace-a", path, 0, f"hash-{i}", "scope marker", "[1.0,0.0]", _Embeddings.space_id)
+             for i, path in enumerate(paths)],
+        )
+        con.executemany(
+            "INSERT INTO chunk_fts(workspace,path,chunk_no,text) VALUES(?,?,?,?)",
+            [("workspace-a", path, 0, "scope marker") for path in paths],
+        )
+        con.commit()
+    _register_chunk_paths(store, paths)
+    expected = {literal, literal + "/child.txt"}
+    vector = store.search("scope marker", workspace="workspace-a", top_k=10,
+                          scope_path=scope_path, use_reranker=False, semantic_only=True)
+    assert vector["success"] is True
+    assert {row["path"] for row in vector["results"]} == expected
+    fts = store._search_fts_candidates("scope marker", "workspace-a", limit=10, scope_path=scope_path)
+    assert fts["status"] == "MATCHES_FOUND"
+    assert {row["path"] for row in fts["candidates"]} == expected
+    overlap = store._search_token_overlap("scope marker", "workspace-a", limit=10, scope_path=scope_path)
+    assert {row["path"] for row in overlap} == expected
