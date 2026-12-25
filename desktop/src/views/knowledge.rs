@@ -78,6 +78,25 @@ fn rag_reranking_summary(response: &Value) -> (&'static str, bool) {
     }
 }
 
+// Display the reported score for the ranking that actually produced this order.
+// A missing model score must not silently become the initial vector/keyword score.
+fn rag_result_score(response: &Value, item: &Value, mode: &str, reranking: &str) -> Option<(&'static str, f64)> {
+    let (label, key) = match reranking {
+        "Model reranking applied" => ("Model score", "rerank_score"),
+        "Model reranking unavailable; fallback ranking used" => ("Fallback score", "heuristic_rerank_score"),
+        "Model reranking not reported" if !response["reranked"].is_null()
+            || !response["component_status"]["reranker"].is_null()
+            || !item["rerank_score"].is_null() || !item["heuristic_rerank_score"].is_null() => return None,
+        _ => match mode {
+            "Semantic search" => ("Vector score", "embedding_score"),
+            "Hybrid search" => ("Combined score", "rrf_score"),
+            "Keyword search" | "Keyword fallback" => ("Keyword score", "score"),
+            _ => ("Reported score", "score"),
+        },
+    };
+    item[key].as_f64().filter(|value| value.is_finite()).map(|value| (label, value))
+}
+
 fn knowledge_enum_copy(group: KnowledgeEnum, raw: &str) -> Option<&'static str> {
     let pairs: &[(&str, &str)] = match group {
         KnowledgeEnum::RecordKind => &[
@@ -3189,10 +3208,8 @@ impl Desktop {
                 .as_u64()
                 .map(|value| format!(" · {} {value}", translations::text(self.locale, "Chunk")))
                 .unwrap_or_default();
-            let score = item["score"]
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .map(|value| format!(" · {} {value:.3}", translations::text(self.locale, "Score")))
+            let score = rag_result_score(response, item, mode_label, reranking)
+                .map(|(label, value)| format!(" · {} {value:.3}", translations::text(self.locale, label)))
                 .unwrap_or_default();
             let title = format!("{}. {}{chunk}{score}", index + 1, path);
             ui.collapsing(title, |ui| {
@@ -8299,6 +8316,54 @@ mod tests {
     }
 
     #[test]
+    fn indexed_search_scores_follow_verified_ordering_and_omit_missing_or_contradictory_evidence() {
+        let all = json!({"score":0.11,"embedding_score":-0.22,"rrf_score":0.033,
+            "rerank_score":-1.25,"heuristic_rerank_score":0.81});
+        for (response, mode, item, expected) in [
+            (json!({"reranked":true,"component_status":{"reranker":"OK"}}), "Semantic search", all.clone(), Some(("Model score", -1.25))),
+            (json!({"reranked":true,"component_status":{"reranker":"OK"}}), "Semantic search", json!({"score":0.11,"embedding_score":0.22}), None),
+            (json!({"reranked":false,"fallbacks":["heuristic_rerank","reranker"]}), "Hybrid search", all.clone(), Some(("Fallback score", 0.81))),
+            (json!({"reranked":false,"fallback":"heuristic_rerank"}), "Semantic search", json!({"embedding_score":0.22}), None),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), "Semantic search", all.clone(), Some(("Vector score", -0.22))),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), "Hybrid search", all.clone(), Some(("Combined score", 0.033))),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), "Semantic search", json!({"score":0.11}), None),
+            (json!({"retrieval_mode":"lexical_fallback"}), "Keyword fallback", json!({"score":0.11}), Some(("Keyword score", 0.11))),
+            (json!({}), "Not reported", json!({"score":0.11}), Some(("Reported score", 0.11))),
+            (json!({}), "Semantic search", json!({"embedding_score":0.22,"rerank_score":0.99}), None),
+            (json!({"reranked":true,"component_status":{"reranker":"DISABLED"}}), "Hybrid search", all.clone(), None),
+            (json!({"reranked":false,"component_status":{"reranker":"OK"}}), "Semantic search", all.clone(), None),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), "Semantic search", json!({"embedding_score":"0.22"}), None),
+            (json!({"reranked":false,"component_status":{"reranker":"NOT_REQUESTED"}}), "Semantic search", json!({"embedding_score":0.0}), Some(("Vector score", 0.0))),
+        ] { assert_eq!(rag_result_score(&response, &item, mode, rag_reranking_summary(&response).0), expected); }
+    }
+
+    #[test]
+    fn indexed_search_reranked_result_uses_model_score_and_keeps_backend_order_in_both_locales() {
+        use crate::settings::Locale;
+        for locale in [Locale::English, Locale::Czech] {
+            let mut app = Desktop::new();
+            app.auto_probe = false;
+            app.locale = locale;
+            app.repo = "C:\\repo".into();
+            app.snapshot_view = "RAG search".into();
+            app.snapshot = Some(json!({"success":true,"reranked":true,"component_status":{"reranker":"OK"},"hybrid":false,
+                "results":[{"path":"src/first.py","text":"synthetic first","embedding_score":0.111,"rerank_score":-1.25},
+                           {"path":"src/second.py","text":"synthetic second","score":0.222}]}));
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let output = crate::run_ui_frame(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 1000.0))),
+                ..Default::default()
+            }, |ui| app.knowledge_rag_search_results(ui));
+            let text = rendered_text(&output);
+            let score = format!("{} -1.250", translations::text(locale, "Model score"));
+            assert!(text.contains(&score));
+            assert!(!text.contains("0.111") && !text.contains("0.222"));
+            assert!(text.find("1. src/first.py").unwrap() < text.find("2. src/second.py").unwrap());
+        }
+    }
+
+    #[test]
     fn rag_search_presentation_separates_lexical_fallback_from_stale_index() {
         for locale in [
             crate::settings::Locale::English,
@@ -8379,7 +8444,7 @@ mod tests {
             assert!(labels.iter().any(|label| label == &truncated));
             for expected in [
                 format!("{} 3", translations::text(locale, "Chunk")),
-                format!("{} 0.420", translations::text(locale, "Score")),
+                format!("{} 0.420", translations::text(locale, "Keyword score")),
             ] {
                 assert!(labels.iter().any(|label| label.contains(&expected)));
             }
