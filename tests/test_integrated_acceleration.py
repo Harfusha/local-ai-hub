@@ -72,6 +72,30 @@ def test_intel_arc_shared_memory_is_not_treated_as_dedicated_vram() -> None:
     assert choose_profile(_integrated_hw()["gpus"], 8.0) == "cpu"
 
 
+@pytest.mark.parametrize("name", [
+    "Intel(R) Arc(TM) 140V GPU", "Intel Arc 130V GPU", "Intel\u00ae Arc\u2122 140T GPU",
+    "Intel Arc 130T GPU", "Intel Arc B370 GPU", "Intel Arc B390 GPU",
+    "Intel(R) Arc(TM) Pro B390 GPU", "Intel Arc Pro B370 GPU",
+])
+def test_builtin_arc_uses_shared_memory_profile_and_auxiliary_gpu_route(name):
+    # An 8 GiB reported shared allocation is not physical discrete VRAM.
+    integrated = _is_integrated_gpu("intel", name, 8192)
+    row = {"vendor": "intel", "name": name, "vram_mb": 8192, "integrated": integrated}
+    profile = choose_profile([row], 32)
+    assert profile == "integrated"
+    cfg = profile_overrides(profile, {"ram": {"total_gb": 32}, "gpus": [row]})
+    assert cfg["models"]["fast_code"] == ""
+    assert cfg["features"]["reranker"] is True
+    assert accelerators._gpu_kind("intel", name, []) == "integrated"
+
+
+@pytest.mark.parametrize("name", ["Intel Arc B580 Graphics", "Intel\u00ae Arc\u2122 A370M Graphics", "Intel Arc Pro B60"])
+def test_discrete_arc_remains_discrete_even_with_small_or_missing_memory(name):
+    assert not _is_integrated_gpu("intel", name, 128)
+    assert accelerators._gpu_kind("intel", name, []) == "discrete"
+    assert accelerators._gpu_kind("intel", "GPU.0", []) == "unknown"
+
+
 def test_windows_npu_probe_does_not_match_usb_input_device(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hardware.os, "name", "nt")
     monkeypatch.setattr(hardware.shutil, "which", lambda name: "powershell.exe" if name == "powershell" else None)
@@ -111,13 +135,14 @@ def test_amd_discrete_names_remain_discrete(name):
 
 def test_integrated_profile_is_conservative_and_accelerates_retrieval() -> None:
     cfg = profile_overrides("integrated", _integrated_hw())
-    assert cfg["models"]["background_code"] == "qwen3.5:4b-q4_K_M"
-    assert cfg["models"]["fast_code"] == "qwen3.5:4b-q4_K_M"
+    assert cfg["models"]["background_code"] == cfg["models"]["fast_code"] == ""
     assert cfg["models"]["heavy_code"] == ""
     assert cfg["models"]["reasoning"] == cfg["models"]["vision"] == cfg["models"]["opencode"] == ""
     assert cfg["scheduler"]["max_parallel"] == 1
     assert cfg["scheduler"]["max_loaded_models"] == 1
-    assert cfg["background_gpu"]["enabled"] is True
+    assert cfg["background_gpu"]["enabled"] is False
+    assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
+    assert cfg["preprocessing"]["model"] == "gemma4:e2b-it-qat-q4_0"
     assert cfg["preprocessing"]["cpu_workers"] == 2
     assert cfg["model_execution"]["fast"]["context_tokens"] == 32768
     assert cfg["model_execution"]["smart"]["max_context_tokens"] == 32768

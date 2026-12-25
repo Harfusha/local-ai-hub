@@ -10,6 +10,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .hardware import _device_name_key, _intel_gpu_kind
+
 
 def _normalise_device(value: str) -> str:
     return str(value or "").strip().upper()
@@ -127,11 +129,6 @@ def _onnx_providers() -> set[str]:
         return set()
 
 
-def _device_name_key(name: str) -> str:
-    name = re.sub(r"\((?:r|tm)\)|[®™]", "", str(name).casefold())
-    return " ".join(re.findall(r"[a-z0-9]+", name))
-
-
 def _gpu_kind(vendor: str, name: str, gpus: list[Any]) -> str:
     """Classify a *specific* adapter, not any other GPU found on the host."""
     key = _device_name_key(name)
@@ -151,10 +148,7 @@ def _gpu_kind(vendor: str, name: str, gpus: list[Any]) -> str:
     # Recognize unambiguous product branding; a missing name/VRAM observation
     # must not turn a generic OpenVINO GPU.0 into an integrated adapter.
     if vendor == "intel":
-        if re.search(r"\barc (?:pro )?[ab]\d{2,4}m?\b", key) or "arc pro" in key:
-            return "discrete"
-        if any(part in key for part in ("arc graphics", "iris", "uhd", "integrated")):
-            return "integrated"
+        return _intel_gpu_kind(key)
     elif vendor == "amd":
         from .hardware import _is_integrated_gpu
         if _is_integrated_gpu(vendor, name):

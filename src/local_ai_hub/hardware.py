@@ -208,17 +208,32 @@ def _amd() -> list[dict[str, Any]]:
     return []
 
 
+def _device_name_key(name: str) -> str:
+    name = re.sub(r"\((?:r|tm)\)|[\u00ae\u2122]", "", str(name).casefold())
+    return " ".join(re.findall(r"[a-z0-9]+", name))
+
+
+def _intel_gpu_kind(key: str) -> str:
+    # Core Ultra processor graphics include numbered Arc and Arc Pro SKUs.
+    # In particular B370/B390 share system memory, unlike discrete B570/B580.
+    if re.search(r"\barc (?:graphics )?(?:pro )?(?:1[34]0[vt]|b3[79]0)\b", key):
+        return "integrated"
+    if re.search(r"\barc (?:graphics )?(?:pro )?[ab]\d{2,4}m?\b", key) or "arc pro" in key:
+        return "discrete"
+    if any(part in key for part in ("arc graphics", "iris", "uhd", "integrated")):
+        return "integrated"
+    return "unknown"
+
+
 def _is_integrated_gpu(vendor: str, name: str, vram_mb: int = 0) -> bool:
     low = str(name or "").lower()
     normalized = low.replace("(tm)", "")
     vendor = str(vendor or "").lower()
     if vendor == "intel":
-        # Intel Arc A/B-series names are discrete; plain "Arc Graphics", Iris and
-        # UHD branding are integrated/shared-memory adapters. Tiny AdapterRAM
-        # values reported by Windows are not usable as dedicated-VRAM capacity.
-        if re.search(r"\barc(?:\(tm\))?\s+(?:pro\s+)?[ab]\d{2,4}m?\b", low) or "arc pro" in low:
-            return False
-        return any(token in normalized for token in ("arc graphics", "iris", "uhd", "integrated")) or int(vram_mb or 0) < 1024
+        kind = _intel_gpu_kind(_device_name_key(name))
+        # An unknown inventory name may only use the original memory heuristic;
+        # it is not evidence for a specific OpenVINO/DirectML device.
+        return kind == "integrated" if kind != "unknown" else int(vram_mb or 0) < 1024
     if vendor == "amd":
         # Windows may expose Ryzen APUs only as "AMD Radeon (TM) Graphics".
         # Match that complete generic name, never RX/Pro/R-series discrete GPUs.
