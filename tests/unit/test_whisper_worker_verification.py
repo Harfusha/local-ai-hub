@@ -1,11 +1,53 @@
 import hashlib
+import os
 import time
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 from local_ai_hub import whisper_policy
 from local_ai_hub.whisper_worker import load_verified_checkpoint
+
+
+def test_tokenizer_identity_reuses_unchanged_bytes_across_chunk_checks(tmp_path, monkeypatch):
+    from local_ai_hub import whisper_execution as execution
+
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    tokenizer = assets / "multilingual.tiktoken"
+    tokenizer.write_bytes(b"first vocabulary")
+    english = assets / "gpt2.tiktoken"
+    english.write_bytes(b"english vocabulary")
+    origin = SimpleNamespace(origin=str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(execution.importlib.util, "find_spec", lambda _: origin)
+    monkeypatch.setattr(execution.importlib.metadata, "version", lambda _: "fixture")
+    monkeypatch.setattr(execution, "check_auxiliary_budget", lambda _: None)
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def counted_read(path):
+        reads.append(path)
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", counted_read)
+    payload = execution.whisper_payload("cs", 224)
+    expected = hashlib.sha256(b"first vocabulary").hexdigest()
+    for _ in range(12):  # Handoff, load check and ten 30-second chunks.
+        assert execution.whisper_identity("base", payload)["tokenizer_digest"] == expected
+    assert reads == [tokenizer]
+    assert execution.whisper_identity("base.en", payload)["tokenizer_digest"] != expected
+    other_options = execution.whisper_identity("small", execution.whisper_payload("en", 64))
+    assert other_options["tokenizer_digest"] == expected
+    assert other_options["execution_settings_hash"] != execution.whisper_identity("base", payload)["execution_settings_hash"]
+    assert reads == [tokenizer, english]
+
+    original = tokenizer.stat()
+    tokenizer.write_bytes(b"other vocabulary")  # Equal size and restored mtime.
+    os.utime(tokenizer, ns=(original.st_atime_ns, original.st_mtime_ns))
+    assert execution.whisper_identity("base", payload)["tokenizer_digest"] == hashlib.sha256(b"other vocabulary").hexdigest()
+    assert reads == [tokenizer, english, tokenizer]
 
 
 def test_worker_verifies_local_weights_once_before_loading(tmp_path, monkeypatch):

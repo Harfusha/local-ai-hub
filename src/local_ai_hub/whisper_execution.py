@@ -21,6 +21,7 @@ from .auxiliary_execution import AuxiliaryAdmissionError, auxiliary_timeout, che
 from .telemetry_attempts import run_auxiliary_inference_attempt
 from .execution_admission import capability_rejection
 from .model_capability_matrix import execution_settings_identity
+from .model_file_identity import MODEL_VERIFICATION_CACHE, model_file_stat_identity
 from .request_budget import BudgetExceededError, current_execution_budget
 from .whisper_policy import MODEL_SHA256, locate_whisper_model_for_worker
 
@@ -83,9 +84,16 @@ def whisper_identity(model: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     if not tokenizer.is_file() or not 0 < tokenizer.stat().st_size <= 8 * 1024 * 1024:
         raise ValueError("Whisper tokenizer identity is unavailable")
     check_auxiliary_budget("Whisper tokenizer verification")
+    # The execution payload is per request, but the tokenizer bytes are shared
+    # by all chunks and by all models in the same language family.
+    tokenizer_digest = MODEL_VERIFICATION_CACHE.verify(
+        ("whisper-tokenizer", str(tokenizer)),
+        observe=lambda: model_file_stat_identity(tokenizer),
+        verify=lambda: hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
+    )
     return {"model_digest": MODEL_SHA256.get(model), "provider": "whisper", "device": "cpu",
         "runtime_version": importlib.metadata.version("openai-whisper"), "quantization": "fp32",
-        "tokenizer_digest": hashlib.sha256(tokenizer.read_bytes()).hexdigest(),
+        "tokenizer_digest": tokenizer_digest,
         "template_digest": hashlib.sha256(b"auto-or-explicit-language/transcribe/no-timestamps").hexdigest(),
         "prompt_contract": "whisper-transcribe-v2", "recipe_version": RECIPE,
         "stop_contract": "greedy-eot-or-sample-limit-v1",

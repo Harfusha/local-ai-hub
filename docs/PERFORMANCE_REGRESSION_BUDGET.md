@@ -75,6 +75,13 @@ It is not a current acceptance result.
   actual post-inventory metadata/membership proof remains authoritative because
   a configured identity or directory timestamp alone cannot detect an in-place
   source-file change. No new watcher, cache, or residency-based rehash is needed.
+- Whisper checks its execution settings before decoding every chunk; recheck
+  settings each time but reuse the installed tokenizer digest until its file
+  changes. On AdamPC, five paired runs of twelve identity checks on the real
+  816,730-byte multilingual tokenizer took 23.177 ms median with repeated
+  reads versus 8.693 ms with one cold read per process, identical identities
+  throughout. This measures identity checks only, not transcription latency.
+  The isolated worker still verifies the actual model checkpoint it opens.
 
 Measured AdamPC verification-only comparison (2026-12-24, exact configured
 Qwen3.5:4B Q4_K_M, 3,032,091,584 bytes, identical pinned digest): old full SHA
