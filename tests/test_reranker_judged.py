@@ -172,3 +172,59 @@ def test_ranking_metrics_requires_explicit_boolean_relevance_before_scoring(unkn
         for candidate in case["candidates"]]}
     with pytest.raises(ValueError, match="judg"):
         ranking_metrics([valid, case], lambda _: pytest.fail("must reject unknown labels before any model scoring"))
+
+
+def test_exact_code_qrels_distinguish_indentation_and_keep_legacy_leakage_fence():
+    p = "if ready:\n    audit()\n    notify()"
+    n = "if ready:\n    audit()\nnotify()"
+    fields = {"document_identity_mode": "exact_code.v1", "label_reference": "synthetic review",
+              "query_group_id": "q-family", "negative_group_id": "personal",
+              "positive_source_sha256": "a" * 64, "negative_source_sha256": "b" * 64}
+    a = row("q", p, n, "personal", **fields)
+    b = row("q", p, "another known negative", "personal", **fields)
+    assert judged_triplets([a, b]) == ([a, b], 0)
+    cases = judged_candidate_lists([a, b])
+    assert len(cases) == 1
+    assert {doc["text"]: doc["relevant"] for doc in cases[0]["candidates"]} == {
+        p: True, n: False, "another known negative": False,
+    }
+    legacy = row("q", " ".join(p.split()), "another known negative", "legacy")
+    for rows in ([legacy, a], [a, legacy]):
+        with pytest.raises(ValueError, match="Conflicting independent labels"):
+            judged_triplets(rows)
+        with pytest.raises(ValueError, match="Conflicting independent labels"):
+            judged_candidate_lists(rows)
+    with pytest.raises(ValueError, match="same document both ways"):
+        judged_triplets([{**a, "negative": p}])
+    with pytest.raises(ValueError, match="Conflicting independent labels"):
+        judged_triplets([a, {**a, "positive": n, "negative": p}])
+    with pytest.raises(ValueError, match="same document both ways"):
+        judged_triplets([row("q", p, n, "legacy")])
+    with pytest.raises(ValueError, match="disjoint|spans train"):
+        split_judged_triplets([{**a, "split": "train"}, row("other", " ".join(n.split()), "else", "separate", split="test")], seed=2)
+
+
+@pytest.mark.parametrize("mode", [None, "unknown", "exact_code.v2"])
+def test_reranker_rejects_unknown_document_identity_modes(mode):
+    sample = row("q", "positive", "negative", "personal", document_identity_mode=mode)
+    with pytest.raises(ValueError, match="unsupported document_identity_mode"):
+        judged_triplets([sample])
+    with pytest.raises(ValueError, match="unsupported document_identity_mode"):
+        judged_candidate_lists([sample])
+    with pytest.raises(ValueError, match="human-reviewed labels"):
+        judged_triplets([{**sample, "document_identity_mode": "exact_code.v1", "label_source": "source_anchored"}])
+
+
+def test_legacy_same_label_alias_does_not_duplicate_exact_code_candidate():
+    p = "if ready:\n    notify()"
+    exact = row("q", p, "first negative", "personal", document_identity_mode="exact_code.v1",
+                label_reference="synthetic", query_group_id="q-family", negative_group_id="personal",
+                positive_source_sha256="a" * 64, negative_source_sha256="b" * 64)
+    legacy = row("q", " ".join(p.split()), "second negative", "legacy")
+    for rows in ([legacy, exact], [exact, legacy]):
+        assert judged_triplets(rows)[0] == rows
+        candidates = judged_candidate_lists(rows)[0]["candidates"]
+        assert {candidate["text"]: candidate["relevant"] for candidate in candidates} == {
+            p: True, "first negative": False, "second negative": False,
+        }
+        assert len(candidates) == 3

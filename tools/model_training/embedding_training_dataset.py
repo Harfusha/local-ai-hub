@@ -15,6 +15,8 @@ import re
 import unicodedata
 from typing import Any, Mapping, Sequence
 
+from src.local_ai_hub.training_document_identity import DocumentJudgments, exact_code_identity, exact_document_key
+
 SCHEMA = "embedding_retrieval_dataset.v1"
 MAX_DOCUMENTS = 4096
 MAX_CASES = 1024
@@ -63,8 +65,7 @@ def validate_train(rows: Any) -> dict[str, set[str]]:
     """Explicit curated train split, with judged negatives and source anchors."""
     keys = _keys()
     ids = set()
-    positives: dict[str, set[str]] = defaultdict(set)
-    negatives: dict[str, set[str]] = defaultdict(set)
+    judgments = DocumentJudgments()
     for row in _size(rows, "training triplets"):
         if not isinstance(row, dict) or row.get("split") != "train":
             raise ValueError("training input must contain explicit train rows only")
@@ -73,12 +74,16 @@ def validate_train(rows: Any) -> dict[str, set[str]]:
             raise ValueError("duplicate training triplet_id")
         ids.add(identifier)
         _labels(row.get("label_source"), row.get("label_reference"))
+        code = exact_code_identity(row, row.get("label_source"))
         query_group = _text(row.get("query_group_id"), "query_group_id")
         query_text = _content(_text(row.get("query"), "query"), query=True)
-        positive = _content(_text(row.get("positive"), "positive"))
-        negative = _content(_text(row.get("negative"), "negative"))
-        if positive == negative:
-            raise ValueError("training positive and negative have identical normalized content")
+        positive_text = _text(row.get("positive"), "positive")
+        negative_text = _text(row.get("negative"), "negative")
+        positive, negative = _content(positive_text), _content(negative_text)
+        positive_exact, negative_exact = exact_document_key(positive_text), exact_document_key(negative_text)
+        if (positive_exact == negative_exact if code else positive == negative):
+            raise ValueError("training positive and negative have identical content" if code else
+                             "training positive and negative have identical normalized content")
         keys["project"].update((_text(row.get("group_id"), "group_id"),
                                 _text(row.get("negative_group_id"), "negative_group_id")))
         keys["source"].update((_digest(row.get("positive_source_sha256"), "positive_source_sha256"),
@@ -89,10 +94,9 @@ def validate_train(rows: Any) -> dict[str, set[str]]:
         # Same exact text or explicitly linked paraphrase family cannot train
         # one document both as relevant and nonrelevant for that query.
         for group in (f"group:{query_group}", f"text:{query_text}"):
-            positives[group].add(positive)
-            negatives[group].add(negative)
-    if any(positives[group] & negatives[group] for group in positives):
-        raise ValueError("conflicting hard-negative labels for the same query or paraphrase group")
+            if (not judgments.record(group, exact=positive_exact, normalized=positive, code=code, relevant=True)
+                    or not judgments.record(group, exact=negative_exact, normalized=negative, code=code, relevant=False)):
+                raise ValueError("conflicting hard-negative labels for the same query or paraphrase group")
     return keys
 
 

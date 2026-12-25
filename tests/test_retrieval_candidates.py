@@ -282,3 +282,42 @@ def test_source_touch_deduplicates_but_disagreeing_labels_fail_export(tmp_path):
             store.export_train(policy, root)
     finally:
         policy.close()
+
+
+def test_reviewed_python_indentation_pair_exports_without_false_conflict(tmp_path):
+    root, _, policy, store, docs, rows = fixture(tmp_path)
+    code = [
+        "def work(ready):\n    if ready:\n        audit()\n        notify()\n",
+        "def work(ready):\n    if ready:\n        audit()\n    notify()\n",
+    ]
+    assert " ".join(code[0].split()) == " ".join(code[1].split())
+    for i, body in enumerate(code):
+        compile(body, "synthetic.py", "exec")
+        path = root / rows[i][0]
+        path.write_text(body, encoding="utf-8", newline="")
+        info = path.stat()
+        rows[i] = (rows[i][0], info.st_mtime_ns, info.st_size,
+                   hashlib.sha1(path.read_bytes(), usedforsecurity=False).hexdigest())
+        docs[i]["text"] = body
+    try:
+        for query in ("Where does notify run only when ready?", " WHERE  does notify run only when ready? "):
+            assert capture(policy, root, docs, rows, query) and policy.flush()
+        candidates = store.list(policy, root)
+        assert len(candidates) == 2
+        for candidate in candidates:
+            visible = store.get(policy, root, candidate["candidate_id"])
+            ids = {x["path"]: x["document_id"] for x in visible["documents"]}
+            store.label(policy, root, candidate["candidate_id"], {
+                ids["src/file0.py"]: "relevant", ids["src/file1.py"]: "nonrelevant", ids["src/file2.py"]: "unknown",
+            })
+        result = store.export_train(policy, root)
+        assert result["rows"] == 1   # Same query family and exact pair deduplicate.
+        exported = [json.loads(x) for x in Path(result["path"]).read_text(encoding="utf-8").splitlines()]
+        assert exported[0]["positive"] == code[0] and exported[0]["negative"] == code[1]
+        assert exported[0]["document_identity_mode"] == "exact_code.v1"
+        assert json.loads(Path(result["manifest"]).read_text(encoding="utf-8"))["document_identity_mode"] == "exact_code.v1"
+        assert docs[2]["text"] not in (exported[0]["positive"], exported[0]["negative"])
+        validate_train(exported)
+        assert judged_triplets(exported) == (exported, 0)
+    finally:
+        policy.close()

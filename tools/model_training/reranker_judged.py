@@ -10,6 +10,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable
 
+from src.local_ai_hub.training_document_identity import DocumentJudgments, exact_code_identity, exact_document_key
+
 from .embedding_training_dataset import validate_evaluation
 
 
@@ -25,25 +27,29 @@ def _field(row: dict[str, Any], key: str) -> Any:
 def judged_triplets(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     accepted = []
     excluded = 0
-    judgments: dict[tuple[str, str], bool] = {}
+    judgments = DocumentJudgments()
     for row in rows:
-        if _field(row, "label_source") not in {"human_judged", "human_reviewed", "public_qrels", "source_anchored"}:
+        label_source = _field(row, "label_source")
+        code = exact_code_identity(row, label_source)
+        if label_source not in {"human_judged", "human_reviewed", "public_qrels", "source_anchored"}:
             excluded += 1
             continue
         for key in ("query", "positive", "negative", "project_id", "source_id", "judgment_id"):
             value = _field(row, key)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"Independently judged triplet requires {key}")
-        if _field(row, "label_source") == "source_anchored":
+        if label_source == "source_anchored" or code:
             for key in ("label_reference", "query_group_id", "negative_group_id", "positive_source_sha256", "negative_source_sha256"):
                 if not isinstance(_field(row, key), str) or not _field(row, key).strip():
                     raise ValueError(f"Source-anchored triplet requires {key}")
-        if _identity(row["positive"]) == _identity(row["negative"]):
+        key_for_label = exact_document_key if code else _identity
+        if key_for_label(row["positive"]) == key_for_label(row["negative"]):
             raise ValueError("Judged triplet labels the same document both ways")
+        query = _identity(row["query"])
         for key in ("positive", "negative"):
-            identity = (_identity(row["query"]), _identity(row[key]))
-            relevance = key == "positive"
-            if judgments.setdefault(identity, relevance) != relevance:
+            doc = row[key]
+            if not judgments.record(query, exact=exact_document_key(doc), normalized=_identity(doc),
+                                    code=code, relevant=key == "positive"):
                 raise ValueError("Conflicting independent labels for a query/document pair")
         accepted.append(row)
     if not accepted:
@@ -114,19 +120,31 @@ def split_judged_triplets(rows: list[dict[str, Any]], *, seed: int) -> tuple[lis
 def judged_candidate_lists(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Combine only actual judged candidates for each query, never label unrelated docs."""
     queries: dict[str, dict[str, Any]] = {}
+    judgments = DocumentJudgments()
     for row in rows:
+        code = exact_code_identity(row, _field(row, "label_source"))
         key = _identity(row["query"])
-        case = queries.setdefault(key, {"query": row["query"], "candidates": {}})
+        case = queries.setdefault(key, {"query": row["query"], "buckets": {}})
         for field in ("positive", "negative"):
             doc = row[field]
-            doc_id = _identity(doc)
+            normalized, exact = _identity(doc), exact_document_key(doc)
             relevance = field == "positive"
-            candidate = {"id": doc_id, "text": doc, "relevant": relevance}
-            old = case["candidates"].setdefault(doc_id, candidate)
-            if old["relevant"] != relevance:
+            if not judgments.record(key, exact=exact, normalized=normalized, code=code, relevant=relevance):
                 raise ValueError("Conflicting independent labels for a query/document pair")
-    cases = [{"query_id": qid, "query": case["query"], "candidates": list(case["candidates"].values())}
-             for qid, case in sorted(queries.items()) if len(case["candidates"]) >= 3]
+            bucket = case["buckets"].setdefault(normalized, {"exact": {}, "legacy": None})
+            candidate = {"id": exact if code else normalized, "text": doc, "relevant": relevance}
+            if code:
+                bucket["exact"].setdefault(exact, candidate)
+            elif bucket["legacy"] is None:
+                bucket["legacy"] = candidate
+    cases = []
+    for qid, case in sorted(queries.items()):
+        # Prefer explicit code identities in a normalized bucket; legacy
+        # equivalents with the same label are already represented, not extra docs.
+        candidates = [candidate for bucket in case["buckets"].values()
+                      for candidate in (bucket["exact"].values() if bucket["exact"] else [bucket["legacy"]])]
+        if len(candidates) >= 3:
+            cases.append({"query_id": qid, "query": case["query"], "candidates": candidates})
     if not cases:
         raise ValueError("Held-out judgments need actual candidate lists of at least three documents per query")
     return cases

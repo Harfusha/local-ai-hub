@@ -95,3 +95,32 @@ def test_full_relevance_scorer_accepts_explicit_complete_judgments():
     validate_evaluation(ds, "holdout")
     scored = evaluate_rankings(ds, {"q": ["1", "3", "0", "2"]})["by_language"]["all"]
     assert scored["mrr"] == scored["ndcg_at_10"] == scored["recall_at_5"] == 1.0
+
+
+def test_exact_reviewed_code_labels_keep_indentation_but_partition_leakage_stays_conservative():
+    p = "if ready:\n    audit()\n    notify()"
+    n = "if ready:\n    audit()\nnotify()"
+    assert " ".join(p.split()) == " ".join(n.split())
+    exact = train_row(positive=p, negative=n, label_source="human_reviewed",
+                      document_identity_mode="exact_code.v1")
+    assert len(validate_train([exact])["document_text"]) == 1  # Same coarse leakage key, two valid labels.
+    with pytest.raises(ValueError, match="identical content"):
+        validate_train([{**exact, "negative": p}])
+    with pytest.raises(ValueError, match="conflicting hard-negative"):
+        validate_train([exact, {**exact, "triplet_id": "t2", "positive": n, "negative": p}])
+    legacy = train_row(triplet_id="t2", positive=p, negative="distinct")
+    for rows in ([legacy, exact], [exact, legacy]):
+        with pytest.raises(ValueError, match="conflicting hard-negative"):
+            validate_train(rows)
+    hold = evaluation("holdout")
+    hold["documents"][0]["text"] = " ".join(n.split())
+    with pytest.raises(ValueError, match="document_text leakage"):
+        validate_partitions([exact], evaluation("validation"), hold)
+
+
+@pytest.mark.parametrize("mode", [None, "unknown", "exact_code.v2"])
+def test_unknown_document_identity_modes_are_explicit_errors(mode):
+    with pytest.raises(ValueError, match="unsupported document_identity_mode"):
+        validate_train([train_row(document_identity_mode=mode, label_source="human_reviewed")])
+    with pytest.raises(ValueError, match="human-reviewed labels"):
+        validate_train([train_row(document_identity_mode="exact_code.v1")])

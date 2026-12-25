@@ -17,6 +17,7 @@ from typing import Any
 from .rag_chunking import _read_bounded_file
 from .rag_text import decode_rag_text
 from .sqlite_support import connect_sqlite, write_transaction
+from .training_document_identity import EXACT_CODE_MODE, exact_document_key
 
 
 # Shared exact schema with the Agent State startup preflight. Optional tables,
@@ -393,7 +394,7 @@ class RetrievalCandidateStore:
                     query = receipt["query"]
                     family = digest(" ".join(unicodedata.normalize("NFKC", query).casefold().split()))
                     def document_key(doc):
-                        return digest(" ".join(unicodedata.normalize("NFKC", doc["text"]).split()))
+                        return exact_document_key(doc["text"])
                     for doc, relevant in [(d, True) for d in positive] + [(d, False) for d in negative]:
                         key = (family, document_key(doc))
                         if pair_judgments.setdefault(key, relevant) != relevant:
@@ -411,7 +412,7 @@ class RetrievalCandidateStore:
                                 "group_id": project_id, "project_id": project_id, "negative_group_id": project_id,
                                 "query_group_id": family, "source_id": ph, "positive_source_sha256": ph,
                                 "negative_source_sha256": nh, "label_source": "human_reviewed",
-                                "label_reference": identity, "judgment_id": identity}
+                                "document_identity_mode": EXACT_CODE_MODE, "label_reference": identity, "judgment_id": identity}
                             payload = (canonical_json(triplet) + "\n").encode("utf-8")
                             writer.write(payload)
                             content_hash.update(payload)
@@ -440,7 +441,8 @@ class RetrievalCandidateStore:
                 os.replace(temporary, path)
                 _write_atomic_text(manifest, canonical_json({"schema": "retrieval-reviewed-train-v1", "rows": row_count,
                     "content_sha256": export_id, "candidate_ids": included,
-                    "label_source": "human_reviewed", "independent_evaluation_required": True}) + "\n")
+                    "label_source": "human_reviewed", "document_identity_mode": EXACT_CODE_MODE,
+                    "independent_evaluation_required": True}) + "\n")
                 con.execute("INSERT OR IGNORE INTO retrieval_candidate_exports VALUES(?,?,?,?)",
                             (export_id, root, canonical_json(included), time.time()))
             return {"rows": row_count, "stale_candidates": len(stale_ids), "path": str(path), "manifest": str(manifest)}
