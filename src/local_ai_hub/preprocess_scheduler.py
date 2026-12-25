@@ -920,6 +920,8 @@ class PreprocessSchedulerMixin:
         # The worker may admit a separately configured CPU fallback while
         # foreground GPU work runs. Its readiness still checks mode and limits.
         worker = self.background_gpu
+        if callable(getattr(worker, "shared_gpu_ready", None)) and worker.shared_gpu_ready():
+            return False
         return not (getattr(self, "cpu_runs_during_foreground", False) is True
                     and bool(getattr(worker, "cpu_fallback_enabled", False))
                     and worker.ready())

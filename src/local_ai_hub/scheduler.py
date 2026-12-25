@@ -554,6 +554,8 @@ class AffinityScheduler:
         self._foreground_preempt_hook: Callable[[], bool | None] | None = None
         self._foreground_preempting = False
         self._background_gpu_lease = False
+        self._shared_preprocessing_gpu_lease: dict[str, Any] | None = None
+        self._shared_preprocessing_yield_requested = False
         self._external_gpu_path = None
         self._external_gpu_store = None
         server_cfg = config.get("server", {}) if isinstance(config, Mapping) else {}
@@ -1883,7 +1885,8 @@ class AffinityScheduler:
                 self._last_foreground_activity = time.monotonic()
                 self._foreground_generation += 1
                 if (execution_resource is None and self._foreground_preempt_hook is not None
-                        and not self._foreground_preempting):
+                        and not self._foreground_preempting
+                        and not self._foreground_can_keep_shared_preprocessing(job)):
                     preempt_hook = self._foreground_preempt_hook
                     self._foreground_preempting = True
                     self._background_gpu_lease = True
@@ -2319,6 +2322,19 @@ class AffinityScheduler:
         )
         if (admission.get("state") not in {"accepted", "degraded"}
                 or admission.get("vram_admission") != "admitted"):
+            if (not job.background and getattr(self, "_shared_preprocessing_gpu_lease", None)
+                    and self._shared_preprocessing_capacity_unavailable(admission)
+                    and not getattr(self, "_shared_preprocessing_yield_requested", False)
+                    and not self._foreground_preempting and self._foreground_preempt_hook is not None):
+                # Capacity can change after initial submission. Request the
+                # same owned drain hook without blocking the dispatcher lock.
+                self._foreground_preempting = True
+                self._background_gpu_lease = True
+                try:
+                    threading.Thread(target=self._run_foreground_preempt_hook,
+                        args=(self._foreground_preempt_hook,), name="local-ai-preempt", daemon=True).start()
+                except Exception:
+                    self._foreground_preempting = self._background_gpu_lease = False
             return self._defer_or_reject_capacity_locked(job, admission)
         required = admission.get("vram_incremental_required_bytes")
         if not isinstance(required, int) or isinstance(required, bool):
@@ -2594,7 +2610,7 @@ class AffinityScheduler:
         if capacity is None:
             return {"state": "rejected", "reason": "vram_telemetry_unavailable"}
         total_bytes, available_bytes = capacity
-        opencode_shared = opencode_has_priority() and owner.startswith("laya-runtime:")
+        opencode_shared = opencode_has_priority() and owner.startswith(("laya-runtime:", "preprocess-runtime:"))
         if opencode_shared:
             from .gpu_sharing import sharing_budget
 
@@ -2629,6 +2645,75 @@ class AffinityScheduler:
         try:
             return store.release_capacity_lease(lease_id, owner, generation)
         except OSError:
+            return False
+
+    def acquire_preprocessing_gpu_capacity(self, owner: str, requested_bytes: int) -> dict[str, Any]:
+        """Share actual GPU headroom without unloading foreground inventory."""
+        if not owner.startswith("preprocess-runtime:"):
+            raise ValueError("invalid preprocessing capacity owner")
+        with self._cond:
+            if (self._switching or self._gpu_prepare_in_progress or self._foreground_preempting
+                    or self._background_gpu_lease or getattr(self, "_shared_preprocessing_gpu_lease", None)
+                    or any(not job.background and not self._resident_foreground_admission(job.admission)
+                           for job in self._pending if job.execution_resource is None)):
+                return {"state": "rejected", "reason": "foreground_model_preparing"}
+            lease = self.acquire_gpu_capacity_lease(owner, requested_bytes)
+            if lease.get("state") == "admitted":
+                self._shared_preprocessing_gpu_lease = lease
+                self._shared_preprocessing_yield_requested = False
+                self._cond.notify_all()
+            return lease
+
+    def release_preprocessing_gpu_capacity(self, lease: dict[str, Any]) -> bool:
+        with self._cond:
+            if lease != getattr(self, "_shared_preprocessing_gpu_lease", None):
+                return False
+            if not self.release_gpu_capacity_lease(lease["lease_id"], lease["owner"], lease["generation"]):
+                return False
+            self._shared_preprocessing_gpu_lease = None
+            self._shared_preprocessing_yield_requested = False
+            self._cond.notify_all()
+            return True
+
+    @staticmethod
+    def _resident_foreground_admission(admission: dict[str, Any]) -> bool:
+        return (admission.get("vram_admission") == "admitted"
+                and admission.get("vram_incremental_required_bytes") == 0
+                and admission.get("vram_estimate_source") in {"resident", "resident_basalt"})
+
+    def _foreground_can_keep_shared_preprocessing(self, job: Job) -> bool:
+        # A verified zero-increment resident request need not wait for the
+        # separate preprocessing runner's potentially slow cold startup.
+        return bool(getattr(self, "_shared_preprocessing_gpu_lease", None)
+                    and not self._background_gpu_lease
+                    and self._resident_foreground_admission(job.admission))
+
+    @staticmethod
+    def _shared_preprocessing_capacity_unavailable(admission: dict[str, Any]) -> bool:
+        required = admission.get("vram_incremental_required_bytes")
+        available = admission.get("vram_admission_budget_bytes")
+        state = admission.get("vram_admission")
+        if state in {"admitted", "not_required"}:
+            return False
+        return (state in {"unknown", "adaptive", "deferred"}
+                or (state == "rejected" and (type(required) is not int or type(available) is not int
+                                              or required > available)))
+
+    def foreground_shared_capacity_needs_drain(self) -> bool:
+        with self._cond:
+            if not getattr(self, "_shared_preprocessing_gpu_lease", None):
+                return False
+            for job in self._pending:
+                if job.background or job.execution_resource is not None:
+                    continue
+                # Read live admission again after any preprocessing cold load.
+                # Unknown fit must not strand a new foreground route: drain
+                # accepted background work, then allow its own admission.
+                admission = self._admission(background=False, model=job.model,
+                    task_strategy=job.task_strategy, wait_for_sample=False)
+                if self._shared_preprocessing_capacity_unavailable(admission):
+                    self._shared_preprocessing_yield_requested = True
+                    return True
             return False
 
     def release_external_gpu(self, token: str) -> bool:
@@ -3270,7 +3355,8 @@ class AffinityScheduler:
                         self._cond.wait(timeout=0.10)
                         continue
                     if (self._internal_gpu_digest and not self._pending and not self._inflight
-                            and not self._switching and not self._background_gpu_lease):
+                            and not self._switching and not self._background_gpu_lease
+                            and not getattr(self, "_shared_preprocessing_gpu_lease", None)):
                         self._release_internal_gpu()
                     eligible = self._eligible_jobs(now)
                     # Reservation snapshots take a file lock. CPU-only work

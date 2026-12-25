@@ -228,13 +228,11 @@ def _isolated_cpu_config(config: dict[str, Any], model: str, context: int, threa
 
 
 class IdleGPUWorker:
-    """Disposable high-throughput GPU preprocessing on a dedicated Ollama server.
+    """Owned preprocessing runner with measured shared CUDA or exclusive idle GPU admission.
 
-    The foreground scheduler owns the GPU until it has been idle for the configured
-    grace window. Only then is its resident model unloaded and a secondary Ollama
-    process is allowed to load the small background coder. Any foreground submission
-    synchronously kills this managed background process before the foreground
-    dispatcher may load fast/smart tier again.
+    Native CUDA in ordinary active mode reserves only its measured capacity and
+    never unloads the foreground runner. The explicitly isolated preprocessing
+    mode and legacy providers retain their existing exclusive idle contract.
 
     CPU embeddings/reranking never pass through this worker or the GPU scheduler.
     """
@@ -282,6 +280,9 @@ class IdleGPUWorker:
         self._closed = False
         self._active = 0
         self._lease = False
+        self._shared_capacity_lease: dict[str, Any] | None = None
+        self._shared_capacity_owner = f"preprocess-runtime:{os.getpid()}:{id(self)}"
+        self._shared_yield_requested = False
         self._stop_unconfirmed = False
         self._cpu_lease = False
         self._cpu_capacity_lease: str | None = None
@@ -418,6 +419,10 @@ class IdleGPUWorker:
     def _foreground_requested(self) -> bool:
         if self._stop_unconfirmed:
             return True
+        if getattr(self, "_shared_capacity_lease", None):
+            # The scheduler counts our own capacity lease as foreground busy.
+            # A genuine shortage drains accepted work; it does not cancel it.
+            return self._cancel.is_set()
         if self.scheduler.foreground_busy():
             return True
         if self._cancel.is_set():
@@ -426,6 +431,13 @@ class IdleGPUWorker:
                 return False
             return True
         return False
+
+    def _cpu_foreground_requested(self) -> bool:
+        # A CUDA lease only authorizes its own native runner, never a separate
+        # CPU fallback or additional host allocation during foreground work.
+        if getattr(self, "_shared_capacity_lease", None):
+            return self._stop_unconfirmed or self.scheduler.foreground_busy()
+        return self._foreground_requested()
 
     def reset_circuit(self) -> None:
         """Reset the startup failure circuit breaker and retry counters."""
@@ -481,24 +493,51 @@ class IdleGPUWorker:
     def supports_preprocessing_model(self, model: str) -> bool:
         return model in getattr(self, "_preprocessing_models", {getattr(self, "model", "")})
 
-    def _cuda_preprocessing_fit(self, model: str) -> bool:
+    def _shared_cuda_mode(self) -> bool:
+        if not getattr(self, "_bg_config", {}).get("_preprocessing_cuda"):
+            return False
+        state_dir = self.config.get("server", {}).get("state_dir")
+        if not state_dir:
+            return False
+        try:
+            from .operational_mode import load_operational_mode
+            mode = load_operational_mode(state_dir)
+            return not mode.degraded and mode.mode == "active"
+        except (AttributeError, OSError, TypeError, ValueError):
+            return False
+
+    def shared_gpu_ready(self) -> bool:
+        """An active native shared lane may attempt admission even with foreground work."""
+        return bool(self._shared_cuda_mode() and self.model and self.enabled and not self._closed
+                    and not self._stop_unconfirmed and not self._startup_circuit_open
+                    and not getattr(self, "_shared_yield_requested", False)
+                    and time.monotonic() >= self._retry_after)
+
+    def _cuda_preprocessing_required_bytes(self, model: str) -> int | None:
         config = getattr(self, "_bg_config", {})
         marker = config.get("_preprocessing_cuda")
         if not marker:
-            return True
+            return None
         # Conservative full-weight + fp16 KV upper bound using actual current
-        # free VRAM, not the profile's advertised total.
-        from .hardware import _nvidia
+        # configured context; the scheduler measures fresh available VRAM.
         from .backend_execution_identity import inspect_gguf_cpu_memory
         entry = config["llama_cpp"]["models"].get(model)
         if not isinstance(entry, dict):
-            return False
+            return None
         path = (Path(marker["model_dir"]) / entry["model_filename"]).resolve()
         estimate = inspect_gguf_cpu_memory(path, entry["context_length"], slots=1)
+        required = estimate.get("required_memory_bytes") if isinstance(estimate, dict) else None
+        return required + 1024**3 if type(required) is int and required > 0 else None
+
+    def _cuda_preprocessing_fit(self, model: str) -> bool:
+        marker = getattr(self, "_bg_config", {}).get("_preprocessing_cuda")
+        if not marker:
+            return True
+        from .hardware import _nvidia
+        required = self._cuda_preprocessing_required_bytes(model)
         gpu = [row for row in _nvidia() if row.get("name") == marker["name"]]
         free = gpu[0].get("vram_free_mb") if len(gpu) == 1 else None
-        return bool(estimate and type(free) is int and
-                    free * 1024**2 >= estimate["required_memory_bytes"] + 1024**3)
+        return bool(required and type(free) is int and free * 1024**2 >= required)
 
     def _igpu_preprocessing_fit(self, model: str, *, resident: bool) -> bool:
         config = getattr(self, "_bg_config", {})
@@ -648,7 +687,23 @@ class IdleGPUWorker:
             with self._lock:
                 if self._startup_circuit_open or time.monotonic() < self._retry_after:
                     return False
+                if getattr(self, "_shared_yield_requested", False):
+                    return False
                 existing = self._lease and self.runtime.is_online()
+            shared_mode = self._shared_cuda_mode()
+            shared_lease = getattr(self, "_shared_capacity_lease", None)
+            if self._lease and (not existing or bool(shared_lease) != shared_mode
+                                or (shared_lease and self._resident_model != model)):
+                # A different model needs a new measured reservation. Never
+                # load it against the previous model's capacity receipt.
+                with self._lock:
+                    if self._active:
+                        return False
+                if not self._stop_and_release_gpu():
+                    return False
+                existing = False
+            if existing and shared_lease:
+                return not self._foreground_requested()
             if not self._igpu_preprocessing_fit(model, resident=existing and getattr(self, "_resident_model", None) == model):
                 with self._lock:
                     release = self._lease and not self._active
@@ -683,7 +738,21 @@ class IdleGPUWorker:
                     self._stop_and_release_gpu()
                     return False
 
-            if not self.scheduler.acquire_background_gpu(self._idle_grace()):
+            if shared_mode:
+                try:
+                    required = self._cuda_preprocessing_required_bytes(model)
+                    reservation = (self.scheduler.acquire_preprocessing_gpu_capacity(self._shared_capacity_owner, required)
+                                   if required is not None else {"state": "rejected", "reason": "model_memory_unknown"})
+                except (AttributeError, OSError, TypeError, ValueError, KeyError, RuntimeError):
+                    reservation = {"state": "rejected", "reason": "gpu_capacity_unknown"}
+                if reservation.get("state") != "admitted":
+                    with self._lock:
+                        self._stats["idle_rejections"] += 1
+                        self._last_error = "native preprocessing shared GPU admission: " + str(reservation.get("reason", "unknown"))
+                        self._retry_after = time.monotonic() + min(5.0, self.profile_retry_cooldown)
+                    return False
+                self._shared_capacity_lease = reservation
+            elif not self.scheduler.acquire_background_gpu(self._idle_grace()):
                 with self._lock:
                     self._stats["idle_rejections"] += 1
                 return False
@@ -699,9 +768,7 @@ class IdleGPUWorker:
                     self._cool_down_after_start_failure(
                         f"background Ollama endpoint already in use by unmanaged process: {self.endpoint}"
                     )
-                    self.scheduler.release_background_gpu()
-                    with self._lock:
-                        self._lease = False
+                    self._release_gpu_reservation()
                     return False
 
                 # An unrelated service cannot be safely adopted or stopped.
@@ -716,7 +783,7 @@ class IdleGPUWorker:
                 if self._foreground_requested():
                     self.preempt_foreground()
                     return False
-                if not self._cuda_preprocessing_fit(model):
+                if not shared_mode and not self._cuda_preprocessing_fit(model):
                     with self._lock:
                         self._last_error = "native preprocessing GPU capacity unavailable"
                         self._retry_after = time.monotonic() + self.profile_retry_cooldown
@@ -781,6 +848,8 @@ class IdleGPUWorker:
                           (not self.scheduler.foreground_busy() or self._cpu_during_foreground_allowed()))))
         if not self.model or self._stop_unconfirmed or (not cpu_available and (not self.enabled or self._startup_circuit_open)):
             return False
+        if self.shared_gpu_ready():
+            return True
         if self.scheduler.foreground_busy():
             return (mode.mode == "active" and self._cpu_during_foreground_allowed()
                     and time.monotonic() >= getattr(self, "_cpu_retry_after", 0.0))
@@ -1034,6 +1103,9 @@ class IdleGPUWorker:
                 if self._closed or not self._lease or self._active:
                     return
             self._cancel_idle_release_locked()
+            if getattr(self, "_shared_yield_requested", False):
+                self._stop_and_release_gpu()
+                return
 
             deadline = time.monotonic() + self._idle_release_seconds
             shared_igpu = bool(getattr(self, "_bg_config", {}).get("_preprocessing_igpu"))
@@ -1065,6 +1137,25 @@ class IdleGPUWorker:
             timer: threading.Timer | None = None
             schedule(min(30.0, self._idle_release_seconds) if shared_igpu else self._idle_release_seconds)
 
+    def _release_gpu_reservation(self) -> bool:
+        shared = getattr(self, "_shared_capacity_lease", None)
+        if shared:
+            if self.scheduler.release_preprocessing_gpu_capacity(shared) is not True:
+                with self._lock:
+                    self._stop_unconfirmed = True
+                    self._last_error = "background shared GPU reservation release unconfirmed"
+                return False
+            self._shared_capacity_lease = None
+            self._shared_yield_requested = False
+        elif self._lease and self.scheduler.release_background_gpu() is False:
+            with self._lock:
+                self._lease = False
+                self._last_error = "background GPU reservation release unconfirmed"
+            return False
+        with self._lock:
+            self._lease = False
+        return True
+
     def _stop_and_release_gpu(self) -> bool:
         try:
             stopped = self.runtime.stop_managed_server() is True
@@ -1075,14 +1166,9 @@ class IdleGPUWorker:
             if not stopped:
                 self._last_error = "background server stop unconfirmed; GPU reservation retained"
                 return False
-            self._lease = False
             self._resident_model = None
             self._model_details = []
-        if self.scheduler.release_background_gpu() is False:
-            with self._lock:
-                self._last_error = "background GPU reservation release unconfirmed"
-            return False
-        return True
+        return self._release_gpu_reservation()
 
     def preempt_foreground(self) -> bool:
         """Synchronously release VRAM for an arriving foreground request."""
@@ -1090,6 +1176,18 @@ class IdleGPUWorker:
         # started. Do not leave a stale cancellation flag behind: that would keep
         # the worker disabled forever after the foreground request completes.
         with self._setup_lock:
+            if getattr(self, "_shared_capacity_lease", None):
+                if (not self._shared_yield_requested
+                        and not self.scheduler.foreground_shared_capacity_needs_drain()):
+                    return True
+                # A measured shortfall or unverified fit for a new foreground
+                # route gets priority. Drain work rather than killing a result.
+                self._shared_yield_requested = True
+                with self._lock:
+                    if self._active:
+                        return True
+                self._cancel_idle_release_locked()
+                return self._stop_and_release_gpu()
             self._cancel_idle_release_locked()
             with self._lock:
                 leased = self._lease
@@ -1166,7 +1264,8 @@ class IdleGPUWorker:
             return {"success": False, "operation_not_started": True, "retryable": True,
                     "error": "isolated preprocessing GPU ownership is no longer verified"}
         cpu_during_foreground = self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is True
-        if (preemptible or not cpu_during_foreground) and self._foreground_requested():
+        if (self._foreground_requested() if preemptible else
+                not cpu_during_foreground and self._cpu_foreground_requested()):
             return {"success": False, "preempted": True, "error": "foreground work pending"}
         prompt = str(task.get("prompt", ""))
         system = str(task.get("system", ""))
@@ -1304,7 +1403,8 @@ class IdleGPUWorker:
 
         def stop() -> bool:
             return bool(
-                ((preemptible or not cpu_during_foreground) and self._foreground_requested())
+                (self._foreground_requested() if preemptible else
+                 not cpu_during_foreground and self._cpu_foreground_requested())
                 or (caller_cancel is not None and caller_cancel.is_set())
                 or (job_cancel is not None and job_cancel())
             )
@@ -1459,12 +1559,12 @@ class IdleGPUWorker:
                     batch_start += 1
                     continue
                 foreground = self._foreground_requested()
-                gpu_fits = not foreground and self._igpu_task_fits(tasks[batch_start], model)
+                gpu_fits = (not foreground or self.shared_gpu_ready()) and self._igpu_task_fits(tasks[batch_start], model)
                 using_gpu = (self._acquire_session(model) if model != getattr(self, "model", "") else self._acquire_session()) if gpu_fits else False
                 cpu_slot_acquired = False
                 using_cpu = False
                 cpu_attempted = False
-                cpu_allowed = not foreground or self._cpu_during_foreground_allowed()
+                cpu_allowed = not self._cpu_foreground_requested() or self._cpu_during_foreground_allowed()
                 if not using_gpu and cpu_allowed and self._cpu_slot.acquire(blocking=False):
                     cpu_slot_acquired = True
                     cpu_attempted = True
@@ -1574,7 +1674,7 @@ class IdleGPUWorker:
             if using_gpu and self._foreground_requested():
                 self.preempt_foreground()
             if (using_cpu and self.config.get("preprocessing", {}).get("cpu_runs_during_foreground") is not True
-                    and self._foreground_requested()):
+                    and self._cpu_foreground_requested()):
                 with self._setup_lock:
                     self._stop_and_release_cpu()
             all_results.extend([r or {"success": False, "error": "background worker returned no result"} for r in results])
@@ -1642,6 +1742,8 @@ class IdleGPUWorker:
                 "cpu_threads": getattr(self, "_cpu_threads", 1),
             },
             "lease": lease,
+            "lease_mode": ("shared_capacity" if getattr(self, "_shared_capacity_lease", None)
+                           else "exclusive_idle" if lease else None),
             "active": active,
             "ready": self.ready(server_online=server_online),
             "server_online": server_online,
