@@ -84,8 +84,173 @@ def test_cpu_memory_estimate_cold_header_budget_and_cache(tmp_path, monkeypatch)
     assert module.inspect_gguf_cpu_memory(model, 4096) == first
     assert budgets == [(5.0, None)]
     explicit = time.monotonic() + 2.0
-    assert module.inspect_gguf_cpu_memory(model, 2048, deadline=explicit) is not None
+    other_model = tmp_path / "other-cold-header.gguf"
+    other_model.write_bytes(gguf_bytes())
+    assert module.inspect_gguf_cpu_memory(other_model, 2048, deadline=explicit) is not None
     assert budgets[-1] == (None, explicit)
+
+
+def test_cpu_memory_estimate_reuses_physical_header_across_contexts_and_slots(tmp_path, monkeypatch):
+    model = tmp_path / "shared-header.gguf"
+    model.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 16), ("value_length", 32),
+                                               ("key_length_swa", 64), ("value_length_swa", 16))))
+    original_reader = module._GGUFReader
+    scans = []
+
+    class ObservedReader(original_reader):
+        def __init__(self, *args, **kwargs):
+            scans.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_GGUFReader", ObservedReader)
+    size = model.stat().st_size
+    for context, slots in ((2048, 1), (4096, 1), (4096, 2), (8192, 1), (2048, 1)):
+        expected_kv = context * slots * 4 * 4 * 2 * (64 + 32)
+        assert module.inspect_gguf_cpu_memory(model, context, slots=slots) == {
+            "size_bytes": size, "context_tokens": context, "context_slots": slots,
+            "kv_cache_bytes": expected_kv, "required_memory_bytes": math.ceil(size * 1.25) + expected_kv,
+        }
+    assert module.inspect_gguf_cpu_memory(model, 8193) is None
+    assert len(scans) == 1
+    assert module.inspect_gguf_cpu_memory(model, 4096, slots=2, deadline=time.monotonic() - 0.01) is None
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+def test_cpu_memory_estimate_does_not_reuse_header_after_same_size_edit(tmp_path, replacement):
+    import os
+
+    model = tmp_path / "edited-header.gguf"
+    model.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 16),)))
+    first = module.inspect_gguf_cpu_memory(model, 4096)
+    assert first is not None
+    before = model.stat()
+    changed = gguf_bytes(kv_dimensions=(("key_length", 64),))
+    assert len(changed) == before.st_size
+    if replacement:
+        new_file = tmp_path / "new-header.gguf"
+        new_file.write_bytes(changed)
+        new_file.replace(model)
+        # A normal atomic replacement may preserve the original mtime.
+        os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert model.stat().st_mtime_ns == before.st_mtime_ns
+    else:
+        model.write_bytes(changed)
+        # Make the observed ordinary edit distinct regardless of the Windows
+        # clock tick in which these small test files were written.
+        os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+    updated = module.inspect_gguf_cpu_memory(model, 4096)
+    assert updated is not None
+    assert updated["kv_cache_bytes"] == 4096 * 4 * 4 * 2 * (64 + 8)
+    assert updated["kv_cache_bytes"] > first["kv_cache_bytes"]
+
+
+def test_cpu_memory_estimate_invalidates_when_native_change_identity_differs(tmp_path, monkeypatch):
+    import os
+    from local_ai_hub import model_file_identity
+
+    model = tmp_path / "change-identity.gguf"
+    model.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 16),)))
+    observe = model_file_identity.model_file_stat_identity
+    change_time = [1]
+
+    def observed_change(path):
+        # Deterministic ChangeTime-only witness, independent of OS clock ticks.
+        return (*observe(path)[:5], change_time[0])
+
+    monkeypatch.setattr(model_file_identity, "model_file_stat_identity", observed_change)
+    first = module.inspect_gguf_cpu_memory(model, 4096)
+    assert first is not None
+    before = model.stat()
+    model.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 64),)))
+    os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns))
+    change_time[0] += 1
+    updated = module.inspect_gguf_cpu_memory(model, 4096)
+    assert updated is not None and updated["kv_cache_bytes"] > first["kv_cache_bytes"]
+
+
+def test_cpu_memory_estimate_does_not_publish_header_changed_during_read(tmp_path, monkeypatch):
+    import os
+
+    model = tmp_path / "mid-read-edit.gguf"
+    model.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 16),)))
+    before = model.stat()
+    original = module._read_gguf_memory_metadata
+
+    def edit_after_read(*args):
+        result = original(*args)
+        assert result is not None
+        replacement = tmp_path / "mid-read-replacement.gguf"
+        replacement.write_bytes(gguf_bytes(kv_dimensions=(("key_length", 64),)))
+        replacement.replace(model)
+        os.utime(model, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(module, "_read_gguf_memory_metadata", edit_after_read)
+    assert module.inspect_gguf_cpu_memory(model, 4096) is None
+    monkeypatch.setattr(module, "_read_gguf_memory_metadata", original)
+    current = module.inspect_gguf_cpu_memory(model, 4096)
+    assert current is not None
+    assert current["kv_cache_bytes"] == 4096 * 4 * 4 * 2 * (64 + 8)
+
+
+def test_cpu_memory_estimate_coalesces_cold_header_with_bounded_wait(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    model = tmp_path / "parallel-header.gguf"
+    model.write_bytes(gguf_bytes())
+    independent = tmp_path / "independent-header.gguf"
+    independent.write_bytes(gguf_bytes())
+    entered, release = threading.Event(), threading.Event()
+    original = module._read_gguf_memory_metadata
+    scans = []
+
+    def delayed(*args):
+        if args[0] == model:
+            scans.append(1)
+            entered.set()
+            assert release.wait(2.0)
+        return original(*args)
+
+    monkeypatch.setattr(module, "_read_gguf_memory_metadata", delayed)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(module.inspect_gguf_cpu_memory, model, 2048)
+        assert entered.wait(1.0)
+        try:
+            separate = pool.submit(module.inspect_gguf_cpu_memory, independent, 4096)
+            assert separate.result(timeout=1.0)["context_tokens"] == 4096
+            timed_out = pool.submit(module.inspect_gguf_cpu_memory, model, 4096,
+                                    deadline=time.monotonic() + 0.05)
+            assert timed_out.result(timeout=1.0) is None
+            other = pool.submit(module.inspect_gguf_cpu_memory, model, 8192, slots=2)
+        finally:
+            release.set()
+        assert first.result(timeout=2.0)["context_tokens"] == 2048
+        assert other.result(timeout=2.0)["context_slots"] == 2
+    assert len(scans) == 1
+
+
+def test_cpu_memory_estimate_change_time_unavailable_does_not_cache(tmp_path, monkeypatch):
+    from local_ai_hub import model_file_identity
+
+    model = tmp_path / "unobservable-header.gguf"
+    model.write_bytes(gguf_bytes())
+    original_reader = module._GGUFReader
+    scans = []
+
+    class ObservedReader(original_reader):
+        def __init__(self, *args, **kwargs):
+            scans.append(1)
+            super().__init__(*args, **kwargs)
+
+    def unavailable(_path):
+        raise model_file_identity.ModelFileChangeTimeUnavailable("test filesystem")
+
+    monkeypatch.setattr(model_file_identity, "model_file_stat_identity", unavailable)
+    monkeypatch.setattr(module, "_GGUFReader", ObservedReader)
+    first = module.inspect_gguf_cpu_memory(model, 4096)
+    assert first is not None and module.inspect_gguf_cpu_memory(model, 4096) == first
+    assert len(scans) == 2
 
 
 def test_managed_runtime_cpu_estimate_uses_configured_model_file(tmp_path):

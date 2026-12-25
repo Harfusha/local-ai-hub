@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 import configparser
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -24,13 +25,16 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from urllib.request import Request
 
+from .cache import SingleFlightGroup
 from .llama_cpp import _cancel_response_on_stop, _loopback_url, _open_interruptible_response, _read_response_body
+from . import model_file_identity
 from .monotonic_deadline import MonotonicDeadline, current_deadline
 
 _MAX_FILE_BYTES = 64 * 1024**3
 _MAX_METADATA_BYTES = 64 * 1024**2
 _HASH_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
-_MEMORY_CACHE: OrderedDict[tuple, dict[str, Any]] = OrderedDict()
+_MEMORY_CACHE: OrderedDict[tuple, _GGUFMemoryMetadata] = OrderedDict()
+_MEMORY_FLIGHTS = SingleFlightGroup(default_timeout_seconds=5)
 _CACHE_LOCK = threading.Lock()
 _SCALARS = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 _ALIASES = {"m": "model", "t": "threads", "tb": "threads-batch", "ngl": "n-gpu-layers",
@@ -80,9 +84,10 @@ def _path_descriptor_key(info: os.stat_result) -> tuple:
 
 
 class _GGUFReader:
-    def __init__(self, handle: Any, deadline: MonotonicDeadline):
+    def __init__(self, handle: Any, deadline: MonotonicDeadline, *, hash_metadata: bool = True):
         self.handle, self.deadline = handle, deadline
         self.digest, self.tokenizer = hashlib.sha256(), hashlib.sha256()
+        self.hash_metadata = hash_metadata
         self.position = 0
         self.capture_tokenizer = False
 
@@ -95,7 +100,8 @@ class _GGUFReader:
             chunk = self.handle.read(min(size, 1024 * 1024))
             if not chunk:
                 raise ValueError("incomplete GGUF metadata")
-            self.digest.update(chunk)
+            if self.hash_metadata:
+                self.digest.update(chunk)
             if self.capture_tokenizer:
                 self.tokenizer.update(chunk)
             if keep:
@@ -212,107 +218,154 @@ def _file_identity(path: Path, deadline: MonotonicDeadline, *, gguf: bool) -> di
     return result
 
 
+@dataclass(frozen=True)
+class _GGUFMemoryMetadata:
+    size_bytes: int
+    model_context: int
+    layers: int
+    kv_heads: int
+    key_dimension: int | float
+    value_dimension: int | float
+
+    def estimate(self, context_tokens: int, slots: int) -> dict[str, int] | None:
+        if context_tokens > self.model_context:
+            return None
+        allocated_context = context_tokens * slots
+        kv_bytes = math.ceil(allocated_context * self.layers * self.kv_heads * 2
+                             * (self.key_dimension + self.value_dimension))
+        return {"size_bytes": self.size_bytes, "context_tokens": context_tokens,
+                "context_slots": slots, "kv_cache_bytes": kv_bytes,
+                "required_memory_bytes": math.ceil(self.size_bytes * 1.25) + kv_bytes}
+
+
+def _read_gguf_memory_metadata(path: Path, info: os.stat_result,
+                               limit: MonotonicDeadline) -> _GGUFMemoryMetadata | None:
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    with os.fdopen(descriptor, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if _path_descriptor_key(opened) != _path_descriptor_key(info):
+            return None
+        reader = _GGUFReader(handle, limit, hash_metadata=False)
+        if reader.read(4) != b"GGUF" or reader.integer() not in (2, 3):
+            return None
+        tensors, count = reader.integer(8), reader.integer(8)
+        if not 1 <= tensors <= 1_000_000 or not 1 <= count <= 8192:
+            return None
+        metadata: dict[str, Any] = {}
+        keys: set[str] = set()
+        needed_suffixes = (
+            ".context_length", ".block_count", ".embedding_length",
+            ".attention.head_count", ".attention.head_count_kv",
+            ".attention.key_length", ".attention.value_length",
+            ".attention.key_length_swa", ".attention.value_length_swa",
+        )
+        for _ in range(count):
+            key = reader.string(maximum=65535)
+            if not key or key in keys:
+                return None
+            keys.add(key)
+            kind = reader.integer()
+            keep = key in {"general.architecture", "general.file_type", "split.count"} or key.endswith(needed_suffixes)
+            value = reader.value(kind, keep=keep)
+            if keep:
+                metadata[key] = value
+        architecture = metadata.get("general.architecture")
+        prefix = f"{architecture}." if isinstance(architecture, str) else ""
+        model_context = metadata.get(prefix + "context_length")
+        layers = metadata.get(prefix + "block_count")
+        width = metadata.get(prefix + "embedding_length")
+        heads = metadata.get(prefix + "attention.head_count")
+        kv_heads = metadata.get(prefix + "attention.head_count_kv", heads)
+        if (not prefix or type(metadata.get("general.file_type")) is not int
+                or type(model_context) is not int or model_context < 1
+                or any(type(value) is not int or value <= 0 for value in (layers, width, heads, kv_heads))
+                or kv_heads > heads or metadata.get("split.count", 1) != 1):
+            return None
+        if (_path_descriptor_key(os.fstat(handle.fileno())) != _path_descriptor_key(info)
+                or _path_descriptor_key(path.stat()) != _path_descriptor_key(info)):
+            return None
+    # Gemma 4 and other wide/sliding-window K/V layouts require the largest
+    # head dimension at each position/layer, even if the actual cache is smaller.
+    default_head_dim = width / heads
+    key_dims, value_dims = [default_head_dim], [default_head_dim]
+    for suffix, dims in (("attention.key_length", key_dims), ("attention.key_length_swa", key_dims),
+                         ("attention.value_length", value_dims), ("attention.value_length_swa", value_dims)):
+        if prefix + suffix in metadata:
+            dim = metadata[prefix + suffix]
+            if type(dim) is not int or dim <= 0:
+                return None
+            dims.append(dim)
+    return _GGUFMemoryMetadata(info.st_size, model_context, layers, kv_heads, max(key_dims), max(value_dims))
+
+
 def inspect_gguf_cpu_memory(
     path: Path, context_tokens: int, *, slots: int = 1, deadline: float | None = None,
 ) -> dict[str, int] | None:
-    """Estimate managed CPU model RAM from the selected local GGUF metadata.
+    """Estimate RAM from bounded GGUF metadata, once per physical file identity.
 
-    This reads only the bounded GGUF header; it does not hash, load, or execute
-    the model. Weight bytes come from the actual file size. KV uses an fp16
-    upper bound and exact architecture dimensions, so cache quantization cannot
-    make admission underestimate memory.
+    Context/slot changes only recompute the conservative FP16 KV bound. They
+    do not reread or hash tokenizer metadata, load weights, or execute a model.
     """
     if (type(context_tokens) is not int or not 1 <= context_tokens <= 131072
             or type(slots) is not int or not 1 <= slots <= 64):
         return None
     try:
+        limit = None if deadline is None else MonotonicDeadline(deadline=deadline)
+        if limit is not None:
+            limit.check("native model memory metadata")
         if not path.is_absolute() or path.is_symlink():
             return None
         path = path.resolve(strict=True)
         info = path.stat()
         if not stat.S_ISREG(info.st_mode) or not 1 <= info.st_size <= _MAX_FILE_BYTES:
             return None
-        cache_key = (str(path), *_stat_key(info), context_tokens, slots)
-        with _CACHE_LOCK:
-            cached = _MEMORY_CACHE.get(cache_key)
-            if cached is not None:
-                _MEMORY_CACHE.move_to_end(cache_key)
-                return dict(cached)
-        # A cold header can contain a large tokenizer vocabulary. E2B's
-        # bounded metadata-only scan takes over one second even on a desktop.
-        # Do not mistake that for an unsupported model. The successful result
-        # is stat/context cached; explicit caller deadlines still take priority.
-        limit = MonotonicDeadline(5.0) if deadline is None else MonotonicDeadline(deadline=deadline)
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-        with os.fdopen(descriptor, "rb") as handle:
-            opened = os.fstat(handle.fileno())
-            if _path_descriptor_key(opened) != _path_descriptor_key(info):
-                return None
-            reader = _GGUFReader(handle, limit)
-            if reader.read(4) != b"GGUF" or reader.integer() not in (2, 3):
-                return None
-            tensors, count = reader.integer(8), reader.integer(8)
-            if not 1 <= tensors <= 1_000_000 or not 1 <= count <= 8192:
-                return None
-            metadata: dict[str, Any] = {}
-            keys: set[str] = set()
-            needed_suffixes = (
-                ".context_length", ".block_count", ".embedding_length",
-                ".attention.head_count", ".attention.head_count_kv",
-                ".attention.key_length", ".attention.value_length",
-                ".attention.key_length_swa", ".attention.value_length_swa",
-            )
-            for _ in range(count):
-                key = reader.string(maximum=65535)
-                if not key or key in keys:
+        try:
+            identity = model_file_identity.model_file_stat_identity(path)
+        except model_file_identity.ModelFileChangeTimeUnavailable:
+            identity = None
+        if identity is not None and identity[:5] != _stat_key(info):
+            return None
+
+        # If reliable change-time metadata is unavailable, inspect the header
+        # without caching rather than reuse an unverifiable stale estimate.
+        if identity is None:
+            limit = limit or MonotonicDeadline(5.0)
+            metadata = _read_gguf_memory_metadata(path, info, limit)
+        else:
+            cache_key = (str(path), *identity)
+
+            def cached_metadata() -> _GGUFMemoryMetadata | None:
+                with _CACHE_LOCK:
+                    cached = _MEMORY_CACHE.get(cache_key)
+                    if cached is not None:
+                        _MEMORY_CACHE.move_to_end(cache_key)
+                    return cached
+
+            metadata = cached_metadata()
+            if metadata is None:
+                limit = limit or MonotonicDeadline(5.0)
+
+                def read_metadata() -> _GGUFMemoryMetadata | None:
+                    cached = cached_metadata()
+                    if cached is not None:
+                        return cached
+                    result = _read_gguf_memory_metadata(path, info, limit)
+                    if result is None or model_file_identity.model_file_stat_identity(path) != identity:
+                        return None
+                    limit.check("native model memory metadata")
+                    with _CACHE_LOCK:
+                        _MEMORY_CACHE[cache_key] = result
+                        while len(_MEMORY_CACHE) > 64:
+                            _MEMORY_CACHE.popitem(last=False)
+                    return result
+
+                metadata, coalesced = _MEMORY_FLIGHTS.do(repr(cache_key), read_metadata,
+                                                        timeout_seconds=limit.remaining_seconds)
+                if coalesced and model_file_identity.model_file_stat_identity(path) != identity:
                     return None
-                keys.add(key)
-                kind = reader.integer()
-                keep = key in {"general.architecture", "general.file_type", "split.count"} or key.endswith(needed_suffixes)
-                value = reader.value(kind, keep=keep)
-                if keep:
-                    metadata[key] = value
-            architecture = metadata.get("general.architecture")
-            prefix = f"{architecture}." if isinstance(architecture, str) else ""
-            model_context = metadata.get(prefix + "context_length")
-            layers = metadata.get(prefix + "block_count")
-            width = metadata.get(prefix + "embedding_length")
-            heads = metadata.get(prefix + "attention.head_count")
-            kv_heads = metadata.get(prefix + "attention.head_count_kv", heads)
-            if (not prefix or type(metadata.get("general.file_type")) is not int
-                    or type(model_context) is not int or context_tokens > model_context
-                    or any(type(value) is not int or value <= 0 for value in (layers, width, heads, kv_heads))
-                    or kv_heads > heads or metadata.get("split.count", 1) != 1):
-                return None
-            if (_path_descriptor_key(os.fstat(handle.fileno())) != _path_descriptor_key(info)
-                    or _path_descriptor_key(path.stat()) != _path_descriptor_key(info)):
-                return None
-        # Some architectures (Gemma 4) have wide K/V heads independent of
-        # embedding width, and different sliding-window dimensions. Reserve the
-        # larger dimensions at every position/layer; the actual cache can be smaller.
-        default_head_dim = width / heads
-        key_dims, value_dims = [default_head_dim], [default_head_dim]
-        for suffix, dims in (("attention.key_length", key_dims), ("attention.key_length_swa", key_dims),
-                             ("attention.value_length", value_dims), ("attention.value_length_swa", value_dims)):
-            if prefix + suffix in metadata:
-                dim = metadata[prefix + suffix]
-                if type(dim) is not int or dim <= 0:
-                    return None
-                dims.append(dim)
-        allocated_context = context_tokens * slots
-        kv_bytes = math.ceil(allocated_context * layers * kv_heads * 2 * (max(key_dims) + max(value_dims)))
-        estimate = {
-            "size_bytes": info.st_size,
-            "context_tokens": context_tokens,
-            "context_slots": slots,
-            "kv_cache_bytes": kv_bytes,
-            "required_memory_bytes": math.ceil(info.st_size * 1.25) + kv_bytes,
-        }
-        with _CACHE_LOCK:
-            _MEMORY_CACHE[cache_key] = dict(estimate)
-            while len(_MEMORY_CACHE) > 64:
-                _MEMORY_CACHE.popitem(last=False)
-        return estimate
+        if limit is not None:
+            limit.check("native model memory metadata")
+        return metadata.estimate(context_tokens, slots) if metadata is not None else None
     except Exception:
         return None
 
