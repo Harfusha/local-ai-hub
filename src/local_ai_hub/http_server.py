@@ -744,6 +744,12 @@ def _http_hardware_capability_error(
         "/api/task/automation": ("local_ai_task", "automation"),
         "/api/task/eval_suite": ("local_ai_task", "eval_suite"),
         "/api/task/eval_drift": ("local_ai_task", "eval_drift"),
+        "/api/rag/index": ("local_ai_rag", "index"),
+        "/api/rag/search": ("local_ai_rag", "search"),
+        "/api/rag/docset/index": ("local_ai_rag", "docset_index"),
+        "/api/rag/docset/search": ("local_ai_rag", "docset_search"),
+        "/api/rag/ingest_document": ("local_ai_rag", "ingest_document"),
+        "/api/rag/ingest_diagram": ("local_ai_rag", "ingest_diagram"),
     }
     capability = action_by_path.get(path)
     if path == "/api/task/eval_drift" and isinstance(payload, Mapping) and "current" in payload:

@@ -151,3 +151,77 @@ def test_pipeline_dispatch_rechecks_live_feature_even_with_stale_step_contract(m
                                                steps=[{"action": "solve", "task": "solve"}])
     assert result["steps_failed"] == 1
     assert result["step_results"][0]["result"]["error_code"] == "capability_feature_disabled"
+
+
+_RAG_POST_ROUTES = (
+    ("/api/rag/index", "index"),
+    ("/api/rag/search", "search"),
+    ("/api/rag/docset/index", "docset_index"),
+    ("/api/rag/docset/search", "docset_search"),
+    ("/api/rag/ingest_document", "ingest_document"),
+    ("/api/rag/ingest_diagram", "ingest_diagram"),
+)
+
+
+@pytest.mark.parametrize("path,action", _RAG_POST_ROUTES)
+def test_rag_post_explicit_feature_gate_matches_mcp_routes_and_preserves_lexical(path, action):
+    from local_ai_hub.http_route_registry import select_http_routes
+
+    assert select_http_routes("POST", path)
+    disabled = {"features": {"rag": False}}
+    assert action not in FeatureSet(disabled).supported_rag_actions()
+    rejection = _http_hardware_capability_error(path, {}, disabled)
+    assert rejection is not None
+    assert rejection["status_code"] == 403 and rejection["error_code"] == "capability_feature_disabled"
+    assert rejection["terminal"] is True and rejection["retryable"] is False
+    for config in ({}, {"features": {"rag": True, "local_models": False}}):
+        assert action in FeatureSet(config).supported_rag_actions()
+        assert _http_hardware_capability_error(path, {}, config) is None
+
+
+@pytest.mark.parametrize("path,_action", _RAG_POST_ROUTES)
+def test_disabled_rag_post_rejected_before_public_handler_dispatch(tmp_path, monkeypatch, path, _action):
+    from types import SimpleNamespace
+    from local_ai_hub import http_server
+
+    responses = []
+    def forbidden(*args, **kwargs):
+        pytest.fail("disabled RAG POST reached post-capability dispatch")
+
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config={"features": {"rag": False}}, recovery=None))
+    monkeypatch.setattr(http_server, "_http_mode_gate_error", lambda *args: None)
+    handler = object.__new__(http_server.Handler)
+    handler.path = path
+    handler.headers = {"Content-Type": "application/json"}
+    handler._require_authorized = lambda: True
+    handler._begin_trace = lambda _path: None
+    handler._read_json = lambda: {"root": str(tmp_path), "workspace": "fixture", "name": "fixture",
+                                  "query": "synthetic", "content": "synthetic", "image_path": "fixture.png", "delivery": "sync"}
+    handler._validate_payload = lambda *args: None
+    handler._bind_repository_root_payload = lambda *args: True
+    handler._handle_telemetry_post = forbidden
+    handler._claim_recovery = forbidden
+    handler._async_delivery = forbidden
+    handler._send = lambda status, body, **kwargs: responses.append((status, body))
+    handler.do_POST()
+    assert len(responses) == 1 and responses[0][0] == 403
+    assert responses[0][1]["error_code"] == "capability_feature_disabled"
+
+
+def test_rag_workspace_inspection_is_not_a_post_execution_gate(monkeypatch):
+    from types import SimpleNamespace
+    from local_ai_hub import http_server
+
+    config = {"features": {"rag": False}}
+    assert _http_hardware_capability_error("/api/rag/workspaces", {}, config) is None
+    listed, responses = [], []
+    def list_workspaces(limit, offset, **kwargs):
+        listed.append((limit, offset, kwargs))
+        return [{"workspace": "fixture"}], 1
+    monkeypatch.setattr(http_server, "APP", SimpleNamespace(config=config, rag=SimpleNamespace(list_workspaces=list_workspaces)))
+    handler = object.__new__(http_server.Handler)
+    handler._identify_rag_workspaces = lambda workspaces: workspaces
+    handler._send = lambda status, body, **kwargs: responses.append((status, body))
+    handler._handle_get_rag_workspaces({"limit": ["2"], "offset": ["0"]})
+    assert listed == [(2, 0, {"query": ""})]
+    assert responses[0][0] == 200 and responses[0][1]["workspaces"] == [{"workspace": "fixture"}]
