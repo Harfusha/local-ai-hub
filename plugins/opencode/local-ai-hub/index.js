@@ -65,8 +65,11 @@ export function opencodeMcpCallParams(name, args, context) {
   return { name, arguments: args, ...openCodeSessionMeta(context) }
 }
 
-export function validateHubOutputLimit(outputTokens) {
-  if (!Number.isSafeInteger(outputTokens) || outputTokens < 1 || outputTokens > 32768) {
+export function validateHubOutputLimit(outputTokens, modelID) {
+  // Only an explicit Basalt model may advertise the long native output range;
+  // Hub still verifies its exact installed route before any actual dispatch.
+  const maximum = typeof modelID === "string" && modelID.startsWith("basalt:") ? 65536 : 32768
+  if (!Number.isSafeInteger(outputTokens) || outputTokens < 1 || outputTokens > maximum) {
     throw new Error("invalid output token limit")
   }
   return outputTokens
@@ -87,7 +90,7 @@ export async function routeHubModelRequest(event, root, configuredHubURL, output
   if (root !== undefined && (typeof root !== "string" || !path.isAbsolute(root) || root.includes("\0") || Buffer.byteLength(root, "utf8") > 4096)) {
     throw new Error("OpenCode project root is unavailable for Hub routing")
   }
-  if (outputTokens !== undefined) validateHubOutputLimit(outputTokens)
+  if (outputTokens !== undefined) validateHubOutputLimit(outputTokens, modelID)
   const request = event.request
   const url = new URL(request?.url ?? "")
   const expectedURL = new URL("/api/chat/completions", hub.origin)
@@ -821,9 +824,11 @@ export default {
         modelRegistration = await ctx.model.transform(editor => {
           outputLimits.clear()
           for (const model of editor.list("local-ai-hub")) {
-            if (Number.isSafeInteger(model?.limit?.output) && model.limit.output >= 1 && model.limit.output <= 32768) {
-              outputLimits.set(model.id, model.limit.output)
-            }
+            try {
+              const output = validateHubOutputLimit(model?.limit?.output, model?.id)
+              if (output > 32768 && (!Number.isSafeInteger(model?.limit?.context) || model.limit.context < 131072 || output >= model.limit.context)) continue
+              outputLimits.set(model.id, output)
+            } catch { /* Missing/unverified catalog output is not injected. */ }
           }
         })
       }

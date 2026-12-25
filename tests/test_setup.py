@@ -4202,6 +4202,78 @@ def test_opencode_native_basalt_limits_are_model_specific():
     assert not caps["tools"] and limits["output"]==31744
 
 
+def test_opencode_owned_two_model_migration_preserves_native_limits_and_user_fields(tmp_path, monkeypatch):
+    install = tmp_path / "install"
+    (install / "plugins" / "opencode" / "local-ai-hub").mkdir(parents=True)
+    goal = install / "tools" / "opencode_goal"
+    goal.mkdir(parents=True)
+    (goal / "index.js").write_text("export default {}\n", encoding="utf-8")
+    setup.write_install_manifest(install)
+    monkeypatch.setattr(setup, "_ACTIVE_INSTALL_ROOT", install)
+    monkeypatch.setattr(setup, "build_mcp_entries", lambda *_args, **_kwargs: {
+        "local-ai": {"command": "C:/Python/python.exe", "args": ["-m", "local_ai_hub.mcp_server"],
+                     "cwd": str(install), "env": {}},
+    })
+    basalt, mini, old = "basalt:qwen4-35b-a3b-stq3", "minicpm5:15b-a2.5b-q4-k-m", "qwen3.8:27b-iq3-s"
+    route = {"context_tokens":262144,"allow_tools":True}
+    monkeypatch.setattr("local_ai_hub.basalt_routes.configured_basalt_routes", lambda _cfg: {basalt:route})
+    monkeypatch.setattr("local_ai_hub.basalt_distribution.configured_long_context_reference_limit",
+                        lambda r: 262144 if r is route else None)
+    cfg = {"server":{"bind":"127.0.0.1","port":11435},
+           "models":{"opencode":basalt,"general":basalt,"heavy_code":old,"reasoning":old,
+                     "fast_code":mini,"background_code":mini},
+           "model_execution":{"opencode":{"max_context_tokens":262144}, "smart":{"max_context_tokens":262144},
+                              "fast":{"max_context_tokens":262144},"background":{"max_context_tokens":16384}},
+           "llama_cpp":{"mode":"on","models": {mini:{"context_length":131072},old:{"context_length":65536}}},
+           "execution_budget":{"limits":{"max_output_tokens":32768}}}
+    p = tmp_path / "opencode.json"
+    python = Path("C:/Python/python.exe")
+    assert setup.sync_opencode_plugin_config(p, install, python, cfg, False)
+    data = json.loads(p.read_text(encoding="utf-8"))
+    provider = data["providers"]["local-ai-hub"]
+    old_provider = json.loads(json.dumps(provider))
+    provider["headers"]["X-Test-Preserve"] = "synthetic"
+    provider["models"][mini]["limit"]["output"] = 16384
+    setup.record_external_json_key(install,p,container="providers",key="local-ai-hub",preimage=old_provider,postimage=provider)
+    complex_agents = ("local-planner","local-debugger","general","build")
+    for name in complex_agents:
+        agent={"model":f"local-ai-hub/{old}","system":"keep this synthetic prompt","steps":7}
+        data["agents"][name]=agent
+        if name == "local-planner":
+            setup.record_external_json_key(install,p,container=f"agents.{name}",key="model",
+                                           preimage=None,postimage=agent["model"])
+        else:
+            setup.record_external_json_key(install,p,container="agents",key=name,preimage=None,postimage=agent)
+    data["agents"]["custom"]={"model":"external/owned-by-user","keep":True}
+    data["providers"]["external"]={"name":"user provider"}
+    data["default_agent"]="custom"
+    p.write_text(json.dumps(data),encoding="utf-8")
+    cfg["models"].update(heavy_code=basalt,reasoning=basalt)
+    assert setup.sync_opencode_plugin_config(p,install,python,cfg,False)
+    migrated=json.loads(p.read_text(encoding="utf-8"))
+    catalog=migrated["providers"]["local-ai-hub"]["models"]
+    assert set(catalog)=={mini,basalt,"auto"}
+    assert catalog[mini]["limit"]=={"context":131072,"output":16384}
+    assert catalog[basalt]["limit"]=={"context":262144,"output":65536}
+    assert catalog["auto"]["limit"]=={"context":131072,"output":16384}
+    assert migrated["agents"]["local-ai-hub"]["model"]==f"local-ai-hub/{basalt}"
+    for name in complex_agents:
+        assert migrated["agents"][name]=={**data["agents"][name],"model":f"local-ai-hub/{basalt}"}
+    setup.assert_external_json_key_writable(install,p,container="agents.local-planner",key="model",
+                                            current_value=f"local-ai-hub/{basalt}")
+    assert migrated["agents"]["custom"]==data["agents"]["custom"]
+    assert migrated["providers"]["external"]==data["providers"]["external"]
+    assert migrated["providers"]["local-ai-hub"]["headers"]["X-Test-Preserve"]=="synthetic"
+    assert migrated["default_agent"]=="custom"
+    entry=next(x for x in migrated["plugins"] if isinstance(x,dict) and x["package"].endswith("local-ai-hub"))
+    assert entry["options"]["modelEndpoint"]=="http://127.0.0.1:11435/api/chat/completions"
+    migrated["agents"]["unowned"]={"model":f"local-ai-hub/{old}","keep":True}
+    p.write_text(json.dumps(migrated),encoding="utf-8")
+    before=p.read_bytes()
+    assert not setup.sync_opencode_plugin_config(p,install,python,cfg,False)
+    assert p.read_bytes()==before
+
+
 def test_opencode_verified_long_native_context_metadata_is_model_local(monkeypatch):
     roles={"opencode":"basalt:long", "reasoning":"other"}
     policies={"opencode":{"max_context_tokens":262144},"smart":{"max_context_tokens":65536}}

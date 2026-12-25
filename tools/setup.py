@@ -1207,13 +1207,17 @@ def _opencode_model_context_limit(
     models_cfg: dict[str, Any],
     execution_cfg: dict[str, Any],
     native_routes: dict[str, dict[str, Any]] | None = None,
+    llama_routes: dict[str, dict[str, Any]] | None = None,
 ) -> int:
     """Return the model-specific configured Hub and native context ceiling."""
     role_models = {
         role: value.strip() for role, value in models_cfg.items()
         if isinstance(value, str) and value.strip()
     }
-    if model_id == role_models.get("opencode"):
+    llama_route = (llama_routes or {}).get(model_id, {})
+    llama_context = llama_route.get("context_length") if isinstance(llama_route, dict) else None
+    managed_native = type(llama_context) is int and llama_context >= 4096
+    if managed_native or model_id in (native_routes or {}) or model_id == role_models.get("opencode"):
         tier = "opencode"
     elif model_id == role_models.get("vision"):
         tier = "vision"
@@ -1236,9 +1240,10 @@ def _opencode_model_context_limit(
     route = (native_routes or {}).get(model_id, {})
     from local_ai_hub.basalt_distribution import configured_long_context_reference_limit
     measured_context = configured_long_context_reference_limit(route)
-    ceiling = measured_context or 131072
-    if isinstance(configured, bool) or not isinstance(configured, int) or not 4096 <= configured <= ceiling:
+    ceiling = measured_context or (min(131072, llama_context) if managed_native else 131072)
+    if isinstance(configured, bool) or not isinstance(configured, int) or configured < 4096:
         configured = 16384
+    configured = min(configured, ceiling)
     native_context = route.get("context_tokens")
     if type(native_context) is int and native_context >= 4096:
         configured = min(configured, native_context)
@@ -1246,11 +1251,29 @@ def _opencode_model_context_limit(
 
 
 def _opencode_native_model_limits(model_id: str, models_cfg: dict[str, Any], execution_cfg: dict[str, Any],
-                                  basalt_routes: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, int]]:
-    context = _opencode_model_context_limit(model_id, models_cfg, execution_cfg, basalt_routes)
+                                  basalt_routes: dict[str, dict[str, Any]], *,
+                                  llama_routes: dict[str, dict[str, Any]] | None = None,
+                                  native_output_cap: int = 32768,
+                                  previous_model: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, int]]:
+    context = _opencode_model_context_limit(model_id, models_cfg, execution_cfg, basalt_routes, llama_routes)
     route = basalt_routes.get(model_id)
     if route is None:
-        return {"tools": True, "input": ["text"], "output": ["text"]}, {"context": context, "output": OPENCODE_OUTPUT_TOKEN_LIMIT}
+        llama_route = (llama_routes or {}).get(model_id, {})
+        native_context = llama_route.get("context_length") if isinstance(llama_route, dict) else None
+        output = OPENCODE_OUTPUT_TOKEN_LIMIT
+        if type(native_context) is int and native_context >= 4096:
+            cap = min(32768, native_output_cap, context - 1024)
+            requested = llama_route.get("opencode_output_tokens")
+            prior_limit = (previous_model or {}).get("limit", {})
+            prior_output = prior_limit.get("output") if isinstance(prior_limit, dict) else None
+            if type(requested) is not int or requested <= 0:
+                # Preserve a specific prior operator/model limit, not the old
+                # generic 2k default, while respecting the current native cap.
+                requested = (prior_output if (previous_model or {}).get("modelID") == model_id
+                             and type(prior_output) is int and prior_output > OPENCODE_OUTPUT_TOKEN_LIMIT
+                             else cap)
+            output = min(cap, requested)
+        return {"tools": True, "input": ["text"], "output": ["text"]}, {"context": context, "output": output}
     # The configured native window includes input and output. Advertise a useful
     # output budget (rather than the legacy 2k cap) while leaving prompt room;
     # explicit overrides still fit the actual window and gateway max completion.
@@ -1325,24 +1348,53 @@ def sync_opencode_plugin_config(
     if any(ord(char) < 0x21 or ord(char) > 0x7E for char in preferred_model):
         log("OpenCode local provider not configured because models.general is not a safe model ID")
         return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path_existed = path.exists()
+    data: dict[str, Any] = {}
+    if path_existed:
+        try:
+            parsed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"Cannot safely merge OpenCode config {path}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeError(f"OpenCode config must be a JSON object: {path}")
+        data = parsed
+    prior_providers = data.get("providers", {})
+    prior_provider = prior_providers.get("local-ai-hub", {}) if isinstance(prior_providers, dict) else {}
+    prior_models = prior_provider.get("models", {}) if isinstance(prior_provider, dict) else {}
+    prior_models = prior_models if isinstance(prior_models, dict) else {}
     provider_models: dict[str, Any] = {}
     execution_cfg = cfg.get("model_execution", {}) if isinstance(cfg.get("model_execution"), dict) else {}
     from local_ai_hub.basalt_routes import configured_basalt_routes
     basalt_routes = configured_basalt_routes(cfg)
+    llama_cfg = cfg.get("llama_cpp", {})
+    llama_routes = (llama_cfg.get("models", {}) if isinstance(llama_cfg, dict)
+                    and str(llama_cfg.get("mode", "auto")).lower() != "off" else {})
+    llama_routes = llama_routes if isinstance(llama_routes, dict) else {}
+    native_output_cap = cfg.get("execution_budget", {}).get("limits", {}).get("max_output_tokens", 32768)
+    if type(native_output_cap) is not int or native_output_cap <= 0:
+        native_output_cap = 32768
     for role in ("opencode", "general", "fast_code", "heavy_code", "reasoning"):
         model_id = models_cfg.get(role)
         if (not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 256
                 or any(ord(char) < 0x21 or ord(char) > 0x7E for char in model_id)):
             continue
         model_id = model_id.strip()
-        capabilities, limits = _opencode_native_model_limits(model_id, models_cfg, execution_cfg, basalt_routes)
+        previous = prior_models.get(model_id)
+        capabilities, limits = _opencode_native_model_limits(
+            model_id, models_cfg, execution_cfg, basalt_routes, llama_routes=llama_routes,
+            native_output_cap=native_output_cap, previous_model=previous if isinstance(previous, dict) else None,
+        )
         provider_models[model_id] = {
             "name": f"Local AI Hub / {model_id}",
             "modelID": model_id,
             "capabilities": capabilities,
             "limit": limits,
         }
-    capabilities, limits = _opencode_native_model_limits(preferred_model, models_cfg, execution_cfg, basalt_routes)
+    capabilities = {"tools": all(model["capabilities"]["tools"] for model in provider_models.values()),
+                    "input": ["text"], "output": ["text"]}
+    limits = {"context": min(model["limit"]["context"] for model in provider_models.values()),
+              "output": min(32768, *(model["limit"]["output"] for model in provider_models.values()))}
     provider_models["auto"] = {
         "name": "Local AI Hub / Auto",
         "modelID": "auto",
@@ -1356,17 +1408,53 @@ def sync_opencode_plugin_config(
         "headers": {"X-LocalAI-Agent": "opencode"},
         "models": provider_models,
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path_existed = path.exists()
-    data: dict[str, Any] = {}
-    if path_existed:
+    # Never retire a local model from the provider while a user-owned agent
+    # still references it. Migrate only exact owned named model fields.
+    agent_migrations: dict[str, tuple[dict[str, Any], dict[str, Any], bool]] = {}
+    fast_model = models_cfg.get("fast_code", preferred_model)
+    fast_model = fast_model.strip() if isinstance(fast_model, str) and fast_model.strip() in provider_models else preferred_model
+    fast_agents = {"local-builder", "local-reviewer", "compaction", "title", "summary", "explore"}
+    complex_agents = {"local-ai-hub", "local-planner", "local-debugger", "general", "build"}
+    existing_agents = data.get("agents", {})
+    if not isinstance(existing_agents, dict):
+        return False
+    for name, agent in existing_agents.items():
+        current_model = agent.get("model") if isinstance(agent, dict) else None
+        if not isinstance(current_model, str) or not current_model.startswith("local-ai-hub/"):
+            continue
+        current_id = current_model.removeprefix("local-ai-hub/")
+        target = fast_model if name in fast_agents else preferred_model if name in complex_agents else None
+        if target is not None and current_id != target:
+            owned = False
+            field_owned = False
+            if _ACTIVE_INSTALL_ROOT is not None:
+                try:
+                    assert_external_json_key_writable(_ACTIVE_INSTALL_ROOT, path, container="agents", key=name, current_value=agent)
+                    owned = True
+                except ValueError:
+                    try:
+                        assert_external_json_key_writable(_ACTIVE_INSTALL_ROOT, path, container=f"agents.{name}",
+                                                          key="model", current_value=current_model)
+                        owned = field_owned = True
+                    except ValueError:
+                        pass
+            if owned:
+                agent_migrations[name] = (agent, {**agent, "model": f"local-ai-hub/{target}"}, field_owned)
+                continue
+        if current_id not in provider_models:
+            log(f"OpenCode model migration requires ownership or explicit user change for agent {name}; config preserved")
+            return False
+    existing_default_model = data.get("model")
+    migrate_default_model = (isinstance(existing_default_model, str) and existing_default_model.startswith("local-ai-hub/")
+                             and existing_default_model.removeprefix("local-ai-hub/") not in provider_models)
+    if migrate_default_model:
         try:
-            parsed = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise RuntimeError(f"Cannot safely merge OpenCode config {path}: {exc}") from exc
-        if not isinstance(parsed, dict):
-            raise RuntimeError(f"OpenCode config must be a JSON object: {path}")
-        data = parsed
+            if _ACTIVE_INSTALL_ROOT is None:
+                raise ValueError("ownership unavailable")
+            assert_external_json_key_writable(_ACTIVE_INSTALL_ROOT, path, container="", key="model", current_value=existing_default_model)
+        except ValueError:
+            log("OpenCode default model migration requires ownership or explicit user change; config preserved")
+            return False
 
     missing = object()
     current = data.get("plugins", missing)
@@ -1455,6 +1543,14 @@ def sync_opencode_plugin_config(
         except ValueError:
             log(f"OpenCode local-ai-hub provider preserved; merge manually in {path}")
             return False
+    if isinstance(local_provider_preimage, dict):
+        old_headers = local_provider_preimage.get("headers", {})
+        old_settings = local_provider_preimage.get("settings", {})
+        if not isinstance(old_headers, dict) or not isinstance(old_settings, dict):
+            return False
+        desired_provider = {**local_provider_preimage, **desired_provider,
+                            "headers": {**old_headers, **desired_provider["headers"]},
+                            "settings": {**old_settings, **desired_provider["settings"]}}
     providers = dict(providers)
     providers["local-ai-hub"] = desired_provider
     data["providers"] = providers
@@ -1491,6 +1587,7 @@ def sync_opencode_plugin_config(
     agents_container_created = "agents" not in data
     managed_agent = {
         "mode": "primary",
+        "model": f"local-ai-hub/{preferred_model}",
         # Bound model/tool loops. OpenCode removes tools on the last step.
         "steps": 8,
         "permissions": [
@@ -1509,17 +1606,25 @@ def sync_opencode_plugin_config(
     }
     managed_agent_present = "local-ai-hub" in agents
     managed_agent_preimage = agents.get("local-ai-hub")
-    if _ACTIVE_INSTALL_ROOT is not None and managed_agent_present:
+    record_managed_agent = True
+    if "local-ai-hub" in agent_migrations:
+        managed_agent = agent_migrations["local-ai-hub"][1]
+        record_managed_agent = False
+    elif _ACTIVE_INSTALL_ROOT is not None and managed_agent_present:
         try:
             assert_external_json_key_writable(
                 _ACTIVE_INSTALL_ROOT, path, container="agents", key="local-ai-hub",
                 current_value=managed_agent_preimage,
             )
         except ValueError:
-            log(f"OpenCode local-ai-hub agent preserved; merge manually in {path}")
-            return False
+            # Its stale-local-model case was rejected above. Preserve other
+            # user-managed fields and do not claim ownership of the agent.
+            managed_agent = managed_agent_preimage
+            record_managed_agent = False
     agents = dict(agents)
     agents["local-ai-hub"] = managed_agent
+    for name, (_, migrated, _) in agent_migrations.items():
+        agents[name] = migrated
     data["agents"] = agents
     managed_commands = {
         "local-ai-hub-plan": {
@@ -1579,11 +1684,12 @@ def sync_opencode_plugin_config(
     if default_agent_preimage is None:
         data["default_agent"] = "local-ai-hub"
     model_preimage = data.get("model")
-    if model_preimage is None:
+    if model_preimage is None or migrate_default_model:
         data["model"] = f"local-ai-hub/{preferred_model}"
     if (current is not missing and plugins == current and local_provider_preimage == desired_provider
             and managed_mcp_preimage == native_mcp_server and model_preimage is not None
             and managed_agent_preimage == managed_agent and commands_already_configured
+            and not agent_migrations and not migrate_default_model
             and default_agent_preimage is not None):
         return True
     backup(path, backup_enabled)
@@ -1623,10 +1729,18 @@ def sync_opencode_plugin_config(
             _ACTIVE_INSTALL_ROOT, path, container="mcp.servers", key="local-ai-hub",
             preimage=managed_mcp_preimage, postimage=native_mcp_server,
         )
-        record_external_json_key(
-            _ACTIVE_INSTALL_ROOT, path, container="agents", key="local-ai-hub",
-            preimage=managed_agent_preimage, postimage=managed_agent,
-        )
+        if record_managed_agent:
+            record_external_json_key(
+                _ACTIVE_INSTALL_ROOT, path, container="agents", key="local-ai-hub",
+                preimage=managed_agent_preimage, postimage=managed_agent,
+            )
+        for name, (preimage, postimage, field_owned) in agent_migrations.items():
+            if field_owned:
+                record_external_json_key(_ACTIVE_INSTALL_ROOT, path, container=f"agents.{name}", key="model",
+                                         preimage=preimage["model"], postimage=postimage["model"])
+            else:
+                record_external_json_key(_ACTIVE_INSTALL_ROOT, path, container="agents", key=name,
+                                         preimage=preimage, postimage=postimage)
         for name, preimage in managed_command_preimages.items():
             record_external_json_key(
                 _ACTIVE_INSTALL_ROOT, path, container="commands", key=name,
@@ -1637,10 +1751,10 @@ def sync_opencode_plugin_config(
                 _ACTIVE_INSTALL_ROOT, path, container="", key="default_agent",
                 preimage=None, postimage="local-ai-hub",
             )
-        if model_preimage is None:
+        if model_preimage is None or migrate_default_model:
             record_external_json_key(
                 _ACTIVE_INSTALL_ROOT, path, container="", key="model",
-                preimage=None, postimage=data["model"],
+                preimage=model_preimage, postimage=data["model"],
             )
     log(f"OpenCode Hub plugin configured: {path}")
     return True

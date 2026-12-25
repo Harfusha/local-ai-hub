@@ -115,6 +115,19 @@ test("OpenCode adds the canonical root to explicit and auto Hub model requests",
   assert.equal(await routeHubAutoModelRequest({ model: { id: "gemma4:12b", providerID: "local-ai-hub" }, request }, repositoryRoot, "http://127.0.0.1:11435"), false)
 })
 
+test("Explicit Basalt long output survives the HTTP hook without widening auto/native", async () => {
+  const origin = "http://127.0.0.1:11435"
+  const event = id => ({ model: { id, providerID: "local-ai-hub" }, request: new Request(origin + "/api/chat/completions", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: id, messages: [] }),
+  }) })
+  const basalt = event("basalt:qwen4-35b-a3b-stq3")
+  assert.equal(await routeHubModelRequest(basalt, repositoryRoot, origin, 65536), true)
+  assert.equal((await basalt.request.json()).max_completion_tokens, 65536)
+  for (const id of ["auto", "minicpm5:15b-a2.5b-q4-k-m"]) {
+    await assert.rejects(routeHubModelRequest(event(id), repositoryRoot, origin, 65536), /invalid output token limit/)
+  }
+})
+
 test("OpenCode rejects conflicting roots, non-JSON requests, and mismatched models", async () => {
   const request = (body, contentType = "application/json") => new Request("http://127.0.0.1:11435/api/chat/completions", {
     method: "POST", headers: { "content-type": contentType }, body,
@@ -143,6 +156,8 @@ test("OpenCode scopes the routing hook to its Hub provider and disposes it", asy
     model: { transform: async callback => {
       callback({ list: providerID => providerID === "local-ai-hub" ? [
         { id: "auto", providerID: "local-ai-hub", limit: { output: 512 } },
+        { id: "basalt:long", providerID: "local-ai-hub", limit: { context: 262144, output: 65536 } },
+        { id: "basalt:unverified", providerID: "local-ai-hub", limit: { context: 32768, output: 65536 } },
         { id: "invalid", providerID: "local-ai-hub", limit: { output: 0 } },
         { id: "missing", providerID: "local-ai-hub", limit: {} },
       ] : [] })
@@ -166,7 +181,15 @@ test("OpenCode scopes the routing hook to its Hub provider and disposes it", asy
   }
   await route[1](event)
   assert.deepEqual(await event.request.json(), { model: "auto", messages: [], max_completion_tokens: 512, root: repositoryRoot })
-  for (const id of ["invalid", "missing", "unlisted"]) {
+  const longEvent = {
+    model: { id: "basalt:long", providerID: "local-ai-hub" },
+    request: new Request("http://127.0.0.1:11435/api/chat/completions", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "basalt:long", messages: [] }),
+    }),
+  }
+  await route[1](longEvent)
+  assert.equal((await longEvent.request.json()).max_completion_tokens, 65536)
+  for (const id of ["invalid", "missing", "unlisted", "basalt:unverified"]) {
     const unavailable = {
       model: { id, providerID: "local-ai-hub" },
       request: new Request("http://127.0.0.1:11435/api/chat/completions", {
