@@ -1883,6 +1883,123 @@ def test_business_logic_validation_diagnostics_surface_only_bounded_counts():
     assert empty == {"last_validation_failure_code": "empty_model_output"}
 
 
+@pytest.mark.parametrize(
+    ("with_evidence", "deterministic_navigation", "output_config", "expected_tokens", "truncated"),
+    [
+        (True, False, {}, 2050, False),
+        (True, True, {}, 1400, False),
+        (False, False, {}, 650, False),
+        (True, False, {"project_output_tokens": 800, "project_business_logic_output_tokens": 1600}, 2400, False),
+        (True, False, {}, 2050, True),
+    ],
+    ids=["combined", "business-only", "navigation-only", "configured-combined", "combined-length-stop"],
+)
+def test_project_generation_output_budget_covers_requested_schema(
+    tmp_path, monkeypatch, with_evidence, deterministic_navigation, output_config, expected_tokens, truncated,
+):
+    from local_ai_hub.preprocess import _NonRetryablePreprocessingError, PROJECT_SCHEMA
+    from local_ai_hub.request_budget import current_execution_budget
+
+    root = tmp_path / "project"
+    (root / "src").mkdir(parents=True)
+    source = b"if order.paid:\n    ship(order)\n"
+    cfg = {
+        "server": {"state_dir": str(tmp_path / "state")},
+        "preprocessing": {"enabled": False, "model": "business-model", "reject_temp_projects": False,
+                          **output_config},
+    }
+    services = SimpleNamespace(repo_profile=lambda _root: {}, repo_map=lambda *_args: {})
+    worker = SimpleNamespace(model="business-model", enabled=True, ready=lambda: True)
+    prep = ProjectPreprocessor(
+        cfg, services, SimpleNamespace(index_reset=False, workspace_id=lambda _root: "workspace"),
+        _Noop(), _Noop(), RepositoryTools(cfg), background_gpu=worker,
+    )
+    try:
+        key = str(root)
+        prep.enabled = True
+        assert prep.register(key)["success"] is True
+        rule = "Paid orders can be shipped."
+        quote = "if order.paid:\n    ship(order)"
+        if with_evidence:
+            card = {"business_rules": [rule], "evidence": [
+                {"field": "business_rules", "value": rule, "quote": quote},
+            ]}
+            digest = hashlib.sha256(source).hexdigest()
+            with closing(prep._connect()) as con:
+                for path in ("src/order.py", "src/other_order.py"):
+                    (root / path).write_bytes(source)
+                    card_key = path_file_card_key(digest, "business-model", key, path)
+                    con.execute(
+                        "INSERT INTO content_cards(card_key,content_hash,model,analyzer_version,card_json,created_at,accessed_at,hits) VALUES(?,?,?,?,?,?,?,0)",
+                        (card_key, digest, "business-model", PREPROCESS_ANALYZER_VERSION,
+                         json.dumps(card), time.time(), time.time()),
+                    )
+                    con.execute(
+                        "INSERT INTO file_refs(root,path,content_hash,size,generation,card_key,updated_at) VALUES(?,?,?,?,?,?,?)",
+                        (key, path, digest, len(source), 1, card_key, time.time()),
+                    )
+                con.commit()
+        prep.deterministic = (SimpleNamespace(project_card=lambda *_: {
+            "success": True, "confidence": 1, "card": {"summary": "deterministic overview"},
+        }) if deterministic_navigation else None)
+        monkeypatch.setattr(prep, "_gpu_yield", lambda: False)
+        calls = []
+
+        def generate(**request):
+            calls.append(request)
+            assert request["source"] == "preprocess:project"
+            budget = current_execution_budget()
+            request["budget_output_tokens"] = budget.limits["max_output_tokens"]
+            assert budget.limits["max_model_calls"] == 1
+            fields = request["schema"]["properties"]
+            assert set(fields) == ({"business_logic"} if deterministic_navigation
+                                   else set(PROJECT_SCHEMA["properties"]))
+            payload = json.loads(request["prompt"])
+            evidence = payload.get("business_logic_evidence", [])
+            data = {} if deterministic_navigation else {
+                "architecture": "order processing", **{field: [] for field in (
+                    "entry_points", "hot_paths", "testing", "configuration", "data_flow",
+                    "security", "concurrency", "risks",
+                )},
+            }
+            if with_evidence:
+                assert len(evidence) == 2
+                ids = [item["id"] for item in evidence]
+                data["business_logic"] = {"summary": rule, "summary_evidence_ids": ids,
+                                          "rules": [{"statement": rule, "evidence_ids": ids}],
+                                          "processes": [], "entities": [], "relationships": []}
+            else:
+                assert not evidence
+            if truncated:
+                return {"success": True, "output_truncated": True, "data": data}
+            return {"success": True, "data": data}
+
+        worker.generate = generate
+        project_row = dict(prep._project_row(key))
+        project_row.update(phase="project", structural_hash="test-structure")
+        if truncated:
+            with pytest.raises(_NonRetryablePreprocessingError) as failure:
+                prep._step_project(project_row)
+            assert failure.value.error_code == "backend_output_truncated"
+            with closing(prep._connect()) as con:
+                assert con.execute("SELECT COUNT(*) FROM project_cards WHERE root=?", (key,)).fetchone()[0] == 0
+        else:
+            assert prep._step_project(project_row)
+            project = prep.lookup(key, "business logic")["project"]
+            if deterministic_navigation:
+                assert project["summary"] == "deterministic overview"
+            else:
+                assert project["architecture"] == "order processing"
+            if with_evidence:
+                assert project["business_logic"]["status"] == "generated_draft"
+                assert len(project["business_logic"]["summary_evidence_ids"]) == 2
+        assert len(calls) == 1
+        assert calls[0]["max_tokens"] == expected_tokens
+        assert calls[0]["budget_output_tokens"] == expected_tokens
+    finally:
+        prep.close()
+
+
 def test_project_card_generates_source_cited_business_logic_draft(tmp_path, monkeypatch):
     root = tmp_path / "project"
     (root / "src").mkdir(parents=True)

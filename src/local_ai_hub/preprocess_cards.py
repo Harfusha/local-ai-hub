@@ -3369,8 +3369,11 @@ class PreprocessCardsMixin:
                 "Use the short evidence IDs (E1, E2) in the citation arrays. Write short, complete prose sentences without code fragments, escaped newlines or repeated words. Describe the cited behavior directly. "
                 "Only cite supplied business_logic_evidence IDs. Every summary, process, rule, entity, and relationship must cite evidence. Describe supported entity roles and relationships using exact titles of listed entities. Omit unsupported claims. Preserve uncertainty and do not infer runtime behavior. Only deterministic_fact and source_verified_fact inputs are verified; treat llm_draft, llm_enriched, missing labels, confidence values, lexical overlap, and quotes as unverified. This model-generated card remains llm_draft. Do not invent unseen facts."
             )
-            output_tokens = int(self.cfg.get("project_business_logic_output_tokens", 1400) if business_only
-                                else self.cfg.get("project_output_tokens", 650))
+            # A combined response must reserve both navigation and cited business
+            # logic. The same total is used in prompt fitting and execution.
+            output_tokens = 0 if business_only else int(self.cfg.get("project_output_tokens", 650))
+            if supplied_ids:
+                output_tokens += int(self.cfg.get("project_business_logic_output_tokens", 1400))
             fitted = None
             if supplied_ids:
                 def schema_for_count(n: int) -> Any:
