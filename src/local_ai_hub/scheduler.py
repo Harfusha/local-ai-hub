@@ -22,7 +22,7 @@ from .gpu_monitor import is_battery_saver_active
 from .inference_route import scoped_required_inference_device
 from .model_policy import ModelExecutionPolicy, observe_basalt_context, observed_basalt_context
 from .monotonic_deadline import current_resident_relevance_deadline, resident_relevance_stage
-from .opencode_priority import is_opencode_proxy, opencode_has_priority
+from .opencode_priority import is_opencode_proxy, opencode_has_priority, track_opencode_demand
 from .state_paths import configured_state_dir
 from .trace_context import observer
 
@@ -1745,6 +1745,7 @@ class AffinityScheduler:
             request_dependent_resident_general=(background and resident_basalt_context is not None
                 and source == "proxy:resident-general" and current_resident_relevance_deadline() is not None),
         )
+        track_opencode_demand(job.source, job.done)
         self._pending.append(job)
         if trace_observer is not None and trace_id:
             try:

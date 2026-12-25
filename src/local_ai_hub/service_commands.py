@@ -30,6 +30,7 @@ from .repository_scope import (
     reject_retired_tenancy_fields,
 )
 from .service_cancellation import resolve_request_cancel_event
+from .opencode_priority import opencode_request_demand
 from .model_policy import (explicit_basalt_context_limit, explicit_mini_context_limit, observe_basalt_context, observed_basalt_context,
                            observed_resident_context, resource_device_for_model)
 from .service_helpers import (
@@ -438,6 +439,7 @@ class ServiceCommandMixin:
         return max(1.0, float(config.get("server", {}).get("request_timeout_seconds", 300)))
 
     @request_budgeted
+    @opencode_request_demand
     def proxy_request(
         self,
         endpoint: str,

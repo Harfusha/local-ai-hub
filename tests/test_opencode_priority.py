@@ -13,37 +13,167 @@ from local_ai_hub.gpu_sharing import (capacity_guard, claim_shared_capacity, est
 from tests.test_laya_runtime import FakeAgent, adapter, candidate
 
 
-@pytest.mark.parametrize(("name", "command", "expected"), [
-    ("opencode.exe", [], True),
-    ("opencode", [], True),
-    ("node.exe", ["node.exe", r"C:\\tools\\opencode.js"], True),
-    ("node.exe", ["node.exe", "server.js", "opencode"], False),
-    ("node.exe", ["node.exe", "server.js", "--opencode"], False),
-    ("python.exe", ["python.exe", "opencode"], False),
-])
-def test_process_identification(name, command, expected):
-    assert priority._is_opencode_process(name, command) is expected
-
-
-def test_detection_and_recovery(monkeypatch):
+def test_idle_opencode_process_never_reserves_managed_capacity(monkeypatch):
+    import psutil
     process = SimpleNamespace(info={"name": "opencode.exe"})
-    monkeypatch.setattr(priority, "_checked_at", 0.0)
-    monkeypatch.setattr(priority.psutil, "process_iter", lambda _: iter([process]))
-    assert priority.opencode_has_priority()
+    scans = []
+    monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda _: scans.append(True) or iter([process]))
+    assert not priority.opencode_has_priority()
+    assert not scans
     assert not priority.is_opencode_proxy("review")
     assert priority.is_opencode_proxy("proxy:opencode:fallback")
-    monkeypatch.setattr(priority, "_checked_at", 0.0)
-    monkeypatch.setattr(priority.psutil, "process_iter", lambda _: iter([]))
+
+
+def test_unknown_external_process_state_is_not_permanent_managed_demand(monkeypatch):
+    import psutil
+    def fail(_):
+        raise OSError("process enumeration unavailable")
+    monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", fail)
     assert not priority.opencode_has_priority()
 
 
-def test_enumeration_failure_is_conservative(monkeypatch):
+def test_real_proxy_service_scope_releases_on_return_and_error(monkeypatch):
+    from local_ai_hub import service_commands
+    import psutil
+    monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda _: iter([]))
+    service = service_commands.ServiceCommandMixin()
+    service.config = {}
+    observed = []
+    monkeypatch.setattr(service_commands, "reject_retired_tenancy_fields", lambda _: observed.append(priority.opencode_has_priority()))
+    assert service.proxy_request("/api/chat", {"stream": True}, source="proxy:opencode")["success"] is False
+    assert observed == [True] and not priority.opencode_has_priority()
+    service.proxy_request("/api/chat", {"stream": True}, source="proxy:/api/chat")
+    assert observed == [True, False] and not priority.opencode_has_priority()
     def fail(_):
-        raise OSError("unavailable")
+        assert priority.opencode_has_priority()
+        raise RuntimeError("synthetic proxy failure")
+    monkeypatch.setattr(service_commands, "reject_retired_tenancy_fields", fail)
+    with pytest.raises(RuntimeError, match="synthetic proxy failure"):
+        service.proxy_request("/api/chat", {"stream": True}, source="proxy:opencode:fallback")
+    assert not priority.opencode_has_priority()
 
-    monkeypatch.setattr(priority, "_checked_at", 0.0)
-    monkeypatch.setattr(priority.psutil, "process_iter", fail)
+
+def test_managed_queue_and_actual_completion_are_authoritative(tmp_path, monkeypatch):
+    from tests.test_scheduler_execution_timing import _scheduler
+    import psutil
+    monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda _: iter([]))
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    try:
+        with scheduler._cond:
+            job = scheduler.enqueue("model", source="proxy:opencode", execute=lambda: {"success": True}, background=False)
+            assert not job.done.is_set() and priority.opencode_has_priority()
+        assert job.done.wait(3) and not priority.opencode_has_priority()
+    finally:
+        scheduler.close()
+
+
+def test_caller_timeout_does_not_clear_still_running_opencode_demand(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from tests.test_scheduler_execution_timing import _scheduler
+    from local_ai_hub.scheduler import SchedulerTimeoutError
+    import psutil
+    monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda _: iter([]))
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    entered, release = threading.Event(), threading.Event()
+    def execute():
+        entered.set()
+        assert release.wait(5)
+        return {"success": True}
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(scheduler.submit, "model", source="proxy:opencode", execute=execute, wait_timeout=0.8)
+            try:
+                assert entered.wait(2), (type(result.exception()).__name__, str(result.exception())) if result.done() else "not dispatched"
+                with pytest.raises(SchedulerTimeoutError) as caught:
+                    result.result(timeout=3)
+                assert not caught.value.job.done.is_set()
+                assert priority.opencode_has_priority()
+            finally:
+                release.set()
+            assert caught.value.job.done.wait(3)
+            assert not priority.opencode_has_priority()
+    finally:
+        release.set()
+        scheduler.close()
+
+
+def test_pending_cancellation_does_not_leave_opencode_priority(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from tests.test_scheduler_execution_timing import _scheduler
+    from local_ai_hub.scheduler import SchedulerCancelledError
+    scheduler, _ = _scheduler(tmp_path, loaded=True)
+    entered, release, cancelled = [threading.Event() for _ in range(3)]
+    calls = []
+    def occupied():
+        entered.set()
+        assert release.wait(5)
+        return {"success": True}
+    try:
+        blocker = scheduler.enqueue("model", source="review", execute=occupied, background=False)
+        assert entered.wait(2)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(scheduler.submit, "model", source="proxy:opencode", execute=lambda: calls.append(1) or {}, wait_timeout=3, cancel_event=cancelled)
+            with scheduler._cond:
+                assert scheduler._cond.wait_for(lambda: any(job.source == "proxy:opencode" for job in scheduler._pending), timeout=2)
+                assert priority.opencode_has_priority()
+            cancelled.set()
+            with pytest.raises(SchedulerCancelledError) as caught:
+                result.result(3)
+            assert caught.value.job.done.is_set() and not calls
+            assert not priority.opencode_has_priority() and not blocker.done.is_set()
+    finally:
+        cancelled.set()
+        release.set()
+        scheduler.close()
+
+
+def test_overlapping_managed_demands_end_independently():
+    import threading
+    import weakref
+    first, second = threading.Event(), threading.Event()
+    priority.track_opencode_demand("proxy:opencode", first)
+    priority.track_opencode_demand("proxy:opencode:fallback", second)
     assert priority.opencode_has_priority()
+    first.set()
+    assert priority.opencode_has_priority()
+    reference = weakref.ref(second)
+    del second
+    assert reference() is None and not priority.opencode_has_priority()
+
+
+def test_idle_ui_does_not_withhold_preprocessing_capacity(tmp_path, monkeypatch):
+    import psutil
+    process = SimpleNamespace(info={"name": "opencode.exe"})
+    monkeypatch.setattr(priority, "_checked_at", 0.0, raising=False)
+    monkeypatch.setattr(psutil, "process_iter", lambda _: iter([process]))
+    scheduler = AffinityScheduler.__new__(AffinityScheduler)
+    scheduler.config = {}
+    scheduler._external_gpu_store = ExternalGpuReservationStore(tmp_path / "external-gpu-reservation")
+    scheduler._owned_internal_gpu_digest = lambda: None
+    scheduler._resource_status = lambda: {"available": True,"sample_age_seconds":1,
+        "vram_total_mb": 16303, "vram_available_mb": 4459}
+    requested = 3 * 1024**3
+    admitted = scheduler.acquire_gpu_capacity_lease("preprocess-runtime:test", requested)
+    assert admitted["state"] == "admitted" and not admitted["opencode_shared"]
+    assert scheduler.release_gpu_capacity_lease(admitted["lease_id"], admitted["owner"], admitted["generation"])
+    # The same fit must preserve real OpenCode request headroom.
+    from local_ai_hub import service_commands
+    service = service_commands.ServiceCommandMixin()
+    service.config = {}
+    observed = []
+    monkeypatch.setattr(service_commands, "reject_retired_tenancy_fields", lambda _: observed.append(
+        scheduler.acquire_gpu_capacity_lease("preprocess-runtime:test", requested)))
+    service.proxy_request("/api/chat", {"stream": True}, source="proxy:opencode")
+    assert observed[0]["state"] == "rejected" and observed[0]["reason"] == "opencode_gpu_headroom"
+    assert observed[0]["fit_budget_bytes"] < requested
+    assert scheduler._external_gpu_store.capacity_snapshot()["leases"] == []
 
 
 def test_idle_opencode_does_not_reject_hub_work(monkeypatch):
@@ -65,8 +195,9 @@ def test_idle_opencode_does_not_reject_hub_work(monkeypatch):
 def test_actual_proxy_request_gets_bounded_queue_priority(monkeypatch):
     scheduler = AffinityScheduler.__new__(AffinityScheduler)
     scheduler._stats = {}
-    regular = SimpleNamespace(model="regular", source="review", background=False, priority=3, created_at=10)
-    proxy = SimpleNamespace(model="proxy", source="proxy:opencode", background=False, priority=3, created_at=10)
+    from local_ai_hub.scheduler import Job
+    regular = Job(id=1, model="regular", source="review", background=False, priority=3, created_at=10, execute=lambda: {})
+    proxy = Job(id=2, model="proxy", source="proxy:opencode", background=False, priority=3, created_at=10, execute=lambda: {})
     assert scheduler._choose_initial_model([regular, proxy], 10, loaded_models=set()) == "proxy"
     scheduler._active_model = "shared"
     regular.model = proxy.model = "shared"

@@ -1,59 +1,53 @@
-"""OpenCode process detection for shared GPU budgeting and idle prewarm."""
+"""Authoritative managed OpenCode demand for GPU budgeting and idle prewarm."""
 
 from __future__ import annotations
 
+from functools import wraps
 import threading
-import time
-from pathlib import PureWindowsPath
-
-import psutil
+from weakref import WeakSet
 
 _lock = threading.Lock()
-_checked_at = 0.0
-_active = False
-_CACHE_SECONDS = 0.5
-
-
-def _is_opencode_process(name: str, command: list[str]) -> bool:
-    def basename(value: str) -> str:
-        return PureWindowsPath(value.replace("/", "\\")).name.casefold()
-
-    if basename(name) in {"opencode", "opencode.exe"}:
-        return True
-    # Some installations run the OpenCode entry point through Node or Bun.
-    if basename(name) in {"node", "node.exe", "bun", "bun.exe"}:
-        return len(command) > 1 and basename(command[1]) in {"opencode", "opencode.exe", "opencode.js"}
-    return False
-
-
-def opencode_has_priority() -> bool:
-    """Treat a running OpenCode process as active, including idle sessions.
-
-    Process enumeration failure is conservative. This does not claim that
-    OpenCode is currently performing inference.
-    """
-    global _checked_at, _active
-    with _lock:
-        now = time.monotonic()
-        if _checked_at and now - _checked_at < _CACHE_SECONDS:
-            return _active
-        active = False
-        try:
-            for process in psutil.process_iter(["name"]):
-                try:
-                    name = process.info.get("name") or ""
-                    command = process.cmdline() if name.casefold() in {"node", "node.exe", "bun", "bun.exe"} else []
-                    if _is_opencode_process(name, command):
-                        active = True
-                        break
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                    continue
-        except (OSError, psutil.Error):
-            active = True
-        _checked_at, _active = now, active
-        return active
+_demand: WeakSet[threading.Event] = WeakSet()
 
 
 def is_opencode_proxy(source: str) -> bool:
-    """Identify actual proxy requests for queue priority."""
-    return source == "proxy:opencode" or source.startswith("proxy:opencode:")
+    """Identify actual managed proxy requests for queue priority."""
+    return isinstance(source, str) and (source == "proxy:opencode" or source.startswith("proxy:opencode:"))
+
+
+def track_opencode_demand(source: str, done: threading.Event) -> None:
+    """Keep priority while an accepted request or scheduler job is unfinished.
+
+    The scheduler owns its completion event, including work continuing after a
+    caller times out. A dropped owner cannot leave a permanent priority claim.
+    """
+    if is_opencode_proxy(source):
+        with _lock:
+            _demand.add(done)
+
+
+def opencode_has_priority() -> bool:
+    """True only for current managed OpenCode demand, not an idle UI.
+
+    No observed managed demand does not establish that an external OpenCode
+    process is idle. Physical telemetry and external reservations still govern
+    GPU capacity; a process name cannot establish inference demand.
+    """
+    with _lock:
+        return any(not done.is_set() for done in _demand)
+
+
+def opencode_request_demand(function):
+    """Span the managed proxy request, including routing before scheduler admission."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        source = kwargs.get("source")  # The proxy service declares source keyword-only.
+        if not is_opencode_proxy(source):
+            return function(*args, **kwargs)
+        done = threading.Event()
+        track_opencode_demand(source, done)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            done.set()
+    return wrapped
