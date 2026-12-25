@@ -1651,6 +1651,14 @@ class Reranker:
             except (ValueError, TypeError, OverflowError):
                 clean_top_k = len(clean_docs)
 
+        # Every candidate is already scored by _rerank_uncached. Keep the
+        # complete ranking inside this call when local capture is opted in,
+        # then apply the caller's top-k limit before returning the response.
+        # Otherwise a normal top-k RAG request discards the true tail before
+        # the teacher-observation collector can inspect it.
+        collector = getattr(self, "training_collector", None)
+        capture_training = bool(collector and getattr(collector, "enabled", False))
+        scoring_top_k = None if capture_training else clean_top_k
         request_key = stable_hash({
             "execution": self._execution_identity(),
             "query": clean_query,
@@ -1662,7 +1670,7 @@ class Reranker:
             result = self._rerank_uncached(
                     clean_query,
                     clean_docs,
-                    top_k=clean_top_k,
+                    top_k=scoring_top_k,
                     priority=clean_priority,
                     allow_cpu_fallback=allow_cpu_fallback,
                     qualification=qualification,
@@ -1676,7 +1684,7 @@ class Reranker:
                     lambda: self._rerank_uncached(
                         clean_query,
                         clean_docs,
-                        top_k=clean_top_k,
+                        top_k=scoring_top_k,
                         priority=clean_priority,
                         allow_cpu_fallback=allow_cpu_fallback,
                         qualification=qualification,
@@ -1700,8 +1708,7 @@ class Reranker:
         if (
             isinstance(output, dict)
             and output.get("success") is True
-            and getattr(self, "training_collector", None)
-            and getattr(self.training_collector, "enabled", False)
+            and capture_training
         ):
             try:
                 ranked = output.get("results")
@@ -1714,8 +1721,8 @@ class Reranker:
                         and {item["index"] for item in ranked} == set(range(len(clean_docs)))):
                     top_item, bot_item = ranked[0], ranked[-1]
                     pos_score, neg_score = float(top_item["score"]), float(bot_item["score"])
-                    if math.isfinite(pos_score) and math.isfinite(neg_score):
-                        self.training_collector.record_retrieval_triplet(
+                    if math.isfinite(pos_score) and math.isfinite(neg_score) and pos_score > neg_score:
+                        collector.record_retrieval_triplet(
                             query=clean_query,
                             positive=clean_docs[top_item["index"]],
                             negative=clean_docs[bot_item["index"]],
@@ -1732,6 +1739,8 @@ class Reranker:
             except Exception:
                 pass
 
+        if clean_top_k is not None and isinstance(output.get("results"), list):
+            output["results"] = output["results"][:clean_top_k]
         return output
 
     def _rerank_uncached(

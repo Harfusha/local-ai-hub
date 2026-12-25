@@ -53,6 +53,11 @@ def test_reranker_does_not_capture_duplicate_candidate_content():
     assert _capture([DOCS[0], DOCS[0], DOCS[2]], _rows(0, 1, 2), None) == []
 
 
+def test_reranker_tied_candidate_scores_do_not_create_teacher_preference():
+    ranked = [{"index": i, "score": 0.5} for i in range(len(DOCS))]
+    assert _capture(DOCS, ranked, None) == []
+
+
 @pytest.mark.parametrize("top_k", [None, 3, 10])
 def test_reranker_full_distinct_permutation_captures_only_teacher_observation(top_k):
     ranked = _rows(1, 0, 2)
@@ -66,3 +71,33 @@ def test_reranker_full_distinct_permutation_captures_only_teacher_observation(to
     assert metadata["label_source"] == "teacher_ranked"
     assert metadata["independent_ground_truth"] is False
     assert metadata["candidate_count"] == 3 and metadata["full_ranking"] is True
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_top_k_capture_uses_already_scored_full_ranking_without_exposing_tail(enabled):
+    ranked = _rows(1, 0, 2)
+    captured = []
+    score_calls = []
+
+    def score(*_args, top_k, **_kwargs):
+        score_calls.append(top_k)
+        # The real scoring implementation has already ranked all candidates.
+        return {"success": True, "results": ranked if top_k is None else ranked[:top_k]}
+
+    worker = SimpleNamespace(
+        model_name="synthetic-teacher", active_backend="fixture", active_device="fixture",
+        _fallback_reason=None, _ensure_model=lambda **_: True,
+        _execution_identity=lambda: {"fixture": True},
+        _rerank_uncached=score,
+        flight_group=SimpleNamespace(do=lambda _key, fn, **_kwargs: (fn(), False)),
+        training_collector=SimpleNamespace(enabled=enabled,
+            record_retrieval_triplet=lambda **kwargs: captured.append(kwargs)),
+    )
+    result = Reranker._rerank_without_admission(worker, QUERY, DOCS, top_k=2)
+    assert result["results"] == ranked[:2]
+    assert score_calls == [None if enabled else 2]
+    assert len(captured) == int(enabled)
+    if enabled:
+        assert captured[0]["negative"] == DOCS[2]
+        assert captured[0]["metadata"]["label_source"] == "teacher_ranked"
+        assert captured[0]["metadata"]["independent_ground_truth"] is False

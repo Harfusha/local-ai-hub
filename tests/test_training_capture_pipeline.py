@@ -19,7 +19,8 @@ class _MockCrossEncoder:
         return self.scores[:len(pairs)]
 
 
-def test_reranker_captures_training_triplets(tmp_path: Path) -> None:
+@pytest.mark.parametrize("top_k", [None, 1])
+def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) -> None:
     triplet_file = tmp_path / "retrieval_triplets.jsonl"
     collector = LayaTrainingCollector(
         triplet_inbox_path=triplet_file,
@@ -55,11 +56,11 @@ def test_reranker_captures_training_triplets(tmp_path: Path) -> None:
     reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
 
     docs = ["def acquire_lock(): pass", "def send_email(): pass"]
-    res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs,
+    res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs, top_k=top_k,
                           qualification=qualification)
 
     assert res["success"] is True
-    assert len(res["results"]) == 2
+    assert len(res["results"]) == (2 if top_k is None else top_k)
 
     assert collector.flush(timeout=2.0) is True
     assert triplet_file.exists()
@@ -72,6 +73,8 @@ def test_reranker_captures_training_triplets(tmp_path: Path) -> None:
     assert sample["negative"] == "def send_email(): pass"
     assert sample["metadata"]["pos_score"] == 0.95
     assert sample["metadata"]["neg_score"] == 0.10
+    assert sample["metadata"]["full_ranking"] is True
+    assert sample["metadata"]["independent_ground_truth"] is False
 
     collector.close()
 
