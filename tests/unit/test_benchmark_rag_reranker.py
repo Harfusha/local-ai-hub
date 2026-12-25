@@ -361,13 +361,24 @@ def test_offline_candidates_use_rag_when_lexical_search_fails(tmp_path) -> None:
 
 def test_offline_candidates_distinguish_successful_empty_lexical_results(tmp_path) -> None:
     client = _SearchClient({"success": True, "results": []})
+    source = {"results": [{"path": "rag.md", "text": "RAG"}]}
 
     candidates, candidate_source = _offline_embedding_candidates(
-        client, tmp_path, "unknown query", {},
+        client, tmp_path, "unknown query", source,
     )
 
     assert candidates == []
     assert candidate_source == "lexical_empty"
+    assert len(client.calls) == 1
+
+
+def test_offline_candidates_fall_back_on_missing_lexical_result_list(tmp_path) -> None:
+    source = {"results": [{"path": "rag.md", "text": "RAG"}]}
+    candidates, candidate_source = _offline_embedding_candidates(
+        _SearchClient({"success": True}), tmp_path, "unknown response", source,
+    )
+    assert candidates == source["results"]
+    assert candidate_source == "rag_fallback"
 
 
 def test_offline_cuda_metrics_report_cpu_fallback_and_successful_throughput() -> None:

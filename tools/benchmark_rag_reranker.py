@@ -1096,17 +1096,14 @@ def _offline_embedding_candidates(client, root: Path, query: str,
         }, timeout=30)
     except (OSError, TimeoutError, ValueError):
         response = {}
-    lexical_empty = False
     if isinstance(response, dict) and response.get("success") is True:
-        results = response.get("results", [])
+        results = response.get("results")
         if isinstance(results, list):
-            if results:
-                return results, "lexical"
-            lexical_empty = True
+            return results, "lexical" if results else "lexical_empty"
     rag_candidates = source.get("results", []) if isinstance(source, dict) else []
     if isinstance(rag_candidates, list) and rag_candidates:
         return rag_candidates, "rag_fallback"
-    return [], "lexical_empty" if lexical_empty else "lexical_unavailable"
+    return [], "lexical_unavailable"
 
 
 def _benchmark_embeddings(model, query: str, candidates: list[dict], *,
