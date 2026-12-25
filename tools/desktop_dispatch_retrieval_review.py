@@ -70,8 +70,15 @@ def dispatch_review(control: Any, args: dict[str, Any]) -> dict[str, Any]:
         state = ("state_disabled" if not enabled else "metadata" if policy.mode == "metadata"
                  else "no_scope" if not policy.personal_roots else "ready")
         if args["action"] == "scopes":
+            counts = None
+            if state == "ready":
+                store = RetrievalCandidateStore(AgentStateStore(
+                    configured_state_dir(config, create=False) / "agent_state.sqlite", enabled=enabled,
+                ))
+                counts = store.pending_scope_counts(policy)
             return {"state": state, "capture_enabled": bool(capture.get("enabled", False)),
-                    "roots": sorted(policy.personal_roots) if state == "ready" else []}
+                    "roots": sorted(policy.personal_roots) if state == "ready" else [],
+                    "pending_counts": {"total": sum(counts.values()), "by_root": counts} if counts is not None else None}
         if state != "ready":
             return {"state": state}
         root = os.path.normcase(args["root"])

@@ -9,6 +9,7 @@ import os
 import tempfile
 from pathlib import Path
 import sqlite3
+import stat
 import time
 import unicodedata
 from typing import Any
@@ -118,6 +119,45 @@ class RetrievalCandidateStore:
         except Exception:
             con.close()
             raise
+
+    def pending_scope_counts(self, policy: Any) -> dict[str, int] | None:
+        """One read-only metadata snapshot for the authorized project selector.
+
+        Missing retained data is genuinely empty; an unavailable database is
+        not. Do not initialize the schema or select observations/labels here.
+        """
+        if not self.state_store.enabled:
+            return None
+        roots = tuple(sorted(policy.personal_roots))
+        counts = dict.fromkeys(roots, 0)
+        if not roots:
+            return counts
+        try:
+            if not stat.S_ISREG(self.path.stat().st_mode):
+                return None
+        except FileNotFoundError:
+            return counts
+        except OSError:
+            return None
+        try:
+            with closing(connect_sqlite(self.path, read_only=True, wal=False, timeout_seconds=2.0)) as con:
+                con.execute("BEGIN")
+                entry = con.execute("SELECT type FROM sqlite_master WHERE name='retrieval_candidates'").fetchone()
+                if entry is None:
+                    return counts
+                if entry[0] != "table":
+                    return None
+                marks = ",".join("?" for _ in roots)
+                for root, count in con.execute(
+                    "SELECT repository_scope,COUNT(*) FROM retrieval_candidates WHERE status='pending' "
+                    f"AND repository_scope IN ({marks}) GROUP BY repository_scope", roots,
+                ):
+                    if root not in counts:
+                        return None
+                    counts[root] = count
+            return counts
+        except (OSError, sqlite3.Error, ValueError):
+            return None
 
     @staticmethod
     def _scope(policy: Any, root: str | Path) -> str:

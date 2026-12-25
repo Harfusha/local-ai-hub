@@ -28,7 +28,8 @@ def test_scoped_review_lifecycle_without_content_in_metadata(tmp_path):
             assert capture(policy, root, docs, rows, query) and policy.flush()
         scope = os.path.normcase(str(root.resolve()))
         scopes = call("scopes")
-        assert scopes == {"state": "ready", "capture_enabled": False, "roots": [scope]}
+        assert scopes == {"state": "ready", "capture_enabled": False, "roots": [scope],
+                          "pending_counts": {"total": 3, "by_root": {scope: 3}}}
         p1 = call("page", root=scope, status="pending", limit=2)
         assert p1["counts"] == {"pending": 3, "reviewed": 0, "rejected": 0, "exports": 0}
         assert len(p1["items"]) == 2 and p1["next_cursor"]
@@ -104,11 +105,106 @@ def test_partial_review_envelope_keeps_old_nested_contract_and_only_neutral_coun
         policy.close()
 
 
+def test_pending_scope_counts_one_read_only_group_excludes_foreign_and_raw_columns(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from local_ai_hub import retrieval_candidates
+
+    root, _, policy, store, docs, rows, call = configured(tmp_path)
+    second = tmp_path / "empty_personal"
+    (second / "src").mkdir(parents=True)
+    foreign = str(tmp_path / "foreign-private")
+    config = tmp_path / "review.toml"
+    content = config.read_text(encoding="utf-8")
+    content = content.replace(f"personal_roots = {json.dumps([str(root)])}",
+                              f"personal_roots = {json.dumps([str(root), str(second)])}")
+    content = content.replace(f"personal_code_roots = {json.dumps([str(root / 'src')])}",
+                              f"personal_code_roots = {json.dumps([str(root / 'src'), str(second / 'src')])}")
+    config.write_text(content, encoding="utf-8")
+    canonical = os.path.normcase(str(root.resolve()))
+    empty = os.path.normcase(str(second.resolve()))
+    try:
+        assert capture(policy, root, docs, rows) and policy.flush()
+        with closing(store._connect()) as con:
+            con.executemany("INSERT INTO retrieval_candidates VALUES(?,?,?,NULL,?,1,1)", [
+                ("f"*64, foreign, "FOREIGN_PRIVATE_EXCERPT", "pending"),
+                ("e"*64, canonical, "REVIEWED_PRIVATE_EXCERPT", "reviewed"),
+                ("d"*64, empty, "REJECTED_PRIVATE_EXCERPT", "rejected"),
+            ])
+        real_connect = retrieval_candidates.connect_sqlite
+        traces = []
+
+        def readonly(*args, **kwargs):
+            assert kwargs.get("read_only") is True
+            con = real_connect(*args, **kwargs)
+            con.set_authorizer(lambda action, table, column, *_:
+                sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_READ and table == "retrieval_candidates"
+                    and column in {"observation_json", "labels_json"} else sqlite3.SQLITE_OK)
+            con.set_trace_callback(traces.append)
+            return con
+
+        monkeypatch.setattr(retrieval_candidates, "connect_sqlite", readonly)
+        result = call("scopes")
+        assert result["state"] == "ready" and set(result["roots"]) == {canonical, empty}
+        assert result["pending_counts"] == {"total": 1, "by_root": {canonical: 1, empty: 0}}
+        serialized = json.dumps(result)
+        assert "FOREIGN_PRIVATE_EXCERPT" not in serialized and "foreign-private" not in serialized
+        assert "REVIEWED_PRIVATE_EXCERPT" not in serialized and "REJECTED_PRIVATE_EXCERPT" not in serialized
+        assert sum("GROUP BY repository_scope" in sql for sql in traces) == 1
+        assert not any("observation_json" in sql or "labels_json" in sql for sql in traces)
+    finally:
+        policy.close()
+
+
+def test_pending_scope_counts_missing_database_or_table_is_zero_without_creation(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    root, state, policy, _, _, _, call = configured(tmp_path)
+    database = state / "agent_state.sqlite"
+    scope = os.path.normcase(str(root.resolve()))
+    try:
+        assert not database.exists()
+        assert call("scopes")["pending_counts"] == {"total": 0, "by_root": {scope: 0}}
+        assert not database.exists()
+        state.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(database)) as con:
+            con.execute("CREATE TABLE unrelated_metadata (id INTEGER)")
+            con.commit()
+        assert call("scopes")["pending_counts"] == {"total": 0, "by_root": {scope: 0}}
+        with closing(sqlite3.connect(database)) as con:
+            assert con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall() == [
+                ("unrelated_metadata",)]
+            con.execute("CREATE VIEW retrieval_candidates AS SELECT id FROM unrelated_metadata")
+            con.commit()
+        # A conflicting schema object is unavailable, not proof of no data.
+        assert call("scopes")["pending_counts"] is None
+    finally:
+        policy.close()
+
+
+def test_pending_scope_counts_unavailable_not_fake_zero(tmp_path):
+    root, state, policy, _, _, _, call = configured(tmp_path)
+    database = state / "agent_state.sqlite"
+    try:
+        state.mkdir(parents=True, exist_ok=True)
+        original = b"synthetic unreadable SQLite database"
+        database.write_bytes(original)
+        result = call("scopes")
+        assert result["state"] == "ready"
+        assert result["roots"] == [os.path.normcase(str(root.resolve()))]
+        assert result["pending_counts"] is None
+        assert database.read_bytes() == original
+        assert "synthetic unreadable" not in json.dumps(result)
+    finally:
+        policy.close()
+
+
 @pytest.mark.parametrize("mode,state_enabled,roots,expected", [("metadata", True, True, "metadata"), ("personal", True, False, "no_scope"), ("personal", False, True, "state_disabled")])
 def test_scopes_distinguish_unavailable_without_opening_db(tmp_path, mode, state_enabled, roots, expected):
     root, state, policy, store, docs, rows, call = configured(tmp_path, mode=mode, state_enabled=state_enabled, roots=roots)
     try:
-        assert call("scopes")["state"] == expected
+        result = call("scopes")
+        assert result["state"] == expected and result["pending_counts"] is None
         assert not (state / "agent_state.sqlite").exists()
         assert call("page", root=str(root), status="pending") == {"state": expected}
     finally:

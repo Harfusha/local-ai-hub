@@ -143,6 +143,7 @@ struct Scopes {
     roots: Vec<String>,
     capture_enabled: bool,
     state: String,
+    pending_by_root: Option<BTreeMap<String, u64>>,
 }
 impl Scopes {
     fn parse(value: &Value) -> Option<Self> {
@@ -164,11 +165,44 @@ impl Scopes {
         {
             return None;
         }
+        let pending_by_root = Self::parse_pending_counts(value, &roots);
         Some(Self {
             roots,
             capture_enabled: value["capture_enabled"].as_bool()?,
             state: state.into(),
+            pending_by_root,
         })
+    }
+
+    fn parse_pending_counts(value: &Value, roots: &[String]) -> Option<BTreeMap<String, u64>> {
+        let counts = value.get("pending_counts")?.as_object()?;
+        let by_root = counts.get("by_root")?.as_object()?;
+        if counts.len() != 2 || by_root.len() != roots.len() {
+            return None;
+        }
+        let pending = roots
+            .iter()
+            .map(|root| Some((root.clone(), by_root.get(root)?.as_u64()?)))
+            .collect::<Option<BTreeMap<_, _>>>()?;
+        let total = pending.values().try_fold(0_u64, |sum, n| sum.checked_add(*n))?;
+        (total == counts.get("total")?.as_u64()?).then_some(pending)
+    }
+
+    fn pending_total(&self) -> Option<u64> {
+        self.pending_by_root.as_ref()?.values().try_fold(0_u64, |sum, n| sum.checked_add(*n))
+    }
+
+    fn update_project_pending(&mut self, root: &str, count: u64) {
+        if let Some(value) = self.pending_by_root.as_mut().and_then(|pending| pending.get_mut(root)) {
+            *value = count;
+        }
+    }
+
+    fn project_label(&self, root: &str, locale: settings::Locale) -> String {
+        match self.pending_by_root.as_ref().and_then(|counts| counts.get(root)) {
+            Some(count) => format!("{root} ({count} {})", tr(locale, "to review", "ke kontrole")),
+            None => root.to_owned(),
+        }
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -447,7 +481,11 @@ impl State {
             }
             Job::Page => {
                 self.page = Page::parse(&value, &self.root, self.status).filter(|_| state == "ok");
-                if self.page.is_none() {
+                if let Some(page) = &self.page {
+                    if let Some(scopes) = &mut self.scopes {
+                        scopes.update_project_pending(&self.root, page.counts[0]);
+                    }
+                } else {
                     self.notice = Some(Notice::Failure(failure));
                 }
             }
@@ -612,19 +650,23 @@ impl Desktop {
         if !scopes.capture_enabled {
             ui.small(tr(locale,"New capture is off. Previously captured authorized examples can still be reviewed.","Sběr nových příkladů je vypnutý. Dříve uložené povolené příklady lze zkontrolovat."));
         }
+        match scopes.pending_total() {
+            Some(total) => ui.strong(format!("{}: {total}", tr(locale, "All pending", "Celkem ke kontrole"))),
+            None => ui.small(tr(locale, "Pending counts unavailable", "Počty ke kontrole nedostupné")),
+        };
         let mut selected_scope = state.root.clone();
         ui.add_enabled_ui(idle && state.selected.is_none(), |ui| {
             ui.label(tr(locale, "Personal project", "Osobní projekt"));
             egui::ComboBox::from_id_salt("retrieval_review_scope")
                 .width(ui.available_width().min(560.0))
                 .selected_text(if selected_scope.is_empty() {
-                    tr(locale, "Choose a project…", "Vyberte projekt…")
+                    tr(locale, "Choose a project…", "Vyberte projekt…").to_owned()
                 } else {
-                    selected_scope.as_str()
+                    scopes.project_label(&selected_scope, locale)
                 })
                 .show_ui(ui, |ui| {
                     for root in &scopes.roots {
-                        ui.selectable_value(&mut selected_scope, root.clone(), root);
+                        ui.selectable_value(&mut selected_scope, root.clone(), scopes.project_label(root, locale));
                     }
                 });
         });
@@ -996,6 +1038,29 @@ mod tests {
         json!({"state":"ok","root":"personal-synthetic","counts":{"pending":1,"reviewed":0,"rejected":0,"exports":0},"items":[row_json()],"next_cursor":null})
     }
     #[test]
+    fn pending_scope_counts_are_optional_scoped_and_update_from_project_page() {
+        let mut value = json!({"state":"ready","roots":["personal-a","personal-b"],"capture_enabled":true});
+        let old = Scopes::parse(&value).unwrap();
+        assert_eq!(old.pending_total(), None);
+        assert_eq!(old.project_label("personal-a", settings::Locale::English), "personal-a");
+        value["pending_counts"] = json!({"total":3,"by_root":{"personal-a":3,"personal-b":0}});
+        let mut scopes = Scopes::parse(&value).unwrap();
+        assert_eq!(scopes.pending_total(), Some(3));
+        assert_eq!(scopes.project_label("personal-a", settings::Locale::English), "personal-a (3 to review)");
+        assert_eq!(scopes.project_label("personal-b", settings::Locale::Czech), "personal-b (0 ke kontrole)");
+        scopes.update_project_pending("personal-a", 1);
+        scopes.update_project_pending("foreign", 100);
+        assert_eq!(scopes.pending_total(), Some(1));
+        scopes.update_project_pending("personal-a", 0);
+        assert_eq!(scopes.pending_total(), Some(0));
+        value["pending_counts"] = json!({"total":3,"by_root":{"personal-a":3,"foreign":0}});
+        assert_eq!(Scopes::parse(&value).unwrap().pending_total(), None);
+        value["pending_counts"] = json!({"total":0,"by_root":{"personal-a":3,"personal-b":0}});
+        assert_eq!(Scopes::parse(&value).unwrap().pending_total(), None);
+        value["pending_counts"] = Value::Null;
+        assert_eq!(Scopes::parse(&value).unwrap().pending_total(), None);
+    }
+    #[test]
     fn neutral_scope_sibling_does_not_change_candidate_shape_or_labels() {
         let row = Row::parse(&row_json()).unwrap();
         let envelope = json!({"state":"ok","candidate":candidate_json(),"collection_scope":{
@@ -1134,18 +1199,22 @@ mod tests {
     }
     #[test]
     fn native_review_visibility_localized_without_generic_snapshot() {
-        for (locale, width, heading, open) in [
+        for (locale, width, heading, open, all_pending, project_label) in [
             (
                 settings::Locale::English,
                 950.0,
                 "Review retrieval examples",
                 "Open example 1",
+                "All pending: 1",
+                "personal-synthetic (1 to review)",
             ),
             (
                 settings::Locale::Czech,
                 420.0,
                 "Kontrola příkladů vyhledávání",
                 "Otevřít příklad 1",
+                "Celkem ke kontrole: 1",
+                "personal-synthetic (1 ke kontrole)",
             ),
         ] {
             let mut app = Desktop::new();
@@ -1155,7 +1224,8 @@ mod tests {
             app.retrieval_review = State {
                 key: Some((app.scope_id, app.view_id)),
                 scopes: Scopes::parse(
-                    &json!({"state":"ready","roots":["personal-synthetic"],"capture_enabled":false}),
+                    &json!({"state":"ready","roots":["personal-synthetic"],"capture_enabled":false,
+                        "pending_counts":{"total":1,"by_root":{"personal-synthetic":1}}}),
                 ),
                 root: "personal-synthetic".into(),
                 page: Page::parse(&page_json(), "personal-synthetic", Status::Pending),
@@ -1188,6 +1258,7 @@ mod tests {
             };
             let list = render(&mut app);
             assert!(list.contains(heading) && list.contains(open));
+            assert!(list.contains(all_pending) && list.contains(project_label));
             assert!(!list.contains("synthetic private excerpt"));
             let row = Row::parse(&row_json()).unwrap();
             app.retrieval_review.candidate = Candidate::parse(&candidate_json(), &row);
