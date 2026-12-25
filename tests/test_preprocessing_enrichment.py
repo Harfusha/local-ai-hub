@@ -1897,6 +1897,8 @@ def test_business_logic_validation_diagnostics_surface_only_bounded_counts():
 def test_project_generation_output_budget_covers_requested_schema(
     tmp_path, monkeypatch, with_evidence, deterministic_navigation, output_config, expected_tokens, truncated,
 ):
+    from jsonschema import Draft202012Validator
+    from local_ai_hub.llama_cpp import LlamaCppRouter
     from local_ai_hub.preprocess import _NonRetryablePreprocessingError, PROJECT_SCHEMA
     from local_ai_hub.request_budget import current_execution_budget
 
@@ -1970,6 +1972,7 @@ def test_project_generation_output_budget_covers_requested_schema(
                                           "processes": [], "entities": [], "relationships": []}
             else:
                 assert not evidence
+            request["generated_data"] = data
             if truncated:
                 return {"success": True, "output_truncated": True, "data": data}
             return {"success": True, "data": data}
@@ -1996,6 +1999,22 @@ def test_project_generation_output_budget_covers_requested_schema(
         assert len(calls) == 1
         assert calls[0]["max_tokens"] == expected_tokens
         assert calls[0]["budget_output_tokens"] == expected_tokens
+        # Exercise the actual native structured-output wrapper. The former
+        # combined schema legally omitted the entire requested business object.
+        native = LlamaCppRouter._openai_payload("/api/generate", {
+            "model": "business-model", "prompt": calls[0]["prompt"], "system": calls[0]["system"],
+            "format": calls[0]["schema"], "think": False,
+        }, {"served_model": "hub-e2b"})
+        schema = native["response_format"]["json_schema"]["schema"]
+        validator = Draft202012Validator(schema)
+        assert validator.is_valid(calls[0]["generated_data"])
+        without_business = {key: value for key, value in calls[0]["generated_data"].items()
+                            if key != "business_logic"}
+        assert validator.is_valid(without_business) is not with_evidence
+        if with_evidence:
+            assert not validator.is_valid({**without_business, "business_logic": None})
+            assert not validator.is_valid({**without_business, "business_logic": {}})
+        assert "business_logic" not in PROJECT_SCHEMA["required"]
     finally:
         prep.close()
 

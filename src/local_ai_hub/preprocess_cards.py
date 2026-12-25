@@ -3355,11 +3355,6 @@ class PreprocessCardsMixin:
             bg_model = self._configured_preprocessing_model() or str(self.config.get("models", {}).get("background_code", "qwen2.5-coder:0.5b"))
             business_only = project_data is not None and bool(supplied_ids)
             schema = services_module.PROJECT_SCHEMA
-            if business_only:
-                schema = _project_business_generation_schema(schema, len(supplied_ids))
-            elif supplied_ids:
-                business_schema = _project_business_generation_schema(schema, len(supplied_ids))["properties"]["business_logic"]
-                schema = {**schema, "properties": {**schema["properties"], "business_logic": business_schema}}
             system = (
                 ("Synthesize project business logic from business_logic_evidence. Return only business_logic. "
                  "Combine behavior across source files when their cited excerpts jointly support it. "
@@ -3380,10 +3375,14 @@ class PreprocessCardsMixin:
                     business_schema = _project_business_generation_schema(services_module.PROJECT_SCHEMA, n)
                     if business_only:
                         return business_schema
-                    return {**services_module.PROJECT_SCHEMA, "properties": {
-                        **services_module.PROJECT_SCHEMA["properties"],
-                        "business_logic": business_schema["properties"]["business_logic"],
-                    }}
+                    # Supplied citations mean this is a combined request, not
+                    # a navigation-only response. Require the business object.
+                    return {
+                        **services_module.PROJECT_SCHEMA,
+                        "properties": {**services_module.PROJECT_SCHEMA["properties"],
+                                       "business_logic": business_schema["properties"]["business_logic"]},
+                        "required": [*services_module.PROJECT_SCHEMA["required"], "business_logic"],
+                    }
 
                 fitted = _fit_project_business_prompt(
                     profile, repo_map, module_data, business_logic,
