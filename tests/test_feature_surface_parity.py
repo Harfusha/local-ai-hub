@@ -412,3 +412,63 @@ def test_async_submit_retry_projection_requires_a_legal_configured_job(flags, li
     else:
         assert not {"submit", "retry"} & supported and not {"submit", "retry"} & schema_actions
         assert "job_action" not in properties
+
+@pytest.mark.parametrize("route,flags,profile,expected", [
+    ("external", {}, "high", True),
+    ("managed_pinned", {}, "high", True),
+    ("basalt_vision", {}, "high", True),
+    ("external", {"local_models": False}, "high", False),
+    ("external", {"tasks": False}, "high", False),
+    ("external", {"vision": False}, "high", False),
+    ("external", {}, "low", False),
+    ("unmapped", {}, "high", False),
+    ("managed_unpinned", {}, "high", False),
+    ("basalt_text", {}, "high", False),
+])
+def test_specialist_vision_only_route_independent_of_text_role(route, flags, profile, expected):
+    from local_ai_hub.http_server import _http_hardware_capability_error
+    from local_ai_hub.vision_request import select_vision_model
+
+    cfg = {
+        "hardware": {"profile": profile},
+        "features": {"tasks": True, "local_models": True, "vision": True, **flags},
+        "ollama": {"enabled": False},
+        "models": {"fast_code": "", "heavy_code": "", "reasoning": "",
+                   "general": "", "background_code": "", "vision": "image"},
+        "llama_cpp": {"mode": "auto", "models": {"image": {"url": "http://127.0.0.1:12438"}}},
+    }
+    if route == "unmapped":
+        cfg["llama_cpp"]["models"] = {"other": {"url": "http://127.0.0.1:12438"}}
+    elif route.startswith("managed_"):
+        cfg["llama_cpp"].update(mode="on", backend="cuda", lazy_load_models=True,
+                                managed_model_logicals=["image"], fallback_to_ollama=False)
+        cfg["llama_cpp"]["models"]["image"].update(
+            model_filename="fixture.gguf", model_sha256="a" * 64, mmproj_filename="projector.gguf")
+        if route == "managed_pinned":
+            cfg["llama_cpp"]["models"]["image"]["mmproj_sha256"] = "b" * 64
+    elif route.startswith("basalt_"):
+        cfg["basalt"] = {"enabled": True, "models": {"image": {
+            "pack": "fixture.basalt", "allow_images": route == "basalt_vision",
+        }}}
+        cfg["_hardware"] = {"profile": profile, "basalt": {
+            "compatible": True, "candidate": {"pack": "fixture"},
+        }}
+
+    fs = FeatureSet(cfg)
+    # The configured specialist is selected independently by the actual service;
+    # neither execution nor readiness is being claimed from configuration.
+    assert select_vision_model({}, cfg) == ("image", None)
+    assert not fs.tasks and not fs.has_any_model()
+    assert fs.model_task_available("vision") is (expected or (route == "external" and profile == "low"))
+    assert fs.operation_enabled("local_ai_task", "vision") is expected
+    assert ("vision" in fs.supported_task_actions()) is expected
+    assert fs.capability_status()["vision"]["available"] is expected
+    assert fs.capability_status()["vision"]["provider_readiness"] == "not_checked"
+    assert (_http_hardware_capability_error("/api/task/vision", {}, cfg) is None) is expected
+    schemas = generate_mcp_tool_schemas(cfg)
+    if flags.get("tasks") is False:
+        assert "local_ai_task" not in schemas
+    else:
+        actions = set(_actions(schemas["local_ai_task"]))
+        assert ("vision" in actions) is expected
+        assert not actions.intersection({"assist", "reason", "review", "complete_code"})

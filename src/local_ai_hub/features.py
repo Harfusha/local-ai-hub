@@ -191,7 +191,7 @@ class FeatureSet:
             )
         vision_route = basalt_vision if vision_model_is_valid and vision_model in basalt_routes else (
             self.ollama or native_vision)
-        self.vision: bool = self.tasks and bool(feat.get("vision", True)) and vision_route
+        self.vision: bool = self.task_tools_enabled and bool(feat.get("vision", True)) and vision_route
 
         # Code-intelligence backends
         self.code_intelligence: bool = self.repo and bool(feat.get("code_intelligence", True)) and bool(ci.get("enabled", True))
@@ -487,7 +487,7 @@ class FeatureSet:
             "advisory_text": ("local_ai_task", "reason", self.tasks),
             "repository_review": ("local_ai_repo", "review_diff", self.repo and self.tasks),
             "cross_file_design": ("local_ai_repo", "solve", self.repo and self.tasks),
-            "vision": ("local_ai_task", "vision", self.tasks and self.vision),
+            "vision": ("local_ai_task", "vision", self.vision),
             "transcription": ("local_ai_task", "transcribe", self.transcription_task_enabled and self.transcription_enabled),
             "code_generation": ("local_ai_task", "complete_code", self.code_generation_enabled),
             "automation": ("local_ai_task", "automation", self.automation_enabled),
