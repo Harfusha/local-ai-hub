@@ -147,7 +147,7 @@ def test_stock_bge_shared_admission_estimates_without_rehash(pinned_stock_bge, m
     assert admissions == [gpu_sharing.estimate_weight_budget(len(payload))] * 2
     assert verified == [] and len(calls) == 2
     assert all(c == {"repo_id": contract.BGE_RERANKER, "revision": contract.BGE_REVISION,
-                     "local_files_only": True} for c in calls)
+                     "allow_patterns": ["model.safetensors"], "local_files_only": True} for c in calls)
 
     # Real load path must still perform full hash verification before handing
     # the exact local snapshot to the physical model factory.
@@ -288,7 +288,7 @@ def test_trained_bge_shared_admission_estimates_without_rehash(pinned_trained_bg
     assert admissions==[gpu_sharing.estimate_weight_budget(len(payload))]*2
     assert verified==[] and len(calls)==2
     assert all(c=={"repo_id":trained_models.TRAINED_BGE_EMBEDDER,"revision":trained_models.TRAINED_BGE_REVISION,
-                   "local_files_only":True} for c in calls)
+                   "allow_patterns":["model.safetensors"], "local_files_only":True} for c in calls)
 
     class WouldLoad(BaseException):
         pass
@@ -474,3 +474,31 @@ def test_verified_manifest_receipt_is_bound_to_same_successful_observation(tmp_p
     for _ in range(2):
         assert trained_models.verified_hash_manifest_receipt(tmp_path,expected,identity=key)==(expected,None)
     assert len(calls)==3
+
+
+@pytest.mark.parametrize("fixture,helper", [
+    ("pinned_trained_bge", "local_trained_bge_weight_bytes"),
+    ("pinned_stock_bge", "local_bge_weight_bytes"),
+])
+def test_pinned_weight_advisory_requires_only_exact_local_weight_not_complete_repository(request, monkeypatch, fixture, helper):
+    from local_ai_hub import reranker_contracts
+    root, payload, _, _ = request.getfixturevalue(fixture)
+    observed = []
+
+    def partial_snapshot(**kwargs):
+        observed.append(kwargs)
+        if kwargs.get("allow_patterns") != ["model.safetensors"]:
+            # New HF cache implementations distinguish partially cached pinned
+            # snapshots from a complete repository. No missing weight here.
+            raise FileNotFoundError("repository not completely cached")
+        assert kwargs["local_files_only"] is True
+        assert kwargs["revision"] == root.name
+        return str(root)
+
+    monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(snapshot_download=partial_snapshot))
+    measure = getattr(trained_models if fixture == "pinned_trained_bge" else reranker_contracts, helper)
+    assert measure() == len(payload)
+    assert len(observed) == 1
+    (root / "model.safetensors").unlink()
+    assert measure() is None
+    assert trained_models.pinned_local_weight_bytes("unknown/repo", root.name, "a" * 64, len(payload)) is None

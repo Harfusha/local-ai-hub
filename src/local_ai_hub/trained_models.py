@@ -51,7 +51,10 @@ def pinned_local_weight_bytes(repo_id: str, revision: str, weight_sha256: str, w
     try:
         from huggingface_hub import snapshot_download
 
-        snapshot = Path(snapshot_download(repo_id=repo_id, revision=revision, local_files_only=True))
+        # Advisory sizing needs only the pinned local weight; a complete HF
+        # repository snapshot is unnecessary and may intentionally be partial.
+        snapshot = Path(snapshot_download(repo_id=repo_id, revision=revision,
+                                          allow_patterns=["model.safetensors"], local_files_only=True))
         repo = snapshot.parent.parent
         if (snapshot.name != revision or snapshot.parent.name != "snapshots"
                 or repo.name != "models--" + repo_id.replace("/", "--")
