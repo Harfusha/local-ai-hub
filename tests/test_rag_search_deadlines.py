@@ -232,3 +232,62 @@ def test_invalid_lexical_page_cannot_claim_success(reply):
     result = run_rag_search_with_fallback(search, "query", {}, time.perf_counter() + 10)
     assert result["success"] is False and result["results"] == []
     assert result["error_code"] == "invalid_lexical_response"
+
+
+def _pinned_auxiliary(role, *, model=None, enabled=True):
+    from local_ai_hub.trained_models import TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+    from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+    names = {"embedding": (TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256),
+             "reranker": (BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256)}
+    name, revision, digest = names[role]
+    return SimpleNamespace(enabled=enabled, model_name=name, backend="auto", device="cuda", _model=model,
+        config={"models": {role: name, f"{role}_revision": revision, f"{role}_sha256": digest}})
+
+
+def _owned_nlp_worker(*, alive):
+    from local_ai_hub.owned_model import OwnedNLPModel
+    model = object.__new__(OwnedNLPModel)
+    model._closed = False
+    model._transport = SimpleNamespace(process=SimpleNamespace(poll=lambda: None if alive else 0))
+    return model
+
+
+def test_ordinary_rag_cold_roles_get_existing_load_allowance_with_strict_caps():
+    from local_ai_hub.search_modes import adaptive_rag_search_timeout
+    config = {"server": {"request_timeout_seconds": 210}}
+    embedding = _pinned_auxiliary("embedding", model=_owned_nlp_worker(alive=True))
+    reranker = _pinned_auxiliary("reranker")
+    options = dict(config=config, embedding=embedding, reranker=reranker, use_reranker=True)
+    # The observed ~15.2s preceding cold BGE no longer consumes its startup budget.
+    timeout = adaptive_rag_search_timeout(30, **options, caller_budget_header="120")
+    assert timeout == 120
+    semantic, overall = rag_search_deadlines(100, timeout)
+    assert semantic == 215 and overall == 220 and semantic - 115.2 > 8.8
+    assert adaptive_rag_search_timeout(30, **options) == 150
+    embedding._model = _owned_nlp_worker(alive=False)  # wrapper survives native idle expiry
+    assert adaptive_rag_search_timeout(30, **options) == 210  # sequential two cold roles, default server cap
+    assert adaptive_rag_search_timeout(30, **{**options, "config": {"server": {"request_timeout_seconds": 900}}}) == 270
+    assert adaptive_rag_search_timeout(30, **options, caller_budget_header="12.5") == 12.5
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, deadline_scope
+    with deadline_scope(MonotonicDeadline.from_timeout(3.0)):
+        assert 2.9 < adaptive_rag_search_timeout(30, **options) <= 3.0
+    assert adaptive_rag_search_timeout(3, **options) == 3  # configured shorter policy
+    reranker._model = _owned_nlp_worker(alive=True)
+    embedding._model = _owned_nlp_worker(alive=True)
+    assert adaptive_rag_search_timeout(30, **options) == 30
+    assert adaptive_rag_search_timeout(30, **options, caller_budget_header="5") == 5
+    reranker._model = None
+    assert adaptive_rag_search_timeout(30, **{**options, "use_reranker": False}) == 30
+    reranker.config["models"]["reranker_sha256"] = "foreign"
+    assert adaptive_rag_search_timeout(30, **options) == 30
+    reranker.config = _pinned_auxiliary("reranker").config
+    reranker.device = "NPU"
+    assert adaptive_rag_search_timeout(30, **options) == 30
+
+
+@pytest.mark.parametrize("header", ["", "NaN", "inf", "-1", "0", "two"])
+def test_rag_caller_budget_rejects_malformed_or_nonpositive_values(header):
+    from local_ai_hub.search_modes import adaptive_rag_search_timeout
+    with pytest.raises(ValueError):
+        adaptive_rag_search_timeout(30, config={}, embedding=None, reranker=None,
+                                    use_reranker=True, caller_budget_header=header)

@@ -183,13 +183,14 @@ class RAGWorkspaceRouter:
                     result["search_cache"]={**result["search_cache"],"revision":result["index_revision"]}
         return result
 
-    def require_workspace_root(self, *, workspace: str, root: str) -> None:
+    def require_workspace_root(self, *, workspace: str, root: str) -> str:
         route=self._route(workspace)
         if route.profile=="structural_e5" and self._registry._root(root)!=route.record["root"]:
             raise ValueError("RAG selected structural root differs")
         self._store(workspace,route).require_workspace_root(workspace=workspace,root=root)
         if self._route(workspace).token!=route.token:
             raise WorkspaceRouteChanged("RAG route changed during root check")
+        return route.profile
 
     def has_workspace_chunks(self, *, workspace: str) -> bool:
         return self._read(workspace,lambda store:store.has_workspace_chunks(workspace=workspace))

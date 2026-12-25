@@ -1069,6 +1069,11 @@ class HubClient:
                 headers["X-LocalAI-Transient-Request"] = "1"
             if cancel_event is not None or cancel_on_disconnect:
                 headers["X-LocalAI-Cancel-On-Disconnect"] = "1"
+            if urlsplit(path).path == "/api/rag/search":
+                from .search_modes import RAG_CALLER_TIMEOUT_HEADER
+                # This attempt's remaining caller allowance only caps the
+                # server's own search policy; it cannot extend that policy.
+                headers[RAG_CALLER_TIMEOUT_HEADER] = str(attempt_timeout)
             try:
                 open_options = {
                     "operational_action": operational_action,

@@ -3820,3 +3820,65 @@ def test_http_structural_route_status_reports_recorded_not_verified_and_stale(ru
     with closing(pre._connect()) as con,con:
         con.execute('UPDATE projects SET inventory_request_generation=1 WHERE root=?',(str(root),))
     row=get(root);assert row['rag_route_request']['readiness']=='stale' and not row['rag_route_request']['source_revision_current'],row
+
+
+def test_direct_rag_cold_policy_and_actual_client_timeout_header(running_http_hub, monkeypatch, tmp_path):
+    from local_ai_hub.search_modes import RAG_CALLER_TIMEOUT_HEADER
+    from local_ai_hub.trained_models import TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+    from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+
+    base_url, app = running_http_hub
+    calls = []
+    selected_profile = ["legacy"]
+    monkeypatch.setattr(app.rag, "require_workspace_root", lambda **kw: selected_profile[0])
+    monkeypatch.setattr(app.rag, "search", lambda query, **kw: calls.append((time.perf_counter(), kw)) or
+                        {"success": True, "results": []})
+    monkeypatch.setitem(app.config["resilience"], "repository_search_timeout_seconds", 30)
+    monkeypatch.setitem(app.config["server"], "request_timeout_seconds", 210)
+    for role, owner, name, revision, digest in (
+        ("embedding", app.embeddings, TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256),
+        ("reranker", app.rag.reranker, BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256),
+    ):
+        monkeypatch.setattr(owner, "enabled", True)
+        monkeypatch.setattr(owner, "model_name", name)
+        monkeypatch.setattr(owner, "backend", "auto")
+        monkeypatch.setattr(owner, "device", "cuda")
+        monkeypatch.setattr(owner, "config", {"models": {role: name, f"{role}_revision": revision,
+                                                        f"{role}_sha256": digest}})
+        monkeypatch.setattr(owner, "_model", object() if role == "embedding" else None)
+    payload = {"root": str(tmp_path.resolve()), "workspace": "project:test", "query": "synthetic needle",
+               "top_k": 2, "use_reranker": True}
+    client = HubClient(config_path=str(tmp_path / "config.toml"), auto_start=False)
+    client.base_url = base_url
+    client._http_port = urlsplit(base_url).port
+    try:
+        assert client.post("/api/rag/search", payload, timeout=120)["success"] is True
+        handled, kwargs = calls[-1]
+        assert 114.0 < kwargs["deadline"] - handled <= 115.0
+        assert kwargs["use_reranker"] is True
+        assert client.post("/api/rag/search", payload, timeout=2)["success"] is True
+        handled, kwargs = calls[-1]
+        assert 1.0 < kwargs["deadline"] - handled <= 1.6
+        direct = urllib_request.Request(f"{base_url}/api/rag/search", data=json.dumps(payload).encode(),
+                                        headers={"Content-Type": "application/json", RAG_CALLER_TIMEOUT_HEADER: "NaN"})
+        with pytest.raises(HTTPError) as failure:
+            urllib_request.urlopen(direct, timeout=5)
+        assert failure.value.code == 400
+        assert json.load(failure.value)["error_code"] == "invalid_rag_caller_timeout"
+        assert len(calls) == 2  # malformed header never dispatches, no automatic duplicate
+        monkeypatch.setattr(app.rag.reranker, "_model", object())
+        assert client.post("/api/rag/search", payload, timeout=120)["success"] is True
+        handled, kwargs = calls[-1]
+        assert 24.9 < kwargs["deadline"] - handled <= 25.0
+        assert len(calls) == 3
+        monkeypatch.setattr(app.embeddings, "_model", None)
+        monkeypatch.setattr(app.rag.reranker, "_model", None)
+        assert client.post("/api/rag/search", payload, timeout=360)["success"] is True
+        handled, kwargs = calls[-1]
+        assert 204.9 < kwargs["deadline"] - handled <= 205.0
+        selected_profile[0] = "structural_e5"
+        assert client.post("/api/rag/search", payload, timeout=360)["success"] is True
+        handled, kwargs = calls[-1]
+        assert 144.9 < kwargs["deadline"] - handled <= 145.0  # dormant legacy embedder excluded
+    finally:
+        client.close()

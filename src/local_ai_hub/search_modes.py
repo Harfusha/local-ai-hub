@@ -11,6 +11,7 @@ from typing import Any
 
 SEARCH_MODES = ("lexical", "rag", "hybrid")
 RRF_K = 60
+RAG_CALLER_TIMEOUT_HEADER = "X-LocalAI-RAG-Timeout-Seconds"
 
 
 def canonical_search_mode(value: Any) -> str | None:
@@ -29,6 +30,69 @@ def search_execution_stopped(value: Any) -> bool:
 def repository_search_timeout(config: Mapping[str, Any]) -> float:
     resilience = config.get("resilience", {})
     return max(0.1, float(resilience.get("repository_search_timeout_seconds", 30.0)))
+
+
+def _pinned_cuda_auxiliary_cold(owner: Any, role: str) -> bool:
+    # Only the existing explicitly pinned local native routes qualify. An
+    # unavailable/foreign/alternate route does not enlarge the ordinary budget.
+    from .owned_model import OwnedNLPModel
+    from .trained_models import TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+    from .reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+
+    if getattr(owner, "enabled", False) is not True:
+        return False
+    if role == "embedding":
+        expected = TRAINED_BGE_EMBEDDER, TRAINED_BGE_REVISION, TRAINED_BGE_WEIGHT_SHA256
+        backends = {"auto", "sentence-transformers"}
+    else:
+        expected = BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+        backends = {"auto", "torch"}
+    config = getattr(owner, "config", {})
+    models = config.get("models", {}) if isinstance(config, Mapping) else {}
+    if (not isinstance(models, Mapping) or getattr(owner, "model_name", None) != expected[0]
+            or (models.get(role), models.get(role + "_revision"), models.get(role + "_sha256")) != expected
+            or getattr(owner, "backend", None) not in backends
+            or str(getattr(owner, "device", "")).casefold() not in {"cuda", "cuda:0"}):
+        return False
+    model = getattr(owner, "_model", None)
+    return model is None or (isinstance(model, OwnedNLPModel) and not model.worker_alive())
+
+
+def adaptive_rag_search_timeout(
+    warm_timeout: float, *, config: Mapping[str, Any], embedding: Any, reranker: Any,
+    use_reranker: bool, caller_budget_header: str | None = None,
+) -> float:
+    """A normal full RAG search gets existing native cold-load time, not retries.
+
+    This is only an upper wall-clock envelope. Warm searches, custom policies,
+    and any shorter caller/inherited allowance keep their existing deadline.
+    """
+    from .owned_model import OWNED_NLP_LOAD_TIMEOUT_SECONDS
+    from .monotonic_deadline import current_deadline
+
+    timeout = warm_timeout
+    if warm_timeout == 30.0 and use_reranker:
+        cold_roles = sum((_pinned_cuda_auxiliary_cold(embedding, "embedding"),
+                          _pinned_cuda_auxiliary_cold(reranker, "reranker")))
+        timeout += cold_roles * OWNED_NLP_LOAD_TIMEOUT_SECONDS
+    server = config.get("server", {})
+    server_timeout = float(server.get("request_timeout_seconds", 210.0))
+    if math.isfinite(server_timeout) and server_timeout > 0:
+        timeout = min(timeout, server_timeout)
+    if caller_budget_header is not None:
+        try:
+            if not isinstance(caller_budget_header, str) or len(caller_budget_header) > 32:
+                raise ValueError
+            caller = float(caller_budget_header)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid RAG caller timeout.") from None
+        if not math.isfinite(caller) or caller <= 0:
+            raise ValueError("Invalid RAG caller timeout.")
+        timeout = min(timeout, caller)
+    parent = current_deadline()
+    if parent is not None:
+        timeout = min(timeout, parent.remaining_seconds)
+    return max(0.0, timeout)
 
 
 def rag_search_deadlines(now: float, timeout: float) -> tuple[float, float]:

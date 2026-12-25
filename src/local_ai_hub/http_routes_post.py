@@ -5,7 +5,8 @@ from uuid import uuid4
 
 from .delivery import transient_request
 from .http_server_proxy import services_module
-from .search_modes import rag_search_deadlines, run_rag_search_with_fallback
+from .search_modes import (RAG_CALLER_TIMEOUT_HEADER, adaptive_rag_search_timeout, rag_search_deadlines,
+                           run_rag_search_with_fallback)
 
 
 # These POST routes read state without mutating user data. They do not need
@@ -1364,12 +1365,12 @@ class HTTPPostRoutesMixin:
                 status, result = services_module._api_result_http_response(result)
                 self._send(status, result); return
             if 'post_rag_search_1' in post_route_ids:
+                search_started = services_module.time.perf_counter()
                 workspace = str(payload.get("workspace", ""))
                 if not workspace:
                     self._send(400, {"success": False, "error": "workspace is required"}); return
                 root = payload["root"]
-                services_module.APP.rag.require_workspace_root(workspace=workspace, root=root)
-                services_module.APP.services._touch_project(str(root))
+                selected_profile = services_module.APP.rag.require_workspace_root(workspace=workspace, root=root)
                 reranker = getattr(getattr(services_module.APP, "rag", None), "reranker", None)
                 use_reranker = (
                     payload.get("use_reranker") is True
@@ -1380,7 +1381,23 @@ class HTTPPostRoutesMixin:
                 query = str(payload.get("query", ""))
                 connection = getattr(self, "connection", None) if getattr(self, "headers", {}).get("X-LocalAI-Cancel-On-Disconnect") == "1" else None
                 search_timeout = services_module.repository_search_timeout(services_module.APP.config)
-                semantic_deadline, deadline = rag_search_deadlines(services_module.time.perf_counter(), search_timeout)
+                try:
+                    search_timeout = adaptive_rag_search_timeout(
+                        search_timeout, config=services_module.APP.config,
+                        # The existing workspace root check already knows the
+                        # selected profile. Do not count a dormant legacy
+                        # embedder when a structural workspace chose another.
+                        embedding=(getattr(services_module.APP, "embeddings", None)
+                                   if selected_profile == "legacy" else None), reranker=reranker,
+                        use_reranker=use_reranker,
+                        caller_budget_header=getattr(self, "headers", {}).get(RAG_CALLER_TIMEOUT_HEADER),
+                    )
+                except ValueError:
+                    self._send(400, {"success": False, "error": "Invalid RAG caller timeout.",
+                                     "error_code": "invalid_rag_caller_timeout", "operation_not_started": True,
+                                     "terminal": True, "retryable": False, "results": []}); return
+                services_module.APP.services._touch_project(str(root))
+                semantic_deadline, deadline = rag_search_deadlines(search_started, search_timeout)
                 options = {"workspace": workspace, "top_k": int(payload.get("top_k", 8)),
                            "use_reranker": use_reranker,
                            "semantic_only": True,

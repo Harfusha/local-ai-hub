@@ -21,6 +21,7 @@ from .process_utils import popen_managed, terminate_tree
 _INPUT_LIMIT = 1024 * 1024
 _OUTPUT_LIMIT = 32 * 1024 * 1024
 _IDLE_WORKER_SECONDS = 60.0
+OWNED_NLP_LOAD_TIMEOUT_SECONDS = 120.0
 
 
 def cuda_storage_bytes(model, device):
@@ -288,7 +289,7 @@ class OwnedNLPModel:
             raise RuntimeError("verified E5 source changed before CUDA load")
         transport = _ModelProcess(self._argv, env=self._env)
         try:
-            metadata = transport.request(self._spec, timeout=120)
+            metadata = transport.request(self._spec, timeout=OWNED_NLP_LOAD_TIMEOUT_SECONDS)
             resident_bytes = metadata.pop('resident_cuda_bytes', 0)
             if precision is not None and (metadata.get("cuda_precision_contract") != precision
                     or metadata.get("cuda_device") != self._spec["kwargs"]["device"]
@@ -305,6 +306,15 @@ class OwnedNLPModel:
         self._resident_since = time.time()
         self._finalizer = weakref.finalize(self, transport.close)
         return metadata
+
+    def worker_alive(self) -> bool:
+        """Cheap advisory: the lazy wrapper can outlive its actual native worker."""
+        transport = self._transport
+        try:
+            return bool(not self._closed and transport is not None
+                        and not getattr(transport, "_closed", False) and transport.process.poll() is None)
+        except (OSError, AttributeError):
+            return False
 
     def resident_cuda_storage(self):
         with self._worker_lock:
