@@ -954,7 +954,12 @@ def profile_overrides(profile_name: str, detected: dict[str, Any] | None = None)
     # the isolated b13584 SYCL E2B preset is faster when resident with child
     # VMM disabled. Keep CPU as fallback elsewhere; user overrides merge
     # later. Physical power, model and memory eligibility are runtime checks.
-    if profile_name == "integrated" and measured_meteor_lake_igpu(detected):
+    if (profile_name != "cpu" and (profile_name == "integrated" or auxiliary_only_topology)
+            and measured_meteor_lake_igpu(detected)):
+        # A forced foreground tier cannot make an auxiliary-only iGPU host
+        # faster by disabling its measured preprocessing lane. Keep the same
+        # qualified batch/parallel defaults and respect explicit later overrides.
+        result["background_gpu"].update(PROFILE_OVERRIDES["integrated"]["background_gpu"])
         result["background_gpu"].update(enabled=True, idle_seconds=0.0, idle_release_seconds=600)
         # Production cards reserve 3072 output + 2048 context tokens before
         # their source and schema, unlike the small 4k standalone benchmark.

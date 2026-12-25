@@ -20,6 +20,80 @@ def _inventory():
     }
 
 
+@pytest.mark.parametrize("profile", ["cpu", "integrated", "low", "balanced", "medium", "high", "max"])
+def test_qualified_auxiliary_only_igpu_is_not_disabled_by_forced_foreground_tier(
+    profile, tmp_path, monkeypatch,
+):
+    observed = _inventory()
+    observed["profile"] = profile
+    observed["npus"] = [{"vendor": "intel"}]
+    cfg = profile_overrides(profile, observed)
+    assert cfg["preprocessing"]["model"] == MODEL
+    assert cfg["background_gpu"]["cpu_fallback_enabled"] is True
+    assert cfg["models"]["general"] == cfg["models"]["opencode"] == ""
+    assert cfg["models"]["embedding_device"] == cfg["models"]["reranker_device"] == "auto"
+    assert cfg["openvino"]["enabled"] is True
+    assert cfg["ollama"]["enable_vulkan"] is False
+    if profile == "cpu":
+        assert cfg["background_gpu"]["enabled"] is False
+        return
+    assert cfg["background_gpu"]["enabled"] is True
+    assert cfg["background_gpu"]["parallel"] == 2
+    assert cfg["background_gpu"]["file_batch_size"] == cfg["background_gpu"]["module_batch_size"] == 1
+    assert cfg["background_gpu"]["idle_release_seconds"] == 600
+    assert cfg["model_execution"]["background"]["context_tokens"] == 16384
+    monkeypatch.setattr(background_gpu.os, "name", "nt")
+    monkeypatch.setattr(background_gpu, "_local_preprocessing_artifacts",
+                        lambda *_: (tmp_path, {MODEL: ("model.gguf", 3349516256, "a" * 64)}))
+    route = background_gpu._native_gpu_preprocessing_config({**cfg, "_hardware": observed}, MODEL)
+    assert "_preprocessing_cuda" not in route
+    assert route["_preprocessing_igpu"]["name"] == observed["gpus"][0]["name"]
+    native = route["llama_cpp"]["models"][MODEL]
+    assert native["context_length"] == 16384
+    assert native["cache_type_k"] == native["cache_type_v"] == "f16"
+    assert native["flash_attention"] == "off"
+
+
+@pytest.mark.parametrize("explicit_disabled", [False, True])
+def test_qualified_auxiliary_only_igpu_respects_explicit_runtime_override(
+    explicit_disabled, tmp_path, monkeypatch,
+):
+    from local_ai_hub.config import load_config
+    from local_ai_hub import hardware
+
+    observed = _inventory()
+    observed["profile"] = "high"
+    monkeypatch.setattr(hardware, "detect_hardware", lambda *_a, **_kw: observed)
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[local_ai_hub]\nconfig_schema_version=1\n'
+        '[hardware]\nprofile="high"\nauto_tune=true\n'
+        + ('[background_gpu]\nenabled=false\n' if explicit_disabled else ''),
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg["background_gpu"]["enabled"] is not explicit_disabled
+    assert cfg["preprocessing"]["model"] == MODEL
+    assert cfg["models"]["general"] == cfg["models"]["opencode"] == ""
+
+
+@pytest.mark.parametrize("profile", ["low", "balanced", "medium", "high", "max"])
+@pytest.mark.parametrize("topology", ["unmeasured", "undersized_hybrid", "qualified_hybrid"])
+def test_measured_igpu_policy_does_not_change_other_or_hybrid_default_routes(profile, topology):
+    observed = _inventory()
+    observed["profile"] = profile
+    if topology == "unmeasured":
+        observed["cpu"]["name"] = "Intel64 Family 6 Model 189 Stepping 1, GenuineIntel"
+    else:
+        observed["gpus"].append({"vendor": "nvidia", "name": "RTX fixture",
+                                 "integrated": False,
+                                 "vram_mb": 16384 if topology == "qualified_hybrid" else 4096})
+    cfg = profile_overrides(profile, observed)
+    expected_cuda = topology == "qualified_hybrid"
+    assert cfg["background_gpu"].get("enabled", True) is expected_cuda
+    assert cfg["preprocessing"]["model"] == ("qwen3.5:4b-q4_K_M" if expected_cuda else MODEL)
+
+
 def test_measured_meteor_lake_preprocessing_profile_prefers_native_igpu():
     cfg = profile_overrides("integrated", _inventory())
     assert cfg["background_gpu"]["enabled"] is True
