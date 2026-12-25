@@ -37,7 +37,9 @@ cleanup_batch_size = 50
 max_list_limit = 200
 
 [training_capture]
-enabled = false # Default: false (zero overhead, no training data disk I/O)
+enabled = false # No automatic training capture by default.
+mode = "metadata" # Aggregate counts only; no prompt, document, receipt or candidate content.
+personal_roots = [] # Exact, explicitly authorized local repository directories; mode="personal" only.
 
 [laya]
 enabled = true # Set false to disable active Laya decisions and automatic capture.

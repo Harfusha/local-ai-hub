@@ -394,7 +394,11 @@ class AppLayaRuntimeMixin:
         captured: dict[str, Any] = {}
 
         def record_outcome(actual_request: Any, actual_evidence: Any, outcome: Any) -> None:
-            if actual_request.task_id is None or actual_request.session_id is None:
+            collector = getattr(self, "training_collector", None)
+            if (actual_request.task_id is None or actual_request.session_id is None
+                    or collector is None or not collector.content_allowed(canonical_root)):
+                if collector is not None:
+                    collector.observe_metadata("laya")
                 captured["capture_status"] = "not_eligible"
                 return
             captured.update(self.laya_candidates.capture_runtime_outcome(
@@ -566,7 +570,11 @@ class AppLayaRuntimeMixin:
         captured: dict[str, Any] = {}
 
         def record_outcome(actual_request: Any, actual_input: Any, outcome: Any) -> None:
-            if actual_request.task_id is None or actual_request.session_id is None:
+            collector = getattr(self, "training_collector", None)
+            if (actual_request.task_id is None or actual_request.session_id is None
+                    or collector is None or not collector.content_allowed(canonical_root)):
+                if collector is not None:
+                    collector.observe_metadata("laya")
                 captured["capture_status"] = "not_eligible"
                 return
             try:

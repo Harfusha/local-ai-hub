@@ -1095,6 +1095,32 @@ def test_gpu_capacity_rejection_happens_before_provider_load(tmp_path):
     assert capacity.releases == []
 
 
+def test_gpu_capacity_denial_uses_permitted_cpu_and_reports_transient_fallback(tmp_path):
+    events = []
+    capacity = FakeCapacityManager(admitted=False, events=events)
+    model = adapter(
+        tmp_path, lambda _path, *, device, expected_sha256: (events.append(("load", device)), FakeAgent(device))[1],
+        devices=[candidate("cuda:0"), candidate("cpu", "cpu")],
+        capacity_manager=capacity, capacity_request_bytes=1024,
+    )
+    now = [0.0]
+    shared = LayaSessionLifecycle(600, close_session=model._close_with_capacity, clock=lambda: now[0])
+    request, evidence = request_and_evidence()
+    result = model.evaluate_decision(request, evidence, session_lifecycle=shared)
+    assert result.decision.success and result.runtime.device == "cpu"
+    assert result.runtime.fallback_reason == "EARLIER_DEVICE_UNAVAILABLE"
+    assert shared.status["device_fallback"] == "EARLIER_DEVICE_UNAVAILABLE"
+    assert [row for row in events if row[0] == "load"] == [("load", "cpu")]
+    assert not model._failed_devices and not capacity.releases
+    now[0] = 601
+    assert shared.poll_idle_unload(now=now[0]) == "unloaded"
+    capacity.admitted = True
+    second = model.evaluate_decision(replace(request, decision_id="decision-2"), evidence, session_lifecycle=shared)
+    assert second.decision.success and second.runtime.device == "cuda:0"
+    assert second.runtime.fallback_reason is None and shared.status["device_fallback"] is None
+    assert [row for row in events if row[0] == "load"] == [("load", "cpu"), ("load", "cuda:0")]
+
+
 def test_gpu_capacity_rejection_logs_only_known_diagnostics(tmp_path, monkeypatch, caplog):
     capacity = FakeCapacityManager(admitted=False)
     monkeypatch.setattr(capacity, "acquire_gpu_capacity_lease", lambda *_args: {

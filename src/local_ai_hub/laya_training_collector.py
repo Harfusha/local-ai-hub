@@ -15,9 +15,12 @@ Ensures thread-safe append-only persistence, deduplication, and zero I/O blockin
 from __future__ import annotations
 
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import logging
+import os
 import queue
 import re
 import threading
@@ -27,6 +30,21 @@ from pathlib import Path
 from typing import Any, Mapping
 
 logger = logging.getLogger(__name__)
+_CAPTURE_ROOT: ContextVar[str | None] = ContextVar("training_capture_verified_root", default=None)
+
+
+def _canonical_personal_root(root: Any) -> str | None:
+    if not isinstance(root, (str, Path)) or not Path(root).is_absolute():
+        return None
+    try:
+        path = Path(root)
+        resolved = path.resolve(strict=True)
+        if (not resolved.is_dir() or path.is_symlink()
+                or os.path.normcase(str(path.absolute())) != os.path.normcase(str(resolved))):
+            return None
+        return os.path.normcase(str(resolved))
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 _SENSITIVE_PATTERNS = [
     re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
@@ -122,8 +140,14 @@ class LayaTrainingCollector:
         dpo_inbox_path: str | Path | None = None,
         triplet_inbox_path: str | Path | None = None,
         enabled: bool = False,
+        *, mode: str = "metadata", personal_roots: list[str] | tuple[str, ...] = (),
     ) -> None:
         self.enabled = bool(enabled)
+        self.mode = mode if mode in ("metadata", "personal") else "metadata"
+        self.personal_roots = frozenset(
+            resolved for root in personal_roots
+            if (resolved := _canonical_personal_root(root)) is not None
+        ) if self.enabled and self.mode == "personal" else frozenset()
         self.laya_inbox = Path(laya_inbox_path or "state/laya_training_inbox.jsonl")
         self.dpo_inbox = Path(dpo_inbox_path or "state/dpo_training_inbox.jsonl")
         self.triplet_inbox = Path(triplet_inbox_path or "state/retrieval_triplets.jsonl")
@@ -131,6 +155,7 @@ class LayaTrainingCollector:
         self._laya_count = 0
         self._dpo_count = 0
         self._triplet_count = 0
+        self._metadata_counts = {"laya": 0, "dpo": 0, "retrieval": 0}
 
         # Bounded LRU ring buffer for deduplication (O(1) lookup, fixed memory footprint)
         self._seen_hashes_queue: deque[str] = deque(maxlen=20000)
@@ -141,12 +166,38 @@ class LayaTrainingCollector:
         self._stop_event = threading.Event()
         self._worker_thread: threading.Thread | None = None
 
-        if self.enabled:
+        if self.personal_roots:
             self._ensure_dirs()
             self._worker_thread = threading.Thread(
                 target=self._worker_loop, name="laya-collector-writer", daemon=True
             )
             self._worker_thread.start()
+
+    def content_allowed(self, root: str | Path | None = None) -> bool:
+        """Only a server-bound exact, explicitly enabled personal repository may write training content."""
+        candidate = _CAPTURE_ROOT.get() if root is None else root
+        return bool(self.personal_roots and _canonical_personal_root(candidate) in self.personal_roots)
+
+    @contextmanager
+    def scoped(self, root: str | Path | None):
+        # Called only by server-authoritative repository/workspace code, never HTTP payload.
+        token = _CAPTURE_ROOT.set(str(root) if root is not None and self.content_allowed(root) else None)
+        try:
+            yield
+        finally:
+            _CAPTURE_ROOT.reset(token)
+
+    def observe_metadata(self, kind: str) -> None:
+        """Counts only, no request identifiers, text, hashes, timestamps or raw records."""
+        if self.enabled and kind in self._metadata_counts:
+            with self._lock:
+                self._metadata_counts[kind] += 1
+
+    def _allow_content(self, kind: str, root: str | Path | None) -> bool:
+        if (root is not None or kind == "retrieval") and self.content_allowed(root):
+            return True
+        self.observe_metadata(kind)
+        return False
 
     def _ensure_dirs(self) -> None:
         """Create storage directories if they do not exist."""
@@ -186,9 +237,10 @@ class LayaTrainingCollector:
         human_label: str | None = None,
         teacher_model: str | None = None,
         split: str | None = None,
+        root: str | Path | None = None,
     ) -> LayaTrainingSample | None:
         """Record one typed routing/context decision for Laya ModernBERT fine-tuning."""
-        if not self.enabled:
+        if not self._allow_content("laya", root):
             return None
 
         clean_question = _redact_sensitive(question_text)
@@ -276,9 +328,10 @@ class LayaTrainingCollector:
         verification_passed: bool = True,
         metadata: Mapping[str, Any] | None = None,
         split: str | None = None,
+        *, root: str | Path | None = None,
     ) -> DPOPairSample | None:
         """Record a chosen vs rejected code pair derived from verification receipts."""
-        if not self.enabled:
+        if not self._allow_content("dpo", root):
             return None
 
         clean_prompt = _redact_sensitive(prompt)
@@ -326,9 +379,10 @@ class LayaTrainingCollector:
         negative: str,
         metadata: Mapping[str, Any] | None = None,
         split: str | None = None,
+        *, root: str | Path | None = None,
     ) -> RetrievalTripletSample | None:
         """Record (query, positive, hard_negative) triplet for Reranker and Embeddings fine-tuning."""
-        if not self.enabled:
+        if not self._allow_content("retrieval", root):
             return None
 
         clean_query = _redact_sensitive(query)
@@ -442,6 +496,9 @@ class LayaTrainingCollector:
         with self._lock:
             return {
                 "enabled": self.enabled,
+                "mode": self.mode if self.enabled else "off",
+                "metadata_observations": dict(self._metadata_counts),
+                "authorized_personal_roots_count": len(self.personal_roots),
                 "laya_samples_collected": self._laya_count,
                 "dpo_pairs_collected": self._dpo_count,
                 "retrieval_triplets_collected": self._triplet_count,

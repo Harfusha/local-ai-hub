@@ -315,6 +315,7 @@ class LayaUnifiedCoordinator:
         rejected_code: str = "",
         passed: bool = True,
         metadata: Mapping[str, Any] | None = None,
+        *, root: str | None = None,
     ) -> None:
         """Capture downstream execution outcome as a DPO preference pair (if enabled)."""
         if self.mode == "off" or not self.collector.enabled:
@@ -326,4 +327,5 @@ class LayaUnifiedCoordinator:
             rejected=rejected_code,
             verification_passed=passed,
             metadata=metadata,
+            root=root,
         )

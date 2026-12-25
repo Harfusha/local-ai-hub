@@ -489,8 +489,9 @@ def test_repo_search_and_evidence_get_bind_routes_in_real_evidence_store(tmp_pat
 
 @pytest.mark.parametrize("capture_fails", [True, False])
 @pytest.mark.parametrize("session_id", ["session-1", None])
+@pytest.mark.parametrize("personal_scope", [True, False])
 def test_typed_laya_decision_reports_and_records_capture_status(
-    monkeypatch, tmp_path, capture_fails, session_id, pinned_test_checkpoint,
+    monkeypatch, tmp_path, capture_fails, session_id, personal_scope, pinned_test_checkpoint,
 ):
     app = LocalAIApp.__new__(LocalAIApp)
     app._laya_runtime_adapter_lock = threading.Lock()
@@ -507,6 +508,11 @@ def test_typed_laya_decision_reports_and_records_capture_status(
         record_stage=lambda **event: observations.append(event),
     )
     app.logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
+    metadata = []
+    app.training_collector = SimpleNamespace(
+        content_allowed=lambda root: personal_scope and root == str(tmp_path.resolve()),
+        observe_metadata=metadata.append,
+    )
 
     evidence_id = "E" + "a" * 20
     task = SimpleNamespace(
@@ -534,6 +540,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(
 
         @staticmethod
         def capture_runtime_outcome(*_args, **_kwargs):
+            assert personal_scope and session_id is not None
             if capture_fails:
                 raise OSError("candidate store unavailable")
             return {
@@ -596,9 +603,10 @@ def test_typed_laya_decision_reports_and_records_capture_status(
         "suggestion": "ready",
         "evidence_id": evidence_id,
     }
-    expected_capture = "not_eligible" if session_id is None else ("failed" if capture_fails else "captured")
+    eligible = personal_scope and session_id is not None
+    expected_capture = "not_eligible" if not eligible else ("failed" if capture_fails else "captured")
     assert result["capture_status"] == expected_capture
-    assert result["capture_error_type"] == ("OSError" if capture_fails and session_id is not None else None)
+    assert result["capture_error_type"] == ("OSError" if capture_fails and eligible else None)
     assert len(eligibility) == 1
     assert eligibility[0]["mode"] == "advisory"
     assert eligibility[0]["category"] == "completion_gap"
@@ -608,10 +616,10 @@ def test_typed_laya_decision_reports_and_records_capture_status(
     assert decisions[0][0]["queue_wait_ms"] == 3.0
     assert decisions[0][0]["backend"] == "torch"
     assert decisions[0][0]["fallback_used"] is False
-    if not capture_fails and session_id is not None:
+    if not capture_fails and eligible:
         assert result["candidate"]["candidate_id"] == "laya-1"
-    if session_id is None:
-        assert observations == []
+    if not eligible:
+        assert observations == [] and metadata == ["laya"] and result["candidate"] == {}
     else:
         expected_event = {
             "action": "laya_capture",

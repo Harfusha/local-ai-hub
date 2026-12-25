@@ -414,6 +414,7 @@ def _handle_agent_state_verification_impl(self: Any, payload: dict[str, Any]) ->
                         rejected="",
                         verification_passed=bool(saved.passed),
                         metadata={"receipt_id": str(saved.receipt_id), "evidence_id": str(saved.evidence_id)},
+                        root=getattr(self, "_authorization_root", None),
                     )
                 except Exception:
                     pass
@@ -446,6 +447,7 @@ def _handle_agent_state_verification_impl(self: Any, payload: dict[str, Any]) ->
                         rejected="",
                         verification_passed=bool(rcpt_obj.passed),
                         metadata={"receipt_id": str(imported.get("receipt_id")), "evidence_id": str(imported.get("evidence_id"))},
+                        root=getattr(self, "_authorization_root", None),
                     )
                 except Exception:
                     pass

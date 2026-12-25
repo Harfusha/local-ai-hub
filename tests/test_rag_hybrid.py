@@ -2104,3 +2104,67 @@ def test_semantic_search_does_not_claim_complete_index_with_uncertain_path(tmp_p
     assert result["degraded"] is True
     assert result["fallback"] == "source_read_uncertain"
     assert result["fully_indexed"] is False
+
+
+def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
+    from local_ai_hub.laya_training_collector import LayaTrainingCollector
+    from local_ai_hub.reranker import Reranker
+    from types import SimpleNamespace
+
+    personal = tmp_path / "personal-project"
+    work = tmp_path / "work-project"
+    personal.mkdir(); work.mkdir()
+    for root, marker in ((personal, "personal"), (work, "work-customer-identifier-842")):
+        (root / "a.py").write_text(f"def relevant(): return '{marker}'", encoding="utf-8")
+        (root / "b.py").write_text("def unrelated(): return 42", encoding="utf-8")
+    store = _store(tmp_path)
+    collector = LayaTrainingCollector(
+        triplet_inbox_path=tmp_path / "capture" / "triplets.jsonl",
+        laya_inbox_path=tmp_path / "capture" / "laya.jsonl",
+        dpo_inbox_path=tmp_path / "capture" / "dpo.jsonl",
+        enabled=True, mode="personal", personal_roots=[str(personal)],
+    )
+    observed = []
+    class FixtureReranker:
+        device = active_device = "cpu"
+        active_backend = "fixture"
+        training_collector = collector
+        def rerank(self, query, docs, **kwargs):
+            observed.append((collector.content_allowed(), query))
+            assert len(docs) >= 2
+            worker = SimpleNamespace(
+                model_name="fixture", active_backend="fixture", active_device="cpu",
+                _fallback_reason=None, _ensure_model=lambda **_: True,
+                _cpu_device_is_explicit=lambda: True,
+                _execution_identity=lambda: {"fixture": True},
+                _rerank_uncached=lambda *a, top_k, **kw: {"success": True, "results": [
+                    {"index": i, "score": 1.0 / (i + 1)} for i in range(len(docs))][:top_k]},
+                flight_group=SimpleNamespace(do=lambda key, fn, **kw: (fn(), False)),
+                training_collector=collector,
+            )
+            return Reranker._rerank_without_admission(worker, query, docs, **kwargs)
+    try:
+        for root, alias in ((personal, "arbitrary-personal-alias"), (work, store.workspace_id(str(personal)))):
+            assert store.index_paths_step(str(root), workspace=alias, paths=["a.py", "b.py"],
+                document_languages={"a.py": "en", "b.py": "en"})["success"] is True
+        store.reranker = FixtureReranker()
+        for alias in ("arbitrary-personal-alias", store.workspace_id(str(personal))):
+            # Even the misleading personal-looking ID must respect its actual bound root.
+            result = store.search("relevant", workspace=alias, top_k=1, use_reranker=True, language="en")
+            assert result["success"] and result["reranked"] and len(result["results"]) == 1, (result, observed)
+        assert observed == [(True, "relevant"), (False, "relevant")]
+        # A legacy workspace with missing root binding must not capture even if
+        # indexed content is still available to the retrieval layer.
+        with closing(store._connect()) as con:
+            con.execute("DELETE FROM rag_meta WHERE key=?", (store._workspace_root_identity_key("arbitrary-personal-alias"),))
+            con.commit()
+        store._search_uncached("relevant again", "arbitrary-personal-alias", top_k=1,
+                               use_reranker=True, embedding_language="en")
+        assert observed[-1] == (False, "relevant again")
+        assert collector.flush()
+        samples = [json.loads(row) for row in collector.triplet_inbox.read_text(encoding="utf-8").splitlines()]
+        assert len(samples) == 1 and samples[0]["metadata"]["label_source"] == "teacher_ranked"
+        assert "work-customer-identifier-842" not in json.dumps(samples)
+        assert not collector.content_allowed()
+    finally:
+        collector.close()

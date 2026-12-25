@@ -7,7 +7,7 @@ def test_unified_coordinator_end_to_end(tmp_path):
     laya_file = tmp_path / "laya_coord_inbox.jsonl"
     dpo_file = tmp_path / "dpo_coord_inbox.jsonl"
     collector = LayaTrainingCollector(
-        laya_inbox_path=laya_file,
+        mode="personal", personal_roots=[str(tmp_path)], laya_inbox_path=laya_file,
         dpo_inbox_path=dpo_file,
         enabled=True,
     )
@@ -70,7 +70,7 @@ def multiply_matrices(a: list[list[float]], b: list[list[float]]) -> list[list[f
 
     # 5. DPO Receipt Capture
     coordinator.record_verification_receipt(
-        prompt="Fix buffer overflow",
+        root=str(tmp_path), prompt="Fix buffer overflow",
         chosen_code="a.frombytes(data)",
         rejected_code="array.array('b', data)",
         passed=True,

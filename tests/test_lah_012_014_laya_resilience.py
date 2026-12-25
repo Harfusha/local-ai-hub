@@ -181,14 +181,14 @@ def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
     laya_file = tmp_path / "laya_inbox.jsonl"
     dpo_file = tmp_path / "dpo_inbox.jsonl"
     collector = LayaTrainingCollector(
-        laya_inbox_path=laya_file,
+        mode="personal", personal_roots=[str(tmp_path)], laya_inbox_path=laya_file,
         dpo_inbox_path=dpo_file,
         enabled=True,
     )
 
     # 1. Unverified model prediction without receipt: gold MUST be empty {}!
     sample_unverified = collector.record_laya_decision(
-        category="model_route",
+        root=str(tmp_path), category="model_route",
         state={"context_len": 500},
         question_text="Route this task with apiKey=sk-abcdef123456789012345678",
         expected_choice="fast_tier",
@@ -202,7 +202,7 @@ def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
 
     # 2. Failed verification receipt: gold MUST be empty {}!
     sample_failed = collector.record_laya_decision(
-        category="code_strategy",
+        root=str(tmp_path), category="code_strategy",
         state={"error_code": 404},
         question_text="Fix missing route handler",
         expected_choice="rewrite_router",
@@ -214,7 +214,7 @@ def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
 
     # 3. Passing verification receipt: gold is populated with ground truth!
     sample_verified = collector.record_laya_decision(
-        category="code_strategy",
+        root=str(tmp_path), category="code_strategy",
         state={"error_code": 500},
         question_text="Fix null pointer exception in parser",
         expected_choice="null_check_guard",
@@ -227,7 +227,7 @@ def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
 
     # 4. Human label correction: gold is populated with human correction!
     sample_human = collector.record_laya_decision(
-        category="retrieval_strategy",
+        root=str(tmp_path), category="retrieval_strategy",
         state={"has_symbols": False},
         question_text="Locate all architectural patterns",
         expected_choice="model_said_ast",
@@ -240,7 +240,7 @@ def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
 
     # 5. DPO secret redaction & failed test metadata
     dpo_sample = collector.record_dpo_pair(
-        category="security",
+        root=str(tmp_path), category="security",
         prompt="Authenticate user with password=SecretPassword123!",
         chosen="verify_hash(token)",
         rejected="if pwd == 'SecretPassword123!': return True",

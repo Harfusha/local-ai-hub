@@ -597,6 +597,7 @@ class LayaRuntimeAdapter:
         self._clock = clock
         self._selected_device: DeviceCandidate | None = None
         self._failed_devices: set[tuple[str, str]] = set()
+        self._loaded_device_fallback: str | None = None
         self._call_lock = threading.Lock()
 
     def _load(self) -> Any:
@@ -748,6 +749,9 @@ class LayaRuntimeAdapter:
                 if capacity_lease is not None
                 else None
             )
+            # Capacity denial is transient, not a failed provider identity. It
+            # must still report the actual fallback for this loaded session.
+            self._loaded_device_fallback = "EARLIER_DEVICE_UNAVAILABLE" if errors or self._failed_devices else None
             self._selected_device = DeviceCandidate(
                 provider=selected.provider,
                 device=selected.device,
@@ -1027,7 +1031,7 @@ class LayaRuntimeAdapter:
                         raise LayaRuntimeUnavailable("selected Laya device metadata is unavailable")
                     record_device = getattr(session_lifecycle, "record_session_device", None)
                     if callable(record_device):
-                        record_device(model, selected.device_class, "EARLIER_DEVICE_UNAVAILABLE" if self._failed_devices else None)
+                        record_device(model, selected.device_class, self._loaded_device_fallback)
                     with auxiliary_call(model="convaiinnovations/laya-multilingual", kind="laya",
                             input_tokens=auxiliary_tokens({"state": state, "questions": questions, "options": {"advisory": True}})):
                         result = model.predict(state, questions)
@@ -1132,7 +1136,7 @@ class LayaRuntimeAdapter:
                     inference_latency_ms=inference_elapsed,
                     input_tokens=self._tokens(result, "input_tokens") if isinstance(result, Mapping) else None,
                     output_tokens=self._tokens(result, "output_tokens") if isinstance(result, Mapping) else None,
-                    fallback_reason=("EARLIER_DEVICE_UNAVAILABLE" if self._failed_devices else None),
+                    fallback_reason=self._loaded_device_fallback,
                     model_digest=self._model_digest,
                     tokenizer_digest=self._tokenizer_digest,
                 )

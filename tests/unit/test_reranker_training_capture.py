@@ -23,7 +23,7 @@ def _capture(docs, ranked, top_k):
         _execution_identity=lambda: {"fixture": True},
         _rerank_uncached=lambda *_args, **_kwargs: output,
         flight_group=SimpleNamespace(do=lambda _key, fn, **_kwargs: (fn(), False)),
-        training_collector=SimpleNamespace(enabled=True,
+        training_collector=SimpleNamespace(enabled=True, content_allowed=lambda: True, observe_metadata=lambda _: None,
             record_retrieval_triplet=lambda **kwargs: captured.append(kwargs)),
     )
     result = Reranker._rerank_without_admission(worker, QUERY, docs, top_k=top_k)
@@ -90,7 +90,7 @@ def test_top_k_capture_uses_already_scored_full_ranking_without_exposing_tail(en
         _execution_identity=lambda: {"fixture": True},
         _rerank_uncached=score,
         flight_group=SimpleNamespace(do=lambda _key, fn, **_kwargs: (fn(), False)),
-        training_collector=SimpleNamespace(enabled=enabled,
+        training_collector=SimpleNamespace(enabled=enabled, content_allowed=lambda: enabled, observe_metadata=lambda _: None,
             record_retrieval_triplet=lambda **kwargs: captured.append(kwargs)),
     )
     result = Reranker._rerank_without_admission(worker, QUERY, DOCS, top_k=2)

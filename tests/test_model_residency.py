@@ -223,3 +223,29 @@ def test_generate_accepts_route_with_resident_execution_role():
     assert res.get("success") is True
     roles = [c[1]["role"] for c in service.model_policy.profile.call_args_list]
     assert "fast_code" in roles
+
+
+def test_two_text_model_profile_keeps_reasoning_on_shared_smart_route():
+    from local_ai_hub.model_policy import ModelExecutionPolicy
+    from local_ai_hub.router import ModelRouter
+    mini = "minicpm5:15b-a2.5b-q4-k-m"
+    qwen = "basalt:qwen4-35b-a3b-stq3"
+    service = _service(_Tuner(ready=False, prefer_resident=True))
+    service.config["models"] = {
+        **dict.fromkeys(("fast_code", "draft_code", "background_code", "context_relevance_model"), mini),
+        **dict.fromkeys(("general", "heavy_code", "reasoning", "opencode"), qwen),
+        "vision": "qwen3.5:9b-nvfp4-vision",
+    }
+    service.config["routing"].update(reasoning_resident_fallback=False, resident_fast_margin=0)
+    service.scheduler = _Scheduler(mini)
+    router = ModelRouter(service.config)
+    policy = ModelExecutionPolicy(service.config)
+    route = router.classify("reason about dependencies", task_type="reasoning", complexity="heavy")
+    assert route["model"] == qwen
+    assert service._resident_optimize(route, "auto", "auto")["model"] == qwen
+    assert policy.resolve_task_strategy(qwen, role="reasoning") == "smart"
+    assert policy.resolve_task_strategy(qwen, role="opencode") == "opencode"
+    assert policy.resolve_task_strategy(mini, role="background_code") == "background"
+    service.scheduler.active_model = qwen
+    fast = {"task_type": "code", "complexity_score": 0, "model": mini}
+    assert service._resident_optimize(fast, "auto", "auto")["model"] == qwen

@@ -336,8 +336,9 @@ class FeatureSet:
         if isinstance(profiles_cfg, dict) and profiles_cfg:
             self.subagent_profiles: tuple[str, ...] = tuple(
                 k
-                for k in profiles_cfg.keys()
+                for k, profile in profiles_cfg.items()
                 if type(k) is str and k and k.strip() == k and "\x00" not in k
+                and (not isinstance(profile, dict) or profile.get("enabled", True) is not False)
             )
         else:
             self.subagent_profiles = ("qwen-explorer", "qwen-drafter", "qwen-critic")

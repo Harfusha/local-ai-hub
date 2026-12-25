@@ -419,8 +419,15 @@ impl Desktop {
             return true;
         };
         let retained = collector_stale(snapshot) || self.service == Some(false);
+        let metadata_only = stats["enabled"] == true
+            && (stats["mode"] == "metadata"
+                || (stats["mode"] == "personal" && stats["authorized_personal_roots_count"] == 0));
         ui.horizontal_wrapped(|ui| {
             let label = match stats["enabled"].as_bool() {
+                Some(true) if metadata_only => translations::text(self.locale, "Metadata only"),
+                Some(true) if stats["mode"] == "personal" => {
+                    translations::text(self.locale, "Personal projects only")
+                }
                 Some(true) => translations::text(self.locale, "Collector enabled"),
                 Some(false) => translations::text(self.locale, "Collector disabled"),
                 None => translations::text(self.locale, "Collector status unknown"),
@@ -446,6 +453,36 @@ impl Desktop {
             ));
         }
         ui.add_space(10.0);
+        if metadata_only {
+            ui.small(translations::text(
+                self.locale,
+                "Only counts are kept. No training content is saved.",
+            ));
+            ui.add_space(8.0);
+            let count = if ui.available_width() >= 520.0 { 3 } else { 1 };
+            ui.columns(count, |columns| {
+                for (index, (label, key)) in [
+                    ("Laya observations", "laya"),
+                    ("Verification observations", "dpo"),
+                    ("Retrieval observations", "retrieval"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let ui = &mut columns[index % count];
+                    theme::metric(
+                        ui,
+                        translations::text(self.locale, label),
+                        &count_for(self.locale, &stats["metadata_observations"][key]),
+                        translations::text(self.locale, "Observed this session"),
+                        theme::accent(ui),
+                    );
+                    ui.add_space(10.0);
+                }
+            });
+            ui.add_space(14.0);
+            return true;
+        }
         let columns = if ui.available_width() >= 950.0 {
             5
         } else if ui.available_width() >= 520.0 {
@@ -458,16 +495,8 @@ impl Desktop {
             for (index, (label, key, detail)) in [
                 ("Total samples", "total_samples", "Collected this session"),
                 ("Queued", "queue_pending", "Pending at this observation"),
-                (
-                    "Laya samples",
-                    "laya_samples_collected",
-                    "Typed decisions",
-                ),
-                (
-                    "Preference pairs",
-                    "dpo_pairs_collected",
-                    "DPO examples",
-                ),
+                ("Laya samples", "laya_samples_collected", "Typed decisions"),
+                ("Preference pairs", "dpo_pairs_collected", "DPO examples"),
                 (
                     "Retrieval triplets",
                     "retrieval_triplets_collected",

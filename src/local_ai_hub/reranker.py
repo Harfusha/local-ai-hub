@@ -1657,13 +1657,13 @@ class Reranker:
         # Otherwise a normal top-k RAG request discards the true tail before
         # the teacher-observation collector can inspect it.
         collector = getattr(self, "training_collector", None)
-        capture_training = bool(collector and getattr(collector, "enabled", False))
+        capture_training = bool(collector and collector.content_allowed())
         scoring_top_k = None if capture_training else clean_top_k
         request_key = stable_hash({
             "execution": self._execution_identity(),
             "query": clean_query,
             "documents": clean_docs,
-            "top_k": clean_top_k,
+            "top_k": scoring_top_k,
             "allow_cpu_fallback": allow_cpu_fallback,
         })
         if deadline is not None or cancel_event is not None:
@@ -1705,6 +1705,8 @@ class Reranker:
         if self._fallback_reason:
             output.setdefault("fallback_reason", self._fallback_reason)
 
+        if collector and not capture_training and output.get("success") is True:
+            collector.observe_metadata("retrieval")
         if (
             isinstance(output, dict)
             and output.get("success") is True

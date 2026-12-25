@@ -23,7 +23,7 @@ class _MockCrossEncoder:
 def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) -> None:
     triplet_file = tmp_path / "retrieval_triplets.jsonl"
     collector = LayaTrainingCollector(
-        triplet_inbox_path=triplet_file,
+        mode="personal", personal_roots=[str(tmp_path)], triplet_inbox_path=triplet_file,
         enabled=True,
     )
 
@@ -56,8 +56,9 @@ def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) 
     reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
 
     docs = ["def acquire_lock(): pass", "def send_email(): pass"]
-    res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs, top_k=top_k,
-                          qualification=qualification)
+    with collector.scoped(tmp_path):
+        res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs, top_k=top_k,
+                              qualification=qualification)
 
     assert res["success"] is True
     assert len(res["results"]) == (2 if top_k is None else top_k)
@@ -91,7 +92,7 @@ class _DummyApp:
 def test_app_laya_observation_does_not_turn_its_output_into_a_label(tmp_path: Path) -> None:
     laya_file = tmp_path / "laya_inbox.jsonl"
     collector = LayaTrainingCollector(
-        laya_inbox_path=laya_file,
+        mode="personal", personal_roots=[str(tmp_path)], laya_inbox_path=laya_file,
         enabled=True,
     )
     app = _DummyApp(collector)
@@ -124,12 +125,12 @@ def test_app_laya_observation_does_not_turn_its_output_into_a_label(tmp_path: Pa
 def test_verification_receipt_records_dpo_pair(tmp_path: Path) -> None:
     dpo_file = tmp_path / "dpo_receipts.jsonl"
     collector = LayaTrainingCollector(
-        dpo_inbox_path=dpo_file,
+        mode="personal", personal_roots=[str(tmp_path)], dpo_inbox_path=dpo_file,
         enabled=True,
     )
 
     collector.record_dpo_pair(
-        category="verification_receipt",
+        root=str(tmp_path), category="verification_receipt",
         prompt="Task task_123 criterion: pytest passing",
         chosen=json.dumps({"task_id": "task_123", "passed": True}),
         rejected="",

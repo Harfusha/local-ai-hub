@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, nullcontext
 import heapq
 import importlib
 import json
@@ -321,8 +321,20 @@ class RAGRetrievalMixin:
         if not lexical_only:
             route_options = {"language": embedding_language} if embedding_language is not None else {}
             query_route = self._embedding_retrieval_route("query", **route_options)
+        collector = getattr(getattr(self, "reranker", None), "training_collector", None)
+        capture_root = None
         with closing(self._connect()) as con:
             con.execute("BEGIN")
+            # Use the same DB snapshot as the returned candidate rows; no raw client
+            # root or workspace alias grants authority to capture content.
+            if collector and collector.personal_roots:
+                binding = con.execute(
+                    "SELECT value FROM rag_meta WHERE key=?",
+                    (self._workspace_root_identity_key(workspace),),
+                ).fetchone()
+                if binding is not None:
+                    capture_root = next((root for root in collector.personal_roots
+                                         if self._project_root_identity(root) == binding[0]), None)
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
             has_chunks = con.execute(
                 "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
@@ -1030,12 +1042,13 @@ class RAGRetrievalMixin:
                             remaining = max(0.0, deadline - time.perf_counter())
                             rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
                         documents = [c.retrieval_text for c,_ in structural] if managed else [c["text"] for c in candidates]
-                        if managed or rag_cfg.get("reranker_windowing") is True:
-                            from .reranker_contracts import windowed_rerank
+                        with collector.scoped(capture_root) if collector else nullcontext():
+                            if managed or rag_cfg.get("reranker_windowing") is True:
+                                from .reranker_contracts import windowed_rerank
 
-                            rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
-                        else:
-                            rr = self.reranker.rerank(query, documents, **rerank_options)
+                                rr = windowed_rerank(self.reranker, (embedding_query or query) if managed else query, documents, **rerank_options)
+                            else:
+                                rr = self.reranker.rerank(query, documents, **rerank_options)
                         if any(rr.get(flag) is True for flag in (
                             "outcome_unknown", "cleanup_unconfirmed", "in_progress",
                         )):

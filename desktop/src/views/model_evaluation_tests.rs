@@ -256,3 +256,37 @@ fn collector_keeps_session_scope_and_retained_or_missing_counts_explicit() {
     assert!(collector_stale(&json!({"snapshot_warming":true})));
     assert!(!collector_stale(&json!({"observability":{"stale":true}})));
 }
+
+#[test]
+fn laya_metadata_only_reports_observations_not_training_samples_or_paths() {
+    for (locale, title, observed, note) in [
+        (
+            crate::settings::Locale::English,
+            "Metadata only",
+            "Laya observations",
+            "No training content is saved.",
+        ),
+        (
+            crate::settings::Locale::Czech,
+            "Pouze metadata",
+            "Pozorování Laya",
+            "Trénovací obsah se neukládá.",
+        ),
+    ] {
+        let mut app = Desktop::new();
+        app.auto_probe = false;
+        app.locale = locale;
+        (app.page, app.view) = view_destination("Laya capture").unwrap();
+        app.snapshot_view = "Laya capture".into();
+        app.service = Some(true);
+        app.snapshot = Some(
+            json!({"training_capture":{"enabled":true,"mode":"metadata","total_samples":0,
+            "metadata_observations":{"laya":5,"dpo":2,"retrieval":7},"laya_inbox_path":"do-not-show.jsonl"}}),
+        );
+        let (text, _) = render_text(&app, 600.0, true);
+        assert!(text.contains(title) && text.contains(observed) && text.contains(note));
+        assert!(text.contains("5") && text.contains("2") && text.contains("7"));
+        assert!(!text.contains("do-not-show.jsonl"));
+        assert!(!text.contains("Total samples") && !text.contains("Celkem vzorků"));
+    }
+}

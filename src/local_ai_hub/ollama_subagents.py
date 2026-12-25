@@ -106,12 +106,16 @@ class OllamaSubagentCatalog:
     def resolve(self, name: str, available_models: set[str] | None = None) -> OllamaSubagentProfile:
         requested = str(name or self.default_profile).strip().lower()
         if requested not in self.PROFILE_NAMES:
-            valid = ", ".join(self.PROFILE_NAMES)
+            valid = ", ".join(name for name in self.PROFILE_NAMES
+                              if not isinstance(self.raw_profiles.get(name), dict)
+                              or self.raw_profiles[name].get("enabled", True) is not False)
             raise ValueError(f"unknown Ollama subagent profile; valid profiles: {valid}")
 
         raw = self.raw_profiles.get(requested, {})
         if not isinstance(raw, dict):
             raw = {}
+        if raw.get("enabled", True) is False:
+            raise ValueError(f"Ollama subagent profile is disabled: {requested}")
         models = self.config.get("models", {})
         models = models if isinstance(models, dict) else {}
         default_model = str(models.get("fast_code", "qwen2.5-coder:3b"))

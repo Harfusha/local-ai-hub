@@ -78,6 +78,8 @@ class AppRuntimeMixin:
             dpo_inbox_path=state_dir / "dpo_training_inbox.jsonl",
             triplet_inbox_path=state_dir / "retrieval_triplets.jsonl",
             enabled=training_capture_enabled,
+            mode=training_capture_cfg.get("mode", "metadata"),
+            personal_roots=training_capture_cfg.get("personal_roots", []),
         )
         self.reranker = Reranker(self.config, training_collector=self.training_collector)
         bundles = self.config.get("bundles") or {}

@@ -265,3 +265,24 @@ def test_services_route_repo_profile_to_read_only_tool_agent() -> None:
 
     assert result["success"] is True
     assert calls["args"][:3] == ("qwen-explorer", "Najdi vstup", "C:\\repo")
+
+
+def test_disabled_critic_does_not_fall_back_to_fast_or_appear_in_generated_profiles():
+    from local_ai_hub.features import FeatureSet
+    config = {
+        "models": {"fast_code": "minicpm5:15b-a2.5b-q4-k-m"},
+        "ollama_subagents": {"enabled": True, "profiles": {
+            "qwen-explorer": {"model": "minicpm5:15b-a2.5b-q4-k-m"},
+            "qwen-drafter": {"model": "minicpm5:15b-a2.5b-q4-k-m"},
+            "qwen-critic": {"enabled": False, "model": ""},
+        }},
+    }
+    catalog = OllamaSubagentCatalog(config)
+    with pytest.raises(ValueError, match="profile is disabled"):
+        catalog.resolve("qwen-critic", {"minicpm5:15b-a2.5b-q4-k-m"})
+    assert FeatureSet(config).subagent_profiles == ("qwen-explorer", "qwen-drafter")
+    config["local_ai_hub"] = {"config_schema_version": 1}
+    validate_config(config)
+    config["ollama_subagents"]["profiles"]["qwen-critic"]["enabled"] = "false"
+    with pytest.raises(ConfigError, match="qwen-critic.enabled"):
+        validate_config(config)

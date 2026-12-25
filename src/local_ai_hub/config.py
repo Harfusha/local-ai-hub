@@ -150,6 +150,16 @@ def validate_config(data: dict[str, Any]) -> None:
         if name in data and not isinstance(data[name], dict):
             raise ConfigError(f"[{name}] must be a TOML table")
 
+    capture = data.get("training_capture", {})
+    if type(capture.get("enabled", False)) is not bool:
+        raise ConfigError("training_capture.enabled must be a boolean")
+    if capture.get("mode", "metadata") not in ("metadata", "personal"):
+        raise ConfigError("training_capture.mode must be metadata or personal")
+    roots = capture.get("personal_roots", [])
+    if (not isinstance(roots, list) or any(type(root) is not str or not root or root.strip() != root
+            or "\x00" in root or not Path(root).is_absolute() for root in roots)):
+        raise ConfigError("training_capture.personal_roots must be absolute repository paths")
+
     basalt = data.get("basalt", {})
     if isinstance(basalt, dict):
         from .basalt_profiles import experimental_mini, valid_prefill_chunk
@@ -580,6 +590,8 @@ def validate_config(data: dict[str, Any]) -> None:
         for profile_name, profile in (profiles or {}).items():
             if not isinstance(profile, dict):
                 raise ConfigError(f"ollama_subagents.profiles.{profile_name} must be a TOML table")
+            if type(profile.get("enabled", True)) is not bool:
+                raise ConfigError(f"ollama_subagents.profiles.{profile_name}.enabled must be a boolean")
             _number(profile, "max_steps", minimum=1, maximum=8)
             _number(profile, "max_tool_calls", minimum=1, maximum=16)
             _number(profile, "max_tokens", minimum=64, maximum=8192)
