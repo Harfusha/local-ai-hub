@@ -518,6 +518,10 @@ class Reranker:
                 return None
         return None
 
+    def _capture_snapshot_max_bytes(self, snapshot: Path) -> int:
+        """Runtime and ordinary explicit capture retain the existing tree bound."""
+        return _SNAPSHOT_MAX_BYTES
+
     def _local_snapshot_for_model(self) -> Path | None:
         """Resolve one already-installed canonical snapshot; never downloads."""
         configured_path = Path(self.model_name).expanduser()
@@ -764,6 +768,7 @@ class Reranker:
                     raise ValueError("evaluation requires a canonical locally installed reranker snapshot")
                 resolved_model_name = str(qualified_snapshot)
                 verified = snapshot_digest_info_for_load(qualified_snapshot,
+                    max_bytes=self._capture_snapshot_max_bytes(qualified_snapshot),
                     check=lambda: check_auxiliary_budget("reranker snapshot identity"), full_postcheck_if_unavailable=True)
                 if verified is not None:
                     (before_digest, _), snapshot_current = verified

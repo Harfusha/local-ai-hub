@@ -268,6 +268,88 @@ def test_qualified_reranker_snapshot_bound_cannot_be_bypassed_by_existing_cached
     assert len(loads) == 1 and instance._snapshot_digest_value is None
 
 
+def test_offline_stock_benchmark_captures_full_pinned_tree_with_only_offline_bound(tmp_path, monkeypatch):
+    from local_ai_hub import reranker, reranker_evaluation, trained_models
+    from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+
+    snapshot = tmp_path / "models--BAAI--bge-reranker-v2-m3" / "snapshots" / BGE_REVISION
+    snapshot.mkdir(parents=True)
+    (snapshot / "weights.safetensors").write_bytes(b"mock-only weights")
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    expected, total = snapshot_digest_info(snapshot)
+    source_calls, loads = [], []
+    def resolve(repo_id, revision, sha256, *, allow_download):
+        source_calls.append((repo_id, revision, sha256, allow_download))
+        return snapshot
+    monkeypatch.setattr(trained_models, "resolve_runtime_trained_model", resolve)
+    fake_model_module = types.SimpleNamespace(CrossEncoder=lambda path, **kwargs: loads.append(path) or types.SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_model_module)
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(get_num_threads=lambda: 1))
+    monkeypatch.setattr(reranker, "_SNAPSHOT_MAX_BYTES", total - 1)
+    monkeypatch.setattr(reranker_evaluation, "_OFFLINE_STOCK_SNAPSHOT_MAX_BYTES", total, raising=False)
+    config = {"server":{"state_dir":str(tmp_path / "state")},"features":{"reranker":True},"models":{
+        "reranker":BGE_RERANKER,"reranker_revision":BGE_REVISION,"reranker_sha256":BGE_WEIGHT_SHA256,
+        "reranker_backend":"torch","reranker_device":"cpu","allow_hf_downloads":True}}
+    offline = reranker_evaluation.OfflineEvaluationReranker(config, capture_stock_identity=True)
+    monkeypatch.setattr(offline, "_candidate_specs", lambda: [("torch", "cpu")])
+    assert offline.prewarm() and offline.active_model_digest() == expected
+    assert offline._snapshot_path == snapshot.resolve() and loads == [str(snapshot)]
+    assert source_calls == [(BGE_RERANKER,BGE_REVISION,BGE_WEIGHT_SHA256,False)]
+    assert offline.release()
+    runtime = reranker.Reranker({**config, "_capture_reranker_digest": True})
+    monkeypatch.setattr(runtime, "_candidate_specs", lambda: [("torch", "cpu")])
+    assert not runtime._load_candidate(0) and runtime.active_model_digest() is None
+    assert len(loads) == 1
+    ordinary = reranker_evaluation.OfflineEvaluationReranker(config)
+    monkeypatch.setattr(ordinary, "_candidate_specs", lambda: [("torch", "cpu")])
+    assert ordinary.prewarm() and ordinary.active_model_digest() is None and ordinary.release()
+    assert ordinary.config["models"]["allow_hf_downloads"] is False
+
+    def new_offline():
+        candidate = reranker_evaluation.OfflineEvaluationReranker(config, capture_stock_identity=True)
+        monkeypatch.setattr(candidate, "_candidate_specs", lambda: [("torch", "cpu")])
+        return candidate
+
+    monkeypatch.setattr(reranker_evaluation, "_OFFLINE_STOCK_SNAPSHOT_MAX_BYTES", total - 1)
+    overbudget = new_offline()
+    assert not overbudget.prewarm() and overbudget.active_model_digest() is None
+    assert len(loads) == 2  # no new loader call after the ordinary first load
+    monkeypatch.setattr(reranker_evaluation, "_OFFLINE_STOCK_SNAPSHOT_MAX_BYTES", total)
+    wrong = snapshot.parent / ("0" * 40)
+    wrong.mkdir()
+    monkeypatch.setattr(trained_models, "resolve_runtime_trained_model", lambda *a, **kw: wrong)
+    wrong_revision = new_offline()
+    assert not wrong_revision.prewarm() and wrong_revision.active_model_digest() is None and len(loads) == 2
+    def missing(*a, **kw):
+        raise FileNotFoundError("local pinned snapshot missing")
+    monkeypatch.setattr(trained_models, "resolve_runtime_trained_model", missing)
+    absent = new_offline()
+    assert not absent.prewarm() and absent.active_model_digest() is None and len(loads) == 2
+    monkeypatch.setattr(trained_models, "resolve_runtime_trained_model", resolve)
+    def mutate(path, **kwargs):
+        loads.append(path)
+        weights = snapshot / "weights.safetensors"
+        weights.write_bytes(b"x" * weights.stat().st_size)
+        return types.SimpleNamespace()
+    fake_model_module.CrossEncoder = mutate
+    changed = new_offline()
+    assert not changed.prewarm() and changed.active_model_digest() is None and len(loads) == 3
+
+
+def test_offline_stock_capture_rejects_nonpinned_or_non_cpu_routes(tmp_path):
+    from local_ai_hub.reranker_evaluation import OfflineEvaluationReranker
+    from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+    config = {"server":{"state_dir":str(tmp_path)},"models":{
+        "reranker":BGE_RERANKER,"reranker_revision":BGE_REVISION,"reranker_sha256":BGE_WEIGHT_SHA256,
+        "reranker_backend":"torch","reranker_device":"cpu"}}
+    for key, value in [("reranker","other"),("reranker_revision","main"),("reranker_sha256","bad"),
+                       ("reranker_backend","openvino"),("reranker_device","cuda")]:
+        with pytest.raises(ValueError, match="pinned stock CPU"):
+            OfflineEvaluationReranker({**config,"models":{**config["models"],key:value}}, capture_stock_identity=True)
+    with pytest.raises(ValueError, match="boolean"):
+        OfflineEvaluationReranker(config, capture_stock_identity="true")
+
+
 def test_local_embedding_cached_digest_does_not_certify_mutation_during_reload(tmp_path, monkeypatch):
     import os
 

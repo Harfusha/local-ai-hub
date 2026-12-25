@@ -358,7 +358,13 @@ def _install_fake_offline_retrieval(monkeypatch, *, model_digest: str | None = "
         active_backend = "torch"
         active_device = "cpu"
 
-        def __init__(self, config):
+        def __init__(self, config, *, capture_stock_identity=False):
+            from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+            assert capture_stock_identity is True
+            assert config["models"]["reranker"] == BGE_RERANKER
+            assert config["models"]["reranker_revision"] == BGE_REVISION
+            assert config["models"]["reranker_sha256"] == BGE_WEIGHT_SHA256
+            assert config["models"]["allow_hf_downloads"] is False
             assert "_reranker_evaluation_only" not in config
             observed_state_dirs.append(Path(config["server"]["state_dir"]))
             self._snapshot_path = Path(config["server"]["state_dir"]) / "fake-reranker-snapshot"

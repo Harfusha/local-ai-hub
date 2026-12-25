@@ -508,11 +508,14 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
         # Validate source anchors against the exact bytes that are indexed and evaluated.
         validate_cases(corpus_root, all_cases)
 
+        from local_ai_hub.reranker_contracts import BGE_RERANKER, BGE_REVISION, BGE_WEIGHT_SHA256
+
         config = {
             "server": {"state_dir": str(state_dir)},
             "features": {"rag": True, "reranker": True},
             "models": {
-                "reranker": "BAAI/bge-reranker-v2-m3", "reranker_device": "cpu",
+                "reranker": BGE_RERANKER, "reranker_device": "cpu",
+                "reranker_revision": BGE_REVISION, "reranker_sha256": BGE_WEIGHT_SHA256,
                 "reranker_backend": "torch", "allow_hf_downloads": False,
                 "embedding": str(local_embedding_path), "embedding_device": "cpu",
                 "embedding_backend": "sentence-transformers",
@@ -528,7 +531,7 @@ def run_offline_qualification_candidate(root: Path, *, case_file: Path | None = 
         from local_ai_hub.rag import RAGStore
 
         embedding_model = EmbeddingModel(config)
-        reranker = OfflineEvaluationReranker(config)
+        reranker = OfflineEvaluationReranker(config, capture_stock_identity=True)
 
         class OfflineRAGServices:
             def __init__(self, embedder):
