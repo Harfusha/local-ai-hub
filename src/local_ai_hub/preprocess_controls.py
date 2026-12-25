@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from .features import feature_allowed
 from .preprocess_card_store import (
     ENRICHABLE_DETERMINISTIC_MODELS, ENRICHABLE_MODEL_PLACEHOLDERS, FILE_CARD_ENRICHMENT_BLOCKED,
 )
@@ -332,6 +333,8 @@ class PreprocessControlsMixin:
                     con.execute("UPDATE projects SET status='waiting' WHERE root=?", (root,))
 
     def _project_phase_allowed(self, root: str, phase: str) -> bool:
+        if phase == "rag" and not feature_allowed(self.config, "rag"):
+            return False
         from . import preprocess as services_module
         api, context = self._project_config_context(root)
         if context is None:
