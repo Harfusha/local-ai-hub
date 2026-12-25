@@ -572,3 +572,82 @@ def test_native_setup_never_overwrites_wrong_registered_artifact(tmp_path, monke
     monkeypatch.setattr(LlamaCppManagedRuntime, "_download", staticmethod(lambda *_a, **_kw: pytest.fail("must not overwrite")))
     assert provision_native_preprocessing_models(cfg)["unavailable"] == [model]
     assert target.read_bytes() == b"evil"
+
+
+def test_verified_unchanged_runtime_never_moves_or_copies_even_without_backups(installed_runtime, monkeypatch):
+    runtime = installed_runtime / '.venv'
+    identity = runtime.stat().st_ino
+    monkeypatch.setattr(setup_runtime.shutil, 'copytree', lambda *_a, **_kw: pytest.fail('must not copy'))
+    transaction = setup_runtime.SetupRuntimeTransaction(
+        installed_runtime, copy_reusable_runtime=False, preserve_runtime_in_place=True,
+    )
+    transaction.prepare()
+    assert transaction.preserved_runtime
+    assert runtime.stat().st_ino == identity
+    assert not transaction.backup.exists()
+    assert (runtime / 'package.py').read_text() == 'previous dependency'
+    assert transaction.commit()[0] is True
+    assert not transaction.recovery.exists()
+    assert runtime.stat().st_ino == identity
+
+
+def test_verified_unchanged_runtime_rollback_preserves_same_identity(installed_runtime):
+    transaction = setup_runtime.SetupRuntimeTransaction(installed_runtime, preserve_runtime_in_place=True)
+    transaction.prepare()
+    identity = transaction.venv.stat().st_ino
+    assert transaction.rollback()[0] is True
+    assert transaction.cleanup()[0] is True
+    assert transaction.venv.stat().st_ino == identity
+    assert not transaction.backup.exists()
+
+
+def test_preserve_runtime_refuses_mismatched_interpreter(installed_runtime):
+    (installed_runtime / '.venv/pyvenv.cfg').write_text('version = 1.0.0\n', encoding='utf-8')
+    transaction = setup_runtime.SetupRuntimeTransaction(installed_runtime, preserve_runtime_in_place=True)
+    with pytest.raises(ValueError, match='verified reusable runtime'):
+        transaction.prepare()
+    assert (installed_runtime / '.venv/package.py').is_file()
+    assert not transaction.backup.exists()
+
+
+def test_prepare_setup_runtime_verified_environment_skips_every_pip_install(installed_runtime, monkeypatch):
+    from tools import setup
+    calls=[]
+    monkeypatch.setattr(setup,'prepare_state_migration_runtime',lambda *_:pytest.fail('must not reinstall core'))
+    monkeypatch.setattr(setup,'_add_runtime_site_packages',lambda python:calls.append(('site',python)))
+    monkeypatch.setattr(setup,'run',lambda cmd,**_kw:calls.append(tuple(cmd[1:])))
+    monkeypatch.setattr(setup,'verify_installed_runtime',lambda python,root:calls.append(('identity',root)))
+    tx=setup_runtime.SetupRuntimeTransaction(installed_runtime,copy_reusable_runtime=False,preserve_runtime_in_place=True)
+    python=setup.prepare_setup_runtime(installed_runtime,tx)
+    assert python==setup.venv_python(installed_runtime/'.venv')
+    assert calls==[('site',python),('-m','pip','check'),('identity',installed_runtime)]
+    assert tx.commit()[0] is True
+
+
+def test_unchanged_manifest_dependency_repair_reuses_copy_and_only_resolves_core_group(installed_runtime, monkeypatch):
+    from tools import setup
+    calls=[]
+    monkeypatch.setattr(setup,'prepare_state_migration_runtime',lambda *_:pytest.fail('must not rebuild a compatible repair candidate'))
+    monkeypatch.setattr(setup,'_add_runtime_site_packages',lambda python:calls.append(('site',python)))
+    monkeypatch.setattr(setup,'run',lambda cmd,**_kw:calls.append(tuple(cmd[1:])))
+    monkeypatch.setattr(setup,'verify_installed_runtime',lambda python,root:calls.append(('identity',root)))
+    tx=setup_runtime.SetupRuntimeTransaction(installed_runtime,copy_reusable_runtime=True)
+    python=setup.prepare_setup_runtime(installed_runtime,tx,repair_existing_core=True)
+    assert tx.reused_runtime and not tx.preserved_runtime
+    assert calls==[('-m','pip','install','--disable-pip-version-check','-r',str(installed_runtime/'requirements-core.txt')),
+                   ('site',python),('-m','pip','check'),('identity',installed_runtime)]
+    assert (tx.backup/'package.py').read_text()=='previous dependency'
+    (tx.venv/'package.py').write_text('failed repair',encoding='utf-8')
+    assert tx.rollback()[0] is True
+    assert (tx.venv/'package.py').read_text()=='previous dependency'
+    assert tx.cleanup()[0] is True
+
+
+def test_preserve_runtime_rejects_replaced_directory_between_verification_and_prepare(installed_runtime):
+    tx=setup_runtime.SetupRuntimeTransaction(installed_runtime,preserve_runtime_in_place=True)
+    original=installed_runtime/'original-runtime'
+    tx.venv.rename(original)
+    setup_runtime.shutil.copytree(original,tx.venv)
+    with pytest.raises(ValueError,match='verified reusable runtime'):
+        tx.prepare()
+    assert (original/'package.py').is_file() and (tx.venv/'package.py').is_file()

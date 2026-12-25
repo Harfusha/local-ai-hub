@@ -65,10 +65,14 @@ def _can_reuse_runtime(venv: Path, python: Path) -> bool:
 class SetupRuntimeTransaction:
     """Stage at the final venv path so its entrypoint paths remain valid."""
 
-    def __init__(self, install_dir: Path, *, copy_reusable_runtime: bool = True):
+    def __init__(self, install_dir: Path, *, copy_reusable_runtime: bool = True,
+                 preserve_runtime_in_place: bool = False):
         self.install = Path(os.path.abspath(install_dir))
         self.copy_reusable_runtime = copy_reusable_runtime
+        self._preserve_requested = preserve_runtime_in_place
+        self.preserved_runtime = False
         self.venv = self.install / ".venv"
+        self._preserved_identity = _directory_identity(self.venv) if preserve_runtime_in_place else None
         self.recovery = update_recovery_path(self.install)
         self.backup = self.recovery / ".venv"
         self.failed = self.recovery / "failed-venv"
@@ -79,11 +83,16 @@ class SetupRuntimeTransaction:
         self._accepted = False
         self._reuse_runtime = False
 
+    @property
+    def reused_runtime(self) -> bool:
+        return self._reuse_runtime
+
     def _write_status(self, status: str) -> None:
         write_install_report(self.recovery / "update.json", {
             "operation": "source_setup", "install": str(self.install),
             "status": status, "had_runtime": self._original is not None,
             "reuse_runtime": self._reuse_runtime,
+            "preserved_runtime": self.preserved_runtime,
         })
 
     def _check_recovery(self) -> None:
@@ -116,14 +125,15 @@ class SetupRuntimeTransaction:
         if has_unexpected_python_link(self.install, python):
             raise ValueError(f"managed runtime contains an unexpected Python link: {python}")
         self._original = _directory_identity(self.venv)
-        self._reuse_runtime = (
-            self.copy_reusable_runtime and self._original is not None
-            and _can_reuse_runtime(self.venv, python)
-        )
+        compatible = self._original is not None and _can_reuse_runtime(self.venv, python)
+        if self._preserve_requested and (not compatible or self._original != self._preserved_identity):
+            raise ValueError("verified reusable runtime changed before source update")
+        self.preserved_runtime = self._preserve_requested
+        self._reuse_runtime = bool(compatible and (self.copy_reusable_runtime or self.preserved_runtime))
         self.recovery.mkdir(parents=True)
         self._recovery_identity = _directory_identity(self.recovery)
         self._write_status("preparing")
-        if self._original is not None:
+        if self._original is not None and not self.preserved_runtime:
             os.replace(self.venv, self.backup)
             if self._reuse_runtime:
                 # Preserve stdlib interpreter links in a matching environment.
@@ -173,6 +183,8 @@ class SetupRuntimeTransaction:
     def commit(self) -> tuple[bool, str]:
         if not self._prepared or self._restored:
             return False, "unprepared or restored runtime cannot be committed"
+        if self.preserved_runtime and not self._is_restored():
+            return False, "preserved runtime identity changed; acceptance refused"
         self._accepted = True
         try:
             if not self.recovery.exists() and not _has_link_component(self.recovery):

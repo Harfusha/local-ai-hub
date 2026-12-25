@@ -16,6 +16,7 @@ SPEC.loader.exec_module(setup)
 
 
 class _RuntimeTransaction:
+    preserved_runtime = False
     def __init__(self, install_dir: Path, **_kwargs):
         self.backup = install_dir / "recovery" / ".venv"
         self.recovery = install_dir / "recovery"
