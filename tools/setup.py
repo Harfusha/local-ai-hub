@@ -159,7 +159,7 @@ from tools.sync_provider_docs import (  # noqa: E402
     write_provider_capability_manifests,
 )
 from local_ai_hub.llama_cpp_runtime import LlamaCppManagedRuntime, llama_cpp_backend_selection, llama_cpp_managed_selected  # noqa: E402
-from local_ai_hub.features import FeatureSet  # noqa: E402
+from local_ai_hub.features import FeatureSet, feature_allowed  # noqa: E402
 from local_ai_hub.managed_routes import managed_model_names  # noqa: E402
 from local_ai_hub.generator import (
     AUTOSETUP_POLICY_BEGIN as AUTOSETUP_BEGIN,
@@ -4837,8 +4837,32 @@ def merge_autosetup_policy(path: Path, backup_enabled: bool, skills_dir: Path) -
     log(f"Autosetup policy installed: {path}")
 
 
+def serena_setup_selected(cfg: dict[str, Any], *, skip_tools: bool) -> bool:
+    """The same effective selection controls installation and its report."""
+    setup = cfg.get("setup", {})
+    intelligence = cfg.get("code_intelligence", {})
+    return (
+        not skip_tools
+        and bool(setup.get("install_optional_tools", True))
+        and feature_allowed(cfg, "code_intelligence")
+        and bool(intelligence.get("enabled", True))
+        and bool(intelligence.get("serena_enabled", True))
+    )
+
+
 def install_tool_env(install_dir: Path, name: str, package: str, executables: list[str]) -> Path | None:
     venv = install_dir / "tool-envs" / name
+    # A simple exact package pin can be checked once, without resolving or
+    # upgrading a healthy existing tool environment. Other specifiers retain
+    # their ordinary install/upgrade semantics.
+    existing = next((candidate for executable in executables
+                     if (candidate := venv_executable(venv, executable)).is_file()), None)
+    if (existing is not None
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*==[A-Za-z0-9][A-Za-z0-9_.+!-]*", package)
+            and verify_selected_environment(venv_python(venv), venv, (),
+                                            extra_requirements=(package, "pip"))):
+        log(f"{name} environment already satisfies the selected package; skipping install")
+        return existing
     try:
         python = ensure_venv(venv)
         run([str(python), "-m", "pip", "install", "--disable-pip-version-check", "--upgrade", package], timeout=1800)
@@ -7372,10 +7396,9 @@ def install_managed_runtime(
     if args.adopt_existing_hub_blocks or setup_cfg.get("adopt_existing_hub_blocks", True):
         _ADOPT_UNOWNED_HUB_BLOCKS = True
     install_phase(args, "Installing selected tools and search components")
-    if not args.skip_tools and bool(setup_cfg.get("install_optional_tools", True)):
-        intelligence = cfg.get("code_intelligence", {})
-        if intelligence.get("serena_enabled", True):
-            serena = install_tool_env(install_dir, "serena", str(cfg.get("tools", {}).get("serena_package", "serena-agent==1.7.0")), ["serena"])
+    serena_selected = serena_setup_selected(cfg, skip_tools=args.skip_tools)
+    if serena_selected:
+        serena = install_tool_env(install_dir, "serena", str(cfg.get("tools", {}).get("serena_package", "serena-agent==1.7.0")), ["serena"])
 
     features = cfg.get("features", {})
     model_cfg = cfg.get("models", {})
@@ -7762,7 +7785,7 @@ def install_managed_runtime(
             "Managed llama.cpp or its configured model is not ready; inspect the exact error, "
             "preserve the configured provider, and follow the llama.cpp steps in docs/INSTALLER_RECOVERY.md."
         )
-    if not args.skip_tools and bool(setup_cfg.get("install_optional_tools", True)) and bool(cfg.get("code_intelligence", {}).get("serena_enabled", True)) and serena is None:
+    if serena_selected and serena is None:
         manual_actions.append("Serena installation did not complete; rerun setup or follow the external-tool guide.")
     if not args.skip_agent_config and bool(setup_cfg.get("install_agent_configs", True)):
         if agent_config_error:
@@ -7771,11 +7794,6 @@ def install_managed_runtime(
             )
         else:
             manual_actions.append("Restart configured coding agents so they reload MCP, skills, and instructions.")
-    serena_selected = (
-        not args.skip_tools
-        and bool(setup_cfg.get("install_optional_tools", True))
-        and bool(cfg.get("code_intelligence", {}).get("serena_enabled", True))
-    )
     agent_names = ("codex", "claude", "gemini", "antigravity", "cursor", "windsurf", "copilot", "opencode", "devin")
     agent_manual_actions_by_provider = provider_manual_actions(agent_config_manual_actions)
     agent_component_selection = {

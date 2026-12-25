@@ -28,6 +28,8 @@ A configured specialist vision-only route is independent of foreground text-mode
 
 Disabled code intelligence skips Serena discovery, startup preflight and external-index work before resource checks. Both direct MCP generators follow the same public capability, preserving built-in deterministic indexing and independently enabled internal preprocessing.
 
+Setup uses one effective Serena selection for installation, repair and reporting. A healthy existing exact-pinned Serena tool environment with a supported executable is verified once and reused without pip; missing, stale or non-pinned selections retain ordinary installation behavior.
+
 ## Auxiliary selection (all profiles)
 
 On ROCm hosts, a recognized Radeon APU (e.g. 780M) alone defaults to Integrated with at least 16 GiB system RAM, otherwise CPU. Its reported memory aperture is not dedicated VRAM. With an APU and an RX card, only the RX card's dedicated VRAM determines the automatic foreground tier. Detection does not qualify a model or backend by itself.
