@@ -3303,6 +3303,8 @@ impl Desktop {
                     ctx.data_mut(|data| data.insert_temp(panel_id, panel));
                     ctx.request_repaint();
                 }
+                summary::render_recent_patterns(ui, snapshot.unwrap_or(&Value::Null), self.locale,
+                    connection.online != Some(true));
                 super::home_live_charts(
                     ui,
                     self.locale,

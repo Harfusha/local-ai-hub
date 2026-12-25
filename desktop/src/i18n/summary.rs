@@ -73,7 +73,7 @@ const CATALOG: &[(&str, &str)] = &[
     ),
     (
         "No patterns reported in available telemetry",
-        "V dostupné telemetrii nejsou hlášeny žádné vzorce",
+        "V dostupné telemetrii nejsou hlášeny žádné signály k prověření",
     ),
     (
         "No records in this period",
@@ -82,9 +82,9 @@ const CATALOG: &[(&str, &str)] = &[
     ("Offline", "Offline"),
     (
         "Patterns are stale; refresh before acting",
-        "Vzorce jsou zastaralé; před akcí obnovte data",
+        "Signály jsou zastaralé; před akcí obnovte data",
     ),
-    ("Patterns unavailable", "Vzorce nejsou dostupné"),
+    ("Patterns unavailable", "Signály nejsou dostupné"),
     (
         "Process liveness reported; this does not prove all subsystems healthy",
         "Byl hlášen běh procesu; nepotvrzuje to správný stav všech subsystémů",
@@ -420,10 +420,18 @@ const CATALOG: &[(&str, &str)] = &[
         "Selected metrics period · latency in milliseconds",
         "Zvolené období metrik · latence v milisekundách",
     ),
-    ("Recent patterns", "Nedávné vzorce"),
+    ("Inference failure rate", "Podíl neúspěšných požadavků na model"),
+    ("Average queue wait", "Průměrné čekání ve frontě"),
+    ("Low cache hit rate", "Nízká míra využití mezipaměti"),
+    ("Model fallback count", "Použití náhradního modelu"),
+    ("Inference retry count", "Opakované pokusy inference"),
+    ("Dropped telemetry records (writer status)", "Ztracené záznamy telemetrie (stav zápisu)"),
+    ("Other reported pattern", "Jiný nahlášený signál"),
+    ("No patterns in last report", "V posledním hlášení žádné signály"),
+    ("Recent patterns", "Signály k prověření"),
     (
-        "Selected metrics period · retained samples",
-        "Zvolené období metrik · zachované vzorky",
+        "Hub-wide telemetry · retained samples in selected period",
+        "Telemetrie celého Hubu · uchované záznamy ve zvoleném období",
     ),
     ("Hardware at a glance", "Přehled hardwaru"),
     (

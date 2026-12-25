@@ -2965,6 +2965,40 @@ fn recent_request_actions_use_czech_human_labels_and_unknown_fallback() {
 }
 
 #[test]
+fn recent_patterns_are_visible_on_default_and_project_overview_without_backend_reads() {
+    let mut snapshot = observed();
+    snapshot["observability"]["data_available"] = json!(true);
+    snapshot["observability"]["hotspots"] = json!([
+        {"signal":"inference_failure_rate","value":0.125},
+        {"signal":"queue_wait","value_ms":750},
+        {"signal":"low_cache_hit_rate","value":0.15},
+        {"signal":"frequent_model_fallbacks","count":8},
+        {"signal":"frequent_ollama_retries","count":12},
+        {"signal":"telemetry_queue_drops","count":3}
+    ]);
+    for (locale, title, failure, wait, cache, fallback, retry, drops) in [
+        (settings::Locale::English, "Recent patterns", "Inference failure rate", "Average queue wait", "Low cache hit rate", "Model fallback count", "Inference retry count", "Dropped telemetry records (writer status)"),
+        (settings::Locale::Czech, "Signály k prověření", "Podíl neúspěšných požadavků na model", "Průměrné čekání ve frontě", "Nízká míra využití mezipaměti", "Použití náhradního modelu", "Opakované pokusy inference", "Ztracené záznamy telemetrie (stav zápisu)"),
+    ] {
+        for repo in ["", "/projects/atlas-a"] {
+            let mut app = app(snapshot.clone());
+            app.locale = locale;
+            app.repo = repo.into();
+            let ctx = context();
+            for width in [800.0, 1200.0] {
+                let out = frame(&mut app, &ctx, egui::vec2(width, 2400.0), vec![], false);
+                let visible = labels(&out);
+                for expected in [title, failure, wait, cache, fallback, retry, drops, "12.5%", "750 ms", "15.0%", "8", "12", "3"] {
+                    assert!(visible.contains(&expected), "missing {expected} for {repo} at {width}: {visible:?}");
+                }
+                assert!(!visible.iter().any(|label| label.contains("frequent_ollama_retries")));
+                assert!(app.operations.is_empty(), "Rendering must not issue an additional report request");
+            }
+        }
+    }
+}
+
+#[test]
 fn default_overview_shows_savings_ranges_without_opening_usage() {
     let mut snapshot = observed();
     let obs = &mut snapshot["observability"];

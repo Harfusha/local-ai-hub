@@ -574,47 +574,106 @@ fn render_telemetry_breakdowns(
     }
 }
 
-fn render_recent_patterns(ui: &mut egui::Ui, snapshot: &Value, locale: crate::settings::Locale) {
-    section_card(
-        ui,
-        locale,
-        "Recent patterns",
-        "Selected metrics period · retained samples",
-        |ui| {
-            let observability = &snapshot["observability"];
-            let Some(patterns) = observability["hotspots"].as_array().filter(|_| {
-                observability["data_available"] == true && observability["enabled"] != false
-            }) else {
-                ui.weak(translations::text(locale, "Patterns unavailable"));
-                return;
-            };
-            if aggregate_stale(snapshot) {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    translations::text(locale, "Patterns are stale; refresh before acting"),
-                );
-            }
-            if patterns.is_empty() {
-                ui.weak(translations::text(
-                    locale,
-                    "No patterns reported in available telemetry",
-                ));
-            }
-            for pattern in patterns {
-                let value = pattern
-                    .get("value")
-                    .or_else(|| pattern.get("value_ms"))
-                    .or_else(|| pattern.get("count"))
-                    .unwrap_or(&Value::Null);
-                ui.label(format!(
-                    "{} · {}: {}",
-                    crate::records::display(&pattern["type"]),
-                    crate::records::display(&pattern["signal"]),
-                    crate::records::display(value)
-                ));
-            }
-        },
-    );
+fn recent_pattern_label(signal: &str) -> &'static str {
+    match signal {
+        "inference_failure_rate" => "Inference failure rate",
+        "queue_wait" => "Average queue wait",
+        "low_cache_hit_rate" => "Low cache hit rate",
+        "frequent_model_fallbacks" => "Model fallback count",
+        // The legacy event key mentions Ollama; the aggregate counts measured
+        // retries across inference providers, not only Ollama.
+        "frequent_ollama_retries" => "Inference retry count",
+        "telemetry_queue_drops" => "Dropped telemetry records (writer status)",
+        _ => "Other reported pattern",
+    }
+}
+
+fn recent_pattern_value(
+    signal: &str,
+    ratio: Option<f64>,
+    milliseconds: Option<f64>,
+    count: Option<u64>,
+) -> Option<String> {
+    match signal {
+        "inference_failure_rate" | "low_cache_hit_rate" => ratio
+            .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))
+            .map(|value| format!("{:.1}%", value * 100.0)),
+        "queue_wait" => milliseconds
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| format!("{value:.0} ms")),
+        "frequent_model_fallbacks" | "frequent_ollama_retries" | "telemetry_queue_drops" =>
+            count.map(|value| value.to_string()),
+        _ => None,
+    }
+}
+
+fn recent_patterns_source(snapshot: &Value) -> Option<&Value> {
+    let source = &snapshot["dependency_status"]["telemetry.summary"];
+    if snapshot["outcome_unknown"] == true || snapshot["snapshot_warming"] == true
+        || source["degraded"] == true
+        || (snapshot["success"] == false && source["degraded"] != false)
+    {
+        return None;
+    }
+    snapshot.get("observability").filter(|source| source.is_object()
+        && source["success"] != false && source["degraded"] != true)
+}
+
+// Both Home scopes and Performance & health reuse this compact, read-only
+// projection of the existing snapshot. Never infer a clean bill of health
+// from missing or stale telemetry.
+pub(crate) fn render_recent_patterns(
+    ui: &mut egui::Ui,
+    snapshot: &Value,
+    locale: crate::settings::Locale,
+    last_reported: bool,
+) {
+    let t = |label| translations::text(locale, label);
+    crate::theme::card(ui).inner_margin(12).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        crate::theme::section_heading(ui, t("Recent patterns"), t("Hub-wide telemetry · retained samples in selected period"));
+        let observability = recent_patterns_source(snapshot);
+        let Some(patterns) = observability.filter(|source| source["data_available"] == true
+            && source["enabled"] != false).and_then(|source| source["hotspots"].as_array()) else {
+            ui.weak(t(if observability.is_some_and(|source| source["enabled"] == false) {
+                "Telemetry disabled"
+            } else { "Patterns unavailable" }));
+            return;
+        };
+        let stale = last_reported || aggregate_stale(snapshot) || metric_stale(snapshot, "telemetry.summary")
+            || snapshot["hub_online"] == false;
+        if stale {
+            ui.colored_label(ui.visuals().warn_fg_color, t("Patterns are stale; refresh before acting"));
+        }
+        if patterns.is_empty() {
+            ui.weak(t(if stale { "No patterns in last report" }
+                else { "No patterns reported in available telemetry" }));
+            return;
+        }
+        let columns = if ui.available_width() >= 840.0 { 3 }
+            else if ui.available_width() >= 450.0 { 2 } else { 1 };
+        for row in patterns.chunks(columns) {
+            ui.columns(row.len(), |cells| {
+                for (cell, pattern) in cells.iter_mut().zip(row) {
+                    let signal = pattern["signal"].as_str().unwrap_or("");
+                    let label = recent_pattern_label(signal);
+                    let metric = recent_pattern_value(signal, numeric(&pattern["value"]),
+                        numeric(&pattern["value_ms"]), pattern["count"].as_u64());
+                    cell.spacing_mut().item_spacing.y = 2.0;
+                    let label_response = cell.add(egui::Label::new(egui::RichText::new(t(label)).size(12.0)
+                        .color(crate::theme::muted(cell))).wrap());
+                    if label == "Other reported pattern" && !signal.is_empty() {
+                        let _ = label_response.on_hover_text(signal);
+                    }
+                    let color = if stale || metric.is_none() { crate::theme::muted(cell) }
+                        else { cell.visuals().warn_fg_color };
+                    cell.add(egui::Label::new(egui::RichText::new(metric.as_deref().unwrap_or(t("Unknown")))
+                        .size(17.0).strong().color(color)).wrap());
+                }
+            });
+        }
+    });
+    ui.add_space(8.0);
 }
 
 fn telemetry_line(snapshot: &Value, locale: crate::settings::Locale) -> String {
@@ -3166,7 +3225,7 @@ pub fn render(
         );
     }
     if view == "Overview" {
-        render_recent_patterns(ui, snapshot, locale);
+        render_recent_patterns(ui, snapshot, locale, false);
         render_telemetry_breakdowns(ui, snapshot, locale);
         section_card(
             ui,
@@ -4976,34 +5035,39 @@ mod tests {
     }
 
     #[test]
+    fn recent_pattern_projection_preserves_known_units_and_unknown_values() {
+        assert_eq!(recent_pattern_value("inference_failure_rate", Some(0.125), None, None).as_deref(), Some("12.5%"));
+        assert_eq!(recent_pattern_value("low_cache_hit_rate", Some(0.0), None, None).as_deref(), Some("0.0%"));
+        assert_eq!(recent_pattern_value("queue_wait", None, Some(750.0), None).as_deref(), Some("750 ms"));
+        assert_eq!(recent_pattern_value("frequent_ollama_retries", None, None, Some(12)).as_deref(), Some("12"));
+        assert_eq!(recent_pattern_label("frequent_ollama_retries"), "Inference retry count");
+        assert_eq!(recent_pattern_value("inference_failure_rate", Some(4.0), None, None), None);
+        assert_eq!(recent_pattern_value("inference_failure_rate", Some(f64::NAN), None, None), None);
+        assert_eq!(recent_pattern_value("queue_wait", None, Some(-1.0), None), None);
+        assert_eq!(recent_pattern_value("frequent_ollama_retries", Some(0.0), None, None), None);
+        assert_eq!(recent_pattern_value("future_signal", Some(0.0), Some(750.0), Some(5)), None);
+    }
+
+    #[test]
     fn overview_exposes_recent_patterns_and_distinguishes_unavailable() {
         let cases = [
-            (
-                json!({"observability":{"data_available":true,"hotspots":[{"type":"reliability","signal":"inference_failure_rate","value":1.0}]}}),
-                "reliability · inference_failure_rate: 1.0",
-            ),
-            (
-                json!({"observability":{"data_available":true,"hotspots":[]}}),
-                "No patterns reported in available telemetry",
-            ),
-            (
-                json!({"observability":{"data_available":false,"hotspots":[]}}),
-                "Patterns unavailable",
-            ),
-            (
-                json!({"observability":{"data_available":true}}),
-                "Patterns unavailable",
-            ),
-            (
-                json!({"observability":{"data_available":true,"stale":true,"hotspots":[{"type":"efficiency","signal":"low_cache_hit_rate","value":0}]}}),
-                "Patterns are stale; refresh before acting",
-            ),
+            (json!({"observability":{"data_available":true,"hotspots":[{"type":"reliability","signal":"inference_failure_rate","value":1.0}]}}), "Inference failure rate", Some("100.0%")),
+            (json!({"observability":{"data_available":true,"hotspots":[]}}), "No patterns reported in available telemetry", None),
+            (json!({"observability":{"data_available":false,"hotspots":[]}}), "Patterns unavailable", None),
+            (json!({"observability":{"enabled":false,"data_available":true,"hotspots":[{"signal":"queue_wait","value_ms":750}]}}), "Telemetry disabled", None),
+            (json!({"observability":{"data_available":true}}), "Patterns unavailable", None),
+            (json!({"observability":{"data_available":true,"stale":true,"hotspots":[{"type":"efficiency","signal":"low_cache_hit_rate","value":0}]}}), "Patterns are stale; refresh before acting", Some("0.0%")),
+            (json!({"dependency_status":{"telemetry.summary":{"degraded":true}},"observability":{"data_available":true,"hotspots":[{"signal":"inference_failure_rate","value":1.0}]}}), "Patterns unavailable", None),
+            (json!({"snapshot_warming":true,"observability":{"data_available":true,"hotspots":[]}}), "Patterns unavailable", None),
+            (json!({"dependency_status":{"telemetry.summary":{"stale":true}},"observability":{"data_available":true,"hotspots":[]}}), "No patterns in last report", None),
+            (json!({"observability":{"data_available":true,"hotspots":[{"signal":"inference_failure_rate","value":4.0}]}}), "Inference failure rate", Some("Unknown")),
+            (json!({"observability":{"data_available":true,"hotspots":[{"signal":"future_signal","value":0}]}}), "Other reported pattern", Some("Unknown")),
         ];
-        for (snapshot, expected) in cases {
+        for (snapshot, expected, value) in cases {
             let ctx = egui::Context::default();
             ctx.enable_accesskit();
             let output = crate::run_ui_frame(&ctx, Default::default(), |ui| {
-                render_recent_patterns(ui, &snapshot, crate::settings::Locale::English);
+                render_recent_patterns(ui, &snapshot, crate::settings::Locale::English, false);
             });
             let tree = output.platform_output.accesskit_update.unwrap();
             let labels: Vec<_> = tree
@@ -5012,6 +5076,12 @@ mod tests {
                 .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
                 .collect();
             assert!(labels.iter().any(|label| label == expected), "{labels:?}");
+            if let Some(value) = value {
+                assert!(labels.iter().any(|label| label == value), "{labels:?}");
+            } else {
+                assert!(!labels.iter().any(|label| label == "0.0%" || label == "100.0%"), "{labels:?}");
+            }
+            assert!(!labels.iter().any(|label| label.contains("inference_failure_rate") || label.contains("future_signal")), "Raw internal identifiers must not leak into display labels: {labels:?}");
         }
     }
 

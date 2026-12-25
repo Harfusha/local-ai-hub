@@ -1450,6 +1450,8 @@ impl Desktop {
             self.open_endpoint_group(ctx, group);
             return None;
         }
+        summary::render_recent_patterns(ui, snapshot.unwrap_or(&Value::Null), self.locale,
+            reported_online != Some(true));
         if let Some(id) = trace_request {
             global::clear_overview_restore_target(ctx, self.scope_id);
             self.open_request_trace_search(ctx, id);
