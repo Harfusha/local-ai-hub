@@ -1222,19 +1222,19 @@ class EmbeddingModel:
                 return model
 
             local_digest = None
-            local_observed = {}
+            local_source_current = None
             local_path = Path(self.model_name)
             if (snapshot_pin is None and local_path.is_dir()
                     and self._snapshot_revision_from_path(local_path) is None):
                 # A local directory may have no Hugging Face revision. Identify
-                # its actual files once per load for persistent vector spaces.
-                from .model_file_identity import snapshot_digest_info
+                # actual files once per unchanged tree for persistent vector spaces.
+                from .model_file_identity import snapshot_digest_for_load
 
-                info = snapshot_digest_info(
-                    local_path, observed=local_observed,
-                    check=lambda: check_auxiliary_budget("local embedding identity"),
+                verified = snapshot_digest_for_load(
+                    local_path, check=lambda: check_auxiliary_budget("local embedding identity"),
                 )
-                local_digest = info[0] if info is not None else None
+                if verified is not None:
+                    local_digest, local_source_current = verified
             model = load_model(
                 self,
                 uses_cuda=uses_torch_cuda(backend, device),
@@ -1246,11 +1246,8 @@ class EmbeddingModel:
             self.active_backend = backend
             self.active_device = str(device)
             identity = f"{backend}:{device}:{loaded_model_name}"
-            if local_digest is not None:
-                from .model_file_identity import snapshot_still_matches
-
-                if loaded_model_name != self.model_name or not snapshot_still_matches(local_path, local_observed):
-                    local_digest = None
+            if local_digest is not None and (loaded_model_name != self.model_name or not local_source_current()):
+                local_digest = None
             self._record_model_provenance(
                 identity, model=model,
                 digest=snapshot_pin.digest if snapshot_pin is not None else verified_e5.weight_digest if verified_e5 is not None else local_digest,

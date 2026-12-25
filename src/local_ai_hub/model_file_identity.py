@@ -4,9 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .request_budget import BudgetExceededError
 
@@ -53,7 +54,8 @@ class ProcessModelVerificationCache:
         result, _ = self.verify_with_observation(key, observe=observe, verify=verify)
         return result
 
-    def verify_with_observation(self, key: tuple[Any, ...], *, observe, verify) -> tuple[Any, Any]:
+    def verify_with_observation(self, key: tuple[Any, ...], *, observe, verify,
+                                wait_check: Callable[[], None] | None = None) -> tuple[Any, Any]:
         """Return the exact observation bound to verification, or None when uncached."""
         try:
             current = observe()
@@ -66,6 +68,9 @@ class ProcessModelVerificationCache:
             if result is None or result is False:
                 raise ValueError("model snapshot verification did not succeed")
             return result, None
+        except BudgetExceededError:
+            # A cancelled caller does not make an already verified file stale.
+            raise
         except BaseException:
             with self._lock:
                 self._verified.pop(key, None)
@@ -94,7 +99,14 @@ class ProcessModelVerificationCache:
             return entry
 
         flight_key = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()
-        entry, _ = self._flights.do(flight_key, execute)
+        class WaitBudget:
+            def is_set(self) -> bool:
+                if wait_check is not None:
+                    wait_check()
+                return False
+
+        entry, _ = self._flights.do(flight_key, execute,
+                                    cancel_event=WaitBudget() if wait_check is not None else None)
         if observe() != entry[0]:
             with self._lock:
                 if self._verified.get(key) is entry:
@@ -107,63 +119,77 @@ class ProcessModelVerificationCache:
 MODEL_VERIFICATION_CACHE = ProcessModelVerificationCache()
 
 
+def _snapshot_files(snapshot: Path, *, max_bytes: int, check=None):
+    """One traversal contract for both hashing and cheap file observations."""
+    if check is not None:
+        check()
+    if snapshot.is_symlink():
+        raise ValueError("unsafe model snapshot root")
+    root = snapshot.resolve(strict=True)
+    if not root.is_dir():
+        raise ValueError("model snapshot is not a directory")
+    allowed_root = root.parent.parent.resolve(strict=True) if root.parent.name == "snapshots" else root
+    if os.path.commonpath((str(allowed_root), str(root))) != str(allowed_root):
+        raise ValueError("model snapshot escapes allowed root")
+    total_bytes = count = 0
+
+    def fail(error):
+        raise error
+
+    for directory, dirs, files in os.walk(root, topdown=True, followlinks=False, onerror=fail):
+        if check is not None:
+            check()
+        base = Path(directory)
+        if any((base / name).is_symlink() for name in dirs):
+            raise ValueError("unsafe model snapshot directory")
+        dirs.sort()
+        for name in sorted(files):
+            if check is not None:
+                check()
+            path = base / name
+            resolved = path.resolve(strict=True)
+            if os.path.commonpath((str(allowed_root), str(resolved))) != str(allowed_root):
+                raise ValueError("model snapshot file escapes allowed root")
+            before = resolved.stat()
+            if not stat.S_ISREG(before.st_mode):
+                raise ValueError("model snapshot file is not regular")
+            total_bytes += before.st_size
+            count += 1
+            if count > _SNAPSHOT_MAX_FILES or total_bytes > max_bytes:
+                raise ValueError("model snapshot exceeds verification limits")
+            yield path.relative_to(root).as_posix(), resolved, before
+    if count == 0:
+        raise ValueError("empty model snapshot")
+
+
 def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES, check=None, observed=None) -> tuple[str, int] | None:
     """Hash a bounded local snapshot, rejecting unsafe links and concurrent edits."""
     try:
-        if snapshot.is_symlink():
-            return None
-        root = snapshot.resolve(strict=True)
-        if not root.is_dir():
-            return None
-        allowed_root = root.parent.parent.resolve(strict=True) if root.parent.name == "snapshots" else root
-        if os.path.commonpath((str(allowed_root), str(root))) != str(allowed_root):
-            return None
         entries: list[dict[str, Any]] = []
         total_bytes = 0
         observed_files = {}
-        for directory, dirs, files in os.walk(root, topdown=True, followlinks=False):
-            if check is not None:
-                check()
-            base = Path(directory)
-            for name in dirs:
-                child = base / name
-                if child.is_symlink():
+        for relative, resolved, before in _snapshot_files(snapshot, max_bytes=max_bytes, check=check):
+            total_bytes += before.st_size
+            digest = hashlib.sha256()
+            with resolved.open("rb") as source:
+                opened = os.fstat(source.fileno())
+                if (opened.st_size, opened.st_mtime_ns, opened.st_ino) != (
+                    before.st_size, before.st_mtime_ns, before.st_ino,
+                ):
                     return None
-            dirs.sort()
-            for name in sorted(files):
-                path = base / name
-                resolved = path.resolve(strict=True)
-                if os.path.commonpath((str(allowed_root), str(resolved))) != str(allowed_root):
-                    return None
-                before = resolved.stat()
-                if not resolved.is_file():
-                    return None
-                total_bytes += before.st_size
-                if len(entries) >= _SNAPSHOT_MAX_FILES or total_bytes > max_bytes:
-                    return None
-                digest = hashlib.sha256()
-                with resolved.open("rb") as source:
-                    opened = os.fstat(source.fileno())
-                    if (opened.st_size, opened.st_mtime_ns, opened.st_ino) != (
-                        before.st_size, before.st_mtime_ns, before.st_ino,
-                    ):
-                        return None
-                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                        if check is not None:
-                            check()
-                        digest.update(chunk)
-                    after = os.fstat(source.fileno())
-                final = resolved.stat()
-                identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-                if identity_before != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
-                    return None
-                if identity_before != (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns):
-                    return None
-                observed_files[path.relative_to(root).as_posix()] = identity_before
-                entries.append({"path": path.relative_to(root).as_posix(), "size": before.st_size,
-                                "sha256": digest.hexdigest()})
-        if not entries:
-            return None
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    if check is not None:
+                        check()
+                    digest.update(chunk)
+                after = os.fstat(source.fileno())
+            final = resolved.stat()
+            identity_before = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            if identity_before != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns):
+                return None
+            if identity_before != (final.st_dev, final.st_ino, final.st_size, final.st_mtime_ns):
+                return None
+            observed_files[relative] = identity_before
+            entries.append({"path": relative, "size": before.st_size, "sha256": digest.hexdigest()})
         payload = json.dumps(entries, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         if observed is not None:
             observed.update(observed_files)
@@ -172,6 +198,49 @@ def snapshot_digest_info(snapshot: Path, *, max_bytes: int = SNAPSHOT_MAX_BYTES,
         raise
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+def snapshot_digest_for_load(snapshot: Path, *, check=None) -> tuple[str, Callable[[], bool]] | None:
+    """Reuse a verified embedding tree across memory-only unloads, not replacements.
+
+    Return a cheap post-load check bound to the exact pre-load identity. On a
+    filesystem without reliable ChangeTime, retain the previous full-read path.
+    """
+    def observe(budget_check=check):
+        entries = []
+        for relative, resolved, before in _snapshot_files(snapshot, max_bytes=SNAPSHOT_MAX_BYTES, check=budget_check):
+            identity = model_file_stat_identity(resolved)
+            if identity[:4] != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
+                raise ValueError("model snapshot changed during observation")
+            entries.append((relative, str(resolved), identity))
+        return tuple(entries)
+
+    def verify():
+        observed = {}
+        info = snapshot_digest_info(snapshot, check=check, observed=observed)
+        return (info, observed) if info is not None else None
+
+    try:
+        key = ("embedding-local-snapshot-digest", os.path.normcase(str(snapshot.resolve(strict=True))), SNAPSHOT_MAX_BYTES)
+        (info, weak), strong = MODEL_VERIFICATION_CACHE.verify_with_observation(
+            key, observe=observe, verify=verify, wait_check=check,
+        )
+        if check is not None:
+            check()
+    except BudgetExceededError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+    def still_matches() -> bool:
+        if strong is None:
+            return snapshot_still_matches(snapshot, weak)
+        try:
+            return observe(None) == strong
+        except (OSError, ValueError, RuntimeError):
+            return False
+
+    return info[0], still_matches
 
 
 def snapshot_still_matches(snapshot: Path, observed: dict) -> bool:

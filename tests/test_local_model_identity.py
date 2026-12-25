@@ -75,3 +75,160 @@ def test_changed_local_files_during_load_do_not_claim_identity(tmp_path, monkeyp
     assert encoder._load_candidate(0), encoder._load_error
     identity = f"{encoder.active_backend}:{encoder.active_device}:{encoder._loaded_model_name}"
     assert encoder._model_provenance(identity)["digest"] is None
+
+
+def test_local_embedding_memory_reload_reuses_verified_digest_until_file_replaced(tmp_path, monkeypatch):
+    from local_ai_hub import embeddings, model_file_identity
+
+    model = tmp_path / "model"
+    model.mkdir()
+    weights = model / "weights.bin"
+    weights.write_bytes(b"first synthetic weights")
+    first_digest = snapshot_digest_info(model)[0]
+    module = types.ModuleType("sentence_transformers")
+    module.SentenceTransformer = lambda *a, **kw: types.SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "sentence_transformers", module)
+    monkeypatch.setattr(embeddings, "_limit_embedding_cpu_threads", lambda *a: None)
+    monkeypatch.setattr(embeddings, "release_model", lambda *a, **kw: None)
+    monkeypatch.setattr(model_file_identity, "MODEL_VERIFICATION_CACHE", model_file_identity.ProcessModelVerificationCache())
+    calls = []
+    raw_digest = model_file_identity.snapshot_digest_info
+
+    def counted(path, **kw):
+        calls.append(path)
+        return raw_digest(path, **kw)
+
+    monkeypatch.setattr(model_file_identity, "snapshot_digest_info", counted)
+    encoder = embeddings.EmbeddingModel({"models": {
+        "embedding": str(model), "embedding_backend": "sentence-transformers",
+        "embedding_device": "cpu",
+    }})
+
+    def load_digest():
+        assert encoder._load_candidate(0), encoder._load_error
+        identity = f"{encoder.active_backend}:{encoder.active_device}:{encoder._loaded_model_name}"
+        return encoder._model_provenance(identity)["digest"]
+
+    assert load_digest() == first_digest
+    assert encoder.release()
+    assert load_digest() == first_digest
+    assert len(calls) == 1
+    assert encoder.release()
+    replacement = model / "replacement.bin"
+    replacement.write_bytes(b"other synthetic weights")
+    replacement.replace(weights)
+    new_digest = raw_digest(model)[0]
+    assert new_digest != first_digest
+    assert load_digest() == new_digest
+    assert len(calls) == 2
+
+
+def test_local_embedding_cached_digest_does_not_certify_mutation_during_reload(tmp_path, monkeypatch):
+    import os
+
+    from local_ai_hub import model_file_identity
+
+    weights = tmp_path / "weights.bin"
+    weights.write_bytes(b"first!")
+    initial_stat = weights.stat()
+    initial = model_file_identity.snapshot_digest_for_load(tmp_path)
+    assert initial is not None and initial[1]()
+    # No extra content read when the same files are about to load again.
+    raw_digest = model_file_identity.snapshot_digest_info
+    calls = []
+    monkeypatch.setattr(model_file_identity, "snapshot_digest_info", lambda *a, **kw: calls.append(1) or raw_digest(*a, **kw))
+    hit = model_file_identity.snapshot_digest_for_load(tmp_path)
+    assert hit is not None and hit[0] == initial[0] and calls == []
+    # Same size and restored mtime do not restore the OS change identity.
+    weights.write_bytes(b"second")
+    os.utime(weights, ns=(initial_stat.st_atime_ns, initial_stat.st_mtime_ns))
+    assert not hit[1]()
+    changed = model_file_identity.snapshot_digest_for_load(tmp_path)
+    assert changed is not None and changed[0] != initial[0] and calls == [1]
+
+
+def test_local_snapshot_cache_hit_still_checks_cancellation_without_rehash(tmp_path, monkeypatch):
+    from local_ai_hub import model_file_identity
+
+    (tmp_path / "weights.bin").write_bytes(b"synthetic")
+    initial = model_file_identity.snapshot_digest_for_load(tmp_path)
+    assert initial is not None
+
+    def no_hash(*a, **kw):
+        pytest.fail("unchanged model must not be rehashed")
+
+    monkeypatch.setattr(model_file_identity, "snapshot_digest_info", no_hash)
+
+    def cancelled():
+        raise BudgetExceededError("cancelled")
+
+    with pytest.raises(BudgetExceededError):
+        model_file_identity.snapshot_digest_for_load(tmp_path, check=cancelled)
+    after = model_file_identity.snapshot_digest_for_load(tmp_path)
+    assert after is not None and after[0] == initial[0] and after[1]()
+
+
+def test_local_snapshot_without_change_time_preserves_existing_verification(tmp_path, monkeypatch):
+    from local_ai_hub import model_file_identity
+
+    (tmp_path / "weights.bin").write_bytes(b"synthetic")
+    raw = model_file_identity.snapshot_digest_info
+    expected = raw(tmp_path)[0]
+    calls = []
+
+    def unavailable(*a, **kw):
+        raise model_file_identity.ModelFileChangeTimeUnavailable("unsupported filesystem")
+
+    monkeypatch.setattr(model_file_identity, "model_file_stat_identity", unavailable)
+    monkeypatch.setattr(model_file_identity, "snapshot_digest_info", lambda *a, **kw: calls.append(1) or raw(*a, **kw))
+    for _ in range(2):
+        result = model_file_identity.snapshot_digest_for_load(tmp_path)
+        assert result is not None and result[0] == expected and result[1]()
+    assert calls == [1, 1]
+
+
+def test_model_verification_waiter_cancellation_does_not_cancel_owner():
+    import threading
+
+    from local_ai_hub.model_file_identity import ProcessModelVerificationCache
+
+    cache = ProcessModelVerificationCache()
+    started, release_owner, cancel_waiter, waiter_checked = (threading.Event() for _ in range(4))
+    owner_results, waiter_results = [], []
+
+    def verify():
+        started.set()
+        assert release_owner.wait(2)
+        return "digest"
+
+    def check():
+        waiter_checked.set()
+        if cancel_waiter.is_set():
+            raise BudgetExceededError("cancelled")
+
+    def run_owner():
+        owner_results.append(cache.verify_with_observation(("same",), observe=lambda: 1, verify=verify))
+
+    def run_waiter():
+        try:
+            cache.verify_with_observation(("same",), observe=lambda: 1, verify=lambda: pytest.fail("duplicate hash"), wait_check=check)
+        except BudgetExceededError:
+            waiter_results.append("cancelled")
+
+    owner = threading.Thread(target=run_owner)
+    waiter = threading.Thread(target=run_waiter)
+    owner.start()
+    try:
+        assert started.wait(1)
+        waiter.start()
+        assert waiter_checked.wait(1)
+        cancel_waiter.set()
+        waiter.join(1)
+        assert not waiter.is_alive() and waiter_results == ["cancelled"] and owner.is_alive()
+    finally:
+        release_owner.set()
+        owner.join(2)
+        if waiter.ident is not None:
+            waiter.join(2)
+    assert owner_results == [("digest", 1)]
+    assert cache.verify(("same",), observe=lambda: 1, verify=lambda: pytest.fail("invalidated by waiter")) == "digest"
