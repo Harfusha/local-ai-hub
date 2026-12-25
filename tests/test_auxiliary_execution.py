@@ -733,3 +733,60 @@ def test_embedding_scheduler_timeout_preserves_unknown_outcome():
     assert result["success"] is False and result["timed_out"] is True
     assert result["outcome_unknown"] is True and result["cleanup_unconfirmed"] is True
     assert not result.get("operation_not_started")
+
+
+def test_auxiliary_runtime_version_reuses_static_distribution_per_provider(monkeypatch):
+    from local_ai_hub import auxiliary_execution as module
+
+    calls = []
+    versions = {"sentence-transformers": "st-fixture.1", "torch": "torch-fixture.2"}
+
+    def lookup(package):
+        calls.append(package)
+        return versions[package]
+
+    monkeypatch.setattr(module.importlib.metadata, "version", lookup)
+    payload = {"input": ["synthetic"], "options": {"batch_size": 1}}
+
+    def identity(provider, digest="a" * 64, **kw):
+        return auxiliary_identity(model_digest=digest, provider=provider, device="cpu",
+                                  payload=payload, contract="embedding-v1", **kw)
+
+    first = identity("sentence-transformers")
+    assert first["runtime_version"] == "st-fixture.1"
+    assert identity("sentence-transformers") == first
+    # Same process runtime, independent model identity still changes.
+    replaced = identity("sentence-transformers", "b" * 64)
+    assert replaced["runtime_version"] == first["runtime_version"]
+    assert replaced["execution_envelope_sha256"] != first["execution_envelope_sha256"]
+    assert identity("torch")["runtime_version"] == "torch-fixture.2"
+    assert identity("torch")["runtime_version"] == "torch-fixture.2"
+    assert calls == ["sentence-transformers", "torch"]
+    assert identity("sentence-transformers", runtime_version="caller-verified")['runtime_version'] == "caller-verified"
+    assert calls == ["sentence-transformers", "torch"]
+
+
+def test_auxiliary_runtime_version_missing_distribution_and_ort_module_are_not_stale(monkeypatch):
+    from local_ai_hub import auxiliary_execution as module
+
+    calls = []
+
+    def lookup(package):
+        calls.append(package)
+        if len(calls) == 1:
+            raise module.importlib.metadata.PackageNotFoundError(package)
+        return "installed-fixture"
+
+    monkeypatch.setattr(module.importlib.metadata, "version", lookup)
+    args = {"model_digest": "a" * 64, "device": "cpu", "payload": {"input": ["synthetic"], "options": {}},
+            "contract": "embedding-v1"}
+    assert auxiliary_identity(provider="openvino", **args)["runtime_version"] is None
+    assert auxiliary_identity(provider="openvino", **args)["runtime_version"] == "installed-fixture"
+    assert auxiliary_identity(provider="openvino", **args)["runtime_version"] == "installed-fixture"
+    assert calls == ["openvino", "openvino"]
+    module_obj = SimpleNamespace(__version__="ort-loaded-A")
+    monkeypatch.setitem(sys.modules, "onnxruntime", module_obj)
+    assert auxiliary_identity(provider="onnx-directml", **args)["runtime_version"] == "ort-loaded-A"
+    module_obj.__version__ = "ort-loaded-B"
+    assert auxiliary_identity(provider="onnx-directml", **args)["runtime_version"] == "ort-loaded-B"
+    assert calls == ["openvino", "openvino"]

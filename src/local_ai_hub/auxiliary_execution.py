@@ -6,9 +6,10 @@ qualification receipts into a runtime gate.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 import hashlib
 import importlib.metadata
 import json
@@ -218,6 +219,15 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+@lru_cache(maxsize=32)
+def _process_distribution_version(package: str, lookup: Callable[[str], str]) -> str:
+    """The process runtime version is static; retry only missing distributions."""
+    version = lookup(package)
+    if not isinstance(version, str) or not version.strip():
+        raise importlib.metadata.PackageNotFoundError(package)
+    return version
+
+
 def auxiliary_identity(
     *, model_digest: Any, provider: str, device: str, payload: Mapping[str, Any],
     contract: str, runtime_version: str | None = None, prompt: str = "",
@@ -240,7 +250,8 @@ independent tokenizer must provide its observed digest explicitly.
                 runtime_version = version
         if runtime_version is None:
             try:
-                runtime_version = importlib.metadata.version(package) if package else None
+                runtime_version = (_process_distribution_version(package, importlib.metadata.version)
+                                   if package else None)
             except importlib.metadata.PackageNotFoundError:
                 runtime_version = None
     identity = {
