@@ -1652,3 +1652,47 @@ def test_managed_npu_load_requires_actual_native_handshake_metadata(tmp_path, mo
         laya_runtime._LayaWorkerSession(python=python, worker=worker, checkpoint_path=tmp_path / REVISION,
             revision=REVISION, expected_sha256=HASHES, device="NPU", openvino_graph={"qualified_shapes": [[128, 4]]})
     assert stopped == [True]
+
+
+def test_disabled_laya_npu_graph_does_not_inspect_retained_graph(tmp_path, monkeypatch):
+    from local_ai_hub import laya_openvino
+
+    graph = tmp_path / "fixture.onnx"
+    graph.write_bytes(b"synthetic metadata fixture")
+    runtime = {"openvino_npu": {"graph_path": str(graph), "graph_sha256": "a" * 64,
+                               "qualified_shapes": [[64, 2]]}}
+    assert laya_openvino.configured_npu_graph({"laya": {"runtime": runtime}}) is not None
+    assert laya_openvino.configured_npu_graph({"laya": {"enabled": True, "runtime": runtime}}) is not None
+    monkeypatch.setattr(laya_openvino, "Path", lambda *_: pytest.fail("disabled Laya must not inspect graph metadata"))
+    assert laya_openvino.configured_npu_graph({"laya": {"enabled": False, "runtime": runtime}}) is None
+
+
+@pytest.mark.parametrize("enabled,runtime,expected", [
+    (False, {}, False),
+    (True, {"cpu_only": True}, False),
+    (True, {"disabled_devices": ["NPU"]}, False),
+    (True, {}, True),
+])
+def test_disabled_laya_npu_cache_never_starts_idle_warmup(tmp_path, monkeypatch, enabled, runtime, expected):
+    from types import SimpleNamespace
+    from local_ai_hub import app_laya_runtime
+
+    started, states = [], []
+
+    class FakeThread:
+        def __init__(self, *, target, name, daemon):
+            self.name = name
+
+        def start(self):
+            started.append(self.name)  # Do not execute target or create a real thread.
+
+    monkeypatch.setattr(app_laya_runtime.threading, "Thread", FakeThread)
+    app = app_laya_runtime.AppLayaRuntimeMixin.__new__(app_laya_runtime.AppLayaRuntimeMixin)
+    app.config = {"setup": {"install_dir": str(tmp_path)}, "_hardware": {"npus": [{"vendor": "intel"}]},
+                  "laya": {"enabled": enabled, "runtime": {**runtime, "openvino_npu": {"graph_path": "fixture.onnx"}}}}
+    app.laya_lifecycle = SimpleNamespace(record_npu_cache_state=states.append)
+    app._start_laya_npu_cache_warmup({"qualified_shapes": [[64, 2]]})
+    assert (app._laya_npu_warmup_thread is not None) is expected
+    assert started == (["local-ai-laya-npu-cache"] if expected else [])
+    assert states == (["waiting_for_runtime"] if expected else [])
+    assert app._laya_npu_cache_preference_pending is False

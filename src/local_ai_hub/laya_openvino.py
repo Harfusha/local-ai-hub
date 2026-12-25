@@ -16,7 +16,10 @@ _SOURCE_FILES = {"model.safetensors", "rl_agent_config.json", "encoder/config.js
 def configured_npu_graph(config: Mapping[str, Any] | None) -> dict[str, Any] | None:
     """An unconfigured or unqualified optional NPU never replaces a working device."""
     try:
-        cfg = (config or {}).get("laya", {}).get("runtime", {}).get("openvino_npu", {})
+        laya = (config or {}).get("laya", {})
+        if laya.get("enabled", True) is False:
+            return None
+        cfg = laya.get("runtime", {}).get("openvino_npu", {})
         if not isinstance(cfg, Mapping) or not cfg.get("graph_path"):
             return None
         graph = Path(cfg["graph_path"])

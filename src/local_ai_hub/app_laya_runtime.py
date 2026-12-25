@@ -90,7 +90,10 @@ class AppLayaRuntimeMixin:
         """Prepare selected qualified shapes in the existing idle startup lane, not a request."""
         self._laya_npu_warmup_thread = None
         self._laya_npu_cache_preference_pending = False
-        runtime_cfg = self.config.get("laya", {}).get("runtime", {})
+        laya = self.config.get("laya", {})
+        if laya.get("enabled", True) is False:
+            return
+        runtime_cfg = laya.get("runtime", {})
         excluded = runtime_cfg.get("disabled_devices", [])
         if not settings or runtime_cfg.get("cpu_only") is True or isinstance(excluded, list) and "NPU" in excluded:
             raw_npu = runtime_cfg.get("openvino_npu", {})
