@@ -1524,7 +1524,7 @@ class AsyncJobManager:
                 return con.execute("SELECT * FROM async_jobs WHERE job_id=?", (job_id,)).fetchone()
         return retry_busy(read, retries=3)
     def _dispatch(self, job_id: str) -> None:
-        if self._shutdown.is_set():
+        if not self.enabled or self._shutdown.is_set():
             return
         with self._lock:
             if len(self._workers) >= self.max_workers:
