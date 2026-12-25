@@ -73,26 +73,46 @@ def observed_resident_context(runtime: Any, model: str, *, task_strategy: str) -
     return None
 
 
-def observed_basalt_context(runtime: Any, model: str) -> int | None:
-    """Fixed context of the exact native loaded process, not estimated placement bytes."""
+def observe_basalt_context(runtime: Any, model: str) -> tuple[int | None, str]:
+    """Fixed context and safe, bounded inventory reason for the exact native process."""
+    from .monotonic_deadline import current_resident_relevance_deadline
+    deadline = current_resident_relevance_deadline()
+    if deadline is not None and deadline.is_expired:
+        return None, "native_inventory_deadline"
     basalt = getattr(getattr(runtime, "fast", runtime), "basalt", None)
     if basalt is None:
-        return None
+        return None, "native_provider_unavailable"
     try:
         if not basalt.supports(model):
-            return None
+            return None, "native_provider_unavailable"
         snapshot = basalt.inventory()
+        if deadline is not None and deadline.is_expired:
+            return None, "native_inventory_deadline"
+        if snapshot.get("complete") is not True:
+            error = snapshot.get("error")
+            reason = ("native_inventory_busy" if error == "Basalt inventory busy" else
+                      "native_inventory_deadline" if error == "Basalt inventory deadline expired" else
+                      "native_identity_mismatch" if error in ("Basalt resident identity changed",
+                          "Basalt inventory identity mismatch", "Basalt exclusive residency violated",
+                          "Basalt native image capability changed") else "native_inventory_unavailable")
+            return None, reason
         rows = snapshot.get("models")
-        if snapshot.get("complete") is not True or not isinstance(rows, list) or len(rows) != 1:
-            return None
+        if not isinstance(rows, list) or len(rows) > 1:
+            return None, "native_inventory_unavailable"
+        if not rows:
+            return None, "native_model_not_loaded"
         row = rows[0]
         if (row.get("name") == row.get("model") == model and row.get("backend") == "basalt-cuda"
                 and row.get("status") == "loaded" and type(row.get("context_length")) is int
                 and row["context_length"] >= 4096):
-            return row["context_length"]
+            return row["context_length"], "native_resident_verified"
+        return None, "native_identity_mismatch"
     except (AttributeError, TypeError, RuntimeError, OSError):
-        pass
-    return None
+        return None, "native_inventory_unavailable"
+
+
+def observed_basalt_context(runtime: Any, model: str) -> int | None:
+    return observe_basalt_context(runtime, model)[0]
 
 
 def explicit_basalt_context_limit(runtime: Any, model: str, requested: Any) -> int | None:

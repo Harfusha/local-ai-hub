@@ -20,7 +20,7 @@ from typing import Any, Callable
 from .external_gpu_reservation import ExternalGpuReservationStore, GPU_CAPACITY_SNAPSHOT_REASONS
 from .gpu_monitor import is_battery_saver_active
 from .inference_route import scoped_required_inference_device
-from .model_policy import ModelExecutionPolicy, observed_basalt_context
+from .model_policy import ModelExecutionPolicy, observe_basalt_context, observed_basalt_context
 from .monotonic_deadline import current_resident_relevance_deadline, resident_relevance_stage
 from .opencode_priority import is_opencode_proxy, opencode_has_priority
 from .state_paths import configured_state_dir
@@ -1582,25 +1582,46 @@ class AffinityScheduler:
         # A fresh native inventory is repeated by the worker immediately before
         # execution; this first check only avoids unnecessary queue admission.
         deadline = current_resident_relevance_deadline()
-        observed = self._resident_basalt_context(model)
+        general_request = source == "proxy:resident-general"
+        if general_request:
+            owner = getattr(self.runtime, "fast", self.runtime) if self._task_strategy_routing() else self.runtime
+            observed, native_reason = observe_basalt_context(owner, model)
+        else:
+            observed, native_reason = self._resident_basalt_context(model), "resident_context_unavailable"
+        def unstarted(reason: str) -> dict[str, Any]:
+            if general_request:
+                # A spent/cancelled request must not wait on another scheduler
+                # lock just to update an advisory status; its response has the reason.
+                if (deadline is None or not deadline.is_expired) and not (cancel_event is not None and cancel_event.is_set()):
+                    self._record_resident_basalt_admission(model, context_tokens, "rejected", reason)
+                return {**self._resident_basalt_unstarted(), "resident_dispatch_stage": "admission",
+                        "resident_dispatch_reason": reason}
+            return self._resident_basalt_unstarted()
         if deadline is not None:
             if deadline.is_expired or (cancel_event is not None and cancel_event.is_set()):
-                return self._resident_basalt_unstarted()
+                return unstarted("cancelled_before_dispatch" if cancel_event is not None and cancel_event.is_set()
+                                 else "native_inventory_deadline")
             wait_timeout = min(wait_timeout, deadline.remaining_seconds) if wait_timeout is not None else deadline.remaining_seconds
             if wait_timeout <= 0:
-                return self._resident_basalt_unstarted()
+                return unstarted("native_inventory_deadline")
         if observed is None or observed < context_tokens:
-            self._record_resident_basalt_admission(model, context_tokens, "rejected", "resident_context_unavailable")
-            return self._resident_basalt_unstarted()
+            if not general_request:
+                self._record_resident_basalt_admission(model, context_tokens, "rejected", "resident_context_unavailable")
+            return unstarted(native_reason if observed is None else "native_context_changed")
         self._record_resident_basalt_admission(model, context_tokens, "attempting", "resident_verified")
         try:
             result = self.submit(model, source=source, execute=execute, priority=0,
                                background=True, task_strategy="background", wait_timeout=wait_timeout,
                                cancel_event=cancel_event, request_context_tokens=context_tokens,
                                resident_basalt_context=context_tokens)
+            if general_request and result.get("error_code") == "resident_basalt_unavailable" and result.get("request_not_sent"):
+                reason = (result.get("admission") or {}).get("resident_dispatch_reason")
+                if isinstance(reason, str):
+                    result.setdefault("resident_dispatch_stage", "dispatch")
+                    result.setdefault("resident_dispatch_reason", reason)
             self._record_resident_basalt_admission(model, context_tokens,
                 "completed" if result.get("success") is True else "not_completed",
-                str(result.get("error_code") or "backend_result"),
+                str(result.get("resident_dispatch_reason") or result.get("error_code") or "backend_result"),
                 {**(result.get("admission") or {}), **{key: result[key] for key in
                     ("budget_reason", "operation_not_started", "request_not_sent") if key in result}})
             return result
@@ -1829,7 +1850,14 @@ class AffinityScheduler:
             if resident_basalt_context is not None and (not self._resident_basalt_idle_locked(model)
                     or (relevance_deadline is not None and (self._pending or relevance_deadline.is_expired
                         or (cancel_event is not None and cancel_event.is_set())))):
-                return self._resident_basalt_unstarted()
+                result = self._resident_basalt_unstarted()
+                if source == "proxy:resident-general":
+                    reason = ("cancelled_before_dispatch" if cancel_event is not None and cancel_event.is_set()
+                        else "native_inventory_deadline" if relevance_deadline is not None and relevance_deadline.is_expired
+                        else "pending_other_work" if self._pending
+                        else self._resident_basalt_idle_reason_locked(model) or "resident_admission_changed")
+                    result.update(resident_dispatch_stage="admission", resident_dispatch_reason=reason)
+                return result
             try:
                 job = self._queue_job_locked(
                     model, source=source, execute=execute, priority=priority,

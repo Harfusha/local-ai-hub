@@ -327,6 +327,44 @@ def test_resident_general_chat_warm_to_evicted_never_uses_ordinary_scheduler(tmp
     assert not runtime.calls
 
 
+
+def test_resident_general_admission_owns_first_native_probe(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    from local_ai_hub.resident_model_projection import resident_general_route
+    service, runtime, scheduler, _ = proxy_service(tmp_path)
+    alias = "basalt:fixture"
+    service.config["models"]["general"] = alias
+    service.config["features"] = {"tasks": True, "local_models": True}
+    service.config["_hardware"] = {"basalt": {"compatible": True, "candidate": {"pack": "fixture"}}}
+    service.config["basalt"] = {"enabled": True, "models": {alias: {"pack": "fixture.basalt"}}}
+    runtime._recheck_expected_model_digest = Mock(side_effect=lambda endpoint, payload: (payload, None))
+    row = {"name": alias, "model": alias, "backend": "basalt-cuda", "status": "loaded", "context_length": 262144}
+    router = SimpleNamespace(supports=lambda target: target == alias, model_digest=lambda target: "a"*64,
+        inventory=Mock(return_value={"complete": True, "models": [row]}))
+    runtime.basalt = router
+    scheduler.submit = Mock(side_effect=AssertionError("ordinary queue forbidden"))
+    # The GET is a real projection but not an authorization; only scheduler
+    # admission and the final provider check may probe for actual dispatch.
+    def admit(model, *, execute, context_tokens, **kwargs):
+        assert context_tokens == 262144
+        assert router.inventory.call_count == 1, "redundant native probe before warm admission"
+        router.inventory()
+        return execute()
+    scheduler.submit_resident_basalt = Mock(side_effect=admit)
+    assert resident_general_route(service)["role_projection"]["eligible"]
+    request = {"model": alias, "messages": [{"role": "user", "content": PROMPT}],
+        "think": False, "stream": False, "format": {"type": "object"},
+        "options": {"num_predict": 64, "temperature": .1}, "expected_model_digest": "a"*64,
+        "resident_only": {"role": "general", "context_tokens": 262144}, "execution_budget": {
+            "timeout_seconds": 1.5, "max_model_calls": 1, "max_retries": 0,
+            "max_model_switches": 0, "max_auxiliary_calls": 0}}
+    result = service.proxy_request("/api/chat", request, source="proxy:/api/chat")
+    assert result.get("_lah_resident_only") is True
+    assert len(runtime.calls) == 1
+    assert router.inventory.call_count == 3
+    scheduler.submit.assert_not_called()
+
 @pytest.mark.parametrize("context_changed", [False, True])
 @pytest.mark.parametrize("tiered", [False, True])
 def test_resident_general_chat_rechecks_context_before_provider(tmp_path, monkeypatch, context_changed, tiered):
@@ -344,8 +382,8 @@ def test_resident_general_chat_rechecks_context_before_provider(tmp_path, monkey
             fast=runtime, _recheck_expected_model_digest=runtime._recheck_expected_model_digest,
             request=Mock(side_effect=AssertionError("tiered raw handoff forbidden")),
         )
-    observed = iter([32768, 65536 if context_changed else 32768])
-    monkeypatch.setattr("local_ai_hub.service_commands.observed_basalt_context", lambda *_: next(observed))
+    monkeypatch.setattr("local_ai_hub.service_commands.observe_basalt_context", lambda *_:
+                        (65536 if context_changed else 32768, "native_resident_verified"))
     scheduler.submit = Mock(side_effect=AssertionError("ordinary queue forbidden"))
     scheduler.submit_resident_basalt = Mock(side_effect=lambda model, *, execute, **kwargs: execute())
     payload = {"model": alias, "messages": [{"role": "user", "content": PROMPT}],
@@ -361,6 +399,7 @@ def test_resident_general_chat_rechecks_context_before_provider(tmp_path, monkey
         service.runtime.request.assert_not_called()
     if context_changed:
         assert result["error_code"] == "resident_basalt_unavailable"
+        assert result["resident_dispatch_reason"] == "native_context_changed"
         assert not runtime.calls
     else:
         assert len(runtime.calls) == 1

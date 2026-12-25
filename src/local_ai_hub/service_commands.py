@@ -30,7 +30,7 @@ from .repository_scope import (
     reject_retired_tenancy_fields,
 )
 from .service_cancellation import resolve_request_cancel_event
-from .model_policy import (explicit_basalt_context_limit, explicit_mini_context_limit, observed_basalt_context,
+from .model_policy import (explicit_basalt_context_limit, explicit_mini_context_limit, observe_basalt_context, observed_basalt_context,
                            observed_resident_context, resource_device_for_model)
 from .service_helpers import (
     _active_sqlite_databases,
@@ -467,9 +467,12 @@ class ServiceCommandMixin:
         resident_context = None
         resident_deadline = None
 
-        def resident_rejected(reason: str = "resident_basalt_unavailable") -> dict[str, Any]:
+        def resident_rejected(reason: str = "resident_basalt_unavailable", *, stage: str | None = None,
+                              detail: str | None = None) -> dict[str, Any]:
             return {"success": False, "error_code": reason, "error": "Resident general route unavailable",
-                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False}
+                    "operation_not_started": True, "request_not_sent": True, "terminal": True, "retryable": False,
+                    **({"resident_dispatch_stage": stage} if stage else {}),
+                    **({"resident_dispatch_reason": detail} if detail else {})}
 
         if resident_request:
             from .features import FeatureSet
@@ -507,10 +510,13 @@ class ServiceCommandMixin:
             resident_deadline = MonotonicDeadline.from_timeout(limits["timeout_seconds"])
             if budget is not None:
                 resident_deadline.shorten_to(budget.deadline)
-            with resident_relevance_deadline_scope(resident_deadline):
-                owner = getattr(self.runtime, "fast", self.runtime)
-                if observed_basalt_context(owner, model) != resident_context or resident_deadline.is_expired:
-                    return resident_rejected()
+            # Scope/context are claims, not permission to execute. The resident
+            # scheduler owns the first fresh physical admission, and the worker
+            # rechecks context and digest before sending any prompt. A separate
+            # native health read here duplicated admission and could reject a
+            # healthy resident on transient read contention.
+            if resident_deadline.is_expired:
+                return resident_rejected(stage="scope", detail="native_inventory_deadline")
 
         if endpoint in {"/api/chat", "/api/generate"} and "expected_model_digest" in clean:
             identity_check = getattr(self.runtime, "_recheck_expected_model_digest", None)
@@ -706,9 +712,14 @@ class ServiceCommandMixin:
                 execution_runtime = self.runtime
                 if resident_request:
                     owner = getattr(self.runtime, "fast", self.runtime)
-                    if (resident_deadline.is_expired or model != self.config.get("models", {}).get("general")
-                            or observed_basalt_context(owner, model) != resident_context):
-                        return resident_rejected()
+                    if resident_deadline.is_expired:
+                        return resident_rejected(stage="dispatch", detail="native_inventory_deadline")
+                    if model != self.config.get("models", {}).get("general"):
+                        return resident_rejected(stage="dispatch", detail="configured_model_changed")
+                    observed, detail = observe_basalt_context(owner, model)
+                    if observed != resident_context or resident_deadline.is_expired:
+                        return resident_rejected(stage="dispatch", detail=("native_inventory_deadline"
+                            if resident_deadline.is_expired else "native_context_changed" if observed is not None else detail))
                     _, identity_error = identity_check(endpoint, dispatch_payload)
                     if identity_error is not None:
                         return identity_error
@@ -718,7 +729,7 @@ class ServiceCommandMixin:
                     execution_runtime = owner
                 call_timeout = min(request_timeout, resident_deadline.remaining_seconds) if resident_request else request_timeout
                 if call_timeout <= 0:
-                    return resident_rejected()
+                    return resident_rejected(stage="dispatch", detail="native_inventory_deadline")
                 interruptible = getattr(execution_runtime, "request_interruptible", None)
                 attempt_callback = None if model_load else inference_attempt_callback(
                     execution_runtime, getattr(self, "telemetry", None), action=source, model=model,
@@ -767,7 +778,7 @@ class ServiceCommandMixin:
                 with resident_relevance_deadline_scope(resident_deadline):
                     remaining = resident_deadline.remaining_seconds
                     if remaining <= 0:
-                        return resident_rejected()
+                        return resident_rejected(stage="admission", detail="native_inventory_deadline")
                     result = self.scheduler.submit_resident_basalt(
                         model, source="proxy:resident-general", execute=execute,
                         context_tokens=resident_context, wait_timeout=remaining, cancel_event=cancel_event,

@@ -342,6 +342,39 @@ def test_warm_relevance_scheduler_hint_fails_closed_on_lock_contention(scheduler
         thread.join(1)
 
 
+
+@pytest.mark.parametrize("snapshot,requested,reason", [
+    ({"complete": False, "models": [], "error": "Basalt inventory busy"}, 262144, "native_inventory_busy"),
+    ({"complete": True, "models": []}, 262144, "native_model_not_loaded"),
+    ({"complete": False, "models": [], "error": "private native failure"}, 262144, "native_inventory_unavailable"),
+    ({"complete": True, "models": [{"name": MODEL, "model": MODEL, "backend": "basalt-cuda",
+        "status": "loaded", "context_length": 65536}]}, 262144, "native_context_changed"),
+])
+def test_general_resident_rejection_reports_safe_prequeue_reason(scheduler, snapshot, requested, reason):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    runtime.basalt.inventory = lambda: snapshot
+    with resident_relevance_deadline_scope(MonotonicDeadline(1.5)):
+        result = manager.submit_resident_basalt(MODEL, source="proxy:resident-general", context_tokens=requested,
+            wait_timeout=1.5, execute=lambda: pytest.fail("must not dispatch"))
+    assert result["request_not_sent"] and result["operation_not_started"] and not result["retryable"]
+    assert result["resident_dispatch_stage"] == "admission"
+    assert result["resident_dispatch_reason"] == reason
+    assert "private native failure" not in str(result)
+    assert runtime.operations == []
+
+
+def test_general_resident_expired_before_inventory_never_queries_or_dispatches(scheduler):
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    manager, runtime = scheduler
+    runtime.basalt.inventory = lambda: pytest.fail("deadline exhausted")
+    with resident_relevance_deadline_scope(MonotonicDeadline(0)):
+        result = manager.submit_resident_basalt(MODEL, source="proxy:resident-general", context_tokens=262144,
+            wait_timeout=1.5, execute=lambda: pytest.fail("must not dispatch"))
+    assert result["resident_dispatch_reason"] == "native_inventory_deadline"
+    assert result["request_not_sent"] and not result["retryable"]
+    assert runtime.operations == []
+
 @pytest.mark.parametrize("source", ["context-relevance", "proxy:resident-general"])
 def test_warm_relevance_scheduler_carries_deadline_to_dispatch_worker(scheduler, source):
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, ResidentRelevanceTimings, resident_relevance_deadline_scope, current_resident_relevance_deadline

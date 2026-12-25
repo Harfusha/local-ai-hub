@@ -192,6 +192,34 @@ def test_warm_relevance_inventory_contended_or_expired_never_queries_provider():
         assert router.inventory()["complete"] is False
 
 
+
+def test_warm_inventory_joins_brief_registry_read_within_same_deadline():
+    import threading
+    from local_ai_hub.basalt_provider import BasaltProviderRouter
+    from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
+    fake = Fake()
+    provider = BasaltProvider(BasaltRoute("logical", BasaltConfig(Path("exe"), Path("py"), Path("pack.basalt"), "native")), runtime=fake)
+    fake.ready = SimpleNamespace(alias="native", context=262144, plan={})
+    probes = []
+    fake.request_json = lambda path, **kwargs: probes.append(path) or {"loaded": True, "model": "native"}
+    router = BasaltProviderRouter([provider])
+    held = threading.Event()
+    def own():
+        with router._lock:
+            held.set()
+            time.sleep(.020)
+    thread = threading.Thread(target=own)
+    thread.start()
+    try:
+        assert held.wait(1)
+        with resident_relevance_deadline_scope(MonotonicDeadline(1.5)):
+            snapshot = router.inventory()
+        assert snapshot["complete"] is True
+        assert snapshot["models"][0]["context_length"] == 262144
+        assert probes == ["/health"]
+    finally:
+        thread.join(1)
+
 def test_warm_relevance_inventory_health_uses_remaining_deadline():
     from local_ai_hub.monotonic_deadline import MonotonicDeadline, resident_relevance_deadline_scope
     fake = Fake()

@@ -387,12 +387,17 @@ class BasaltProviderRouter:
         if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
             return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
         if deadline is not None:
-            acquired = self._lock.acquire(blocking=False)
+            # Join a brief overlapping inventory read without granting any new
+            # deadline or waiting for a model transition. Existing hard timeout
+            # and cancellation still fence the actual health probe.
+            acquired = self._lock.acquire(timeout=max(0.0, min(.040, deadline - time.monotonic())))
         else:
             acquired = self._lock.acquire()
         if not acquired:
             return {"complete": False, "models": [], "error": "Basalt inventory busy"}
         try:
+            if (deadline is not None and time.monotonic() >= deadline) or (should_stop and should_stop()):
+                return {"complete": False, "models": [], "error": "Basalt inventory deadline expired"}
             rows: list[dict[str, Any]] = []
             for provider in self._providers.values():
                 try:

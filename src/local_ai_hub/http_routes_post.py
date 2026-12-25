@@ -1777,6 +1777,9 @@ class HTTPPostRoutesMixin:
                     "model_identity_invalid": 400,
                     "model_identity_changed": 409,
                     "model_identity_unknown": 503,
+                    "resident_general_scope_invalid": 400,
+                    "resident_context_mismatch": 409,
+                    "resident_basalt_unavailable": 503,
                 }.get(result.get("error_code")) if isinstance(result, dict) else None
                 self._send(identity_status if identity_status is not None else (200 if "error" not in result else 500), result); return
 
