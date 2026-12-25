@@ -510,7 +510,7 @@ def test_typed_laya_decision_reports_and_records_capture_status(
     app.logger = SimpleNamespace(warning=lambda *_args, **_kwargs: None)
     metadata = []
     app.training_collector = SimpleNamespace(
-        content_allowed=lambda root: personal_scope and root == str(tmp_path.resolve()),
+        typed_content_allowed=lambda root: personal_scope and root == str(tmp_path.resolve()),
         observe_metadata=metadata.append,
     )
 

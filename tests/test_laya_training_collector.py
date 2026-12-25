@@ -4,96 +4,40 @@ from pathlib import Path
 from src.local_ai_hub.laya_training_collector import LayaTrainingCollector
 
 
+def _source_row(root, relative):
+    p = root / relative
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("def sample(): return 42", encoding="utf-8")
+    info = p.stat()
+    return (relative, info.st_mtime_ns, info.st_size)
+
+
 def test_laya_training_collector(tmp_path):
-    laya_file = tmp_path / "laya_test_inbox.jsonl"
-    dpo_file = tmp_path / "dpo_test_inbox.jsonl"
-    triplet_file = tmp_path / "triplet_test_inbox.jsonl"
-
+    rows = (_source_row(tmp_path, "src/a.py"), _source_row(tmp_path, "src/b.py"))
     collector = LayaTrainingCollector(
-        mode="personal", personal_roots=[str(tmp_path)], laya_inbox_path=laya_file,
-        dpo_inbox_path=dpo_file,
-        triplet_inbox_path=triplet_file,
-        enabled=True,
+        tmp_path / "laya.jsonl", tmp_path / "dpo.jsonl", tmp_path / "triplet.jsonl",
+        enabled=True, mode="personal", personal_roots=[str(tmp_path)],
+        personal_code_roots=[str(tmp_path / "src")],
     )
-
-    # 1. Record Laya decision sample
-    sample = collector.record_laya_decision(
-        root=str(tmp_path), category="retrieval_strategy",
-        state={"query_len": 24, "has_symbol": True},
-        question_text="def calculate_matrix()",
-        expected_choice="ast_symbol",
-        confidence_distribution={"ast_symbol": 0.95, "hybrid": 0.05},
-    )
-
-    assert sample.category == "retrieval_strategy"
-    assert sample.expected == "ast_symbol"
-    assert sample.sample_id.startswith("laya_")
-
-    # Flush async queue to disk before checking files
-    assert collector.flush(timeout=2.0) is True
-
-    # Verify written file content
-    assert laya_file.exists()
-    lines = laya_file.read_text(encoding="utf-8").strip().split("\n")
-    assert len(lines) == 1
-    data = json.loads(lines[0])
-    assert data["expected"] == "ast_symbol"
-
-    # 2. Record DPO pair
-    dpo_sample = collector.record_dpo_pair(
-        root=str(tmp_path), category="code_generation",
-        prompt="Fix buffer overflow in array copy",
-        chosen="a = array.array('b'); a.frombytes(data)",
-        rejected="a = array.array('b', data)",
-        verification_passed=True,
-        metadata={"test": "pytest_simd"},
-    )
-
-    assert dpo_sample.pair_id.startswith("dpo_")
-
-    # 3. Record Retrieval Triplet
-    trip_sample = collector.record_retrieval_triplet(
-        root=str(tmp_path), query="acquire shared memory buffer",
-        positive="def acquire_slot(): pass",
-        negative="def release_slot(): pass",
-        metadata={"overlap": 0.45},
-    )
-    assert trip_sample.triplet_id.startswith("trip_")
-
-    # Flush all remaining async items
-    assert collector.flush(timeout=2.0) is True
-
-    assert dpo_file.exists()
-    dpo_lines = dpo_file.read_text(encoding="utf-8").strip().split("\n")
-    assert len(dpo_lines) == 1
-    dpo_data = json.loads(dpo_lines[0])
-    assert "chosen" in dpo_data
-    assert "rejected" in dpo_data
-
-    assert triplet_file.exists()
-    trip_lines = triplet_file.read_text(encoding="utf-8").strip().split("\n")
-    assert len(trip_lines) == 1
-
-    # Check stats
-    stats = collector.get_stats()
-    assert stats["laya_samples_collected"] == 1
-    assert stats["dpo_pairs_collected"] == 1
-    assert stats["retrieval_triplets_collected"] == 1
-    assert stats["total_samples"] == 3
-    assert stats["queue_pending"] == 0
-
-    # Test LRU ring buffer deduplication: duplicate sample does not increment stats or rewrite
-    dup_sample = collector.record_laya_decision(
-        root=str(tmp_path), category="retrieval_strategy",
-        state={"query_len": 24, "has_symbol": True},
-        question_text="def calculate_matrix()",
-        expected_choice="ast_symbol",
-        confidence_distribution={"ast_symbol": 0.95, "hybrid": 0.05},
-    )
-    assert dup_sample.sample_id == sample.sample_id
-    assert collector.get_stats()["laya_samples_collected"] == 1
-
-    collector.close()
+    try:
+        assert collector.record_laya_decision("retrieval_strategy", {}, "private task text", "ast_symbol", root=tmp_path) is None
+        assert collector.record_dpo_pair("verification", "private receipt", "a", "b", root=tmp_path) is None
+        assert collector.record_retrieval_triplet("unbound", "a", "b", root=tmp_path) is None
+        with collector.scoped_code_rows(tmp_path, rows):
+            sample = collector.record_retrieval_triplet("shared memory buffer", "def acquire_slot(): pass", "def release_slot(): pass")
+            assert sample is not None and sample.triplet_id.startswith("trip_")
+            duplicate = collector.record_retrieval_triplet("shared memory buffer", "def acquire_slot(): pass", "def release_slot(): pass")
+            assert duplicate.triplet_id == sample.triplet_id
+        assert collector.flush()
+        stats = collector.get_stats()
+        assert stats["total_samples"] == stats["retrieval_triplets_collected"] == 1
+        assert stats["laya_samples_collected"] == stats["dpo_pairs_collected"] == 0
+        assert stats["metadata_observations"] == {"laya": 1, "dpo": 1, "retrieval": 1}
+        assert not collector.laya_inbox.exists() and not collector.dpo_inbox.exists()
+        rows = [json.loads(line) for line in collector.triplet_inbox.read_text(encoding="utf-8").splitlines()]
+        assert len(rows) == 1 and rows[0]["metadata"]["personal_code_source_paths"] == ["src/a.py", "src/b.py"]
+    finally:
+        collector.close()
 
 
 def test_v4_e18_private_runtime_sample_stays_outside_git_checkout(tmp_path):
@@ -112,19 +56,20 @@ def test_v4_e18_private_runtime_sample_stays_outside_git_checkout(tmp_path):
     subprocess.run(["git", "init", "--quiet", "-b", "main", str(repo)], check=True, timeout=15)
     state_dir = tmp_path / "hub-state"
     inbox = state_dir / "laya_training_inbox.jsonl"
-    collector = LayaTrainingCollector(mode="personal", personal_roots=[str(tmp_path)], laya_inbox_path=inbox, enabled=True)
+    code_root = repo / "src"
+    code_root.mkdir()
+    collector = LayaTrainingCollector(mode="personal", personal_roots=[str(repo)], personal_code_roots=[str(code_root)], laya_inbox_path=inbox, enabled=True)
     try:
         sample = collector.record_laya_decision(
-            root=str(tmp_path), category="task_planning", state={"private_payload": "customer-ref-8391"},
+            root=str(repo), category="task_planning", state={"private_payload": "customer-ref-8391"},
             question_text="private customer question 8391", expected_choice="clarify",
         )
-        assert sample is not None
+        assert sample is None
         assert collector.flush(timeout=2.0) is True
     finally:
         collector.close()
 
-    assert inbox.is_file() and not inbox.is_relative_to(repo)
-    assert "customer-ref-8391" in inbox.read_text(encoding="utf-8")
+    assert not inbox.exists() and not inbox.is_relative_to(repo)
     assert "customer-ref-8391" not in fixture.read_text(encoding="utf-8")
     status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
                             check=True, capture_output=True, text=True, timeout=15)
@@ -159,38 +104,54 @@ def test_metadata_capture_never_creates_content_or_hashes(tmp_path):
 def test_personal_capture_exact_root_and_nested_scope_do_not_leak(tmp_path):
     personal = tmp_path / "personal"
     other = tmp_path / "work"
-    child = personal / "nested"
-    child.mkdir(parents=True)
-    other.mkdir()
+    approved = _source_row(personal, "src/approved.py")
+    _source_row(other, "src/work.py")
+    wrong_rows = [
+        _source_row(personal, path) for path in ("docs/disguised.py", "src/config.py", "src/.env.py", "src/uploads/pasted.py", "src/assets/scene.py", "src/generated/bundle.py", "src/image.png", "src/credentials.py")
+    ]
+    wrong_rows.append((approved[0], approved[1] + 1, approved[2]))  # stale source
+    wrong_rows.append(("src/../src/approved.py", approved[1], approved[2]))
+    wrong_rows.append(("src/missing.py", approved[1], approved[2]))
     state = tmp_path / "state"
-    collector = LayaTrainingCollector(
-        state / "laya.jsonl", state / "dpo.jsonl", state / "triplet.jsonl",
-        enabled=True, mode="personal", personal_roots=[str(personal)],
-    )
+    collector = LayaTrainingCollector(state / "laya.jsonl", state / "dpo.jsonl", state / "triplet.jsonl",
+        enabled=True, mode="personal", personal_roots=[str(personal)], personal_code_roots=[str(personal / "src")])
     try:
-        assert collector.content_allowed(personal)
-        assert not collector.content_allowed(other)
-        assert not collector.content_allowed(child)
-        assert not collector.content_allowed(tmp_path)
-        assert not collector.content_allowed("relative/repo")
-        assert collector.record_retrieval_triplet("unbound secret", "a", "b") is None
-        with collector.scoped(personal):
+        assert not collector.content_allowed(personal)  # root alone is insufficient
+        assert not collector.typed_content_allowed(personal)
+        assert collector.record_retrieval_triplet("unbound secret", "a", "b", root=personal) is None
+        for row in wrong_rows:
+            with collector.scoped_code_rows(personal, (approved, row)):
+                assert not collector.content_allowed()
+                assert collector.record_retrieval_triplet("blocked input", "a", "b") is None
+        with collector.scoped_code_rows(personal, (approved,)):
+            assert collector.content_allowed(personal) and not collector.content_allowed(other)
             assert collector.record_retrieval_triplet("personal query", "a", "b") is not None
-            assert collector.record_dpo_pair("unbound", "DPO secret", "x", "y") is None
-            with collector.scoped(other):
+            assert collector.record_retrieval_triplet("password=SecretPassword123", "a", "b") is None
+            assert collector.record_retrieval_triplet("x", "api_key=PRIVATEKEY", "b") is None
+            assert collector.record_retrieval_triplet("private\nnotes", "a", "b") is None
+            assert collector.record_dpo_pair("unbound", "DPO secret", "x", "y", root=personal) is None
+            with collector.scoped_code_rows(other, (approved,)):
                 assert not collector.content_allowed()
                 assert collector.record_retrieval_triplet("work secret", "x", "y") is None
             assert collector.content_allowed()
         assert not collector.content_allowed()
-        assert collector.record_laya_decision("routing", {}, "work question", "fast", root=other) is None
-        assert collector.record_dpo_pair("verified", "personal receipt", "x", "y", root=personal) is not None
+        assert collector.record_laya_decision("routing", {}, "work question", "fast", root=personal) is None
         assert collector.flush()
-        assert not (state / "laya.jsonl").exists()
+        assert not (state / "laya.jsonl").exists() and not (state / "dpo.jsonl").exists()
         triplets = (state / "triplet.jsonl").read_text(encoding="utf-8")
-        assert "personal query" in triplets and "secret" not in triplets
-        assert "DPO secret" not in (state / "dpo.jsonl").read_text(encoding="utf-8")
+        assert "personal query" in triplets and "secret" not in triplets and "PRIVATEKEY" not in triplets
     finally:
         collector.close()
+
+
+def test_whole_root_and_parent_code_prefix_are_not_authorization(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    paths = (str(root), str(tmp_path), str(root / "missing"))
+    collector = LayaTrainingCollector(enabled=True, mode="personal", personal_roots=[str(root)], personal_code_roots=list(paths))
+    assert not collector.personal_roots and collector._worker_thread is None
+    assert collector.get_stats()["authorized_personal_code_roots_count"] == 0
+    collector.close()
 
 
 def test_invalid_capture_scope_config_rejected(tmp_path):
@@ -201,7 +162,7 @@ def test_invalid_capture_scope_config_rejected(tmp_path):
     def validate(capture):
         validate_config({**baseline, "training_capture": capture})
     for bad in ({"enabled": "true"}, {"mode": "unrestricted"}, {"personal_roots": "all"},
-                {"personal_roots": ["relative"]}, {"personal_roots": [123]}):
+                {"personal_roots": ["relative"]}, {"personal_roots": [123]}, {"personal_code_roots": ["relative"]}):
         with pytest.raises(ConfigError, match="training_capture"):
             validate(bad)
     validate({"enabled": True, "mode": "metadata", "personal_roots": []})

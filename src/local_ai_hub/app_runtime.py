@@ -80,6 +80,7 @@ class AppRuntimeMixin:
             enabled=training_capture_enabled,
             mode=training_capture_cfg.get("mode", "metadata"),
             personal_roots=training_capture_cfg.get("personal_roots", []),
+            personal_code_roots=training_capture_cfg.get("personal_code_roots", []),
         )
         self.reranker = Reranker(self.config, training_collector=self.training_collector)
         bundles = self.config.get("bundles") or {}

@@ -39,7 +39,8 @@ max_list_limit = 200
 [training_capture]
 enabled = false # No automatic training capture by default.
 mode = "metadata" # Aggregate counts only; no prompt, document, receipt or candidate content.
-personal_roots = [] # Exact, explicitly authorized local repository directories; mode="personal" only.
+personal_roots = [] # Exact explicitly authorized repository roots; mode="personal" only.
+personal_code_roots = [] # Explicit code subdirectories, never whole repositories; retrieval only.
 
 [laya]
 enabled = true # Set false to disable active Laya decisions and automatic capture.

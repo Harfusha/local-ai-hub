@@ -426,7 +426,7 @@ impl Desktop {
             let label = match stats["enabled"].as_bool() {
                 Some(true) if metadata_only => translations::text(self.locale, "Metadata only"),
                 Some(true) if stats["mode"] == "personal" => {
-                    translations::text(self.locale, "Personal projects only")
+                    translations::text(self.locale, "Personal code only")
                 }
                 Some(true) => translations::text(self.locale, "Collector enabled"),
                 Some(false) => translations::text(self.locale, "Collector disabled"),
@@ -482,6 +482,11 @@ impl Desktop {
             });
             ui.add_space(14.0);
             return true;
+        }
+        if stats["enabled"] == true && stats["mode"] == "personal" {
+            ui.small(translations::text(self.locale,
+                "Only selected code retrieval is saved. Laya and verification content are not stored."));
+            ui.add_space(8.0);
         }
         let columns = if ui.available_width() >= 950.0 {
             5

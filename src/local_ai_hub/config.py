@@ -155,10 +155,11 @@ def validate_config(data: dict[str, Any]) -> None:
         raise ConfigError("training_capture.enabled must be a boolean")
     if capture.get("mode", "metadata") not in ("metadata", "personal"):
         raise ConfigError("training_capture.mode must be metadata or personal")
-    roots = capture.get("personal_roots", [])
-    if (not isinstance(roots, list) or any(type(root) is not str or not root or root.strip() != root
-            or "\x00" in root or not Path(root).is_absolute() for root in roots)):
-        raise ConfigError("training_capture.personal_roots must be absolute repository paths")
+    for key in ("personal_roots", "personal_code_roots"):
+        roots = capture.get(key, [])
+        if (not isinstance(roots, list) or any(type(root) is not str or not root or root.strip() != root
+                or "\x00" in root or not Path(root).is_absolute() for root in roots)):
+            raise ConfigError(f"training_capture.{key} must be absolute paths")
 
     basalt = data.get("basalt", {})
     if isinstance(basalt, dict):

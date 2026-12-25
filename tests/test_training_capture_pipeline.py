@@ -22,9 +22,18 @@ class _MockCrossEncoder:
 @pytest.mark.parametrize("top_k", [None, 1])
 def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) -> None:
     triplet_file = tmp_path / "retrieval_triplets.jsonl"
+    (tmp_path / "src").mkdir()
+    docs = ["def acquire_lock(): pass", "def send_email(): pass"]
+    rows = []
+    for i, text in enumerate(docs):
+        relative = f"src/source{i}.py"
+        path = tmp_path / relative
+        path.write_text(text, encoding="utf-8")
+        info = path.stat()
+        rows.append((relative, info.st_mtime_ns, info.st_size))
     collector = LayaTrainingCollector(
-        mode="personal", personal_roots=[str(tmp_path)], triplet_inbox_path=triplet_file,
-        enabled=True,
+        mode="personal", personal_roots=[str(tmp_path)], personal_code_roots=[str(tmp_path / "src")],
+        triplet_inbox_path=triplet_file, enabled=True,
     )
 
     reranker = Reranker(
@@ -55,8 +64,7 @@ def test_reranker_captures_training_triplets(tmp_path: Path, top_k: int | None) 
     reranker._snapshot_digest_value = qualification["model_digest"]
     reranker._runtime_fingerprint_value = qualification["runtime_fingerprint"]
 
-    docs = ["def acquire_lock(): pass", "def send_email(): pass"]
-    with collector.scoped(tmp_path):
+    with collector.scoped_code_rows(tmp_path, rows):
         res = reranker.rerank(query="acquire lock in multi-threaded code", documents=docs, top_k=top_k,
                               qualification=qualification)
 
@@ -122,29 +130,22 @@ def test_app_laya_observation_does_not_turn_its_output_into_a_label(tmp_path: Pa
     collector.close()
 
 
-def test_verification_receipt_records_dpo_pair(tmp_path: Path) -> None:
+def test_verification_receipt_without_evidence_content_gate_counts_metadata(tmp_path: Path) -> None:
     dpo_file = tmp_path / "dpo_receipts.jsonl"
+    (tmp_path / "src").mkdir()
     collector = LayaTrainingCollector(
-        mode="personal", personal_roots=[str(tmp_path)], dpo_inbox_path=dpo_file,
-        enabled=True,
+        mode="personal", personal_roots=[str(tmp_path)], personal_code_roots=[str(tmp_path / "src")],
+        dpo_inbox_path=dpo_file, enabled=True,
     )
-
-    collector.record_dpo_pair(
-        root=str(tmp_path), category="verification_receipt",
-        prompt="Task task_123 criterion: pytest passing",
-        chosen=json.dumps({"task_id": "task_123", "passed": True}),
-        rejected="",
-        verification_passed=True,
-        metadata={"receipt_id": "rcpt_001", "evidence_id": "ev_001"},
-    )
-
-    assert collector.flush(timeout=2.0) is True
-    assert dpo_file.exists()
-
-    lines = [json.loads(line) for line in dpo_file.read_text(encoding="utf-8").strip().splitlines() if line]
-    assert len(lines) == 1
-    assert lines[0]["category"] == "verification_receipt"
-    assert lines[0]["verification_passed"] is True
-    assert lines[0]["metadata"]["receipt_id"] == "rcpt_001"
-
-    collector.close()
+    try:
+        assert collector.record_dpo_pair(
+            root=str(tmp_path), category="verification_receipt",
+            prompt="Task task_123 criterion: pytest passing",
+            chosen=json.dumps({"task_id": "task_123", "passed": True}),
+            rejected="", verification_passed=True,
+            metadata={"receipt_id": "rcpt_001", "evidence_id": "ev_001"},
+        ) is None
+        assert collector.flush() and not dpo_file.exists()
+        assert collector.get_stats()["metadata_observations"]["dpo"] == 1
+    finally:
+        collector.close()

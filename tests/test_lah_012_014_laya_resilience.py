@@ -180,11 +180,15 @@ def test_lah_014_training_collector_provenance_and_non_contamination(tmp_path):
     """LAH-014: Ensure unverified predictions and failed tests NEVER become gold ground truth, redact secrets, assign splits."""
     laya_file = tmp_path / "laya_inbox.jsonl"
     dpo_file = tmp_path / "dpo_inbox.jsonl"
+    (tmp_path / "src").mkdir()
     collector = LayaTrainingCollector(
-        mode="personal", personal_roots=[str(tmp_path)], laya_inbox_path=laya_file,
-        dpo_inbox_path=dpo_file,
-        enabled=True,
+        mode="personal", personal_roots=[str(tmp_path)], personal_code_roots=[str(tmp_path / "src")],
+        laya_inbox_path=laya_file, dpo_inbox_path=dpo_file, enabled=True,
     )
+    # Pure synthetic fixture: test label assembly only, independent of production
+    # policy, which denies typed content until source/evidence-bound authorization.
+    assert collector.typed_content_allowed(tmp_path) is False
+    collector.typed_content_allowed = lambda root: str(root) == str(tmp_path)
 
     # 1. Unverified model prediction without receipt: gold MUST be empty {}!
     sample_unverified = collector.record_laya_decision(

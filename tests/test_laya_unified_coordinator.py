@@ -77,5 +77,6 @@ def multiply_matrices(a: list[list[float]], b: list[list[float]]) -> list[list[f
     )
     updated_stats = collector.get_stats()
     assert updated_stats["laya_samples_collected"] == 0
-    assert updated_stats["dpo_pairs_collected"] == 1
-    assert updated_stats["total_samples"] == 1
+    assert updated_stats["dpo_pairs_collected"] == 0
+    assert updated_stats["total_samples"] == 0
+    assert updated_stats["metadata_observations"]["dpo"] == 1

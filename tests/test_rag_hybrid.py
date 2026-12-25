@@ -2115,14 +2115,16 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
     work = tmp_path / "work-project"
     personal.mkdir(); work.mkdir()
     for root, marker in ((personal, "personal"), (work, "work-customer-identifier-842")):
-        (root / "a.py").write_text(f"def relevant(): return '{marker}'", encoding="utf-8")
-        (root / "b.py").write_text("def unrelated(): return 42", encoding="utf-8")
+        (root / "src").mkdir()
+        (root / "src/a.py").write_text(f"def relevant(): return '{marker}'", encoding="utf-8")
+        (root / "src/b.py").write_text("def unrelated(): return 42", encoding="utf-8")
     store = _store(tmp_path)
     collector = LayaTrainingCollector(
         triplet_inbox_path=tmp_path / "capture" / "triplets.jsonl",
         laya_inbox_path=tmp_path / "capture" / "laya.jsonl",
         dpo_inbox_path=tmp_path / "capture" / "dpo.jsonl",
         enabled=True, mode="personal", personal_roots=[str(personal)],
+        personal_code_roots=[str(personal / "src")],
     )
     observed = []
     class FixtureReranker:
@@ -2145,14 +2147,32 @@ def test_rag_training_scope_uses_bound_workspace_not_client_alias(tmp_path):
             return Reranker._rerank_without_admission(worker, query, docs, **kwargs)
     try:
         for root, alias in ((personal, "arbitrary-personal-alias"), (work, store.workspace_id(str(personal)))):
-            assert store.index_paths_step(str(root), workspace=alias, paths=["a.py", "b.py"],
-                document_languages={"a.py": "en", "b.py": "en"})["success"] is True
+            assert store.index_paths_step(str(root), workspace=alias, paths=["src/a.py", "src/b.py"],
+                document_languages={"src/a.py": "en", "src/b.py": "en"})["success"] is True
         store.reranker = FixtureReranker()
         for alias in ("arbitrary-personal-alias", store.workspace_id(str(personal))):
             # Even the misleading personal-looking ID must respect its actual bound root.
             result = store.search("relevant", workspace=alias, top_k=1, use_reranker=True, language="en")
             assert result["success"] and result["reranked"] and len(result["results"]) == 1, (result, observed)
         assert observed == [(True, "relevant"), (False, "relevant")]
+        # A document upload disguised as an existing .py path must be rejected
+        # even though its alias, directory and filename look approved.
+        with closing(store._connect()) as con:
+            con.execute("INSERT INTO rag_documents(workspace,path,language,route_id,content_hash) "
+                        "SELECT workspace,path,language,route_id,content_hash FROM files WHERE workspace=? AND path=?",
+                        ("arbitrary-personal-alias", "src/a.py"))
+            con.commit()
+        store._search_uncached("relevant uploaded", "arbitrary-personal-alias", top_k=1,
+                               use_reranker=True, embedding_language="en")
+        assert observed[-1] == (False, "relevant uploaded")
+        with closing(store._connect()) as con:
+            con.execute("DELETE FROM rag_documents WHERE workspace=? AND path=?", ("arbitrary-personal-alias", "src/a.py"))
+            con.commit()
+        # Written source changed since its indexed metadata: no stale teacher sample.
+        (personal / "src/a.py").write_text("def relevant(): return 'changed personal'", encoding="utf-8")
+        store._search_uncached("relevant changed", "arbitrary-personal-alias", top_k=1,
+                               use_reranker=True, embedding_language="en")
+        assert observed[-1] == (False, "relevant changed")
         # A legacy workspace with missing root binding must not capture even if
         # indexed content is still available to the retrieval layer.
         with closing(store._connect()) as con:

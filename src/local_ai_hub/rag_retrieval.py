@@ -328,13 +328,16 @@ class RAGRetrievalMixin:
             # Use the same DB snapshot as the returned candidate rows; no raw client
             # root or workspace alias grants authority to capture content.
             if collector and collector.personal_roots:
-                binding = con.execute(
-                    "SELECT value FROM rag_meta WHERE key=?",
-                    (self._workspace_root_identity_key(workspace),),
-                ).fetchone()
-                if binding is not None:
-                    capture_root = next((root for root in collector.personal_roots
-                                         if self._project_root_identity(root) == binding[0]), None)
+                try:
+                    binding = con.execute(
+                        "SELECT value FROM rag_meta WHERE key=?",
+                        (self._workspace_root_identity_key(workspace),),
+                    ).fetchone()
+                    if binding is not None:
+                        capture_root = next((root for root in collector.personal_roots
+                                             if self._project_root_identity(root) == binding[0]), None)
+                except (OSError, sqlite3.Error, ValueError):
+                    capture_root = None
             uncertain_paths = self._workspace_read_uncertain_paths(con, workspace)
             has_chunks = con.execute(
                 "SELECT 1 FROM chunks WHERE workspace=? LIMIT 1", (workspace,)
@@ -1042,7 +1045,32 @@ class RAGRetrievalMixin:
                             remaining = max(0.0, deadline - time.perf_counter())
                             rerank_options["deadline"] = deadline - min(1.0, remaining * 0.1)
                         documents = [c.retrieval_text for c,_ in structural] if managed else [c["text"] for c in candidates]
-                        with collector.scoped(capture_root) if collector else nullcontext():
+                        code_rows = ()
+                        if capture_root is not None:
+                            try:
+                                # Ordinary indexed file rows only. A capture problem
+                                # must not degrade the actual RAG/reranker response.
+                                paths = list(dict.fromkeys(c.get("path") for c in candidates))
+                                if paths and len(paths) <= 128 and all(isinstance(path, str) for path in paths):
+                                    with closing(self._connect()) as capture_con:
+                                        capture_con.execute("BEGIN")
+                                        current = capture_con.execute(
+                                            "SELECT value FROM rag_meta WHERE key=?",
+                                            (self._workspace_root_identity_key(workspace),),
+                                        ).fetchone()
+                                        if current and current[0] == self._project_root_identity(capture_root):
+                                            marks = ",".join("?" for _ in paths)
+                                            rows = capture_con.execute(
+                                                f"SELECT f.path,f.mtime_ns,f.size FROM files f WHERE f.workspace=? "
+                                                f"AND f.path IN ({marks}) AND NOT EXISTS (SELECT 1 FROM rag_documents d "
+                                                "WHERE d.workspace=f.workspace AND d.path=f.path)",
+                                                (workspace, *paths),
+                                            ).fetchall()
+                                            if {row[0] for row in rows} == set(paths):
+                                                code_rows = tuple(tuple(row) for row in rows)
+                            except (OSError, sqlite3.Error, TypeError, ValueError):
+                                code_rows = ()
+                        with collector.scoped_code_rows(capture_root, code_rows) if collector else nullcontext():
                             if managed or rag_cfg.get("reranker_windowing") is True:
                                 from .reranker_contracts import windowed_rerank
 

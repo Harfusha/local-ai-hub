@@ -1,15 +1,9 @@
-"""Laya Universal Telemetry & Self-Supervised Training Collector.
+"""Scoped automatic training observations.
 
-Continuously captures real-world interaction signals and downstream verification
-receipts into structured datasets for model fine-tuning and alignment:
-1. Laya Classification & Routing Dataset:
-   {state, questions, expected, gold} compatible with upstream ModernBERT fine-tuning.
-2. Direct Preference Optimization (DPO) Dataset:
-   {prompt, chosen, rejected, metadata} for Qwen 1.5B/3B/7B alignment.
-3. Reranker & Embeddings Code Triplets:
-   {query, positive, negative, metadata} for BGE / Cross-Encoder fine-tuning.
-
-Ensures thread-safe append-only persistence, deduplication, and zero I/O blocking.
+Metadata mode counts events without capturing content. Personal mode only
+persists teacher-ranked RAG pairs from explicitly allowed, current code rows.
+Typed Laya and DPO data remain metadata-only pending a separate evidence-bound
+content authorization. Existing curated dataset processing is independent.
 """
 
 from __future__ import annotations
@@ -23,14 +17,32 @@ import logging
 import os
 import queue
 import re
+import stat
 import threading
 import time
 from dataclasses import asdict, dataclass
-from pathlib import Path
-from typing import Any, Mapping
+from pathlib import Path, PurePosixPath
+from typing import Any, Mapping, Sequence
 
 logger = logging.getLogger(__name__)
-_CAPTURE_ROOT: ContextVar[str | None] = ContextVar("training_capture_verified_root", default=None)
+# This scope is internal to the RAG retrieval call. A root or client-supplied
+# document ID alone is insufficient to write training content.
+_CAPTURE_SCOPE: ContextVar[tuple[str, tuple[str, ...]] | None] = ContextVar("training_capture_verified_code_scope", default=None)
+_CODE_EXTENSIONS = frozenset(".py .rs .ts .tsx .js .jsx .cs .c .cpp .h .hpp .java .kt .go .rb .php .sh .ps1 .swift .vue .lua .gd".split())
+_EXCLUDED_COMPONENTS = frozenset("docs doc documentation uploads upload imports import assets asset sourceassets source_assets media images image sounds audio video scenarios scenario campaigns campaign saves save logs log evidence reports report benchmarks benchmark snapshots fixtures fixture test-data test_data generated gen build dist bin obj target node_modules vendor third_party third-party data dataset datasets cache scratch temp tmp private secrets secret credentials credential config configs configuration settings env models".split())
+_SENSITIVE_FILENAME = re.compile(r"(?:^|[_-])(secrets?|credentials?|passwords?|api[_-]?keys?|private[_-]?keys?|auth[_-]?tokens?|access[_-]?tokens?|config(?:uration)?|settings)(?:$|[_-])", re.I)
+
+
+def _excluded_components(parts: Sequence[str]) -> bool:
+    return any(part.startswith(".") or part.casefold() in _EXCLUDED_COMPONENTS for part in parts)
+
+
+def _strict_relative(child: str, parent: str) -> Path | None:
+    try:
+        relative = Path(child).relative_to(parent)
+        return relative if relative.parts else None
+    except ValueError:
+        return None
 
 
 def _canonical_personal_root(root: Any) -> str | None:
@@ -51,7 +63,9 @@ _SENSITIVE_PATTERNS = [
     re.compile(r"bearer\s+[A-Za-z0-9._~+/-]{20,}", re.IGNORECASE),
     re.compile(r"ghp_[A-Za-z0-9]{30,}"),
     re.compile(r"gho_[A-Za-z0-9]{30,}"),
-    re.compile(r"password\s*[:=]\s*[^\s,;]+", re.IGNORECASE),
+    re.compile(r"(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*[^\s,;]+", re.IGNORECASE),
+    re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----", re.IGNORECASE),
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
 ]
 
 
@@ -141,13 +155,25 @@ class LayaTrainingCollector:
         triplet_inbox_path: str | Path | None = None,
         enabled: bool = False,
         *, mode: str = "metadata", personal_roots: list[str] | tuple[str, ...] = (),
+        personal_code_roots: list[str] | tuple[str, ...] = (),
     ) -> None:
         self.enabled = bool(enabled)
         self.mode = mode if mode in ("metadata", "personal") else "metadata"
-        self.personal_roots = frozenset(
+        requested_roots = frozenset(
             resolved for root in personal_roots
             if (resolved := _canonical_personal_root(root)) is not None
         ) if self.enabled and self.mode == "personal" else frozenset()
+        code_routes: dict[str, set[str]] = {}
+        for item in personal_code_roots if requested_roots else ():
+            code_root = _canonical_personal_root(item)
+            if code_root is None:
+                continue
+            matches = [(root, _strict_relative(code_root, root)) for root in requested_roots]
+            matches = [(root, relative) for root, relative in matches if relative is not None]
+            if len(matches) == 1 and not _excluded_components(matches[0][1].parts):
+                code_routes.setdefault(matches[0][0], set()).add(code_root)
+        self._personal_code_routes = {root: frozenset(paths) for root, paths in code_routes.items()}
+        self.personal_roots = frozenset(self._personal_code_routes)
         self.laya_inbox = Path(laya_inbox_path or "state/laya_training_inbox.jsonl")
         self.dpo_inbox = Path(dpo_inbox_path or "state/dpo_training_inbox.jsonl")
         self.triplet_inbox = Path(triplet_inbox_path or "state/retrieval_triplets.jsonl")
@@ -174,18 +200,60 @@ class LayaTrainingCollector:
             self._worker_thread.start()
 
     def content_allowed(self, root: str | Path | None = None) -> bool:
-        """Only a server-bound exact, explicitly enabled personal repository may write training content."""
-        candidate = _CAPTURE_ROOT.get() if root is None else root
-        return bool(self.personal_roots and _canonical_personal_root(candidate) in self.personal_roots)
+        """Only a server-bound, verified code-row scope may write retrieval content."""
+        scope = _CAPTURE_SCOPE.get()
+        return bool(scope and scope[0] in self.personal_roots
+                    and (root is None or _canonical_personal_root(root) == scope[0]))
+
+    def typed_content_allowed(self, root: str | Path | None = None) -> bool:
+        """Task/evidence content authorization is not yet available; remain metadata-only."""
+        return False
+
+    def _verified_code_path(self, root: str, row: tuple[str, int, int]) -> str | None:
+        # The source records come from the server's indexed file table, not a
+        # user's document payload. Check current file metadata, not content hashes.
+        if not isinstance(row, (tuple, list)) or len(row) != 3:
+            return None
+        path, mtime_ns, size = row
+        if (type(path) is not str or not path or "\\" in path or ":" in path
+                or any(ord(char) < 32 or ord(char) == 127 for char in path)
+                or type(mtime_ns) is not int or type(size) is not int or size < 0):
+            return None
+        relative = PurePosixPath(path)
+        if (relative.is_absolute() or relative.as_posix() != path or ".." in relative.parts
+                or _excluded_components(relative.parts) or relative.suffix.casefold() not in _CODE_EXTENSIONS
+                or _SENSITIVE_FILENAME.search(relative.stem)
+                or relative.stem.casefold().startswith("generated_")
+                or relative.stem.casefold().endswith(("_generated", ".g", ".designer", ".min", ".bundle"))):
+            return None
+        original = Path(root).joinpath(*relative.parts)
+        try:
+            resolved = original.resolve(strict=True)
+            canonical = os.path.normcase(str(resolved))
+            if os.path.normcase(str(original.absolute())) != canonical or original.is_symlink():
+                return None
+            info = original.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_mtime_ns != mtime_ns or info.st_size != size
+                    or not any(_strict_relative(canonical, directory) is not None
+                               for directory in self._personal_code_routes[root])):
+                return None
+            return path
+        except (OSError, RuntimeError, ValueError):
+            return None
 
     @contextmanager
-    def scoped(self, root: str | Path | None):
-        # Called only by server-authoritative repository/workspace code, never HTTP payload.
-        token = _CAPTURE_ROOT.set(str(root) if root is not None and self.content_allowed(root) else None)
+    def scoped_code_rows(self, root: str | Path | None, rows: Sequence[tuple[str, int, int]] = ()):
+        # Only the RAG store's authoritatively bound ordinary indexed file rows
+        # invoke this scope. All candidates must qualify; no partial teacher pair.
+        canonical = _canonical_personal_root(root) if self.personal_roots and root is not None else None
+        paths = (tuple(self._verified_code_path(canonical, row) for row in rows)
+                 if canonical in self.personal_roots and 1 <= len(rows) <= 128 else ())
+        scope = (canonical, paths) if paths and all(path is not None for path in paths) else None
+        token = _CAPTURE_SCOPE.set(scope)
         try:
             yield
         finally:
-            _CAPTURE_ROOT.reset(token)
+            _CAPTURE_SCOPE.reset(token)
 
     def observe_metadata(self, kind: str) -> None:
         """Counts only, no request identifiers, text, hashes, timestamps or raw records."""
@@ -194,7 +262,8 @@ class LayaTrainingCollector:
                 self._metadata_counts[kind] += 1
 
     def _allow_content(self, kind: str, root: str | Path | None) -> bool:
-        if (root is not None or kind == "retrieval") and self.content_allowed(root):
+        allowed = self.content_allowed(root) if kind == "retrieval" else self.typed_content_allowed(root)
+        if allowed:
             return True
         self.observe_metadata(kind)
         return False
@@ -388,7 +457,16 @@ class LayaTrainingCollector:
         clean_query = _redact_sensitive(query)
         clean_pos = _redact_sensitive(positive)
         clean_neg = _redact_sensitive(negative)
+        # A long/pasted query or a recognized secret may contain unrelated
+        # private material. Do not retain it or train against altered text.
+        if (not query.strip() or len(query) > 512 or any(ord(char) < 32 or ord(char) == 127 for char in query)
+                or (clean_query, clean_pos, clean_neg) != (query, positive, negative)):
+            self.observe_metadata("retrieval")
+            return None
         meta = dict(metadata or {})
+        scope = _CAPTURE_SCOPE.get()
+        if scope is not None:
+            meta.update(repository_root=scope[0], personal_code_source_paths=list(scope[1]))
         effective_split = split or _determine_split(clean_query)
 
         raw_repr = f"triplet:{clean_query[:100]}:{clean_pos[:100]}:{clean_neg[:100]}"
@@ -499,6 +577,7 @@ class LayaTrainingCollector:
                 "mode": self.mode if self.enabled else "off",
                 "metadata_observations": dict(self._metadata_counts),
                 "authorized_personal_roots_count": len(self.personal_roots),
+                "authorized_personal_code_roots_count": sum(len(v) for v in self._personal_code_routes.values()),
                 "laya_samples_collected": self._laya_count,
                 "dpo_pairs_collected": self._dpo_count,
                 "retrieval_triplets_collected": self._triplet_count,
